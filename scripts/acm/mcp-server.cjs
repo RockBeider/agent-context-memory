@@ -16,11 +16,19 @@ const { isValidRefName, syncWithGitOrphan } = require('./storage/git-orphan-sync
 const { checkGitEnvironment } = require('./check-git.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('./storage/task-hygiene.cjs');
+const { toDisplayStatus } = require('./storage/id-utils.cjs');
+const {
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
   getViewerItemDetail,
   upsertViewerTask,
+  deleteViewerTask,
+  completeViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -186,6 +194,28 @@ const TOOLS = [
         commitSha: {
           type: 'string',
           description: 'Optional Git commit SHA or completion reference.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_delete',
+    description:
+      'Delete an ACM task tracking record (todo, paused, or done tasks only; in_progress and ready tasks cannot be deleted). IMPORTANT: This deletes ONLY the ACM task record and does NOT revert code changes or Git commits. Calling without confirm=true returns a confirmation preview instead of deleting; always ask the user to confirm before passing confirm=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: {
+          type: 'string',
+          description: 'Task UID, code (e.g. TSK-K7M29A or legacy TSK-1), or unambiguous prefix.',
+        },
+        confirm: {
+          type: 'boolean',
+          description:
+            'Must be true ONLY after explicit user re-confirmation (including notice that code/Git commits are not reverted). Omitting or false returns a requiresConfirmation preview.',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -440,13 +470,13 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, compact).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact).',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['overview', 'items', 'search', 'detail', 'task_upsert', 'compact'],
+          enum: ['overview', 'items', 'search', 'detail', 'task_upsert', 'task_delete', 'task_complete', 'compact'],
           description: 'Viewer operation to execute.',
         },
         tab: {
@@ -708,6 +738,12 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'task_upsert':
         data = upsertViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
+      case 'task_delete':
+        data = deleteViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_complete':
+        data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
       case 'compact':
         data = runViewerCompact(effectiveRootDir, payload, { lang: effectiveLang });
         break;
@@ -723,7 +759,10 @@ function executeToolCall(name, rawArgs, ctx) {
 
   const config = loadConfig(effectiveRootDir);
   const skipProjForCall =
-    name !== 'acm_task_upsert' && name !== 'acm_task_complete' && name !== 'acm_compact';
+    name !== 'acm_task_upsert' &&
+    name !== 'acm_task_complete' &&
+    name !== 'acm_task_delete' &&
+    name !== 'acm_compact';
   const store = createMemoryStore(effectiveRootDir, {
     config,
     lang: effectiveLang,
@@ -742,6 +781,8 @@ function executeToolCall(name, rawArgs, ctx) {
           owner: task.owner || '',
           groupName: task.groupName || '',
         }));
+        const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+        const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
         const gitEnv = checkGitEnvironment(effectiveRootDir);
         const payload = {
           provider: stats.provider,
@@ -749,6 +790,7 @@ function executeToolCall(name, rawArgs, ctx) {
           stats,
           retention: config.retention,
           activeTasks,
+          cleanupSuggestions,
           syncConfig: config.sync,
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
@@ -782,10 +824,13 @@ function executeToolCall(name, rawArgs, ctx) {
           status: args.status,
           includeDone: Boolean(args.includeDone),
         });
+        const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+        const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
         return {
           provider: config.storage.provider,
           count: tasks.length,
           tasks,
+          cleanupSuggestions,
         };
       }
 
@@ -835,6 +880,60 @@ function executeToolCall(name, rawArgs, ctx) {
         return {
           completed: true,
           task,
+        };
+      }
+
+      case 'acm_task_delete': {
+        const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
+        if (!idOrCode) {
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
+        }
+        const target = store.getTask(idOrCode);
+        if (!target || target.deletedAt) {
+          throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+        }
+        if (!isTaskDeletable(target)) {
+          throw new Error(
+            effectiveTr('storage.taskDeleteStatusBlocked', {
+              code: target.code,
+              status: toDisplayStatus(target.status, effectiveLang),
+            })
+          );
+        }
+        const notice = getTaskDeleteNonRevertNotice(effectiveLang);
+        const warning =
+          target.status === 'done'
+            ? effectiveTr('storage.taskDeleteDoneWarning', {
+                code: target.code,
+                shaSuffix: target.commitSha ? ` (SHA: ${String(target.commitSha).slice(0, 7)})` : '',
+              })
+            : null;
+
+        if (args.confirm !== true) {
+          return {
+            deleted: false,
+            requiresConfirmation: true,
+            task: {
+              uid: target.uid,
+              code: target.code,
+              title: target.title,
+              status: target.status,
+              commitSha: target.commitSha || null,
+            },
+            notice,
+            warning,
+            message: effectiveTr('dbCli.taskDeleteNeedsYes', {
+              code: target.code,
+              title: target.title,
+            }),
+          };
+        }
+
+        const deleted = store.deleteTask(target.uid, { lang: effectiveLang });
+        return {
+          deleted: true,
+          task: deleted,
+          notice,
         };
       }
 

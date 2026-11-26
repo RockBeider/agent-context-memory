@@ -6,7 +6,7 @@
  */
 
 import { useState } from 'preact/hooks';
-import { ArrowLeft, Copy, Check, Pencil, ExternalLink } from 'lucide-preact';
+import { ArrowLeft, Copy, Check, Pencil, ExternalLink, Trash2, CheckCircle2, AlertTriangle } from 'lucide-preact';
 import { copyToClipboard, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
@@ -29,9 +29,12 @@ export function DetailPane({
   rootDir,
   copy,
   statusUpdating,
+  suggestion,
   onBack,
   onEditTask,
   onQuickStatusChange,
+  onRequestDelete,
+  onRequestComplete,
   onOpenWorkspaceFile,
 }) {
   const [copiedId, setCopiedId] = useState(false);
@@ -49,6 +52,8 @@ export function DetailPane({
 
   const canEdit =
     !config.readOnly && item.kind === 'task' && item.status !== 'done' && !item.archivedAt;
+  const canDelete =
+    !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
   const canOpenFile = config.mode === 'mcp-app' && Boolean(rootDir);
 
@@ -124,12 +129,61 @@ export function DetailPane({
               <span>{item.statusLabel || item.status}</span>
             </span>
           )}
+          {canDelete && (
+            <button
+              type="button"
+              class="btn btn-sm btn-danger-outline"
+              onClick={() => onRequestDelete(item)}
+            >
+              <Trash2 size={12} class="icon" />
+              <span>{copy.deleteTask}</span>
+            </button>
+          )}
         </div>
       </div>
 
       <div class="detail-scroll">
         <article class="detail-doc">
           <h2 class="doc-title">{item.title}</h2>
+
+          {suggestion && !config.readOnly && (
+            <div class="cleanup-suggestion-card" role="region" aria-label={copy.cleanupCardTitle}>
+              <div class="cleanup-suggestion-head">
+                <AlertTriangle size={14} class="icon" />
+                <span>{copy.cleanupCardTitle}</span>
+              </div>
+              <p class="cleanup-suggestion-reason">{suggestion.reason}</p>
+              <div class="cleanup-suggestion-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  onClick={() => onRequestComplete(item, suggestion.suggestedCommitSha)}
+                >
+                  <CheckCircle2 size={12} class="icon" />
+                  <span>{copy.completeTask}</span>
+                </button>
+                {suggestion.deletable ? (
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger-outline"
+                    onClick={() => onRequestDelete(item)}
+                  >
+                    <Trash2 size={12} class="icon" />
+                    <span>{copy.deleteTask}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={statusUpdating}
+                    onClick={() => onQuickStatusChange(item, 'paused')}
+                  >
+                    <span>{copy.pauseFirstToDelete}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <div class="prop-grid">
             <div class="prop-row">

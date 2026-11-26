@@ -5,11 +5,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { AlertTriangle } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
 import { RecordList } from './components/RecordList.jsx';
 import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
+import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
 import { fmt, fmtBytes } from './utils.js';
 
@@ -57,6 +59,14 @@ export function App({ initialConfig }) {
     open: false,
     loading: false,
     preview: null,
+    errorMsg: '',
+  });
+  const [confirmModal, setConfirmModal] = useState({
+    open: false,
+    mode: 'delete',
+    task: null,
+    suggestedCommitSha: '',
+    loading: false,
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
@@ -191,6 +201,23 @@ export function App({ initialConfig }) {
     [items, selectedUid]
   );
 
+  const cleanupSuggestions = useMemo(
+    () =>
+      overview && Array.isArray(overview.cleanupSuggestions)
+        ? overview.cleanupSuggestions
+        : [],
+    [overview]
+  );
+
+  const selectedSuggestion = useMemo(() => {
+    if (!selectedItem || selectedItem.kind !== 'task') return null;
+    return (
+      cleanupSuggestions.find(
+        (s) => s.code === selectedItem.code || s.uid === selectedItem.uid
+      ) || null
+    );
+  }, [cleanupSuggestions, selectedItem]);
+
   const handleSelectRecord = useCallback((uid) => {
     if (listScrollRef.current) {
       savedScrollTopRef.current = listScrollRef.current.scrollTop;
@@ -240,6 +267,10 @@ export function App({ initialConfig }) {
           setCompactModal((prev) => ({ ...prev, open: false }));
           return;
         }
+        if (confirmModal.open && !confirmModal.loading) {
+          setConfirmModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
+          return;
+        }
         if (moreOpen) {
           setMoreOpen(false);
           return;
@@ -267,7 +298,7 @@ export function App({ initialConfig }) {
         return;
       }
 
-      if (isEditable || taskModal.open || compactModal.open) return;
+      if (isEditable || taskModal.open || compactModal.open || confirmModal.open) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -299,6 +330,8 @@ export function App({ initialConfig }) {
   }, [
     taskModal.open,
     compactModal.open,
+    confirmModal.open,
+    confirmModal.loading,
     moreOpen,
     mobileDetailOpen,
     query,
@@ -343,6 +376,68 @@ export function App({ initialConfig }) {
       });
     } finally {
       setStatusUpdating(false);
+    }
+  }
+
+  function openConfirmModal(mode, task, suggestedCommitSha = '') {
+    if (!task || config.readOnly) return;
+    setConfirmModal({
+      open: true,
+      mode,
+      task,
+      suggestedCommitSha: suggestedCommitSha || '',
+      loading: false,
+      errorMsg: '',
+    });
+  }
+
+  async function handleConfirmAction(commitSha) {
+    if (!confirmModal.task || confirmModal.loading) return;
+    const { mode, task } = confirmModal;
+    setConfirmModal((prev) => ({ ...prev, loading: true, errorMsg: '' }));
+    try {
+      if (mode === 'delete') {
+        const res = await transport.deleteTask(task.code);
+        setConfirmModal({
+          open: false,
+          mode: 'delete',
+          task: null,
+          suggestedCommitSha: '',
+          loading: false,
+          errorMsg: '',
+        });
+        if (res.overview) setOverview(res.overview);
+        setMobileDetailOpen(false);
+        await loadList(tab, statusFilter, query, null);
+        setBanner({
+          msg: fmt(copy.taskDeleted, { code: task.code }),
+          isErr: false,
+          actionItem: null,
+        });
+      } else {
+        const res = await transport.completeTask(task.code, commitSha);
+        setConfirmModal({
+          open: false,
+          mode: 'delete',
+          task: null,
+          suggestedCommitSha: '',
+          loading: false,
+          errorMsg: '',
+        });
+        if (res.overview) setOverview(res.overview);
+        await loadList(tab, statusFilter, query, res.task ? res.task.uid : task.uid);
+        setBanner({
+          msg: fmt(copy.taskCompletedBanner, { code: task.code }),
+          isErr: false,
+          actionItem: null,
+        });
+      }
+    } catch (err) {
+      setConfirmModal((prev) => ({
+        ...prev,
+        loading: false,
+        errorMsg: err && err.message ? err.message : String(err),
+      }));
     }
   }
 
@@ -481,6 +576,31 @@ export function App({ initialConfig }) {
         </div>
       )}
 
+      {cleanupSuggestions.length > 0 && !config.readOnly && (
+        <div class="cleanup-bar" role="region" aria-label={copy.cleanupCardTitle}>
+          <span class="cleanup-bar-title">
+            <AlertTriangle size={12} class="icon" />
+            <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
+          </span>
+          {cleanupSuggestions.slice(0, 6).map((sug) => (
+            <button
+              type="button"
+              key={sug.uid || sug.code}
+              class="cleanup-chip"
+              title={sug.reason}
+              onClick={() => {
+                setTab('tasks');
+                setStatusFilter('all');
+                setQuery('');
+                handleSelectRecord(sug.uid);
+              }}
+            >
+              {sug.code}
+            </button>
+          ))}
+        </div>
+      )}
+
       <main class={`workspace ${mobileDetailOpen && selectedItem ? 'is-detail-open' : ''}`}>
         <RecordList
           items={items}
@@ -499,9 +619,12 @@ export function App({ initialConfig }) {
           rootDir={rootDir}
           copy={copy}
           statusUpdating={statusUpdating}
+          suggestion={selectedSuggestion}
           onBack={handleBackToList}
           onEditTask={(t) => setTaskModal({ open: true, editingTask: t })}
           onQuickStatusChange={handleQuickStatusChange}
+          onRequestDelete={(t) => openConfirmModal('delete', t)}
+          onRequestComplete={(t, sha) => openConfirmModal('complete', t, sha)}
           onOpenWorkspaceFile={(filePath) => {
             if (mcpBridge) mcpBridge.openWorkspaceFile(rootDir, filePath);
           }}
@@ -526,6 +649,22 @@ export function App({ initialConfig }) {
           setCompactModal({ open: false, loading: false, preview: null, errorMsg: '' })
         }
         onConfirm={handleConfirmCompact}
+      />
+
+      <ConfirmModal
+        open={confirmModal.open}
+        mode={confirmModal.mode}
+        task={confirmModal.task}
+        suggestedCommitSha={confirmModal.suggestedCommitSha}
+        loading={confirmModal.loading}
+        errorMsg={confirmModal.errorMsg}
+        copy={copy}
+        onClose={() =>
+          setConfirmModal((prev) =>
+            prev.loading ? prev : { ...prev, open: false, errorMsg: '' }
+          )
+        }
+        onConfirm={handleConfirmAction}
       />
     </div>
   );

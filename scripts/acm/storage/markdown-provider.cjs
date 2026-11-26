@@ -15,9 +15,11 @@ const {
   parseCodeNumber,
   isSampleCode,
   normalizeTaskStatus,
+  toDisplayStatus,
 } = require('./id-utils.cjs');
 const { loadConfig, resolveDefaultAuthor } = require('./config.cjs');
 const { validateReadyTask } = require('./sqlite-provider.cjs');
+const { isTaskDeletable } = require('./task-hygiene.cjs');
 const {
   resolveTaskFiles,
   resolveMemoryFiles,
@@ -318,6 +320,47 @@ class MarkdownProvider {
       },
       { skipValidation: true, lang: options.lang }
     );
+  }
+
+  deleteTask(idOrCode, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
+    const task = this.getTask(idOrCode);
+    if (!task || task.deletedAt) {
+      throw new Error(t('storage.taskNotFoundDelete', { id: idOrCode }, lang));
+    }
+    if (!isTaskDeletable(task)) {
+      throw new Error(
+        t(
+          'storage.taskDeleteStatusBlocked',
+          { code: task.code, status: toDisplayStatus(task.status, lang) },
+          lang
+        )
+      );
+    }
+
+    this._clearTaskLease(task.code);
+    const all = this.listTasks({ includeDone: true }).filter((item) => item.code !== task.code);
+    const viewStore = {
+      providerName: 'markdown',
+      listTasks: () => all,
+      listPatterns: () => this.listPatterns(),
+      listAdrs: () => this.listAdrs(),
+      getStats: () => ({
+        sequences: {
+          tsk: all.reduce((acc, item) => Math.max(acc, parseCodeNumber(item.code, 'TSK') || 0), 0) + 1,
+        },
+      }),
+    };
+    projectTasksToMarkdown(this.rootDir, viewStore, { lang, fullExport: true });
+
+    const now = options.deletedAt || new Date().toISOString();
+    return {
+      ...task,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      updatedAt: now,
+      deletedAt: now,
+    };
   }
 
   acquireLease(idOrCode, owner, ttlSeconds = 600) {

@@ -14,6 +14,7 @@ const {
   compareRecordsByTimeAndCode,
   parseCodeNumber,
   normalizeTaskStatus,
+  toDisplayStatus,
 } = require('./id-utils.cjs');
 const {
   isNodeSqliteAvailable,
@@ -22,7 +23,8 @@ const {
   resolveDefaultAuthor,
   normalizeRetentionConfig,
 } = require('./config.cjs');
-const { t, DEFAULT_LANGUAGE } = require('../i18n.cjs');
+const { isTaskDeletable } = require('./task-hygiene.cjs');
+const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 
 const SCHEMA_VERSION = '2';
 
@@ -468,19 +470,23 @@ class SqliteProvider {
     }
   }
 
-  _findByIdOrCode(tableName, prefix, idOrCode, hydrateFn) {
+  _findByIdOrCode(tableName, prefix, idOrCode, hydrateFn, { includeDeleted = false } = {}) {
     if (!idOrCode) return null;
     this.open();
     const raw = String(idOrCode).trim();
     if (!raw) return null;
 
-    const byUid = this.db.prepare(`SELECT * FROM ${tableName} WHERE uid = ?`).get(raw);
+    const deletedClause = includeDeleted ? '' : ' AND deleted_at IS NULL';
+
+    const byUid = this.db
+      .prepare(`SELECT * FROM ${tableName} WHERE uid = ?${deletedClause}`)
+      .get(raw);
     if (byUid) return hydrateFn(byUid);
 
     const { exactCode, prefixQuery } = normalizeCodeInput(raw, prefix);
     if (exactCode) {
       const byCode = this.db
-        .prepare(`SELECT * FROM ${tableName} WHERE UPPER(code) = ?`)
+        .prepare(`SELECT * FROM ${tableName} WHERE UPPER(code) = ?${deletedClause}`)
         .get(exactCode.toUpperCase());
       return hydrateFn(byCode);
     }
@@ -489,7 +495,7 @@ class SqliteProvider {
       const excludeVersionedClause = tableName === 'patterns' ? " AND INSTR(code, '@') = 0" : '';
       const rows = this.db
         .prepare(
-          `SELECT * FROM ${tableName} WHERE deleted_at IS NULL${excludeVersionedClause} AND UPPER(code) LIKE ?`
+          `SELECT * FROM ${tableName} WHERE 1=1${deletedClause}${excludeVersionedClause} AND UPPER(code) LIKE ?`
         )
         .all(`${prefixQuery}%`);
       if (rows.length === 1) {
@@ -507,7 +513,7 @@ class SqliteProvider {
     }
 
     const byRawCode = this.db
-      .prepare(`SELECT * FROM ${tableName} WHERE UPPER(code) = ?`)
+      .prepare(`SELECT * FROM ${tableName} WHERE UPPER(code) = ?${deletedClause}`)
       .get(raw.toUpperCase());
     return hydrateFn(byRawCode);
   }
@@ -539,8 +545,8 @@ class SqliteProvider {
     return rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
   }
 
-  getTask(idOrCode) {
-    return this._findByIdOrCode('tasks', 'TSK', idOrCode, hydrateTask);
+  getTask(idOrCode, options = {}) {
+    return this._findByIdOrCode('tasks', 'TSK', idOrCode, hydrateTask, options);
   }
 
   upsertTask(input, options = {}) {
@@ -711,7 +717,7 @@ class SqliteProvider {
       const ftsTags = [status, owner, groupName, ...targets].filter(Boolean).join(' ');
       this._syncFts(uid, 'task', code, title, ftsBody, ftsTags, Boolean(deletedAt) || Boolean(archivedAt));
 
-      return this.getTask(uid);
+      return this.getTask(uid, { includeDeleted: true });
     });
   }
 
@@ -736,6 +742,41 @@ class SqliteProvider {
         },
         { skipValidation: true }
       );
+    });
+  }
+
+  deleteTask(idOrCode, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    return this._runInTx(() => {
+      const task = this.getTask(idOrCode);
+      if (!task || task.deletedAt) {
+        throw new Error(t('storage.taskNotFoundDelete', { id: idOrCode }, lang));
+      }
+      if (!isTaskDeletable(task)) {
+        throw new Error(
+          t(
+            'storage.taskDeleteStatusBlocked',
+            { code: task.code, status: toDisplayStatus(task.status, lang) },
+            lang
+          )
+        );
+      }
+
+      const now = options.deletedAt || new Date().toISOString();
+      this.db
+        .prepare(
+          'UPDATE tasks SET deleted_at = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE uid = ?'
+        )
+        .run(now, now, task.uid);
+      this.db.prepare('DELETE FROM memory_fts WHERE uid = ?').run(task.uid);
+
+      return {
+        ...task,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        updatedAt: now,
+        deletedAt: now,
+      };
     });
   }
 
@@ -844,8 +885,8 @@ class SqliteProvider {
     return rows.map(hydratePattern).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'P', false));
   }
 
-  getPattern(idOrCode) {
-    return this._findByIdOrCode('patterns', 'P', idOrCode, hydratePattern);
+  getPattern(idOrCode, options = {}) {
+    return this._findByIdOrCode('patterns', 'P', idOrCode, hydratePattern, options);
   }
 
   upsertPattern(input) {
@@ -1048,7 +1089,7 @@ class SqliteProvider {
         Boolean(deletedAt) || isSuperseded || Boolean(archivedAt)
       );
 
-      return this.getPattern(uid);
+      return this.getPattern(uid, { includeDeleted: true });
     });
   }
 
@@ -1067,8 +1108,8 @@ class SqliteProvider {
     return limit > 0 ? sorted.slice(0, limit) : sorted;
   }
 
-  getAdr(idOrCode) {
-    return this._findByIdOrCode('adrs', 'LOG', idOrCode, hydrateAdr);
+  getAdr(idOrCode, options = {}) {
+    return this._findByIdOrCode('adrs', 'LOG', idOrCode, hydrateAdr, options);
   }
 
   upsertAdr(input) {
@@ -1213,7 +1254,7 @@ class SqliteProvider {
       const ftsTags = [date, relatedTaskCode, branch, relatedArea, author].filter(Boolean).join(' ');
       this._syncFts(uid, 'adr', code, title, ftsBody, ftsTags, Boolean(deletedAt));
 
-      return this.getAdr(uid);
+      return this.getAdr(uid, { includeDeleted: true });
     });
   }
 
@@ -1592,7 +1633,11 @@ class SqliteProvider {
       const counts = { tasks: 0, patterns: 0, adrs: 0, skipped: 0 };
 
       for (const task of snapshot.tasks || []) {
-        if (strategy === 'skip' && (this.getTask(task.uid) || this.getTask(task.code))) {
+        if (
+          strategy === 'skip' &&
+          (this.getTask(task.uid, { includeDeleted: true }) ||
+            this.getTask(task.code, { includeDeleted: true }))
+        ) {
           counts.skipped += 1;
           continue;
         }
@@ -1605,7 +1650,11 @@ class SqliteProvider {
         (a, b) => (Number(a.version) || 1) - (Number(b.version) || 1)
       );
       for (const pattern of sortedPatterns) {
-        if (strategy === 'skip' && (this.getPattern(pattern.uid) || this.getPattern(pattern.code))) {
+        if (
+          strategy === 'skip' &&
+          (this.getPattern(pattern.uid, { includeDeleted: true }) ||
+            this.getPattern(pattern.code, { includeDeleted: true }))
+        ) {
           counts.skipped += 1;
           continue;
         }
@@ -1614,7 +1663,11 @@ class SqliteProvider {
       }
 
       for (const adr of snapshot.adrs || []) {
-        if (strategy === 'skip' && (this.getAdr(adr.uid) || this.getAdr(adr.code))) {
+        if (
+          strategy === 'skip' &&
+          (this.getAdr(adr.uid, { includeDeleted: true }) ||
+            this.getAdr(adr.code, { includeDeleted: true }))
+        ) {
           counts.skipped += 1;
           continue;
         }

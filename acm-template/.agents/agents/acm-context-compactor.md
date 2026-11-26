@@ -56,6 +56,7 @@ When invoked after completing a milestone, trim bloat from active tasks and cano
 2. Select items to archive/compact and apply edits or `compact` cleanly.
 3. Report bytes saved and updated memory metrics.
 4. **Runtime Fallback (No `.agents/agents/` Subagent Auto-Mount)**: If the host IDE/runtime does not auto-mount `.agents/agents/*.md` subagents, the main agent reads this file directly and executes the same procedure.
+5. **Cleanup Suggestions & Safe Task Deletion**: When duplicate, empty-paused, or stale tasks are flagged by cleanup suggestions, NEVER delete tasks automatically. Present the candidates to the user with completion vs. deletion options, noting that `in_progress`/`ready` tasks cannot be deleted and that deleting a task removes ONLY the ACM tracking record (code changes and Git commits are NOT reverted), and execute only after explicit user re-confirmation.
 
 ---
 

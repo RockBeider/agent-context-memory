@@ -10,6 +10,11 @@ const { loadConfig, normalizeRetentionConfig, validateRetentionValue } = require
 const { normalizeTaskStatus, toDisplayStatus } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment } = require('../check-git.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
+const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('../storage/task-hygiene.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
@@ -147,6 +152,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     const stats = store.getStats();
+    const visibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+    const cleanupSuggestions = detectTaskCleanupSuggestions(visibleTasks, { lang: effLang });
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
     const patArchived = Number(stats.patterns && stats.patterns.archived) || 0;
@@ -158,6 +165,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
       markdownProjection: Boolean(config.storage && config.storage.markdownProjection),
       language: effLang,
       retention,
+      cleanupSuggestions,
       counts: {
         tasks: {
           total: taskTotal,
@@ -480,6 +488,102 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 }
 
 /**
+ * Deletes an ACM task tracking record (`todo`, `paused`, or `done`) only after explicit `confirm: true`.
+ * Blocks `in_progress` and `ready` tasks at storage/read-model level. Does not revert code or Git commits.
+ */
+function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
+  if (!lookupId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let deleted = null;
+  try {
+    const existing = store.getTask(lookupId);
+    if (!existing || existing.deletedAt) {
+      const err = new Error(tr('dbCli.notFound', { id: lookupId }));
+      err.statusCode = 404;
+      throw err;
+    }
+    if (!isTaskDeletable(existing)) {
+      throw new Error(
+        tr('storage.taskDeleteStatusBlocked', {
+          code: existing.code,
+          status: toDisplayStatus(existing.status, effLang),
+        })
+      );
+    }
+    if (payload.confirm !== true) {
+      throw new Error(tr('viewer.deleteConfirmRequired', { code: existing.code }));
+    }
+    deleted = store.deleteTask(existing.uid, { lang: effLang });
+  } finally {
+    store.close();
+  }
+
+  return {
+    ok: true,
+    deleted: normalizeRecordForViewer('task', deleted, effLang),
+    notice: getTaskDeleteNonRevertNotice(effLang),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
+/**
+ * Marks a task as `done` from the viewer (primarily for cleanup suggestions) after explicit `confirm: true`.
+ */
+function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
+  if (!lookupId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let completed = null;
+  try {
+    const existing = store.getTask(lookupId);
+    if (!existing || existing.deletedAt) {
+      const err = new Error(tr('dbCli.notFound', { id: lookupId }));
+      err.statusCode = 404;
+      throw err;
+    }
+    if (payload.confirm !== true) {
+      throw new Error(tr('viewer.completeConfirmRequired', { code: existing.code }));
+    }
+    const commitSha =
+      payload.commitSha !== undefined && payload.commitSha !== null && String(payload.commitSha).trim()
+        ? String(payload.commitSha).trim()
+        : null;
+    completed = store.completeTask(existing.uid, commitSha, { lang: effLang });
+  } finally {
+    store.close();
+  }
+
+  return {
+    ok: true,
+    task: normalizeRecordForViewer('task', completed, effLang),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
+/**
  * Runs store.compact() (dry-run preview or actual execution) and returns refreshed overview.
  */
 function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null } = {}) {
@@ -537,5 +641,7 @@ module.exports = {
   getViewerItemDetail,
   buildViewerSnapshot,
   upsertViewerTask,
+  deleteViewerTask,
+  completeViewerTask,
   runViewerCompact,
 };

@@ -262,6 +262,36 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Read-only mode');
     },
 
+    async deleteTask(idOrCode) {
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/delete', { idOrCode, confirm: true }, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'task_delete',
+          payload: { idOrCode, confirm: true },
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async completeTask(idOrCode, commitSha) {
+      const payload = { idOrCode, confirm: true };
+      if (commitSha) payload.commitSha = commitSha;
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/complete', payload, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'task_complete',
+          payload,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
     async runCompact(opts) {
       if (config.mode === 'http') {
         return apiPost('/api/compact', opts, getSessionToken());

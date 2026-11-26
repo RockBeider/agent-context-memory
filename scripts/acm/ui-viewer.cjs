@@ -19,6 +19,8 @@ const {
   getViewerItemDetail,
   buildViewerSnapshot,
   upsertViewerTask,
+  deleteViewerTask,
+  completeViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -275,7 +277,13 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         return;
       }
 
-      if (req.method === 'POST' && (pathname === '/api/tasks' || pathname === '/api/compact')) {
+      if (
+        req.method === 'POST' &&
+        (pathname === '/api/tasks' ||
+          pathname === '/api/tasks/delete' ||
+          pathname === '/api/tasks/complete' ||
+          pathname === '/api/compact')
+      ) {
         if (readOnly) {
           sendJson(res, 403, { ok: false, error: tr('viewer.readOnlyBlocked') });
           return;
@@ -297,6 +305,16 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         const body = await readJsonBody(req);
         if (pathname === '/api/tasks') {
           const out = upsertViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/delete') {
+          const out = deleteViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/complete') {
+          const out = completeViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
           return;
         }

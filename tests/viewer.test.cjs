@@ -21,6 +21,8 @@ const {
   getViewerItemDetail,
   buildViewerSnapshot,
   upsertViewerTask,
+  deleteViewerTask,
+  completeViewerTask,
   runViewerCompact,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
@@ -393,6 +395,93 @@ async function runTests() {
       const archiveAfterRes = await requestHttp(`${srv.url}/api/items?tab=archive`);
       assert.strictEqual(archiveAfterRes.status, 200);
       assert.strictEqual(archiveAfterRes.json.total, 2);
+
+      // Task deletion, completion, confirmation guards & cleanup suggestions over HTTP API
+      const apiProgRes = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { title: 'Viewer Protected InProgress', status: 'in_progress' },
+      });
+      assert.strictEqual(apiProgRes.status, 200);
+      const apiProgCode = apiProgRes.json.task.code;
+
+      const apiPausedRes = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { title: 'Viewer Empty Paused Candidate', status: 'paused' },
+      });
+      assert.strictEqual(apiPausedRes.status, 200);
+      const apiPausedCode = apiPausedRes.json.task.code;
+
+      const ovBeforeDel = await requestHttp(`${srv.url}/api/overview`);
+      assert.strictEqual(ovBeforeDel.status, 200);
+      assert.ok(Array.isArray(ovBeforeDel.json.cleanupSuggestions));
+      assert.ok(ovBeforeDel.json.cleanupSuggestions.some((s) => s.code === apiPausedCode && s.reasonCode === 'empty_paused'));
+
+      const delNoToken = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: { idOrCode: apiPausedCode, confirm: true },
+      });
+      assert.strictEqual(delNoToken.status, 403);
+
+      const delReadyErr = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: createdCode, confirm: true },
+      });
+      assert.strictEqual(delReadyErr.status, 400);
+
+      const delProgErr = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode, confirm: true },
+      });
+      assert.strictEqual(delProgErr.status, 400);
+
+      const delNoConfirm = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiPausedCode },
+      });
+      assert.strictEqual(delNoConfirm.status, 400);
+
+      const delPausedOk = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiPausedCode, confirm: true },
+      });
+      assert.strictEqual(delPausedOk.status, 200);
+      assert.strictEqual(delPausedOk.json.ok, true);
+      assert.strictEqual(delPausedOk.json.deleted.code, apiPausedCode);
+      assert.ok(/not reverted|원복되지/i.test(delPausedOk.json.notice));
+      assert.strictEqual(
+        delPausedOk.json.overview.cleanupSuggestions.some((s) => s.code === apiPausedCode),
+        false
+      );
+
+      const completeNoConfirm = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode },
+      });
+      assert.strictEqual(completeNoConfirm.status, 400);
+
+      const completeOk = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode, confirm: true, commitSha: 'a1b2c3d' },
+      });
+      assert.strictEqual(completeOk.status, 200);
+      assert.strictEqual(completeOk.json.task.status, 'done');
+
+      const delDoneApi = await requestHttp(`${srv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode, confirm: true },
+      });
+      assert.strictEqual(delDoneApi.status, 200);
+      assert.strictEqual(delDoneApi.json.deleted.status, 'done');
     } finally {
       await srv.close();
     }
@@ -409,6 +498,20 @@ async function runTests() {
         body: { title: 'Blocked ReadOnly' },
       });
       assert.strictEqual(roPostTask.status, 403);
+
+      const roPostDelete = await requestHttp(`${roSrv.url}/api/tasks/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { idOrCode: activeTask.code, confirm: true },
+      });
+      assert.strictEqual(roPostDelete.status, 403);
+
+      const roPostComplete = await requestHttp(`${roSrv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { idOrCode: activeTask.code, confirm: true },
+      });
+      assert.strictEqual(roPostComplete.status, 403);
 
       const roPostCompact = await requestHttp(`${roSrv.url}/api/compact`, {
         method: 'POST',
@@ -457,6 +560,19 @@ async function runTests() {
     const mdCreated = upsertViewerTask(mdDir, { title: 'Markdown Created', status: 'todo' });
     assert.strictEqual(mdCreated.ok, true);
     assert.strictEqual(mdCreated.task.status, 'todo');
+
+    assert.throws(
+      () => deleteViewerTask(mdDir, { idOrCode: mdCreated.task.code }, { lang: 'en' }),
+      /confirm/i
+    );
+    const mdCompleted = completeViewerTask(mdDir, { idOrCode: mdCreated.task.code, confirm: true }, { lang: 'en' });
+    assert.strictEqual(mdCompleted.ok, true);
+    assert.strictEqual(mdCompleted.task.status, 'done');
+
+    const mdDeleted = deleteViewerTask(mdDir, { idOrCode: mdCreated.task.code, confirm: true }, { lang: 'en' });
+    assert.strictEqual(mdDeleted.ok, true);
+    assert.strictEqual(mdDeleted.deleted.code, mdCreated.task.code);
+    assert.ok(/not reverted/i.test(mdDeleted.notice));
 
     const mdCompact = runViewerCompact(mdDir, { dryRun: true });
     assert.strictEqual(mdCompact.result.skipped, true);

@@ -616,6 +616,21 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskInputRequired: '태스크 입력 객체가 필요합니다.',
     taskTitleRequired: '태스크 제목(title)이 필요합니다.',
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
+    taskDeleteStatusBlocked:
+      '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
+    taskDeleteNonRevertNotice:
+      'ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
+    taskDeleteDoneWarning:
+      '주의: {{code}}는 완료된 태스크입니다{{shaSuffix}}. 삭제 시 ACM 기록에서 제거되며 실제 Git 커밋은 유지됩니다.',
+    hygieneDuplicate:
+      '완료된 태스크 {{relatedCode}}{{shaSuffix}}와 중복·통합된 것으로 보입니다. 완료 처리 또는 삭제를 검토하십시오.',
+    hygieneEmptyPaused:
+      '수행 결과와 대상 영역이 없는 보류 태스크입니다. 불필요하면 삭제하거나 이미 반영되었다면 완료 처리하십시오.',
+    hygieneStale:
+      '{{days}}일간 갱신되지 않은 미완료 태스크입니다. 재개, 완료 처리 또는 삭제를 검토하십시오.',
+    hygienePauseFirstHint:
+      '("{{status}}" 상태는 직접 삭제 불가 — 삭제하려면 먼저 보류/대기로 전환하십시오.)',
     taskNotFound: '태스크를 찾을 수 없습니다: {{id}}',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
@@ -637,18 +652,18 @@ ACM 메모리 DB CLI
   acm <명령어> [하위명령] [옵션]
 
 명령어:
-  id [task|pattern|adr] [--count=N]           무충돌 단축 ID 발급
-  task [list|add|update|complete|show|lease]  태스크 관리
-  pattern [list|add|show]                     지식 패턴 관리
-  adr [list|add|show]                         아키텍처 결정 기록(ADR) 관리
-  search <검색어>                             전체 메모리 FTS5 BM25 통합 검색
-  migrate --to=<sqlite|markdown>              SQLite DB와 Markdown 파일 간 마이그레이션
-  export [--format=json|md] [--out=<경로>]    메모리 저장소 스냅샷 내보내기
-  import <파일> [--strategy=merge|skip|replace] 스냅샷을 메모리 저장소로 가져오기
-  sync [--pull|--push|--status] [--dry-run]   Git orphan 브랜치를 통한 공유 메모리 동기화
-  compact [--dry-run] [--days=N]              오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
-  config [show|get|set]                       .agents/acm/config.json 설정 조회 및 변경
-  stats [--json]                              DB 건수, 용량 및 보존 설정 현황 출력
+  id [task|pattern|adr] [--count=N]                  무충돌 단축 ID 발급
+  task [list|add|update|complete|delete|show|lease]  태스크 관리
+  pattern [list|add|show]                            지식 패턴 관리
+  adr [list|add|show]                                아키텍처 결정 기록(ADR) 관리
+  search <검색어>                                    전체 메모리 FTS5 BM25 통합 검색
+  migrate --to=<sqlite|markdown>                     SQLite DB와 Markdown 파일 간 마이그레이션
+  export [--format=json|md] [--out=<경로>]           메모리 저장소 스냅샷 내보내기
+  import <파일> [--strategy=merge|skip|replace]        스냅샷을 메모리 저장소로 가져오기
+  sync [--pull|--push|--status] [--dry-run]          Git orphan 브랜치를 통한 공유 메모리 동기화
+  compact [--dry-run] [--days=N]                     오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
+  config [show|get|set]                              .agents/acm/config.json 설정 조회 및 변경
+  stats [--json]                                     DB 건수, 용량 및 보존 설정 현황 출력
 
 공통 옵션:
   --json                 JSON 형식으로 출력
@@ -664,7 +679,12 @@ ACM 메모리 DB CLI
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+
+안내:
+  - 진행 중(in_progress) 및 커밋 대기(ready) 상태 태스크는 삭제할 수 없습니다 (대기·보류·완료만 가능).
+  - ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.
 `,
     patternHelp: `
 사용법: acm pattern <하위명령> [옵션]
@@ -744,6 +764,20 @@ ACM 메모리 DB CLI
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
+    taskDeleted:
+      '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
+    taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
+    taskDeleteConfirmHeader: '[태스크 삭제 재확인] {{code}}: {{title}} [{{status}}]',
+    taskDeleteConfirmPrompt: '이 ACM 태스크 기록을 삭제하시겠습니까? (y/N): ',
+    taskDeleteNeedsYes:
+      '[재확인 필요] {{code}}({{title}}) 삭제를 확정하려면 --yes(-y) 옵션을 함께 지정하십시오. 안내: ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
+    cleanupSuggestionsHeader:
+      '[정리 제안] 완료 또는 삭제로 정리가 필요한 태스크 {{count}}건:',
+    cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionActions:
+      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제: npm run acm -- task delete {{code}}',
+    cleanupSuggestionPauseFirst:
+      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease 점유] {{code}} -> {{owner}} (만료: {{expiresAt}})',
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
@@ -872,6 +906,9 @@ ACM Stdio MCP 서버
     doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(npm run acm:commit)을 사용하십시오.',
     doneTaskImmutable: '[오류] 이미 완료된 태스크({{code}})는 뷰어에서 수정할 수 없습니다.',
     readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
+    deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
+    completeConfirmRequired:
+      '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
     nonTtyFallback: '[안내] 비대화형 터미널이 감지되어 TUI 대신 정적 뷰어 출력을 표시합니다.',
     serverStarted: '[ACM UI] 로컬 루프백 뷰어가 실행되었습니다: {{url}}',
     serverReadOnlyNote: '         모드: 읽기 전용 (--read-only)',

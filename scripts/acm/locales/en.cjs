@@ -616,6 +616,21 @@ Examples:
     taskInputRequired: 'Task input object is required.',
     taskTitleRequired: 'Task title is required.',
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
+    taskNotFoundDelete: 'Task not found for deletion: {{id}}',
+    taskDeleteStatusBlocked:
+      'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
+    taskDeleteNonRevertNotice:
+      'Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
+    taskDeleteDoneWarning:
+      'Warning: {{code}} is a completed task{{shaSuffix}}. Deleting it removes the task record from ACM history (Git commits remain intact).',
+    hygieneDuplicate:
+      'Appears duplicated/superseded by completed task {{relatedCode}}{{shaSuffix}}. Consider completing or deleting this record.',
+    hygieneEmptyPaused:
+      'Paused task with no recorded results or targets. Consider deleting or completing it.',
+    hygieneStale:
+      'Unfinished task inactive for {{days}} day(s). Consider resuming, completing, or deleting it.',
+    hygienePauseFirstHint:
+      '(Status "{{status}}" cannot be deleted directly — switch to paused/todo first to delete.)',
     taskNotFound: 'Task not found: {{id}}',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
@@ -637,18 +652,18 @@ Usage:
   acm <command> [subcommand] [options]
 
 Commands:
-  id [task|pattern|adr] [--count=N]           Generate collision-free short IDs
-  task [list|add|update|complete|show|lease]  Manage tasks
-  pattern [list|add|show]                     Manage learned patterns
-  adr [list|add|show]                         Manage architecture decision records
-  search <query>                              Full-text BM25 search across memory store
-  migrate --to=<sqlite|markdown>              Migrate between SQLite DB and Markdown files
-  export [--format=json|md] [--out=<path>]    Export memory store snapshot
-  import <file> [--strategy=merge|skip|replace] Import snapshot into memory store
-  sync [--pull|--push|--status] [--dry-run]   Sync shared memories via Git orphan branch
-  compact [--dry-run] [--days=N]              Archive aged done tasks, prune sync_log, and vacuum DB
-  config [show|get|set]                       Inspect or update .agents/acm/config.json settings
-  stats [--json]                              Show DB counts, size, and retention settings
+  id [task|pattern|adr] [--count=N]                  Generate collision-free short IDs
+  task [list|add|update|complete|delete|show|lease]  Manage tasks
+  pattern [list|add|show]                            Manage learned patterns
+  adr [list|add|show]                                Manage architecture decision records
+  search <query>                                     Full-text BM25 search across memory store
+  migrate --to=<sqlite|markdown>                     Migrate between SQLite DB and Markdown files
+  export [--format=json|md] [--out=<path>]           Export memory store snapshot
+  import <file> [--strategy=merge|skip|replace]        Import snapshot into memory store
+  sync [--pull|--push|--status] [--dry-run]          Sync shared memories via Git orphan branch
+  compact [--dry-run] [--days=N]                     Archive aged done tasks, prune sync_log, and vacuum DB
+  config [show|get|set]                              Inspect or update .agents/acm/config.json settings
+  stats [--json]                                     Show DB counts, size, and retention settings
 
 Common options:
   --json                 Output machine-readable JSON
@@ -664,7 +679,12 @@ Subcommands:
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+
+Notes:
+  - Tasks in "in_progress" or "ready" status cannot be deleted (todo, paused, done only).
+  - Deleting a task removes ONLY the ACM tracking record; code changes and Git commits are NOT reverted.
 `,
     patternHelp: `
 Usage: acm pattern <subcommand> [options]
@@ -744,6 +764,20 @@ Options:
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
+    taskDeleted:
+      '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
+    taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
+    taskDeleteConfirmHeader: '[Confirm Task Delete] {{code}}: {{title}} [{{status}}]',
+    taskDeleteConfirmPrompt: 'Delete this ACM task record? (y/N): ',
+    taskDeleteNeedsYes:
+      '[Confirmation Required] Re-run with --yes (-y) to confirm deleting {{code}} ({{title}}). Note: Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
+    cleanupSuggestionsHeader:
+      '[Cleanup Suggestions] {{count}} task(s) may be resolved by completing or deleting:',
+    cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionActions:
+      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Delete: npm run acm -- task delete {{code}}',
+    cleanupSuggestionPauseFirst:
+      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease Acquired] {{code}} -> {{owner}} (expires: {{expiresAt}})',
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
@@ -872,6 +906,9 @@ Options:
     doneTransitionBlocked: '[Error] Viewer cannot transition tasks directly to "done". Run an explicit Git commit (npm run acm:commit).',
     doneTaskImmutable: '[Error] Completed task {{code}} is immutable in the viewer.',
     readOnlyBlocked: '[Error] Viewer is running in read-only mode.',
+    deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
+    completeConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
     nonTtyFallback: '[Notice] Non-interactive terminal detected; showing static view output instead of TUI.',
     serverStarted: '[ACM UI] Local loopback viewer listening at {{url}}',
     serverReadOnlyNote: '         Mode: Read-Only (--read-only)',

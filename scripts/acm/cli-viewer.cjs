@@ -15,8 +15,10 @@ const {
   searchViewerItems,
   getViewerItemDetail,
   upsertViewerTask,
+  deleteViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
+const { isTaskDeletable, getTaskDeleteNonRevertNotice } = require('./storage/task-hygiene.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
 function formatBytes(bytes) {
@@ -244,6 +246,13 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
     const metaCol = c.dim(String(item.meta || ''));
     console.log(`  ${codeCol} ${statusCol} ${item.title} ${metaCol}`);
   }
+  if (overview.cleanupSuggestions && overview.cleanupSuggestions.length > 0) {
+    console.log('');
+    console.log(c.yellow(translator('dbCli.cleanupSuggestionsHeader', { count: overview.cleanupSuggestions.length })));
+    for (const s of overview.cleanupSuggestions) {
+      console.log(`  - ${s.code} [${s.status}]: ${s.reason}`);
+    }
+  }
   return 0;
 }
 
@@ -268,6 +277,7 @@ async function runInteractiveTui(rootDir, opts, { lang, tr }) {
       menuOptions.push(
         { value: 'create', label: isKo ? '새 태스크 등록' : 'Create Task' },
         { value: 'status', label: isKo ? '태스크 상태 변경' : 'Update Task Status' },
+        { value: 'delete', label: isKo ? '태스크 삭제 (대기/보류/완료)' : 'Delete Task (Todo/Paused/Done)' },
         { value: 'compact', label: isKo ? 'DB 정리 미리보기 (Compact)' : 'Compact Preview (Dry-Run)' }
       );
     }
@@ -389,6 +399,75 @@ async function runInteractiveTui(rootDir, opts, { lang, tr }) {
         note(`${updated.task.code} -> ${updated.task.statusLabel}`, isKo ? '상태 변경' : 'Updated');
       } catch (err) {
         note(err.message, 'Error');
+      }
+      continue;
+    }
+
+    if (action === 'delete' && !opts.readOnly) {
+      const taskList = listViewerItems(rootDir, { tab: 'tasks', status: 'all', limit: 100, lang: effLang });
+      const archiveList = listViewerItems(rootDir, { tab: 'archive', limit: 50, lang: effLang });
+      const deletables = [
+        ...taskList.items,
+        ...archiveList.items.filter((x) => x.kind === 'task'),
+      ].filter((it) => isTaskDeletable(it));
+      if (deletables.length === 0) {
+        note(tr('dbCli.noResults'), isKo ? '삭제 가능한 태스크 없음' : 'No deletable tasks');
+        continue;
+      }
+      const code = await select({
+        message: isKo
+          ? '삭제할 태스크 선택 (진행 중·커밋 대기 제외)'
+          : 'Select task to delete (todo/paused/done only)',
+        options: [
+          ...deletables.map((it) => ({
+            value: it.code,
+            label: `${it.code} [${it.statusLabel || it.status}] ${it.title}`,
+          })),
+          { value: '__back__', label: isKo ? '← 뒤로' : '← Back' },
+        ],
+      });
+      if (isCancel(code) || code === '__back__') continue;
+      const pickedItem = deletables.find((it) => it.code === code);
+      const notice = getTaskDeleteNonRevertNotice(effLang);
+      const warnLines = [
+        `${pickedItem.code}: ${pickedItem.title} [${pickedItem.statusLabel || pickedItem.status}]`,
+        notice,
+      ];
+      if (pickedItem.status === 'done') {
+        warnLines.push(
+          tr('storage.taskDeleteDoneWarning', {
+            code: pickedItem.code,
+            shaSuffix: pickedItem.commitSha
+              ? ` (SHA: ${String(pickedItem.commitSha).slice(0, 7)})`
+              : '',
+          })
+        );
+      }
+      note(warnLines.join('\n'), isKo ? '태스크 삭제 재확인' : 'Confirm Task Deletion');
+      const ok = await confirm({
+        message: isKo
+          ? `정말로 태스크 기록 ${pickedItem.code}을(를) 삭제하시겠습니까?`
+          : `Delete ACM task record ${pickedItem.code}?`,
+        initialValue: false,
+      });
+      if (!isCancel(ok) && ok) {
+        try {
+          const delRes = deleteViewerTask(
+            rootDir,
+            { idOrCode: pickedItem.code, confirm: true },
+            { lang: effLang }
+          );
+          note(
+            tr('dbCli.taskDeleted', {
+              code: delRes.deleted.code,
+              title: delRes.deleted.title,
+              status: delRes.deleted.statusLabel || delRes.deleted.status,
+            }),
+            isKo ? '삭제 완료' : 'Deleted'
+          );
+        } catch (err) {
+          note(err.message, 'Error');
+        }
       }
       continue;
     }

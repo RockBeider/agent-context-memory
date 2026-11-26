@@ -89,6 +89,7 @@ const ACM_MANIFEST = {
     { path: 'scripts/acm/storage/markdown-provider.cjs', parentDirCleanup: true },
     { path: 'scripts/acm/storage/secret-scrubber.cjs', parentDirCleanup: true },
     { path: 'scripts/acm/storage/git-orphan-sync.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/storage/task-hygiene.cjs', parentDirCleanup: true },
   ],
 
   // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories

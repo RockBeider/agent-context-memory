@@ -113,6 +113,24 @@ const UI_COPY = {
     relatedTask: 'Related Task',
     branch: 'Branch',
     date: 'Date',
+    deleteTask: 'Delete',
+    deleteModalTitle: 'Confirm Task Deletion',
+    deleteNonRevertNotice:
+      'Deleting a task removes only the ACM tracking record. Actual code changes and Git commits are NOT reverted.',
+    deleteDoneWarning:
+      'This task is already completed. Deleting it removes its record from ACM history (Git commits remain intact).',
+    deleteConfirmBtn: 'Delete Record',
+    taskDeleted: 'Deleted task record {code} (code and Git commits were not reverted).',
+    cleanupBannerTitle: 'Cleanup suggestion ({count})',
+    cleanupCardTitle: 'Cleanup Suggestion',
+    completeTask: 'Mark Done',
+    completeModalTitle: 'Confirm Task Completion',
+    completeConfirmHint:
+      'Mark this task record as done in ACM without creating a new Git commit.',
+    completeCommitShaLabel: 'Reference Commit SHA (optional)',
+    completeConfirmBtn: 'Confirm Complete',
+    taskCompletedBanner: 'Marked task {code} as done.',
+    pauseFirstToDelete: 'Pause First',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -201,6 +219,24 @@ const UI_COPY = {
     relatedTask: '연관 태스크',
     branch: '브랜치',
     date: '일자',
+    deleteTask: '삭제',
+    deleteModalTitle: '태스크 삭제 재확인',
+    deleteNonRevertNotice:
+      'ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
+    deleteDoneWarning:
+      '이 태스크는 이미 완료 상태입니다. 삭제하면 ACM 기록에서 제거되며 실제 Git 커밋은 유지됩니다.',
+    deleteConfirmBtn: '기록 삭제 확인',
+    taskDeleted: '태스크 기록 {code}을(를) 삭제했습니다 (코드 및 Git 커밋은 원복되지 않음).',
+    cleanupBannerTitle: '정리 제안 ({count}건)',
+    cleanupCardTitle: '정리 제안',
+    completeTask: '완료 처리',
+    completeModalTitle: '태스크 완료 처리 확인',
+    completeConfirmHint:
+      '새 Git 커밋을 생성하지 않고 이 태스크 기록을 완료(done) 상태로 전환합니다.',
+    completeCommitShaLabel: '참조 커밋 SHA (선택)',
+    completeConfirmBtn: '완료 처리 확인',
+    taskCompletedBanner: '태스크 {code}을(를) 완료 처리했습니다.',
+    pauseFirstToDelete: '보류로 전환',
   },
 };
 

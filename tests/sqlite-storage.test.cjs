@@ -45,6 +45,11 @@ const {
   parsePatternsFromMd,
   parseAdrsFromMd,
 } = require('../scripts/acm/storage/markdown-bridge.cjs');
+const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('../scripts/acm/storage/task-hygiene.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -735,6 +740,139 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
   } finally {
     if (mdStore) mdStore.close();
     fs.rmSync(mdDir, { recursive: true, force: true });
+  }
+}
+
+// 10. Task deletion policy, soft-delete FTS cleanup, MarkdownProvider deletion & cleanup suggestion engine
+{
+  const delSqlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-del-sqlite-'));
+  const delMdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-del-md-'));
+  let delSqlStore = null;
+  let delMdStore = null;
+
+  try {
+    saveConfig(delSqlDir, {
+      ...DEFAULT_CONFIG,
+      language: 'en',
+      storage: { provider: 'sqlite', markdownProjection: false },
+    });
+    delSqlStore = createMemoryStore(delSqlDir, { lang: 'en' });
+
+    assert.strictEqual(isTaskDeletable({ status: 'todo' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'paused' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'done' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'in_progress' }), false);
+    assert.strictEqual(isTaskDeletable({ status: 'ready' }), false);
+    assert.ok(/not reverted/i.test(getTaskDeleteNonRevertNotice('en')));
+    assert.ok(/원복되지/.test(getTaskDeleteNonRevertNotice('ko')));
+
+    const todoT = delSqlStore.upsertTask({ title: 'DeleteTargetToken Todo task', status: 'todo' });
+    const leaseRes = delSqlStore.acquireLease(todoT.code, 'agent-del', 300);
+    assert.strictEqual(leaseRes.acquired, true);
+
+    const progT = delSqlStore.upsertTask({ title: 'InProgress protected task', status: 'in_progress' });
+    const readyT = delSqlStore.upsertTask({
+      title: 'Ready protected task',
+      status: 'ready',
+      purpose: 'Protect ready',
+      results: ['Verified'],
+      targets: ['scripts/acm/storage/sqlite-provider.cjs'],
+    });
+    const pausedT = delSqlStore.upsertTask({ title: 'Paused empty candidate', status: 'paused' });
+    const doneBaseT = delSqlStore.upsertTask({ title: 'Refactor storage token index', status: 'todo' });
+    delSqlStore.completeTask(doneBaseT.code, '1af644c1234567');
+    const dupPausedT = delSqlStore.upsertTask({
+      title: `Follow-up duplicate of ${doneBaseT.code}`,
+      status: 'paused',
+      purpose: 'Refactor storage token index follow-up',
+    });
+
+    assert.throws(() => delSqlStore.deleteTask(progT.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+    assert.throws(() => delSqlStore.deleteTask(readyT.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+
+    const visibleForHygiene = delSqlStore.listTasks({ includeDone: true, includeArchived: false });
+    const suggestions = detectTaskCleanupSuggestions(visibleForHygiene, { lang: 'en' });
+    const dupSug = suggestions.find((s) => s.code === dupPausedT.code);
+    const emptySug = suggestions.find((s) => s.code === pausedT.code);
+    assert.ok(dupSug && dupSug.reasonCode === 'duplicate_or_superseded', 'Expected duplicate suggestion');
+    assert.strictEqual(dupSug.deletable, true);
+    assert.strictEqual(dupSug.suggestedCommitSha, '1af644c1234567');
+    assert.ok(emptySug && emptySug.reasonCode === 'empty_paused', 'Expected empty_paused suggestion');
+    assert.strictEqual(suggestions.some((s) => s.code === doneBaseT.code), false);
+
+    const staleSuggestions = detectTaskCleanupSuggestions(
+      [
+        {
+          uid: 'u-stale',
+          code: 'TSK-STALE1',
+          title: 'Old stalled in-progress task',
+          status: 'in_progress',
+          results: ['partial'],
+          targets: ['a.js'],
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      { now: new Date('2026-02-01T00:00:00.000Z'), staleDays: 14, lang: 'en' }
+    );
+    assert.strictEqual(staleSuggestions.length, 1);
+    assert.strictEqual(staleSuggestions[0].reasonCode, 'stale_task');
+    assert.strictEqual(staleSuggestions[0].deletable, false);
+    assert.deepStrictEqual(staleSuggestions[0].recommendedActions, ['complete', 'pause_then_delete']);
+
+    const delTodo = delSqlStore.deleteTask(todoT.code, { lang: 'en' });
+    assert.strictEqual(delTodo.code, todoT.code);
+    assert.strictEqual(delSqlStore.getTask(todoT.code), null);
+    assert.strictEqual(delSqlStore.search('DeleteTargetToken', { kind: 'task' }).length, 0);
+
+    const delPaused = delSqlStore.deleteTask(pausedT.code, { lang: 'en' });
+    assert.strictEqual(delPaused.code, pausedT.code);
+    const delDone = delSqlStore.deleteTask(doneBaseT.code, { lang: 'en' });
+    assert.strictEqual(delDone.code, doneBaseT.code);
+    assert.strictEqual(delSqlStore.listTasks({ includeDone: true }).some((t) => t.code === doneBaseT.code), false);
+
+    // MarkdownProvider deleteTask parity
+    saveConfig(delMdDir, {
+      ...DEFAULT_CONFIG,
+      language: 'en',
+      storage: { provider: 'markdown' },
+    });
+    delMdStore = createMemoryStore(delMdDir, { lang: 'en' });
+    const mdTodo = delMdStore.upsertTask({ title: 'MD Todo delete', status: 'todo' });
+    const mdProg = delMdStore.upsertTask({ title: 'MD InProgress keep', status: 'in_progress' });
+    const mdReady = delMdStore.upsertTask({
+      title: 'MD Ready keep',
+      status: 'ready',
+      purpose: 'Ready purpose',
+      results: ['Result 1'],
+      targets: ['file.js'],
+    });
+    const mdPaused = delMdStore.upsertTask({ title: 'MD Paused delete', status: 'paused' });
+    const mdDone = delMdStore.upsertTask({ title: 'MD Done delete', status: 'todo' });
+    delMdStore.completeTask(mdDone.code, 'abc1234');
+
+    assert.throws(() => delMdStore.deleteTask(mdProg.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+    assert.throws(() => delMdStore.deleteTask(mdReady.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+
+    delMdStore.deleteTask(mdTodo.code, { lang: 'en' });
+    delMdStore.deleteTask(mdPaused.code, { lang: 'en' });
+    delMdStore.deleteTask(mdDone.code, { lang: 'en' });
+
+    const { taskFile: delMdTaskFile, completedFile: delMdDoneFile } = resolveTaskFiles(delMdDir);
+    const remainingActiveCodes = parseTaskMdFile(delMdTaskFile).map((t) => t.code);
+    const remainingDoneCodes = parseTaskCompletedMdFile(delMdDoneFile).map((t) => t.code);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdTodo.code), false);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdPaused.code), false);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdProg.code), true);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdReady.code), true);
+    assert.deepStrictEqual(remainingDoneCodes.includes(mdDone.code), false);
+
+    console.log('[PASS] 10. Task deletion policy, FTS cleanup, MarkdownProvider deletion, and cleanup suggestion engine verified.');
+  } finally {
+    if (delSqlStore) delSqlStore.close();
+    if (delMdStore) delMdStore.close();
+    fs.rmSync(delSqlDir, { recursive: true, force: true });
+    fs.rmSync(delMdDir, { recursive: true, force: true });
   }
 }
 
