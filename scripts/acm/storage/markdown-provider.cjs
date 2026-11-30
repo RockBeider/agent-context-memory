@@ -155,8 +155,15 @@ class MarkdownProvider {
   _loadAllTasks() {
     const { taskFile, completedFile } = resolveTaskFiles(this.rootDir);
     const activeLeases = this._readLeases();
+    let taskFileMtimeIso = null;
+    if (fs.existsSync(taskFile)) {
+      try {
+        taskFileMtimeIso = fs.statSync(taskFile).mtime.toISOString();
+      } catch (_) {}
+    }
     const active = parseTaskMdFile(taskFile).map((task) => {
       const lease = activeLeases[task.code] || null;
+      const fallbackCreated = task.registeredDate ? `${task.registeredDate}T00:00:00.000Z` : (taskFileMtimeIso || new Date().toISOString());
       return {
         uid: task.code,
         ...task,
@@ -167,8 +174,8 @@ class MarkdownProvider {
         completedAt: null,
         scope: 'local',
         provenance: 'user',
-        createdAt: task.registeredDate ? `${task.registeredDate}T00:00:00.000Z` : new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: fallbackCreated,
+        updatedAt: taskFileMtimeIso || fallbackCreated,
         deletedAt: null,
       };
     });

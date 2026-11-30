@@ -90,6 +90,15 @@ const ACM_MANIFEST = {
     { path: 'scripts/acm/storage/secret-scrubber.cjs', parentDirCleanup: true },
     { path: 'scripts/acm/storage/git-orphan-sync.cjs', parentDirCleanup: true },
     { path: 'scripts/acm/storage/task-hygiene.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud-cli.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/credentials.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/project-identity.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/merge-engine.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/bundle-engine.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/provider-registry.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/providers/local-folder.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/providers/github-vault.cjs', parentDirCleanup: true },
+    { path: 'scripts/acm/cloud/cloud-sync.cjs', parentDirCleanup: true },
   ],
 
   // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories
@@ -155,6 +164,7 @@ const ACM_MANIFEST = {
       'acm:pull': 'node scripts/acm/smart-pull.cjs',
       'acm:resolve': 'node scripts/acm/smart-pull.cjs --resolve',
       'acm:audit-push': 'node scripts/acm/audit-push.cjs',
+      'acm:cloud': 'node scripts/acm/cloud-cli.cjs',
     },
   },
 

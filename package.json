@@ -65,6 +65,7 @@
     "acm:pull": "node scripts/acm/smart-pull.cjs",
     "acm:resolve": "node scripts/acm/smart-pull.cjs --resolve",
     "acm:audit-push": "node scripts/acm/audit-push.cjs",
+    "acm:cloud": "node scripts/acm/cloud-cli.cjs",
     "dist:sync": "node scripts/sync-dist-branch.cjs",
     "dist:push": "node scripts/sync-dist-branch.cjs --push"
   },

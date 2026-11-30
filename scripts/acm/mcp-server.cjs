@@ -32,6 +32,12 @@ const {
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
+const {
+  getCloudStatus,
+  listCloudProjects,
+  pushCloudSync,
+  pullCloudSync,
+} = require('./cloud/cloud-sync.cjs');
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const ACM_VIEWER_RESOURCE_URI = 'ui://acm/viewer.html';
@@ -518,6 +524,44 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'acm_cloud_sync',
+    description:
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault or local-folder).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'list', 'push', 'pull'],
+          description: 'Cloud sync operation (default: status).',
+        },
+        strategy: {
+          type: 'string',
+          enum: ['merge', 'replace'],
+          description: 'Pull conflict strategy: merge (LWW, default) or replace.',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'Preview changes without modifying remote or local storage.',
+        },
+        includeCustomConfig: {
+          type: 'boolean',
+          description: 'Override online.includeCustomConfig for push.',
+        },
+        applyRootRules: {
+          type: 'boolean',
+          description: 'Allow overwriting Git-tracked root rule files during pull.',
+        },
+        force: {
+          type: 'boolean',
+          description: 'Force push overwrite without merging remote changes first.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOLS_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
@@ -651,6 +695,38 @@ function executeToolCall(name, rawArgs, ctx) {
       branch: args.branch,
       remote: args.remote,
       autoScrub: args.autoScrub !== undefined ? Boolean(args.autoScrub) : undefined,
+      lang: effectiveLang,
+    });
+  }
+
+  if (name === 'acm_cloud_sync') {
+    const action = args.action || 'status';
+    if (!['status', 'list', 'push', 'pull'].includes(String(action))) {
+      throw new Error(`Invalid cloud action: "${action}". Expected status, list, push, or pull.`);
+    }
+    if (action === 'status') {
+      return getCloudStatus(effectiveRootDir, { lang: effectiveLang });
+    }
+    if (action === 'list') {
+      return listCloudProjects(effectiveRootDir, { lang: effectiveLang });
+    }
+    if (action === 'push') {
+      return pushCloudSync(effectiveRootDir, {
+        dryRun: Boolean(args.dryRun),
+        force: Boolean(args.force),
+        includeCustomConfig:
+          args.includeCustomConfig !== undefined ? Boolean(args.includeCustomConfig) : undefined,
+        lang: effectiveLang,
+      });
+    }
+    const strategy = args.strategy || 'merge';
+    if (!['merge', 'replace'].includes(String(strategy))) {
+      throw new Error(`Invalid cloud pull strategy: "${strategy}". Expected merge or replace.`);
+    }
+    return pullCloudSync(effectiveRootDir, {
+      strategy,
+      dryRun: Boolean(args.dryRun),
+      applyRootRules: Boolean(args.applyRootRules),
       lang: effectiveLang,
     });
   }
@@ -792,10 +868,18 @@ function executeToolCall(name, rawArgs, ctx) {
           activeTasks,
           cleanupSuggestions,
           syncConfig: config.sync,
+          onlineConfig: {
+            provider: config.online ? config.online.provider : null,
+            projectId: config.online ? config.online.projectId : null,
+            includeCustomConfig: Boolean(config.online && config.online.includeCustomConfig),
+            autoScrub: config.online ? config.online.autoScrub !== false : true,
+          },
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
         if (stats.provider === 'sqlite' && typeof store.getLastSyncCommit === 'function') {
           payload.lastSyncCommit = store.getLastSyncCommit() || null;
+          payload.lastOnlineSync =
+            typeof store.getLastOnlineSync === 'function' ? store.getLastOnlineSync() : null;
           payload.recentSyncHistoryCount =
             typeof store.getSyncHistory === 'function' ? store.getSyncHistory(5).length : 0;
         }
@@ -1020,6 +1104,52 @@ function executeToolCall(name, rawArgs, ctx) {
  * Handles a single parsed JSON-RPC 2.0 request or notification.
  * Returns a JSON-RPC 2.0 response object, or null for notifications.
  */
+function formatToolCallSuccess(id, payload) {
+  if (payload && payload.__mcpStructured) {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: payload.text,
+          },
+        ],
+        structuredContent: payload.structuredContent,
+      },
+    };
+  }
+  return {
+    jsonrpc: '2.0',
+    id,
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(payload, null, 2),
+        },
+      ],
+    },
+  };
+}
+
+function formatToolCallError(id, err) {
+  return {
+    jsonrpc: '2.0',
+    id,
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ error: err && err.message ? err.message : String(err) }, null, 2),
+        },
+      ],
+      isError: true,
+    },
+  };
+}
+
 function handleJsonRpcMessage(msg, ctx) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string') {
     return {
@@ -1147,48 +1277,15 @@ function handleJsonRpcMessage(msg, ctx) {
       }
 
       try {
-        const payload = executeToolCall(toolName, params.arguments, ctx);
-        if (payload && payload.__mcpStructured) {
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [
-                {
-                  type: 'text',
-                  text: payload.text,
-                },
-              ],
-              structuredContent: payload.structuredContent,
-            },
-          };
+        const resultOrPromise = executeToolCall(toolName, params.arguments, ctx);
+        if (resultOrPromise && typeof resultOrPromise.then === 'function') {
+          return resultOrPromise
+            .then((payload) => formatToolCallSuccess(id, payload))
+            .catch((err) => formatToolCallError(id, err));
         }
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify(payload, null, 2),
-              },
-            ],
-          },
-        };
+        return formatToolCallSuccess(id, resultOrPromise);
       } catch (err) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({ error: err.message }, null, 2),
-              },
-            ],
-            isError: true,
-          },
-        };
+        return formatToolCallError(id, err);
       }
     }
 
@@ -1230,6 +1327,18 @@ function createMcpServer(options = {}) {
     output.write(`${JSON.stringify(resp)}\n`);
   };
 
+  let pendingCount = 0;
+  let streamClosed = false;
+  let resolveDone;
+  const done = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+  const maybeResolveDone = () => {
+    if (streamClosed && pendingCount === 0 && resolveDone) {
+      resolveDone(0);
+    }
+  };
+
   rl.on('line', (line) => {
     const trimmed = String(line || '').trim();
     if (!trimmed) return;
@@ -1251,7 +1360,32 @@ function createMcpServer(options = {}) {
 
     try {
       const response = handleJsonRpcMessage(parsed, ctx);
-      writeResponse(response);
+      if (response && typeof response.then === 'function') {
+        pendingCount += 1;
+        response
+          .then((resolvedResp) => {
+            writeResponse(resolvedResp);
+          })
+          .catch((err) => {
+            errStream.write(`[acm-mcp] Unexpected async handler error: ${err.stack || err.message}\n`);
+            if (parsed && parsed.id !== undefined) {
+              writeResponse({
+                jsonrpc: '2.0',
+                id: parsed.id,
+                error: {
+                  code: -32603,
+                  message: 'Internal error',
+                },
+              });
+            }
+          })
+          .finally(() => {
+            pendingCount -= 1;
+            maybeResolveDone();
+          });
+      } else {
+        writeResponse(response);
+      }
     } catch (err) {
       errStream.write(`[acm-mcp] Unexpected handler error: ${err.stack || err.message}\n`);
       if (parsed && parsed.id !== undefined) {
@@ -1267,8 +1401,9 @@ function createMcpServer(options = {}) {
     }
   });
 
-  const done = new Promise((resolve) => {
-    rl.on('close', () => resolve(0));
+  rl.on('close', () => {
+    streamClosed = true;
+    maybeResolveDone();
   });
 
   return {

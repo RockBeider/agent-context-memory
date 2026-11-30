@@ -244,6 +244,7 @@ async function runTests() {
       'acm_compact',
       'acm_viewer',
       'acm_viewer_data',
+      'acm_cloud_sync',
     ];
     assert.deepStrictEqual(toolNames, expectedTools, `Tool list mismatch: ${JSON.stringify(toolNames)}`);
     for (const tool of listRpc.result.tools) {
