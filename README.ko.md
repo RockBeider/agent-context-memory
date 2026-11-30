@@ -102,8 +102,11 @@ Node.js(`>=22.13.0`, 내장 `node:sqlite` 사용)만 있으면 **명령어 한 �
 # 대화형 설치: 언어, 저장 방식(SQLite 권장), 에이전트 규칙 파일 선택
 npx -y agent-context-memory
 
-# 묻지 않고 바로 설치 (한국어 + SQLite)
-npx -y agent-context-memory --lang=ko --storage=sqlite --non-interactive
+# 비대화형 / AI 에이전트 / CI 환경 설치 (프롬프트 멈춤 방지, 백업 복원 프롬프트 건너뛰기)
+npx -y agent-context-memory init --non-interactive --no-restore-backup
+npx -y agent-context-memory init --lang=ko --storage=sqlite --non-interactive --no-restore-backup
+# 또는 환경변수로 비대화형 강제 (CI=true 도 자동 감지)
+ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko
 
 # SQLite를 쓰면서 task.md 파일도 함께 최신 상태로 유지하기 (기본: 끔)
 npx -y agent-context-memory init --markdown-projection
@@ -190,7 +193,7 @@ node scripts/acm/install-template.cjs /path/to/my-project --lang=ko --rule-file=
 
 ### 5) 기존 설정을 건드리지 않고 깔끔하게 지울 수 있습니다
 - 설치할 때 ACM이 만든 파일 목록을 `.agents/acm/meta.json`(v2)과 `scripts/acm/acm-manifest.cjs`에 기록해 둡니다.
-- 나중에 `npx agent-context-memory uninstall`을 실행하면 `.agents/acm`을 프로젝트 루트의 `.acm-backup-*`에 먼저 백업한 뒤, 원래 있던 `.agents/`, `scripts/`, 커스텀 훅은 그대로 두고 ACM 파일만 깔끔하게 지워줍니다. Git이 없는 폴더에서도 `scripts/acm/check-git.cjs`가 환경을 확인해 메모리 뷰어 모드로 문제없이 동작합니다.
+- 나중에 `npx agent-context-memory uninstall`을 실행하면 먼저 백업 여부와 저장 위치(`Local` `.acm-backup-*.zip` 기본값, `--backup-format=zip|tar.gz|dir`, 또는 격리 Git 브랜치 `acm-backups` 선택 `--backup-target=local|git|both`)를 선택한 뒤, 원래 있던 `.agents/`, `scripts/`, 커스텀 훅은 그대로 두고 ACM 파일만 깔끔하게 지워줍니다. 재설치(`init`) 시에는 로컬과 Git의 기존 백업을 자동 인식해 복원(`--restore-backup`)하거나 새로 시작할 수 있으며, Git이 없는 폴더에서도 메모리 뷰어 모드로 문제없이 동작합니다.
 
 ---
 
@@ -237,6 +240,8 @@ npx agent-context-memory check-git
 
 # ACM 파일만 안전하게 백업 후 제거 (미리보기: --dry-run)
 npx agent-context-memory uninstall [경로] [옵션]
+# AI 에이전트 / CI 환경 권장 (프롬프트 생략, 기본 백업 및 수정된 규칙 블록 안전 보존)
+npx -y agent-context-memory uninstall --non-interactive --backup-target=local
 ```
 
 ### 2) 로컬 DB 관리 및 소규모 팀 동기화 (`acm`)
@@ -248,10 +253,11 @@ npx agent-context-memory uninstall [경로] [옵션]
 npx agent-context-memory id task
 npx agent-context-memory id pattern --count=3
 
-# 작업, 패턴, ADR 등록 및 토큰 예산에 맞춘 빠른 검색
+# 작업, 패턴, ADR 등록·안전 삭제 및 토큰 예산에 맞춘 빠른 검색
 npx agent-context-memory task list
 npx agent-context-memory task add "OAuth 인증 구현" --status=in_progress --owner=agent-1
 npx agent-context-memory task show K7M2
+npx agent-context-memory task delete K7M2 --confirm   # 대기·보류·완료만 삭제 가능 (코드/Git 커밋 미원복)
 npx agent-context-memory search "원자 커밋" --kind=all --budget=1500
 npx agent-context-memory pattern add "Git Pager 프리징 해결" --supersedes=P-M3N8Q2
 npx agent-context-memory adr add "로컬 SQLite 도입" --task=TSK-K7M29A --area="scripts/acm/storage/"
@@ -262,11 +268,17 @@ npx agent-context-memory export --format=md --out=.agents/acm/exported-md
 npx agent-context-memory export --format=json --out=.agents/acm/backup.json
 npx agent-context-memory import .agents/acm/backup.json --strategy=merge
 
-# 오래된 기록 정리, 설정 확인/변경, 통계 보기
+# 오래된 기록 정리(Task Hygiene 정리 제안 포함), 설정 확인/변경, 통계 보기
 npx agent-context-memory compact
 npx agent-context-memory config show
 npx agent-context-memory config set storage.markdownProjection true
 npx agent-context-memory stats
+
+# 로컬 뷰어 (정적 텍스트, 자동 폴백 지원 대화형 TUI, 일회성 브라우저 UI, 오프라인 HTML 스냅샷)
+npx agent-context-memory view --tab=tasks
+npx agent-context-memory view -i
+npx agent-context-memory ui
+npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.html
 
 # 별도 Git 브랜치('acm-memory')로 패턴·ADR·완료 기록을 팀원이나 다른 PC와 공유
 # 작업 브랜치를 건드리지 않고(GIT_INDEX_FILE) 병합하며, 비밀키/토큰이 나가지 않게 자동 필터링
@@ -278,7 +290,7 @@ npx agent-context-memory sync
 
 ### 3) 별도 서버 없이 바로 쓰는 MCP 연동 (`acm mcp`)
 
-외부 패키지나 백그라운드 서버 없이 Node.js 표준 입출력(stdio JSON-RPC 2.0)으로 9개의 도구(`acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`)를 바로 연결할 수 있습니다.
+외부 패키지나 백그라운드 서버 없이 Node.js 표준 입출력(stdio JSON-RPC 2.0)으로 13개의 도구(`acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `ui://acm/viewer.html` 기반 Compact-First IDE 사이드 패널 `acm_viewer` — Task Hygiene 완료/삭제 모달 및 `ui/message` 지원 호스트의 `진행`/`재개`/`새 대화로 진행` 위임 포함, 앱 전용 `acm_viewer_data`)를 바로 연결할 수 있습니다.
 
 ```bash
 # Antigravity, Claude Code, Cursor 등에 바로 붙여넣을 MCP 설정 출력
@@ -307,6 +319,10 @@ npx agent-context-memory mcp
 ### 4) `package.json`에 추가되는 단축 스크립트
 
 ```bash
+npm run acm -- status   # 로컬 DB/메모리 CLI 실행 (task, pattern, adr, search, compact, sync)
+npm run acm:mcp         # stdio JSON-RPC 2.0 MCP 서버 실행
+npm run acm:view        # 터미널 뷰어 실행 (정적 출력 또는 -i 대화형 TUI + 정적 폴백)
+npm run acm:ui          # 일회성 로컬 루프백 브라우저 뷰어 실행
 npm run acm:status      # 작업별 파일 묶음과 커밋 메시지 미리보기 (--dry-run)
 npm run acm:summary     # AI 에이전트가 토큰을 아끼기 위해 읽는 1줄 요약 (--compact)
 npm run acm:commit      # 커밋 대기 작업을 차례로 커밋하고 완료 목록으로 이동 (--all)
@@ -326,13 +342,17 @@ agent-context-memory/
 │   └── locales/ko/         # --lang=ko 또는 한국어 선택 시 덮어씌우는 한국어 템플릿
 ├── .agents/                # 이 저장소 자체에서 사용하는 ACM 작업 공간
 ├── bin/                    # CLI 진입점 (agent-context-memory.js)
-├── scripts/acm/            # 실행 스크립트, 설치/제거기, 다국어, DB CLI, MCP, 스토리지 모듈
+├── scripts/acm/            # 실행 스크립트, 설치/제거기, 다국어, DB CLI, MCP, 뷰어, 스토리지 모듈
 │   ├── i18n.cjs            # 외부 패키지 없는 영/한 메시지 처리기
 │   ├── locales/            # en.cjs(기본) 및 ko.cjs 문구 파일
 │   ├── acm-db-cli.cjs      # DB CLI (task, pattern, adr, search, migrate, export, import, sync)
-│   ├── mcp-server.cjs      # stdio JSON-RPC 2.0 MCP 서버
-│   └── storage/            # MemoryStore, node:sqlite FTS5, Markdown 연동, Git 동기화, 비밀정보 필터
-├── tests/                  # Git, 비-Git, SQLite, DB CLI, 동기화, MCP 자동 테스트
+│   ├── mcp-server.cjs      # stdio JSON-RPC 2.0 MCP 서버 (13개 도구 + ui://acm/viewer.html)
+│   ├── cli-viewer.cjs      # 터미널 정적/대화형 TUI 뷰어 (`acm view`)
+│   ├── ui-viewer.cjs       # 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)
+│   ├── viewer/             # 공용 Read-Model, HTML 템플릿 및 오프라인 Preact UI 번들
+│   └── storage/            # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown 연동, Git 동기화, 비밀정보 필터
+├── viewer-src/             # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
+├── tests/                  # Git, 비-Git, SQLite, DB CLI, 뷰어, 동기화, MCP 자동 테스트
 ├── README.md               # 영문 안내서 (기본)
 ├── README.ko.md            # 국문 안내서
 └── LICENSE                 # MIT 라이선스

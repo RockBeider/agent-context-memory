@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const readline = require('readline');
 const {
   isNodeSqliteAvailable,
   normalizeStorageProvider,
@@ -30,8 +31,16 @@ const {
   parseAdrsFromMd,
   resolveTaskFiles,
 } = require('./storage/markdown-bridge.cjs');
+const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('./storage/task-hygiene.cjs');
+const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
+const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
+const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
@@ -91,6 +100,8 @@ const BOOLEAN_FLAGS = new Set([
   'export-archive',
   'force',
   'f',
+  'yes',
+  'y',
   'help',
   'h',
 ]);
@@ -121,6 +132,10 @@ function parseArgs(argv = [], command = '') {
     }
     if (arg === '-f' || arg === '--force') {
       flags.force = true;
+      continue;
+    }
+    if (arg === '-y' || arg === '--yes') {
+      flags.yes = true;
       continue;
     }
     if (arg === '-l') {
@@ -252,14 +267,58 @@ function emitError(flags, message) {
   }
 }
 
-function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
+function promptDeleteConfirm(tr) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(Boolean(val));
+    };
+    rl.on('SIGINT', () => finish(false));
+    rl.on('close', () => finish(false));
+    rl.question(tr('dbCli.taskDeleteConfirmPrompt'), (answer) => {
+      const trimmed = String(answer || '').trim().toLowerCase();
+      finish(trimmed === 'y' || trimmed === 'yes');
+    });
+  });
+}
+
+function buildCleanupSuggestionLines(suggestions, lang, tr) {
+  if (!Array.isArray(suggestions) || suggestions.length === 0) return [];
+  const lines = ['', tr('dbCli.cleanupSuggestionsHeader', { count: suggestions.length })];
+  for (const s of suggestions) {
+    lines.push(
+      tr('dbCli.cleanupSuggestionItem', {
+        code: s.code,
+        status: toDisplayStatus(s.status, lang),
+        reason: s.reason,
+      })
+    );
+    const shaFlag = s.suggestedCommitSha ? ` --sha=${String(s.suggestedCommitSha).slice(0, 7)}` : '';
+    lines.push(
+      tr(s.deletable ? 'dbCli.cleanupSuggestionActions' : 'dbCli.cleanupSuggestionPauseFirst', {
+        code: s.code,
+        shaFlag,
+      })
+    );
+  }
+  return lines;
+}
+
+async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.taskHelp'));
     return 0;
   }
 
   const sub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
-  const validSubs = new Set(['list', 'show', 'add', 'update', 'complete', 'lease']);
+  const validSubs = new Set(['list', 'show', 'add', 'update', 'complete', 'delete', 'rm', 'remove', 'lease']);
   if (!validSubs.has(sub)) {
     emitError(flags, tr('dbCli.unknownSubcommand', { command: 'task', subcommand: sub }));
     return 1;
@@ -275,8 +334,15 @@ function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         status: flags.status,
         includeDone,
       });
+      const allTasksForHygiene = store.listTasks({ includeDone: true });
+      const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
       if (flags.json) {
-        emitOutput(flags, { provider: store.providerName, count: tasks.length, tasks });
+        emitOutput(flags, {
+          provider: store.providerName,
+          count: tasks.length,
+          tasks,
+          cleanupSuggestions,
+        });
         return 0;
       }
       console.log(
@@ -284,11 +350,14 @@ function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       );
       if (tasks.length === 0) {
         console.log(`  ${tr('dbCli.noResults')}`);
-        return 0;
+      } else {
+        for (const task of tasks) {
+          const displayStatus = toDisplayStatus(task.status, lang);
+          console.log(`- [${displayStatus}] ${task.code}: ${task.title}`);
+        }
       }
-      for (const task of tasks) {
-        const displayStatus = toDisplayStatus(task.status, lang);
-        console.log(`- [${displayStatus}] ${task.code}: ${task.title}`);
+      for (const line of buildCleanupSuggestionLines(cleanupSuggestions, lang, tr)) {
+        console.log(line);
       }
       return 0;
     }
@@ -300,7 +369,7 @@ function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         return 1;
       }
       const task = store.getTask(id);
-      if (!task) {
+      if (!task || task.deletedAt) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
@@ -365,7 +434,7 @@ function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         return 1;
       }
       const existing = store.getTask(id);
-      if (!existing) {
+      if (!existing || existing.deletedAt) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
@@ -415,6 +484,107 @@ function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           code: completed.code,
           title: completed.title,
           sha: completed.commitSha || 'Non-Git',
+        })
+      );
+      return 0;
+    }
+
+    if (sub === 'delete' || sub === 'rm' || sub === 'remove') {
+      const id = positionals[1] || flags.id;
+      if (!id) {
+        emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
+        return 1;
+      }
+      const target = store.getTask(id);
+      if (!target || target.deletedAt) {
+        emitError(flags, tr('dbCli.notFound', { id }));
+        return 1;
+      }
+      if (!isTaskDeletable(target)) {
+        emitError(
+          flags,
+          tr('storage.taskDeleteStatusBlocked', {
+            code: target.code,
+            status: toDisplayStatus(target.status, lang),
+          })
+        );
+        return 1;
+      }
+
+      const notice = getTaskDeleteNonRevertNotice(lang);
+      const doneWarning =
+        target.status === 'done'
+          ? tr('storage.taskDeleteDoneWarning', {
+              code: target.code,
+              shaSuffix: target.commitSha ? ` (SHA: ${String(target.commitSha).slice(0, 7)})` : '',
+            })
+          : null;
+
+      if (!flags.yes) {
+        if (flags.json) {
+          console.error(
+            JSON.stringify(
+              {
+                ok: false,
+                deleted: false,
+                requiresConfirmation: true,
+                task: {
+                  uid: target.uid,
+                  code: target.code,
+                  title: target.title,
+                  status: target.status,
+                  commitSha: target.commitSha || null,
+                },
+                notice,
+                warning: doneWarning,
+                error: tr('dbCli.taskDeleteNeedsYes', {
+                  code: target.code,
+                  title: target.title,
+                }),
+              },
+              null,
+              2
+            )
+          );
+          return 1;
+        }
+        if (!isInteractiveTerminal()) {
+          emitError(
+            flags,
+            tr('dbCli.taskDeleteNeedsYes', {
+              code: target.code,
+              title: target.title,
+            })
+          );
+          return 1;
+        }
+
+        console.log(
+          tr('dbCli.taskDeleteConfirmHeader', {
+            code: target.code,
+            title: target.title,
+            status: toDisplayStatus(target.status, lang),
+          })
+        );
+        console.log(`  ${notice}`);
+        if (doneWarning) {
+          console.log(`  ${doneWarning}`);
+        }
+        const confirmed = await promptDeleteConfirm(tr);
+        if (!confirmed) {
+          console.log(tr('dbCli.taskDeleteCancelled', { code: target.code }));
+          return 0;
+        }
+      }
+
+      const deleted = store.deleteTask(target.uid, { lang });
+      emitOutput(
+        flags,
+        { ok: true, deleted: true, task: deleted, notice },
+        tr('dbCli.taskDeleted', {
+          code: deleted.code,
+          title: deleted.title,
+          status: toDisplayStatus(deleted.status, lang),
         })
       );
       return 0;
@@ -863,9 +1033,40 @@ function handleExportCommand(rootDir, flags, lang, tr) {
 
   const rawFmt = (flags.format || 'json').toLowerCase();
   const format = rawFmt === 'markdown' ? 'md' : rawFmt;
-  if (format !== 'json' && format !== 'md') {
+  if (format !== 'json' && format !== 'md' && format !== 'html') {
     emitError(flags, tr('dbCli.invalidFormat', { format: flags.format }));
     return 1;
+  }
+
+  if (format === 'html') {
+    const scrubSecrets = !flags['no-scrub'];
+    const snapshot = buildViewerSnapshot(rootDir, { scrubSecrets, lang });
+    const html = renderViewerHtml({
+      mode: 'snapshot',
+      lang,
+      readOnly: true,
+      snapshot,
+    });
+    if (flags.out) {
+      const outPath = path.resolve(rootDir, flags.out);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, html, 'utf-8');
+      emitOutput(
+        flags,
+        {
+          ok: true,
+          format: 'html',
+          out: outPath,
+          scrubbed: snapshot.scrubbed,
+          redactedCount: snapshot.redactedCount,
+          counts: snapshot.overview.counts,
+        },
+        tr('dbCli.exportHtmlDone', { out: outPath })
+      );
+      return 0;
+    }
+    console.log(html);
+    return 0;
   }
 
   const store = createMemoryStore(rootDir, { lang, skipProjection: true });
@@ -1315,11 +1516,14 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
   const store = createMemoryStore(rootDir, { config: cfg, lang, skipProjection: true });
   try {
     const stats = store.getStats();
+    const allTasksForHygiene = store.listTasks({ includeDone: true });
+    const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
     const payload = {
       ok: true,
       provider: stats.provider,
       stats,
       retention: cfg.retention,
+      cleanupSuggestions,
     };
     if (flags.json) {
       emitOutput(flags, payload);
@@ -1335,6 +1539,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
       tr('dbCli.statsPatterns', stats.patterns),
       tr('dbCli.statsAdrs', { total: stats.adrs.total, syncLogs: stats.syncLogCount || 0 }),
       tr('dbCli.statsRetention', cfg.retention),
+      ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
     emitOutput(flags, payload, lines);
     return 0;
@@ -1346,7 +1551,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
 /**
  * Executes a DB CLI command and returns a process exit code (0 or 1).
  */
-function runDbCli(argv = process.argv.slice(2), rootDirOverride = null) {
+async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null) {
   const rootDir = rootDirOverride
     ? path.resolve(rootDirOverride)
     : process.env.ACM_ROOT_DIR
@@ -1375,7 +1580,7 @@ function runDbCli(argv = process.argv.slice(2), rootDirOverride = null) {
       case 'id':
         return handleIdCommand(rootDir, positionals, flags, lang, tr);
       case 'task':
-        return handleTaskCommand(rootDir, positionals, flags, lang, tr);
+        return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
       case 'pattern':
         return handlePatternCommand(rootDir, positionals, flags, lang, tr);
       case 'adr':
@@ -1407,8 +1612,12 @@ function runDbCli(argv = process.argv.slice(2), rootDirOverride = null) {
 }
 
 if (require.main === module) {
-  const code = runDbCli(process.argv.slice(2));
-  process.exit(code);
+  runDbCli(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      console.error(`[Error] ${err.message}`);
+      process.exit(1);
+    });
 }
 
 module.exports = {

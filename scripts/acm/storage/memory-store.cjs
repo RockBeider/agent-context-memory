@@ -30,6 +30,7 @@ registerProvider('markdown', (rootDir, opts) => new MarkdownProvider(rootDir, op
 function attachMarkdownProjection(rootDir, provider, defaultOptions = {}) {
   const origUpsertTask = provider.upsertTask.bind(provider);
   const origCompleteTask = provider.completeTask.bind(provider);
+  const origDeleteTask = typeof provider.deleteTask === 'function' ? provider.deleteTask.bind(provider) : null;
   const origImportSnapshot = provider.importSnapshot.bind(provider);
   const origCompact = typeof provider.compact === 'function' ? provider.compact.bind(provider) : null;
 
@@ -48,6 +49,16 @@ function attachMarkdownProjection(rootDir, provider, defaultOptions = {}) {
     }
     return result;
   };
+
+  if (origDeleteTask) {
+    provider.deleteTask = (idOrCode, opts = {}) => {
+      const result = origDeleteTask(idOrCode, opts);
+      if (!opts.skipProjection) {
+        projectTasksToMarkdown(rootDir, provider, { lang: opts.lang || defaultOptions.lang });
+      }
+      return result;
+    };
+  }
 
   provider.importSnapshot = (snapshot, strategy = 'merge', opts = {}) => {
     const result = origImportSnapshot(snapshot, strategy);

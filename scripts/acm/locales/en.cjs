@@ -16,13 +16,15 @@ module.exports = {
     uninstallException: '[Error] Exception during uninstallation:',
     unknownCommand: '[Error] Unknown command: "{{command}}"\n',
     unsupportedStorage: '[Error] Unsupported storage provider: "{{storage}}". Supported providers: sqlite, markdown',
+    unsupportedBackupFormat: '[Error] Unsupported backup format: "{{format}}". Supported formats: zip, tar.gz, dir',
+    unsupportedBackupTarget: '[Error] Unsupported backup target: "{{target}}". Supported targets: local, git, both',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 Usage:
   npx agent-context-memory [command] [options]
-  npx acm [command] [options]
+  npm run acm -- [db-command] [options]  (or: node scripts/acm/acm-db-cli.cjs [db-command])
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
@@ -41,31 +43,39 @@ Commands:
   adr [subcommand]            Manage architecture decision records (list, add, show)
   search <query> [options]    Full-text search across tasks, patterns, and ADRs
   migrate [options]           Migrate storage between sqlite and markdown (--to=sqlite|markdown)
-  export [options]            Export full memory store as JSON or Markdown
+  export [options]            Export full memory store as JSON, Markdown, or static HTML
   import <file> [options]     Import a JSON snapshot into memory store
   sync [options]              Sync shared memories with Git orphan branch (acm-memory)
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
   stats [--json]              Display memory store counts, DB size, and active retention policy
+  view [options]              Inspect local memory in terminal text or interactive TUI (-i)
+  ui [options]                Open one-shot local loopback browser viewer (http://127.0.0.1:43821)
   mcp [--print-config]        Start zero-dependency stdio MCP server (or print client JSON config)
 
 Options:
   -v, --version               Print CLI version
   -h, --help                  Show help
-  -f, --force                 Skip confirmation prompts and force overwrite
+  -f, --force                 Skip prompts and force overwrite / strip modified rule blocks
   -l, --lang <en|ko>          Set installation/runtime language (default: en)
   --lang=<en|ko>              Same as --lang <en|ko>
   --storage=<sqlite|markdown> Select storage backend during init (default: sqlite on Node >= 22.13)
   --markdown-projection       Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
-  --non-interactive           Skip interactive prompts (auto-defaults to en, sqlite, AGENTS.md)
+  --non-interactive           Skip prompts on init/uninstall/status/pull/resolve safely (also ACM_NON_INTERACTIVE=1 / CI=true)
   --dry-run                   Preview actions without modifying files
-  --no-backup                 (uninstall only) Skip creating .acm-backup-* backup directory
+  --no-backup                 (uninstall only) Skip creating .acm-backup-* backup
+  --backup-format=<fmt>       (uninstall only) Backup format: zip (default), tar.gz, dir
+  --backup-target=<target>    (uninstall only) Backup destination: local (default), git, both
+  --backup-branch=<branch>    (init/uninstall) Git orphan branch for backups (default: acm-backups)
+  --backup-remote=<remote>    (init/uninstall) Git remote for backup branch (default: origin)
+  --restore-backup[=<ref>]    (init only) Restore from existing backup (latest, local, git, name, path)
+  --no-restore-backup         (init only) Skip backup discovery/restore prompts
   --rule-file=<files>         Explicitly specify rule file(s) (comma-separated)
   -r <files>                  Shorthand for --rule-file
 
 Examples:
   npx agent-context-memory
-  npx agent-context-memory --lang=ko --storage=sqlite
+  npx agent-context-memory init --non-interactive --lang=ko --storage=sqlite --no-restore-backup
   npx agent-context-memory --force
   npx agent-context-memory init --storage=markdown
   npx agent-context-memory task list
@@ -77,6 +87,7 @@ Examples:
   npx agent-context-memory pull
   npx agent-context-memory audit
   npx agent-context-memory uninstall --dry-run
+  npx agent-context-memory uninstall --non-interactive
 `,
   },
 
@@ -93,7 +104,11 @@ Options:
   --lang=<en|ko>, -l          : Select template & CLI language (default: en)
   --storage=<sqlite|markdown> : Select storage backend (default: sqlite on Node >= 22.13)
   --markdown-projection       : Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
-  --non-interactive           : Skip interactive prompts (default: en, sqlite, AGENTS.md)
+  --non-interactive           : Skip interactive prompts (default: en, sqlite, AGENTS.md; also ACM_NON_INTERACTIVE=1 / CI=true)
+  --restore-backup[=<ref>]    : Restore existing backup (latest, local, git, filename, or path)
+  --no-restore-backup         : Skip backup detection and restore prompts
+  --backup-branch=<name>      : Override Git backup orphan branch (default: acm-backups)
+  --backup-remote=<name>      : Override Git remote for backup branch (default: origin)
   --rule-file=<files>         : Explicitly specify target rule file(s) (comma-separated)
   -r <files>                  : Shorthand for --rule-file
 
@@ -122,6 +137,20 @@ Examples:
     storageSelected: 'Storage backend: {{label}}',
     storageFallbackMarkdownWarn: '  [Notice] Built-in node:sqlite requires Node.js >= 22.13.0 (current: {{version}}); falling back to markdown.',
     storageMigrated: '  [Migrate] Imported existing Markdown records into SQLite (tasks: {{tasks}}, completed: {{completedTasks}}, patterns: {{patterns}}, adrs: {{adrs}}).',
+    backupPromptMessage: 'Existing ACM backup(s) detected. Restore one?',
+    backupOptionRestoreLabel: 'Restore {{name}}',
+    backupOptionRestoreHint: '{{source}} | {{format}} | {{size}} | {{date}}',
+    backupOptionFreshLabel: 'Start fresh (ignore backups)',
+    backupOptionFreshHint: 'Install clean ACM templates without restoring previous memory',
+    backupPromptFallback: '  Existing backup(s) found:\n{{list}}\n  Select backup to restore [1-{{count}}] or 0 for fresh install (default: 1): ',
+    backupSourceLocal: 'Local',
+    backupSourceGit: 'Git: {{branch}}',
+    backupSelected: 'Backup restore selected: {{name}} ({{source}})',
+    backupRestored: '  [Restore] Restored {{count}} file(s) from {{name}} ({{source}}).',
+    backupDetectedHint: '  [Notice] {{count}} ACM backup(s) found (latest: {{name}}, {{source}}). Re-run with --restore-backup to restore.',
+    backupNotFound: 'Backup not found for restore specification: "{{spec}}"',
+    backupInvalid: 'Invalid or corrupted backup "{{name}}": {{detail}}',
+    summaryBackupRestored: 'Restored backup: {{name}} ({{source}}, {{count}} file(s))',
     targetAndMode: 'Target path: {{targetDir}}\nMode: {{mode}}',
     modeForce: 'Force overwrite (--force)',
     modeSafe: 'Safe preserve mode',
@@ -161,7 +190,7 @@ Examples:
     hooksMerged: '  [MERGE] {{file}} (preserved host hooks, synced ACM key(s): {{keys}})',
     hooksKept: '  [KEEP] {{file}} (ACM hook already registered)',
     hooksParseError: '  [Warn] Failed to parse existing {{file}} as JSON object; preserving original file untouched.',
-    pkgPostinstallSkip: '\n[Hook 1/2] postinstall mode: host package.json left untouched (run "npx acm init" to inject acm:* scripts).',
+    pkgPostinstallSkip: '\n[Hook 1/2] postinstall mode: host package.json left untouched (run "npx agent-context-memory init" to inject acm / acm:* scripts).',
     pkgSyncStart: '\n[Hook 1/2] Configuring target package.json scripts...',
     pkgParseWarn: '  [Warn] Failed to parse existing package.json. Skipping script injection.',
     pkgSynced: '  -> Synced {{count}} acm:* script(s) into package.json.',
@@ -172,7 +201,7 @@ Examples:
     gitignoreAppended: '  [SYNC] .gitignore (appended {{entries}})',
     nextCd: 'Move to project: cd "{{dir}}"',
     nextTask: 'Check working memory: .agents/acm/task/task.md',
-    nextDbTip: 'Manage local memory DB: npx acm task list / npx acm search "<query>" (export MD: npx acm export --format=md)',
+    nextDbTip: 'Manage local memory DB: npm run acm -- task list / npm run acm -- search "<query>" (export MD: npm run acm -- export --format=md)',
     nextRules: 'Inspect governance rules: {{files}} and .agents/acm/ACM_GOVERNANCE.md',
     nextGitStatus: 'Check task-centric commit status: npm run acm:status',
     nextNonGitNote: '[Note] Git is unavailable; commit tools run in limited mode.',
@@ -189,17 +218,24 @@ Usage:
   node scripts/acm/uninstall-template.cjs [target-directory] [options]
 
 Options:
-  --dry-run               : Simulate removal without deleting or modifying files
-  --force, -f             : Skip interactive confirmation prompts
-  --no-backup             : Skip creating .acm-backup-* backup directory
-  --lang=<en|ko>, -l      : Set output language
-  --rule-file=<files>     : Explicitly specify rule file(s) to clean (comma-separated)
-  -r <files>              : Shorthand for --rule-file
+  --dry-run                : Simulate removal without deleting or modifying files
+  --non-interactive        : Skip prompts safely (keeps default backup and preserves modified rule blocks)
+  --force, -f              : Skip prompts and force-remove modified rule blocks
+  --no-backup              : Skip creating .acm-backup-* backup
+  --backup-format=<fmt>    : Backup format: zip (default), tar.gz, dir
+  --backup-target=<target> : Backup destination: local (default), git, both
+  --backup-branch=<name>   : Git backup orphan branch name (default: acm-backups)
+  --backup-remote=<name>   : Git remote name for backup push (default: origin)
+  --lang=<en|ko>, -l       : Set output language
+  --rule-file=<files>      : Explicitly specify rule file(s) to clean (comma-separated)
+  -r <files>               : Shorthand for --rule-file
 
 Examples:
   node scripts/acm/uninstall-template.cjs .
   node scripts/acm/uninstall-template.cjs ./my-app --dry-run
+  node scripts/acm/uninstall-template.cjs ./my-app --non-interactive
   node scripts/acm/uninstall-template.cjs ./my-app --force
+  node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory Uninstall & Rollback',
     bannerTarget: '  Target : {{dir}}',
@@ -209,12 +245,30 @@ Examples:
     bannerBackup: '  Backup : {{backup}}',
     backupSkip: 'Skip backup (--no-backup)',
     backupActive: 'Safe backup enabled',
+    backupActiveFormat: 'Enabled (format={{format}}, target={{target}})',
     confirmPrompt: '\nAre you sure you want to remove Agent Context Memory from the target project? (y/N): ',
+    backupConfirmPrompt: 'Back up ACM data (.agents/acm) before removal?',
+    backupConfirmFallback: 'Back up ACM data before removal? (Y/n): ',
+    backupTargetPrompt: 'Choose backup storage destination:',
+    backupTargetLocalLabel: 'Local project archive (.acm-backup-*)',
+    backupTargetLocalHint: 'Save compressed backup in project root',
+    backupTargetGitLabel: 'Git orphan branch ({{branch}})',
+    backupTargetGitHint: 'Commit isolated backup snapshot to {{branch}} (and push if remote exists)',
+    backupTargetBothLabel: 'Both (Local + Git {{branch}})',
+    backupTargetBothHint: 'Save locally and push isolated snapshot to Git branch {{branch}}',
+    backupTargetFallback: 'Select backup destination [1: Local (default), 2: Git ({{branch}}), 3: Both]: ',
+    gitBackupRequiresRepo: 'Git backup (--backup-target=git|both) requires an initialized Git repository.',
+    invalidBackupRef: 'Invalid Git branch or remote reference name: "{{ref}}"',
     cancelled: '\n[Cancelled] Uninstallation aborted by user.\n',
     step1: '\n[1/5] Inspecting and removing ACM-owned directories...',
     dirMissing: '  [SKIP] {{path}} (not found)',
     dryBackup: '  [DRY-RUN] Would create backup directory: {{backupDir}}',
+    dryBackupArchive: '  [DRY-RUN] Would create backup archive ({{format}}): {{backupFile}}',
+    dryBackupGit: '  [DRY-RUN] Would push backup archive ({{format}}) to Git branch {{branch}} (remote: {{remote}}): {{backupFile}}',
     backupDone: '  [BACKUP] {{src}} -> {{dest}}',
+    backupArchiveDone: '  [BACKUP] Created {{format}} archive: {{file}} ({{size}})',
+    backupGitDone: '  [BACKUP GIT] Stored {{file}} on branch {{branch}} (commit: {{sha}})',
+    backupGitPushWarn: '  [Warn] Saved backup commit locally, but pushing to remote "{{remote}}" failed: {{detail}}',
     dryDirDelete: '  [DRY-RUN] Would delete directory: {{path}}',
     dirDeleted: '  [REMOVED DIR] {{path}}',
     step2: '\n[2/5] Removing ACM-owned individual files...',
@@ -562,6 +616,21 @@ Examples:
     taskInputRequired: 'Task input object is required.',
     taskTitleRequired: 'Task title is required.',
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
+    taskNotFoundDelete: 'Task not found for deletion: {{id}}',
+    taskDeleteStatusBlocked:
+      'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
+    taskDeleteNonRevertNotice:
+      'Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
+    taskDeleteDoneWarning:
+      'Warning: {{code}} is a completed task{{shaSuffix}}. Deleting it removes the task record from ACM history (Git commits remain intact).',
+    hygieneDuplicate:
+      'Appears duplicated/superseded by completed task {{relatedCode}}{{shaSuffix}}. Consider completing or deleting this record.',
+    hygieneEmptyPaused:
+      'Paused task with no recorded results or targets. Consider deleting or completing it.',
+    hygieneStale:
+      'Unfinished task inactive for {{days}} day(s). Consider resuming, completing, or deleting it.',
+    hygienePauseFirstHint:
+      '(Status "{{status}}" cannot be deleted directly — switch to paused/todo first to delete.)',
     taskNotFound: 'Task not found: {{id}}',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
@@ -583,18 +652,18 @@ Usage:
   acm <command> [subcommand] [options]
 
 Commands:
-  id [task|pattern|adr] [--count=N]           Generate collision-free short IDs
-  task [list|add|update|complete|show|lease]  Manage tasks
-  pattern [list|add|show]                     Manage learned patterns
-  adr [list|add|show]                         Manage architecture decision records
-  search <query>                              Full-text BM25 search across memory store
-  migrate --to=<sqlite|markdown>              Migrate between SQLite DB and Markdown files
-  export [--format=json|md] [--out=<path>]    Export memory store snapshot
-  import <file> [--strategy=merge|skip|replace] Import snapshot into memory store
-  sync [--pull|--push|--status] [--dry-run]   Sync shared memories via Git orphan branch
-  compact [--dry-run] [--days=N]              Archive aged done tasks, prune sync_log, and vacuum DB
-  config [show|get|set]                       Inspect or update .agents/acm/config.json settings
-  stats [--json]                              Show DB counts, size, and retention settings
+  id [task|pattern|adr] [--count=N]                  Generate collision-free short IDs
+  task [list|add|update|complete|delete|show|lease]  Manage tasks
+  pattern [list|add|show]                            Manage learned patterns
+  adr [list|add|show]                                Manage architecture decision records
+  search <query>                                     Full-text BM25 search across memory store
+  migrate --to=<sqlite|markdown>                     Migrate between SQLite DB and Markdown files
+  export [--format=json|md] [--out=<path>]           Export memory store snapshot
+  import <file> [--strategy=merge|skip|replace]        Import snapshot into memory store
+  sync [--pull|--push|--status] [--dry-run]          Sync shared memories via Git orphan branch
+  compact [--dry-run] [--days=N]                     Archive aged done tasks, prune sync_log, and vacuum DB
+  config [show|get|set]                              Inspect or update .agents/acm/config.json settings
+  stats [--json]                                     Show DB counts, size, and retention settings
 
 Common options:
   --json                 Output machine-readable JSON
@@ -610,7 +679,12 @@ Subcommands:
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+
+Notes:
+  - Tasks in "in_progress" or "ready" status cannot be deleted (todo, paused, done only).
+  - Deleting a task removes ONLY the ACM tracking record; code changes and Git commits are NOT reverted.
 `,
     patternHelp: `
 Usage: acm pattern <subcommand> [options]
@@ -658,10 +732,11 @@ Options:
 Usage: acm export [options]
 
 Options:
-  --format=json|md    Export format (default: json)
-  --out=<path>        Output file (json) or directory (md)
-  --include-deleted   Include soft-deleted records (json only)
-  --json              Output machine-readable JSON summary
+  --format=json|md|html  Export format (default: json)
+  --out=<path>           Output file (json/html) or directory (md)
+  --include-deleted      Include soft-deleted records (json only)
+  --no-scrub             Disable Secret Scrubber on html export (not recommended)
+  --json                 Output machine-readable JSON summary
 `,
     importHelp: `
 Usage: acm import <file|-> [options]
@@ -676,7 +751,7 @@ Options:
     missingArg: '[Error] Missing required argument: {{arg}}',
     invalidJsonStdin: '[Error] Failed to parse JSON input from stdin: {{message}}',
     invalidStrategy: '[Error] Invalid import strategy: "{{strategy}}". Expected merge, skip, or replace.',
-    invalidFormat: '[Error] Invalid export format: "{{format}}". Expected json or md.',
+    invalidFormat: '[Error] Invalid export format: "{{format}}". Expected json, md, or html.',
     invalidTargetProvider: '[Error] Invalid migration target: "{{to}}". Expected sqlite or markdown.',
     fileNotFound: '[Error] Input file not found: {{file}}',
     notFound: '[Error] Record not found: {{id}}',
@@ -689,6 +764,20 @@ Options:
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
+    taskDeleted:
+      '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
+    taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
+    taskDeleteConfirmHeader: '[Confirm Task Delete] {{code}}: {{title}} [{{status}}]',
+    taskDeleteConfirmPrompt: 'Delete this ACM task record? (y/N): ',
+    taskDeleteNeedsYes:
+      '[Confirmation Required] Re-run with --yes (-y) to confirm deleting {{code}} ({{title}}). Note: Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
+    cleanupSuggestionsHeader:
+      '[Cleanup Suggestions] {{count}} task(s) may be resolved by completing or deleting:',
+    cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionActions:
+      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Delete: npm run acm -- task delete {{code}}',
+    cleanupSuggestionPauseFirst:
+      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease Acquired] {{code}} -> {{owner}} (expires: {{expiresAt}})',
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
@@ -699,6 +788,7 @@ Options:
     migrateAlready: '[Info] Storage provider is already configured as "{{to}}"; refreshed records.',
     exportJsonDone: '[Exported JSON] Wrote snapshot to {{out}}',
     exportMdDone: '[Exported Markdown] Wrote Markdown views to {{out}}',
+    exportHtmlDone: '[Exported HTML] Wrote offline viewer snapshot to {{out}}',
     importDone: '[Imported] Strategy={{strategy}}: tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}, skipped={{skipped}}',
     syncHelp: `
 Usage: acm sync [options]
@@ -783,5 +873,48 @@ Options:
 `,
     printConfigHeader: '[ACM MCP] Ready-to-paste MCP client configuration snippets (workspace: {{rootDir}}):',
     printConfigNote: 'Tip: Merge either "mcpServers" entry into your MCP client config (Antigravity, Claude Code, Cursor, etc.). Diagnostics log to stderr; stdio speaks JSON-RPC 2.0.',
+  },
+
+  viewer: {
+    viewHelp: `
+Usage: acm view [options]
+
+Options:
+  --tab=<tasks|patterns|adrs|archive>  Select viewer tab (default: tasks)
+  --status=<all|active|ready|done|...> Filter task status (default: all)
+  --search=<query>, -q <query>         Search records across store
+  --id=<code|uid>                      Show detailed view for a single record
+  --limit=<N>                          Maximum records to display (default: 50)
+  -i, --interactive                    Run interactive terminal UI (TTY only)
+  --read-only                          Disable write actions in interactive TUI
+  --no-color                           Disable ANSI color output
+  --json                               Output machine-readable JSON
+`,
+    uiHelp: `
+Usage: acm ui [options]
+
+Options:
+  --port=<N>                           Loopback HTTP port (default: 43821, auto-fallback)
+  --no-open                            Do not auto-open system browser
+  --read-only                          Disable task edit and compact actions in UI
+  --tab=<tasks|patterns|adrs|archive>  Initial active tab (default: tasks)
+  -l, --lang <en|ko>                   Viewer UI language
+`,
+    invalidTab: '[Error] Invalid viewer tab: "{{tab}}". Expected tasks, patterns, adrs, or archive.',
+    invalidStatus: '[Error] Invalid task status filter or value: "{{status}}".',
+    invalidPort: '[Error] Invalid port number: "{{port}}". Expected an integer between 0 and 65535.',
+    doneTransitionBlocked: '[Error] Viewer cannot transition tasks directly to "done". Run an explicit Git commit (npm run acm:commit).',
+    doneTaskImmutable: '[Error] Completed task {{code}} is immutable in the viewer.',
+    readOnlyBlocked: '[Error] Viewer is running in read-only mode.',
+    deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
+    completeConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
+    nonTtyFallback: '[Notice] Non-interactive terminal detected; showing static view output instead of TUI.',
+    clackUnavailableFallback:
+      '[Notice] @clack/prompts is unavailable in this environment; showing static view output instead of interactive TUI.',
+    serverStarted: '[ACM UI] Local loopback viewer listening at {{url}}',
+    serverReadOnlyNote: '         Mode: Read-Only (--read-only)',
+    serverStopHint: '         Press Ctrl+C to stop the server.',
+    serverClosed: '[ACM UI] Viewer server stopped.',
   },
 };

@@ -1,6 +1,6 @@
 {
   "name": "agent-context-memory",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "Agentic Three-Tier Agent Context Memory & Task-Centric Git Engine",
   "keywords": [
     "ai-agent",
@@ -35,6 +35,7 @@
     "acm-template",
     "scripts",
     "!scripts/sync-dist-branch.cjs",
+    "!scripts/build-viewer.cjs",
     "AGENTS.md",
     "README.md",
     "README.ko.md",
@@ -46,6 +47,10 @@
   "scripts": {
     "postinstall": "node scripts/acm/install-template.cjs --postinstall",
     "init": "node bin/agent-context-memory.js init",
+    "acm": "node scripts/acm/acm-db-cli.cjs",
+    "acm:mcp": "node scripts/acm/mcp-server.cjs",
+    "acm:view": "node scripts/acm/cli-viewer.cjs",
+    "acm:ui": "node scripts/acm/ui-viewer.cjs",
     "acm:status": "node scripts/acm/group-status.cjs --dry-run",
     "acm:summary": "node scripts/acm/group-status.cjs --compact",
     "acm:commit": "node scripts/acm/group-status.cjs --all",
@@ -58,5 +63,11 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "lucide-preact": "^1.80.0",
+    "marked": "^18.3.0",
+    "preact": "^11.2.0"
   }
 }
