@@ -910,6 +910,8 @@ Options:
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
     nonTtyFallback: '[Notice] Non-interactive terminal detected; showing static view output instead of TUI.',
+    clackUnavailableFallback:
+      '[Notice] @clack/prompts is unavailable in this environment; showing static view output instead of interactive TUI.',
     serverStarted: '[ACM UI] Local loopback viewer listening at {{url}}',
     serverReadOnlyNote: '         Mode: Read-Only (--read-only)',
     serverStopHint: '         Press Ctrl+C to stop the server.',

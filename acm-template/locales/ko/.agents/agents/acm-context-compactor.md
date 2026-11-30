@@ -60,7 +60,7 @@ commandExecutionPolicy: request-review
 
 ---
 
-## 3. 출력 형식
+## 4. 출력 형식
 ```markdown
 ### Context Compactor 압축 수행 결과 보고
 

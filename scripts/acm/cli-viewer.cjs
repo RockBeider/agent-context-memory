@@ -20,6 +20,7 @@ const {
 } = require('./viewer/read-model.cjs');
 const { isTaskDeletable, getTaskDeleteNonRevertNotice } = require('./storage/task-hygiene.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
+const { loadClack } = require('./sync-agent-rules.cjs');
 
 function formatBytes(bytes) {
   const num = Number(bytes) || 0;
@@ -256,8 +257,15 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
   return 0;
 }
 
-async function runInteractiveTui(rootDir, opts, { lang, tr }) {
-  const { intro, select, text, confirm, note, outro, isCancel } = require('@clack/prompts');
+async function runInteractiveTui(rootDir, opts, { lang, tr, clack: providedClack } = {}) {
+  const clack = providedClack || (await loadClack());
+  if (!clack || typeof clack.select !== 'function' || typeof clack.intro !== 'function') {
+    if (!opts.json) {
+      console.log(tr('viewer.clackUnavailableFallback'));
+    }
+    return renderStaticView(rootDir, opts, { lang, tr });
+  }
+  const { intro, select, text, confirm, note, outro, isCancel } = clack;
   const effLang = resolveLanguage(rootDir, lang);
   const isKo = effLang === 'ko';
   let currentTab = ALLOWED_VIEWER_TABS.includes(String(opts.tab).toLowerCase())
@@ -499,7 +507,7 @@ async function runInteractiveTui(rootDir, opts, { lang, tr }) {
 /**
  * CLI entrypoint for `acm view`.
  */
-async function runCliViewer(argv = process.argv.slice(2), rootDirOverride = null) {
+async function runCliViewer(argv = process.argv.slice(2), rootDirOverride = null, runtimeOptions = {}) {
   const rootDir = rootDirOverride
     ? path.resolve(rootDirOverride)
     : process.env.ACM_ROOT_DIR
@@ -535,14 +543,28 @@ async function runCliViewer(argv = process.argv.slice(2), rootDirOverride = null
   }
   opts.status = normStatus;
 
+  const checkInteractive =
+    typeof runtimeOptions.isInteractive === 'function'
+      ? runtimeOptions.isInteractive
+      : isInteractiveTerminal;
+  const resolveClack =
+    typeof runtimeOptions.clackLoader === 'function' ? runtimeOptions.clackLoader : loadClack;
+
   if (opts.interactive) {
-    if (!isInteractiveTerminal()) {
+    if (!checkInteractive()) {
       if (!opts.json) {
         console.log(tr('viewer.nonTtyFallback'));
       }
       return renderStaticView(rootDir, opts, { lang, tr });
     }
-    return runInteractiveTui(rootDir, opts, { lang, tr });
+    const clack = await resolveClack();
+    if (!clack || typeof clack.select !== 'function' || typeof clack.intro !== 'function') {
+      if (!opts.json) {
+        console.log(tr('viewer.clackUnavailableFallback'));
+      }
+      return renderStaticView(rootDir, opts, { lang, tr });
+    }
+    return runInteractiveTui(rootDir, opts, { lang, tr, clack });
   }
 
   return renderStaticView(rootDir, opts, { lang, tr });
@@ -562,5 +584,6 @@ module.exports = {
   formatBytes,
   isInteractiveTerminal,
   renderStaticView,
+  runInteractiveTui,
   runCliViewer,
 };

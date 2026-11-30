@@ -21,7 +21,7 @@ const {
 } = require('../scripts/acm/i18n.cjs');
 
 const pkgPath = path.resolve(__dirname, '../package.json');
-let pkgVersion = '0.2.0';
+let pkgVersion = '0.3.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
   pkgVersion = pkg.version;

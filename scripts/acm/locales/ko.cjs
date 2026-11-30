@@ -910,6 +910,8 @@ ACM Stdio MCP 서버
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
     nonTtyFallback: '[안내] 비대화형 터미널이 감지되어 TUI 대신 정적 뷰어 출력을 표시합니다.',
+    clackUnavailableFallback:
+      '[안내] 현재 환경에서 @clack/prompts를 불러올 수 없어 대화형 TUI 대신 정적 뷰어 출력을 표시합니다.',
     serverStarted: '[ACM UI] 로컬 루프백 뷰어가 실행되었습니다: {{url}}',
     serverReadOnlyNote: '         모드: 읽기 전용 (--read-only)',
     serverStopHint: '         종료하려면 Ctrl+C를 누르십시오.',

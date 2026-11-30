@@ -107,7 +107,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
     async connect() {
       const initRes = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'agent-context-memory', version: '0.2.0' },
+        appInfo: { name: 'agent-context-memory', version: '0.3.0' },
         appCapabilities: {},
       });
       if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {
@@ -194,7 +194,10 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
 /**
  * 실행 모드별 데이터 로드 및 뮤테이션 트랜스포트를 생성한다.
  */
-export function createTransport({ config, mcpBridge, getRootDir, getSessionToken }) {
+export function createTransport({ config, mcpBridge, getRootDir, getSessionToken, getReadOnly }) {
+  const isReadOnly = () =>
+    Boolean(typeof getReadOnly === 'function' ? getReadOnly() : config && config.readOnly);
+
   return {
     async loadOverview() {
       if (config.mode === 'snapshot') return config.snapshot ? config.snapshot.overview : null;
@@ -289,10 +292,11 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async saveTask(payload) {
+      if (isReadOnly()) throw new Error('Read-only mode');
       if (config.mode === 'http') {
         return apiPost('/api/tasks', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
         return mcpBridge.callServerTool('acm_viewer_data', {
           action: 'task_upsert',
           payload,
@@ -303,10 +307,11 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async deleteTask(idOrCode) {
+      if (isReadOnly()) throw new Error('Read-only mode');
       if (config.mode === 'http') {
         return apiPost('/api/tasks/delete', { idOrCode, confirm: true }, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
         return mcpBridge.callServerTool('acm_viewer_data', {
           action: 'task_delete',
           payload: { idOrCode, confirm: true },
@@ -317,12 +322,13 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async completeTask(idOrCode, commitSha) {
+      if (isReadOnly()) throw new Error('Read-only mode');
       const payload = { idOrCode, confirm: true };
       if (commitSha) payload.commitSha = commitSha;
       if (config.mode === 'http') {
         return apiPost('/api/tasks/complete', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
         return mcpBridge.callServerTool('acm_viewer_data', {
           action: 'task_complete',
           payload,
@@ -333,10 +339,11 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async runCompact(opts) {
+      if (isReadOnly()) throw new Error('Read-only mode');
       if (config.mode === 'http') {
         return apiPost('/api/compact', opts, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
         return mcpBridge.callServerTool('acm_viewer_data', {
           action: 'compact',
           payload: opts,
@@ -347,10 +354,13 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async dispatchTask(text, opts = {}) {
-      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
-        return mcpBridge.sendMessage(text, opts);
+      if (config.mode !== 'mcp-app' || !mcpBridge) {
+        throw new Error('Agent task dispatch is only available in interactive MCP App mode');
       }
-      throw new Error('Agent task dispatch is only available in interactive MCP App mode');
+      if (isReadOnly()) {
+        throw new Error('Read-only mode');
+      }
+      return mcpBridge.sendMessage(text, opts);
     },
   };
 }

@@ -253,10 +253,11 @@ All DB commands accept `--stdin` JSON input and return `--json` output, making t
 npx agent-context-memory id task
 npx agent-context-memory id pattern --count=3
 
-# Manage tasks, patterns, ADRs, and token-budgeted search
+# Manage tasks, patterns, ADRs, safe deletion, and token-budgeted search
 npx agent-context-memory task list
 npx agent-context-memory task add "Implement OAuth" --status=in_progress --owner=agent-1
 npx agent-context-memory task show K7M2
+npx agent-context-memory task delete K7M2 --confirm   # todo/paused/done only; removes ACM record without reverting code/Git
 npx agent-context-memory search "atomic commit" --kind=all --budget=1500
 npx agent-context-memory pattern add "Git Pager Fix" --supersedes=P-M3N8Q2
 npx agent-context-memory adr add "Adopt Local SQLite" --task=TSK-K7M29A --area="scripts/acm/storage/"
@@ -267,14 +268,15 @@ npx agent-context-memory export --format=md --out=.agents/acm/exported-md
 npx agent-context-memory export --format=json --out=.agents/acm/backup.json
 npx agent-context-memory import .agents/acm/backup.json --strategy=merge
 
-# Clean up old records, inspect config, and view stats
+# Clean up old records (with Task Hygiene suggestions), inspect config, and view stats
 npx agent-context-memory compact
 npx agent-context-memory config show
 npx agent-context-memory config set storage.markdownProjection true
 npx agent-context-memory stats
 
-# Local Viewer (terminal text/TUI, one-shot browser UI, and offline HTML snapshot)
+# Local Viewer (static text, interactive TUI with auto static fallback, one-shot browser UI, and offline HTML snapshot)
 npx agent-context-memory view --tab=tasks
+npx agent-context-memory view -i
 npx agent-context-memory ui
 npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.html
 
@@ -288,7 +290,7 @@ npx agent-context-memory sync
 
 ### 3) Zero-Setup Stdio MCP Server (`acm mcp`)
 
-Expose 12 structured tools (`acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer` IDE side-pane UI via `ui://acm/viewer.html`, and app-only `acm_viewer_data`) over standard stdio JSON-RPC 2.0—no background daemon or extra packages needed:
+Expose 13 structured tools (`acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer` Compact-First IDE side-pane UI via `ui://acm/viewer.html` with Task Hygiene complete/delete modals and `ui/message`-gated `Run`/`Resume`/`Run in New Chat` task dispatch, and app-only `acm_viewer_data`) over standard stdio JSON-RPC 2.0—no background daemon or extra packages needed:
 
 ```bash
 # Print ready-to-paste MCP config JSON for Antigravity, Claude Code, Cursor, etc.
@@ -317,6 +319,10 @@ Example `mcpServers` snippet (from `acm mcp --print-config`):
 ### 4) Shortcut Scripts Added to `package.json`
 
 ```bash
+npm run acm -- status   # Run local DB/memory CLI (task, pattern, adr, search, compact, sync)
+npm run acm:mcp         # Start stdio JSON-RPC 2.0 MCP server
+npm run acm:view        # Open terminal viewer (static text or -i interactive TUI with fallback)
+npm run acm:ui          # Launch one-shot loopback browser viewer
 npm run acm:status      # Preview task groupings & commit messages (--dry-run)
 npm run acm:summary     # One-line summary to save agent tokens (--compact)
 npm run acm:commit      # Commit all [Ready] tasks & archive them (--all)
@@ -336,13 +342,17 @@ agent-context-memory/
 │   └── locales/ko/             # Korean template overlay applied when --lang=ko is chosen
 ├── .agents/                    # ACM's own local workspace for developing this repo
 ├── bin/                        # CLI entry point (agent-context-memory.js)
-├── scripts/acm/                # Runtime scripts, installer/uninstaller, i18n, DB CLI, MCP server, storage
+├── scripts/acm/                # Runtime scripts, installer/uninstaller, i18n, DB CLI, MCP server, viewer, storage
 │   ├── i18n.cjs                # Zero-dependency EN/KO message resolver
 │   ├── locales/                # en.cjs (default) and ko.cjs message catalogs
 │   ├── acm-db-cli.cjs          # DB CLI (task, pattern, adr, search, migrate, export, import, sync)
-│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server
-│   └── storage/                # MemoryStore, node:sqlite FTS5, Markdown bridge, Git sync, secret scrubber
-├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, sync, and MCP
+│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (13 tools + ui://acm/viewer.html)
+│   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
+│   ├── ui-viewer.cjs           # Local loopback HTTP viewer server (`acm ui`)
+│   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
+│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown bridge, Git sync, scrubber
+├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
+├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

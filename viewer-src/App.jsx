@@ -137,6 +137,7 @@ export function App({ initialConfig }) {
       mcpBridge,
       getRootDir: () => rootDirRef.current,
       getSessionToken: () => configRef.current.sessionToken,
+      getReadOnly: () => Boolean(configRef.current && configRef.current.readOnly),
     });
   }, [initialConfig, mcpBridge]);
 
@@ -351,6 +352,7 @@ export function App({ initialConfig }) {
   ]);
 
   async function handleSaveTask(payload) {
+    if (configRef.current && configRef.current.readOnly) return;
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null });
     setBanner({ msg: '', isErr: false, actionItem: null });
@@ -361,7 +363,13 @@ export function App({ initialConfig }) {
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
-    if (!item || item.status === nextStatus) return;
+    if (
+      !item ||
+      item.status === nextStatus ||
+      (configRef.current && configRef.current.readOnly)
+    ) {
+      return;
+    }
     setStatusUpdating(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     try {
@@ -387,7 +395,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleRunTask(task, target = 'current') {
-    if (!task || dispatching) return;
+    if (!task || dispatching || (configRef.current && configRef.current.readOnly)) return;
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     try {
@@ -480,6 +488,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleOpenCompact() {
+    if (configRef.current && configRef.current.readOnly) return;
     setCompactModal({ open: true, loading: true, preview: null, errorMsg: '' });
     try {
       const res = await transport.runCompact({ dryRun: true });
@@ -500,6 +509,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleConfirmCompact() {
+    if (configRef.current && configRef.current.readOnly) return;
     setCompactModal((prev) => ({ ...prev, loading: true }));
     try {
       const res = await transport.runCompact({ dryRun: false });

@@ -60,7 +60,7 @@ When invoked after completing a milestone, trim bloat from active tasks and cano
 
 ---
 
-## 3. Output Format
+## 4. Output Format
 ```markdown
 ### Context Compactor Report
 
