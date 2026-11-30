@@ -847,11 +847,11 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.3.1');
+    assert.strictEqual(distInfo.version, '0.4.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.3.1');
+    assert.strictEqual(sanitizedPkg.version, '0.4.0');
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['build:viewer'], undefined);
@@ -861,7 +861,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.3.1 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.4.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -883,7 +883,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.3.1');
+    assert.strictEqual(dynInitAppVersion, '0.4.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -900,19 +900,19 @@ async function runTests() {
     await assert.rejects(() => dynTransport.dispatchTask('Run TSK-1'), /Read-only mode/i);
     dynBridge.destroy();
 
-    // 13. 버전 0.3.1 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.4.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.3.1');
-    assert.strictEqual(lockPkg.version, '0.3.1');
-    assert.strictEqual(lockPkg.packages[''].version, '0.3.1');
-    assert.strictEqual(ACM_MANIFEST.version, '0.3.1');
+    assert.strictEqual(rootPkg.version, '0.4.0');
+    assert.strictEqual(lockPkg.version, '0.4.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.4.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.4.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.3.1'));
+    assert.ok(bundleContent.includes('0.4.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
       'acm-template/.agents/agents/acm-context-compactor.md',
@@ -924,7 +924,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.3.1 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.4.0 parity verified.');
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
     fs.rmSync(sqliteDir, { recursive: true, force: true });
