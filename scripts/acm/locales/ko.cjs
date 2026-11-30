@@ -16,13 +16,15 @@ module.exports = {
     uninstallException: '[오류] 제거 중 예외가 발생했습니다:',
     unknownCommand: '[오류] 알 수 없는 명령어: "{{command}}"\n',
     unsupportedStorage: '[오류] 지원하지 않는 저장소 방식입니다: "{{storage}}". 지원 방식: sqlite, markdown',
+    unsupportedBackupFormat: '[오류] 지원하지 않는 백업 포맷입니다: "{{format}}". 지원 포맷: zip, tar.gz, dir',
+    unsupportedBackupTarget: '[오류] 지원하지 않는 백업 저장 위치입니다: "{{target}}". 지원 위치: local, git, both',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 사용법:
   npx agent-context-memory [명령어] [옵션]
-  npx acm [명령어] [옵션]
+  npm run acm -- [DB 명령어] [옵션]  (또는: node scripts/acm/acm-db-cli.cjs [DB 명령어])
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
@@ -41,31 +43,39 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   adr [하위명령]          아키텍처 결정 기록(ADR) 관리 (list, add, show)
   search <검색어>         태스크·패턴·ADR 통합 전문 검색
   migrate [옵션]          sqlite <-> markdown 저장소 양방향 마이그레이션
-  export [옵션]           전체 메모리 저장소 JSON 또는 Markdown 내보내기
+  export [옵션]           전체 메모리 저장소 JSON, Markdown 또는 정적 HTML 내보내기
   import <파일> [옵션]    JSON 스냅샷을 메모리 저장소로 가져오기
   sync [옵션]             Git orphan 브랜치(acm-memory)와 공유 메모리 동기화
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력
+  view [옵션]             터미널 텍스트 또는 대화형 TUI(-i)로 로컬 메모리 조회
+  ui [옵션]               원샷 로컬 루프백 브라우저 뷰어 실행 (http://127.0.0.1:43821)
   mcp [--print-config]    순수 stdio MCP 서버 실행 (또는 클라이언트 JSON 설정 출력)
 
 옵션:
   -v, --version               현재 CLI 버전 출력
   -h, --help                  도움말 출력
-  -f, --force                 확인 프롬프트 생략 및 강제 실행
+  -f, --force                 확인 프롬프트 생략 및 강제 덮어쓰기/변조 규칙 강제 제거
   -l, --lang <en|ko>          설치/실행 언어 지정 (기본값: en)
   --lang=<en|ko>              --lang <en|ko> 와 동일
   --storage=<sqlite|markdown> 초기화 시 저장소 백엔드 지정 (Node >= 22.13 기본값: sqlite)
   --markdown-projection       SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
-  --non-interactive           대화형 프롬프트 생략 (미감지 시 en, sqlite, AGENTS.md 자동 폴백)
+  --non-interactive           init/uninstall/status/pull/resolve 대화형 프롬프트 안전 생략 (ACM_NON_INTERACTIVE=1 / CI=true 감지)
   --dry-run                   실제 조작 없이 결과 미리보기
-  --no-backup                 (uninstall 전용) .acm-backup-* 백업 디렉터리 생성 생략
+  --no-backup                 (uninstall 전용) .acm-backup-* 백업 생성 생략
+  --backup-format=<포맷>      (uninstall 전용) 백업 포맷: zip(기본값), tar.gz, dir
+  --backup-target=<위치>      (uninstall 전용) 백업 저장 위치: local(기본값), git, both
+  --backup-branch=<브랜치>    (init/uninstall) 백업용 Git orphan 브랜치 지정 (기본값: acm-backups)
+  --backup-remote=<원격>      (init/uninstall) 백업 브랜치 Git 원격 지정 (기본값: origin)
+  --restore-backup[=<대상>]   (init 전용) 기존 백업 복원 (latest, local, git, 파일명 또는 경로)
+  --no-restore-backup         (init 전용) 백업 탐색 및 복원 프롬프트 생략
   --rule-file=<파일명>        규칙 파일 직접 지정 (쉼표 구분 다중 지정 가능)
   -r <파일명>                 --rule-file 의 축약형
 
 예시:
   npx agent-context-memory
-  npx agent-context-memory --lang=ko --storage=sqlite
+  npx agent-context-memory init --non-interactive --lang=ko --storage=sqlite --no-restore-backup
   npx agent-context-memory --force
   npx agent-context-memory init --storage=markdown
   npx agent-context-memory task list
@@ -77,6 +87,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   npx agent-context-memory pull
   npx agent-context-memory audit
   npx agent-context-memory uninstall --dry-run
+  npx agent-context-memory uninstall --non-interactive
 `,
   },
 
@@ -93,7 +104,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --lang=<en|ko>, -l          : 템플릿 및 CLI 언어 지정 (기본값: en)
   --storage=<sqlite|markdown> : 저장소 백엔드 선택 (Node >= 22.13 기본값: sqlite)
   --markdown-projection       : SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
-  --non-interactive           : 대화형 프롬프트 생략 (기본값: en, sqlite, AGENTS.md)
+  --non-interactive           : 대화형 프롬프트 생략 (기본값: en, sqlite, AGENTS.md; ACM_NON_INTERACTIVE=1 / CI=true 지원)
+  --restore-backup[=<대상>]   : 기존 백업에서 복원 (latest, local, git, 파일명 또는 경로)
+  --no-restore-backup         : 백업 자동 탐색 및 복원 프롬프트 건너뛰기
+  --backup-branch=<이름>      : 백업용 Git orphan 브랜치 이름 재정의 (기본값: acm-backups)
+  --backup-remote=<이름>      : 백업용 Git 원격 저장소 재정의 (기본값: origin)
   --rule-file=<파일명>        : 규칙을 적용할 대상 파일 직접 지정 (쉼표 구분 다중 지정 가능)
   -r <파일명>                 : --rule-file 의 축약형
 
@@ -122,6 +137,20 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     storageSelected: '선택된 저장소: {{label}}',
     storageFallbackMarkdownWarn: '  [안내] 내장 node:sqlite는 Node.js >= 22.13.0이 필요합니다(현재: {{version}}). markdown 모드로 폴백합니다.',
     storageMigrated: '  [이관] 기존 Markdown 데이터를 SQLite DB로 자동 적재했습니다 (태스크: {{tasks}}, 완료: {{completedTasks}}, 패턴: {{patterns}}, ADR: {{adrs}}).',
+    backupPromptMessage: '기존 ACM 백업이 감지되었습니다. 복원하시겠습니까?',
+    backupOptionRestoreLabel: '{{name}} 복원',
+    backupOptionRestoreHint: '{{source}} | {{format}} | {{size}} | {{date}}',
+    backupOptionFreshLabel: '신규 설치 (백업 무시)',
+    backupOptionFreshHint: '이전 메모리를 복원하지 않고 새 템플릿으로 설치합니다',
+    backupPromptFallback: '  기존 백업이 발견되었습니다:\n{{list}}\n  복원할 백업을 선택하세요 [1-{{count}}] (신규 설치: 0, 기본값: 1): ',
+    backupSourceLocal: '로컬',
+    backupSourceGit: 'Git: {{branch}}',
+    backupSelected: '선택된 복원 백업: {{name}} ({{source}})',
+    backupRestored: '  [복원] {{name}} ({{source}})에서 {{count}}개 파일을 복원했습니다.',
+    backupDetectedHint: '  [안내] ACM 백업 {{count}}건이 감지되었습니다 (최신: {{name}}, {{source}}). 복원하려면 --restore-backup 옵션을 함께 실행하세요.',
+    backupNotFound: '지정한 복원 대상 백업을 찾을 수 없습니다: "{{spec}}"',
+    backupInvalid: '유효하지 않거나 손상된 백업 "{{name}}": {{detail}}',
+    summaryBackupRestored: '백업 복원 완료: {{name}} ({{source}}, {{count}}개 파일)',
     targetAndMode: '대상 경로: {{targetDir}}\n모드: {{mode}}',
     modeForce: '강제 덮어쓰기 (--force)',
     modeSafe: '안전 보존 모드',
@@ -161,7 +190,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     hooksMerged: '  [병합] {{file}} (기존 호스트 훅 보존, ACM 키 동기화: {{keys}})',
     hooksKept: '  [보존] {{file}} (ACM 훅이 이미 등록되어 있음)',
     hooksParseError: '  [경고] 기존 {{file}} 파일을 JSON 객체로 파싱할 수 없어 원본을 변경하지 않고 보존합니다.',
-    pkgPostinstallSkip: '\n[추가 연동 1/2] postinstall 환경: 호스트 package.json 보호를 위해 스크립트 주입은 npx acm init 실행 시 수행됩니다.',
+    pkgPostinstallSkip: '\n[추가 연동 1/2] postinstall 환경: 호스트 package.json 보호를 위해 스크립트 주입은 "npx agent-context-memory init" 실행 시 수행됩니다.',
     pkgSyncStart: '\n[추가 연동 1/2] 대상 package.json 스크립트 설정 중...',
     pkgParseWarn: '  [경고] 기존 package.json 파싱 실패. 스크립트 주입을 건너뜁니다.',
     pkgSynced: '  -> package.json 내 acm:* 스크립트 {{count}}개 항목 동기화 완료.',
@@ -172,7 +201,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gitignoreAppended: '  [동기화] .gitignore ({{entries}} 등록 추가)',
     nextCd: '대상 프로젝트 이동: cd "{{dir}}"',
     nextTask: '작업 기억 정본 확인: .agents/acm/task/task.md',
-    nextDbTip: '로컬 메모리 DB 관리: npx acm task list / npx acm search "<검색어>" (Markdown 내보내기: npx acm export --format=md)',
+    nextDbTip: '로컬 메모리 DB 관리: npm run acm -- task list / npm run acm -- search "<검색어>" (Markdown 내보내기: npm run acm -- export --format=md)',
     nextRules: '거버넌스 규칙 점검: {{files}} 및 .agents/acm/ACM_GOVERNANCE.md',
     nextGitStatus: '작업 단위 커밋 상태 확인: npm run acm:status',
     nextNonGitNote: '[주의] Git 미설치 환경이므로 Git 커밋 도구는 제한 모드입니다.',
@@ -189,17 +218,24 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   node scripts/acm/uninstall-template.cjs [target-directory] [옵션]
 
 옵션:
-  --dry-run               : 실제 삭제 없이 제거 대상 시뮬레이션 출력
-  --force, -f             : 대화형 확인 프롬프트 건너뛰기
-  --no-backup             : .acm-backup-* 백업 디렉터리 생성 건너뛰기
-  --lang=<en|ko>, -l      : 출력 언어 지정
-  --rule-file=<파일명>    : 규칙을 제거할 대상 파일 직접 지정 (쉼표 구분 다중 지정 가능)
-  -r <파일명>             : --rule-file 의 축약형
+  --dry-run                : 실제 삭제 없이 제거 대상 시뮬레이션 출력
+  --non-interactive        : 프롬프트 안전 생략 (기본 백업 수행 및 수정된 규칙 블록 보존)
+  --force, -f              : 대화형 확인 프롬프트 생략 및 수정된 규칙 블록까지 강제 제거
+  --no-backup              : .acm-backup-* 백업 생성 건너뛰기
+  --backup-format=<포맷>   : 백업 포맷: zip(기본값), tar.gz, dir
+  --backup-target=<위치>   : 백업 저장 위치: local(기본값), git, both
+  --backup-branch=<이름>   : 백업용 Git orphan 브랜치 이름 (기본값: acm-backups)
+  --backup-remote=<이름>   : 백업 브랜치 푸시용 원격 저장소 이름 (기본값: origin)
+  --lang=<en|ko>, -l       : 출력 언어 지정
+  --rule-file=<파일명>     : 규칙을 제거할 대상 파일 직접 지정 (쉼표 구분 다중 지정 가능)
+  -r <파일명>              : --rule-file 의 축약형
 
 예시:
   node scripts/acm/uninstall-template.cjs .
   node scripts/acm/uninstall-template.cjs ./my-app --dry-run
+  node scripts/acm/uninstall-template.cjs ./my-app --non-interactive
   node scripts/acm/uninstall-template.cjs ./my-app --force
+  node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory 제거(Uninstall) 및 롤백 시작',
     bannerTarget: '  대상 경로 : {{dir}}',
@@ -209,12 +245,30 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     bannerBackup: '  백업 정책 : {{backup}}',
     backupSkip: '백업 생략 (--no-backup)',
     backupActive: '안전 백업 활성화',
+    backupActiveFormat: '활성화 (포맷={{format}}, 위치={{target}})',
     confirmPrompt: '\n정말 대상 프로젝트에서 Agent Context Memory를 제거하시겠습니까? (y/N): ',
+    backupConfirmPrompt: '제거 전 ACM 데이터(.agents/acm)를 백업하시겠습니까?',
+    backupConfirmFallback: '제거 전 ACM 데이터를 백업하시겠습니까? (Y/n): ',
+    backupTargetPrompt: '백업을 저장할 위치를 선택하세요:',
+    backupTargetLocalLabel: '로컬 프로젝트 아카이브 (.acm-backup-*)',
+    backupTargetLocalHint: '프로젝트 루트에 압축 아카이브 파일로 백업',
+    backupTargetGitLabel: 'Git orphan 브랜치 ({{branch}})',
+    backupTargetGitHint: '격리 브랜치 {{branch}}에 스냅샷 커밋 저장 (원격 존재 시 자동 푸시)',
+    backupTargetBothLabel: '둘 다 (Local + Git {{branch}})',
+    backupTargetBothHint: '로컬 아카이브 생성과 Git 브랜치 {{branch}} 업로드를 함께 수행',
+    backupTargetFallback: '백업 저장 위치 선택 [1: Local (기본값), 2: Git ({{branch}}), 3: Both]: ',
+    gitBackupRequiresRepo: 'Git 백업(--backup-target=git|both)은 초기화된 Git 저장소에서만 사용할 수 있습니다.',
+    invalidBackupRef: '유효하지 않은 Git 브랜치 또는 원격 이름입니다: "{{ref}}"',
     cancelled: '\n[취소] 사용자에 의해 제거 작업이 중단되었습니다.\n',
     step1: '\n[1/5] ACM 소유 디렉터리 검사 및 제거 중...',
     dirMissing: '  [미존재 건너뜀] {{path}}',
     dryBackup: '  [미리보기] 백업 디렉터리 생성 예정: {{backupDir}}',
+    dryBackupArchive: '  [미리보기] 백업 아카이브({{format}}) 생성 예정: {{backupFile}}',
+    dryBackupGit: '  [미리보기] Git 브랜치 {{branch}}(원격: {{remote}})에 백업 아카이브({{format}}) 저장 예정: {{backupFile}}',
     backupDone: '  [백업 완료] {{src}} -> {{dest}}',
+    backupArchiveDone: '  [백업 완료] {{format}} 아카이브 생성: {{file}} ({{size}})',
+    backupGitDone: '  [Git 백업 완료] {{branch}} 브랜치에 {{file}} 저장 (커밋: {{sha}})',
+    backupGitPushWarn: '  [경고] 로컬 Git 백업 커밋은 완료되었으나 원격 "{{remote}}" 푸시에 실패했습니다: {{detail}}',
     dryDirDelete: '  [미리보기] 디렉터리 전체 삭제 예정: {{path}}',
     dirDeleted: '  [디렉터리 삭제] {{path}}',
     step2: '\n[2/5] ACM 배포 개별 파일 선별 삭제 중...',
@@ -562,6 +616,21 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskInputRequired: '태스크 입력 객체가 필요합니다.',
     taskTitleRequired: '태스크 제목(title)이 필요합니다.',
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
+    taskDeleteStatusBlocked:
+      '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
+    taskDeleteNonRevertNotice:
+      'ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
+    taskDeleteDoneWarning:
+      '주의: {{code}}는 완료된 태스크입니다{{shaSuffix}}. 삭제 시 ACM 기록에서 제거되며 실제 Git 커밋은 유지됩니다.',
+    hygieneDuplicate:
+      '완료된 태스크 {{relatedCode}}{{shaSuffix}}와 중복·통합된 것으로 보입니다. 완료 처리 또는 삭제를 검토하십시오.',
+    hygieneEmptyPaused:
+      '수행 결과와 대상 영역이 없는 보류 태스크입니다. 불필요하면 삭제하거나 이미 반영되었다면 완료 처리하십시오.',
+    hygieneStale:
+      '{{days}}일간 갱신되지 않은 미완료 태스크입니다. 재개, 완료 처리 또는 삭제를 검토하십시오.',
+    hygienePauseFirstHint:
+      '("{{status}}" 상태는 직접 삭제 불가 — 삭제하려면 먼저 보류/대기로 전환하십시오.)',
     taskNotFound: '태스크를 찾을 수 없습니다: {{id}}',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
@@ -583,18 +652,18 @@ ACM 메모리 DB CLI
   acm <명령어> [하위명령] [옵션]
 
 명령어:
-  id [task|pattern|adr] [--count=N]           무충돌 단축 ID 발급
-  task [list|add|update|complete|show|lease]  태스크 관리
-  pattern [list|add|show]                     지식 패턴 관리
-  adr [list|add|show]                         아키텍처 결정 기록(ADR) 관리
-  search <검색어>                             전체 메모리 FTS5 BM25 통합 검색
-  migrate --to=<sqlite|markdown>              SQLite DB와 Markdown 파일 간 마이그레이션
-  export [--format=json|md] [--out=<경로>]    메모리 저장소 스냅샷 내보내기
-  import <파일> [--strategy=merge|skip|replace] 스냅샷을 메모리 저장소로 가져오기
-  sync [--pull|--push|--status] [--dry-run]   Git orphan 브랜치를 통한 공유 메모리 동기화
-  compact [--dry-run] [--days=N]              오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
-  config [show|get|set]                       .agents/acm/config.json 설정 조회 및 변경
-  stats [--json]                              DB 건수, 용량 및 보존 설정 현황 출력
+  id [task|pattern|adr] [--count=N]                  무충돌 단축 ID 발급
+  task [list|add|update|complete|delete|show|lease]  태스크 관리
+  pattern [list|add|show]                            지식 패턴 관리
+  adr [list|add|show]                                아키텍처 결정 기록(ADR) 관리
+  search <검색어>                                    전체 메모리 FTS5 BM25 통합 검색
+  migrate --to=<sqlite|markdown>                     SQLite DB와 Markdown 파일 간 마이그레이션
+  export [--format=json|md] [--out=<경로>]           메모리 저장소 스냅샷 내보내기
+  import <파일> [--strategy=merge|skip|replace]        스냅샷을 메모리 저장소로 가져오기
+  sync [--pull|--push|--status] [--dry-run]          Git orphan 브랜치를 통한 공유 메모리 동기화
+  compact [--dry-run] [--days=N]                     오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
+  config [show|get|set]                              .agents/acm/config.json 설정 조회 및 변경
+  stats [--json]                                     DB 건수, 용량 및 보존 설정 현황 출력
 
 공통 옵션:
   --json                 JSON 형식으로 출력
@@ -610,7 +679,12 @@ ACM 메모리 DB CLI
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+
+안내:
+  - 진행 중(in_progress) 및 커밋 대기(ready) 상태 태스크는 삭제할 수 없습니다 (대기·보류·완료만 가능).
+  - ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.
 `,
     patternHelp: `
 사용법: acm pattern <하위명령> [옵션]
@@ -658,10 +732,11 @@ ACM 메모리 DB CLI
 사용법: acm export [옵션]
 
 옵션:
-  --format=json|md    내보내기 형식 (기본값: json)
-  --out=<경로>        출력 파일(json) 또는 디렉터리(md) 경로
-  --include-deleted   소프트 삭제된 레코드 포함 (json 전용)
-  --json              JSON 요약 출력
+  --format=json|md|html  내보내기 형식 (기본값: json)
+  --out=<경로>           출력 파일(json/html) 또는 디렉터리(md) 경로
+  --include-deleted      소프트 삭제된 레코드 포함 (json 전용)
+  --no-scrub             html 내보내기 시 Secret Scrubber 비활성화 (비권장)
+  --json                 JSON 요약 출력
 `,
     importHelp: `
 사용법: acm import <파일|-> [옵션]
@@ -676,7 +751,7 @@ ACM 메모리 DB CLI
     missingArg: '[오류] 필수 인자가 누락되었습니다: {{arg}}',
     invalidJsonStdin: '[오류] stdin JSON 입력 파싱에 실패했습니다: {{message}}',
     invalidStrategy: '[오류] 잘못된 가져오기 전략입니다: "{{strategy}}". merge, skip, replace 중 하나를 지정하십시오.',
-    invalidFormat: '[오류] 잘못된 내보내기 형식입니다: "{{format}}". json 또는 md를 지정하십시오.',
+    invalidFormat: '[오류] 잘못된 내보내기 형식입니다: "{{format}}". json, md 또는 html을 지정하십시오.',
     invalidTargetProvider: '[오류] 잘못된 마이그레이션 대상입니다: "{{to}}". sqlite 또는 markdown을 지정하십시오.',
     fileNotFound: '[오류] 입력 파일을 찾을 수 없습니다: {{file}}',
     notFound: '[오류] 레코드를 찾을 수 없습니다: {{id}}',
@@ -689,6 +764,20 @@ ACM 메모리 DB CLI
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
+    taskDeleted:
+      '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
+    taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
+    taskDeleteConfirmHeader: '[태스크 삭제 재확인] {{code}}: {{title}} [{{status}}]',
+    taskDeleteConfirmPrompt: '이 ACM 태스크 기록을 삭제하시겠습니까? (y/N): ',
+    taskDeleteNeedsYes:
+      '[재확인 필요] {{code}}({{title}}) 삭제를 확정하려면 --yes(-y) 옵션을 함께 지정하십시오. 안내: ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
+    cleanupSuggestionsHeader:
+      '[정리 제안] 완료 또는 삭제로 정리가 필요한 태스크 {{count}}건:',
+    cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionActions:
+      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제: npm run acm -- task delete {{code}}',
+    cleanupSuggestionPauseFirst:
+      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease 점유] {{code}} -> {{owner}} (만료: {{expiresAt}})',
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
@@ -699,6 +788,7 @@ ACM 메모리 DB CLI
     migrateAlready: '[안내] 저장소 설정이 이미 "{{to}}"입니다. 레코드를 동기화했습니다.',
     exportJsonDone: '[JSON 내보내기 완료] 스냅샷 저장됨: {{out}}',
     exportMdDone: '[Markdown 내보내기 완료] 마크다운 파일 생성됨: {{out}}',
+    exportHtmlDone: '[HTML 내보내기 완료] 오프라인 뷰어 스냅샷 저장됨: {{out}}',
     importDone: '[가져오기 완료] 전략={{strategy}}: 태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}, 건너뜀={{skipped}}',
     syncHelp: `
 사용법: acm sync [옵션]
@@ -783,5 +873,48 @@ ACM Stdio MCP 서버
 `,
     printConfigHeader: '[ACM MCP] 바로 붙여넣을 수 있는 MCP 클라이언트 JSON 설정 스니펫 (대상 경로: {{rootDir}}):',
     printConfigNote: '안내: 위 "mcpServers" 항목 중 하나를 Antigravity, Claude Code, Cursor 등의 MCP 설정 파일에 병합하세요. 로그는 stderr로만 출력되며 stdio로 JSON-RPC 2.0 통신합니다.',
+  },
+
+  viewer: {
+    viewHelp: `
+사용법: acm view [옵션]
+
+옵션:
+  --tab=<tasks|patterns|adrs|archive>  조회할 탭 선택 (기본값: tasks)
+  --status=<all|active|ready|done|...> 태스크 상태 필터 (기본값: all)
+  --search=<검색어>, -q <검색어>       저장소 내 키워드 검색
+  --id=<코드|UID>                      단일 레코드 상세 조회
+  --limit=<N>                          최대 표시 건수 (기본값: 50)
+  -i, --interactive                    대화형 터미널 UI 실행 (TTY 전용)
+  --read-only                          대화형 TUI에서 쓰기 액션 비활성화
+  --no-color                           ANSI 컬러 출력 비활성화
+  --json                               JSON 형식으로 출력
+`,
+    uiHelp: `
+사용법: acm ui [옵션]
+
+옵션:
+  --port=<N>                           루프백 HTTP 포트 (기본값: 43821, 사용 중 시 자동 폴백)
+  --no-open                            시스템 브라우저 자동 실행 건너뛰기
+  --read-only                          UI에서 태스크 편집 및 DB 정리 기능 비활성화
+  --tab=<tasks|patterns|adrs|archive>  초기 활성 탭 (기본값: tasks)
+  -l, --lang <en|ko>                   뷰어 UI 언어 지정
+`,
+    invalidTab: '[오류] 잘못된 뷰어 탭입니다: "{{tab}}". tasks, patterns, adrs, archive 중 하나를 지정하십시오.',
+    invalidStatus: '[오류] 잘못된 태스크 상태 필터 또는 값입니다: "{{status}}".',
+    invalidPort: '[오류] 잘못된 포트 번호입니다: "{{port}}". 0에서 65535 사이의 정수를 지정하십시오.',
+    doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(npm run acm:commit)을 사용하십시오.',
+    doneTaskImmutable: '[오류] 이미 완료된 태스크({{code}})는 뷰어에서 수정할 수 없습니다.',
+    readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
+    deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
+    completeConfirmRequired:
+      '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
+    nonTtyFallback: '[안내] 비대화형 터미널이 감지되어 TUI 대신 정적 뷰어 출력을 표시합니다.',
+    clackUnavailableFallback:
+      '[안내] 현재 환경에서 @clack/prompts를 불러올 수 없어 대화형 TUI 대신 정적 뷰어 출력을 표시합니다.',
+    serverStarted: '[ACM UI] 로컬 루프백 뷰어가 실행되었습니다: {{url}}',
+    serverReadOnlyNote: '         모드: 읽기 전용 (--read-only)',
+    serverStopHint: '         종료하려면 Ctrl+C를 누르십시오.',
+    serverClosed: '[ACM UI] 로컬 뷰어 서버가 종료되었습니다.',
   },
 };

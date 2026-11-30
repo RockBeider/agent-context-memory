@@ -6,6 +6,7 @@
  * Transport: Newline-delimited JSON-RPC 2.0 over stdin/stdout (diagnostics strictly to stderr).
  */
 
+const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { ACM_MANIFEST } = require('./acm-manifest.cjs');
@@ -14,8 +15,48 @@ const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { isValidRefName, syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
+const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('./storage/task-hygiene.cjs');
+const { toDisplayStatus } = require('./storage/id-utils.cjs');
+const {
+  getViewerOverview,
+  listViewerItems,
+  searchViewerItems,
+  getViewerItemDetail,
+  upsertViewerTask,
+  deleteViewerTask,
+  completeViewerTask,
+  runViewerCompact,
+} = require('./viewer/read-model.cjs');
+const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
+const ACM_VIEWER_RESOURCE_URI = 'ui://acm/viewer.html';
+const ACM_VIEWER_MIME_TYPE = 'text/html;profile=mcp-app';
+
+const RESOURCES = [
+  {
+    uri: ACM_VIEWER_RESOURCE_URI,
+    name: 'ACM Memory Viewer',
+    description:
+      'Interactive local memory viewer for ACM tasks, patterns, ADRs, and cold archive.',
+    mimeType: ACM_VIEWER_MIME_TYPE,
+    _meta: {
+      ui: {
+        prefersBorder: false,
+      },
+    },
+  },
+];
+
+const ROOT_DIR_PROPERTY = {
+  type: 'string',
+  description:
+    'Optional absolute path to target ACM workspace root (overrides server default rootDir for multi-workspace sessions).',
+};
 
 const TOOLS = [
   {
@@ -24,7 +65,9 @@ const TOOLS = [
       'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, Git availability, and sync metadata.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        rootDir: ROOT_DIR_PROPERTY,
+      },
       additionalProperties: false,
     },
   },
@@ -55,6 +98,7 @@ const TOOLS = [
           minimum: 0,
           description: 'Optional approximate token budget cap (0 = unlimited).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['query'],
       additionalProperties: false,
@@ -75,6 +119,7 @@ const TOOLS = [
           type: 'boolean',
           description: 'Whether to include completed tasks when status is omitted (default: false).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -130,6 +175,7 @@ const TOOLS = [
           type: 'boolean',
           description: 'Skip strict 3-element [Ready] validation (default: false).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -149,6 +195,29 @@ const TOOLS = [
           type: 'string',
           description: 'Optional Git commit SHA or completion reference.',
         },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_delete',
+    description:
+      'Delete an ACM task tracking record (todo, paused, or done tasks only; in_progress and ready tasks cannot be deleted). IMPORTANT: This deletes ONLY the ACM task record and does NOT revert code changes or Git commits. Calling without confirm=true returns a confirmation preview instead of deleting; always ask the user to confirm before passing confirm=true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: {
+          type: 'string',
+          description: 'Task UID, code (e.g. TSK-K7M29A or legacy TSK-1), or unambiguous prefix.',
+        },
+        confirm: {
+          type: 'boolean',
+          description:
+            'Must be true ONLY after explicit user re-confirmation (including notice that code/Git commits are not reverted). Omitting or false returns a requiresConfirmation preview.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['idOrCode'],
       additionalProperties: false,
@@ -208,6 +277,7 @@ const TOOLS = [
           enum: ['shared', 'local'],
           description: 'Record sharing scope (default: shared).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['title'],
       additionalProperties: false,
@@ -223,6 +293,7 @@ const TOOLS = [
           type: 'string',
           description: 'Pattern UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['idOrCode'],
       additionalProperties: false,
@@ -279,6 +350,7 @@ const TOOLS = [
           enum: ['shared', 'local'],
           description: 'Record sharing scope (default: shared).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['title'],
       additionalProperties: false,
@@ -312,6 +384,7 @@ const TOOLS = [
           type: 'boolean',
           description: 'Enable outbound secret scrubbing before push (default: true).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -345,8 +418,104 @@ const TOOLS = [
           type: 'boolean',
           description: 'Write archived completed tasks to .agents/acm/memory/archive/tasks-YYYY.jsonl (default: false).',
         },
+        rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_viewer',
+    title: 'ACM Memory',
+    description:
+      'Open interactive ACM Memory Viewer (tasks, patterns, ADRs, archive) in the IDE side pane, sidebar, or inline. Returns a concise text summary for non-UI MCP clients.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['tasks', 'patterns', 'adrs', 'archive'],
+          description: 'Initial active viewer tab (default: tasks).',
+        },
+        status: {
+          type: 'string',
+          enum: ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'],
+          description: 'Initial task status filter (default: all).',
+        },
+        query: {
+          type: 'string',
+          description: 'Optional search query to pre-filter records.',
+        },
+        readOnly: {
+          type: 'boolean',
+          description: 'Disable lightweight write controls in the UI (default: false).',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        resourceUri: ACM_VIEWER_RESOURCE_URI,
+      },
+      'ui/resourceUri': ACM_VIEWER_RESOURCE_URI,
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'ACM Memory' },
+          { type: 'global', title: 'ACM Memory' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'acm_viewer_data',
+    title: 'ACM Viewer Data',
+    description:
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['overview', 'items', 'search', 'detail', 'task_upsert', 'task_delete', 'task_complete', 'compact'],
+          description: 'Viewer operation to execute.',
+        },
+        tab: {
+          type: 'string',
+          description: 'Target tab for items action (tasks, patterns, adrs, archive).',
+        },
+        status: {
+          type: 'string',
+          description: 'Task status filter for items action.',
+        },
+        query: {
+          type: 'string',
+          description: 'Search query string for search action.',
+        },
+        kind: {
+          type: 'string',
+          description: 'Record kind filter for search or detail action.',
+        },
+        idOrCode: {
+          type: 'string',
+          description: 'Record UID, code, or unambiguous prefix for detail action.',
+        },
+        limit: {
+          type: 'integer',
+          description: 'Optional result limit.',
+        },
+        payload: {
+          type: 'object',
+          description: 'Payload object for task_upsert or compact actions.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
     },
   },
 ];
@@ -423,12 +592,47 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
         },
       },
     },
+    globalMultiWorkspace: {
+      mcpServers: {
+        'agent-context-memory': {
+          command: 'npx',
+          args: ['-y', 'agent-context-memory', 'mcp'],
+        },
+      },
+      note: 'Omit fixed ACM_ROOT_DIR / --root and pass optional rootDir per tool call to isolate multiple workspaces safely.',
+    },
   };
+}
+
+function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
+  if (rawRootDir === undefined || rawRootDir === null) {
+    return defaultRootDir;
+  }
+  const trimmed = String(rawRootDir).trim();
+  if (!trimmed) {
+    return defaultRootDir;
+  }
+  const resolved = path.resolve(trimmed);
+  let isDir = false;
+  try {
+    isDir = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
+  } catch (_) {
+    isDir = false;
+  }
+  if (!isDir) {
+    throw new Error(`Invalid rootDir: "${rawRootDir}" does not exist or is not a directory.`);
+  }
+  return resolved;
 }
 
 function executeToolCall(name, rawArgs, ctx) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
-  const { rootDir, lang, tr } = ctx;
+  const effectiveRootDir = resolveEffectiveRootDir(args.rootDir, ctx.rootDir);
+  const isDefaultRoot = effectiveRootDir === ctx.rootDir;
+  const effectiveLang = isDefaultRoot
+    ? ctx.lang
+    : resolveLanguage(effectiveRootDir, ctx.explicitLang || null);
+  const effectiveTr = isDefaultRoot ? ctx.tr : createTranslator(effectiveLang);
 
   if (name === 'acm_sync') {
     const direction = args.direction || 'status';
@@ -436,27 +640,132 @@ function executeToolCall(name, rawArgs, ctx) {
       throw new Error(`Invalid sync direction: "${direction}". Expected both, pull, push, or status.`);
     }
     if (args.branch !== undefined && !isValidRefName(args.branch)) {
-      throw new Error(tr('dbCli.syncInvalidRef', { ref: args.branch }));
+      throw new Error(effectiveTr('dbCli.syncInvalidRef', { ref: args.branch }));
     }
     if (args.remote !== undefined && !isValidRefName(args.remote)) {
-      throw new Error(tr('dbCli.syncInvalidRef', { ref: args.remote }));
+      throw new Error(effectiveTr('dbCli.syncInvalidRef', { ref: args.remote }));
     }
-    return syncWithGitOrphan(rootDir, {
+    return syncWithGitOrphan(effectiveRootDir, {
       direction,
       dryRun: Boolean(args.dryRun),
       branch: args.branch,
       remote: args.remote,
       autoScrub: args.autoScrub !== undefined ? Boolean(args.autoScrub) : undefined,
-      lang,
+      lang: effectiveLang,
     });
   }
 
-  const config = loadConfig(rootDir);
+  if (name === 'acm_viewer') {
+    const tab = args.tab || 'tasks';
+    const status = args.status || 'all';
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const readOnly = Boolean(args.readOnly);
+    const overview = getViewerOverview(effectiveRootDir, { lang: effectiveLang });
+    const listRes = query
+      ? searchViewerItems(effectiveRootDir, {
+          query,
+          kind: tab === 'archive' ? 'archive' : 'all',
+          limit: 100,
+          lang: effectiveLang,
+        })
+      : listViewerItems(effectiveRootDir, {
+          tab,
+          status,
+          limit: 100,
+          lang: effectiveLang,
+        });
+
+    const topLines = (listRes.items || [])
+      .slice(0, 5)
+      .map((it) => `- ${it.code} [${it.statusLabel || it.status}] ${it.title}`);
+    const summaryText = [
+      `[ACM Viewer] provider=${overview.provider} tasks=${overview.counts.tasks.visible} (active=${overview.counts.tasks.active}, ready=${overview.counts.tasks.ready}) patterns=${overview.counts.patterns.total} adrs=${overview.counts.adrs.total} archive=${overview.counts.archive}`,
+      `Tab=${tab} (${listRes.total} total)${query ? ` query="${query}"` : ''}:`,
+      ...topLines,
+    ].join('\n');
+
+    return {
+      __mcpStructured: true,
+      text: summaryText,
+      structuredContent: {
+        ok: true,
+        rootDir: effectiveRootDir,
+        readOnly,
+        tab,
+        status,
+        query,
+        overview,
+        items: listRes.items,
+        total: listRes.total,
+      },
+    };
+  }
+
+  if (name === 'acm_viewer_data') {
+    const action = String(args.action || '').trim();
+    const payload = args.payload && typeof args.payload === 'object' ? args.payload : {};
+    let data;
+    switch (action) {
+      case 'overview':
+        data = getViewerOverview(effectiveRootDir, { lang: effectiveLang });
+        break;
+      case 'items':
+        data = listViewerItems(effectiveRootDir, {
+          tab: args.tab || 'tasks',
+          status: args.status || 'all',
+          limit: args.limit !== undefined ? Number(args.limit) : 200,
+          lang: effectiveLang,
+        });
+        break;
+      case 'search':
+        data = searchViewerItems(effectiveRootDir, {
+          query: args.query || '',
+          kind: args.kind || 'all',
+          limit: args.limit !== undefined ? Number(args.limit) : 50,
+          lang: effectiveLang,
+        });
+        break;
+      case 'detail':
+        data = {
+          ok: true,
+          item: getViewerItemDetail(effectiveRootDir, {
+            kind: args.kind || '',
+            idOrCode: args.idOrCode || '',
+            lang: effectiveLang,
+          }),
+        };
+        break;
+      case 'task_upsert':
+        data = upsertViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_delete':
+        data = deleteViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_complete':
+        data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'compact':
+        data = runViewerCompact(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      default:
+        throw new Error(`Unknown viewer data action: ${action}`);
+    }
+    return {
+      __mcpStructured: true,
+      text: JSON.stringify(data, null, 2),
+      structuredContent: data,
+    };
+  }
+
+  const config = loadConfig(effectiveRootDir);
   const skipProjForCall =
-    name !== 'acm_task_upsert' && name !== 'acm_task_complete' && name !== 'acm_compact';
-  const store = createMemoryStore(rootDir, {
+    name !== 'acm_task_upsert' &&
+    name !== 'acm_task_complete' &&
+    name !== 'acm_task_delete' &&
+    name !== 'acm_compact';
+  const store = createMemoryStore(effectiveRootDir, {
     config,
-    lang,
+    lang: effectiveLang,
     skipProjection: skipProjForCall,
   });
 
@@ -472,13 +781,16 @@ function executeToolCall(name, rawArgs, ctx) {
           owner: task.owner || '',
           groupName: task.groupName || '',
         }));
-        const gitEnv = checkGitEnvironment(rootDir);
+        const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+        const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
+        const gitEnv = checkGitEnvironment(effectiveRootDir);
         const payload = {
           provider: stats.provider,
-          rootDir,
+          rootDir: effectiveRootDir,
           stats,
           retention: config.retention,
           activeTasks,
+          cleanupSuggestions,
           syncConfig: config.sync,
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
@@ -493,7 +805,7 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'acm_search': {
         const query = typeof args.query === 'string' ? args.query.trim() : '';
         if (!query) {
-          throw new Error(tr('dbCli.missingArg', { arg: 'query' }));
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'query' }));
         }
         const results = store.search(query, {
           kind: args.kind || 'all',
@@ -512,10 +824,13 @@ function executeToolCall(name, rawArgs, ctx) {
           status: args.status,
           includeDone: Boolean(args.includeDone),
         });
+        const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+        const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
         return {
           provider: config.storage.provider,
           count: tasks.length,
           tasks,
+          cleanupSuggestions,
         };
       }
 
@@ -524,7 +839,7 @@ function executeToolCall(name, rawArgs, ctx) {
         if (args.idOrCode !== undefined && args.idOrCode !== null && String(args.idOrCode).trim()) {
           existing = store.getTask(String(args.idOrCode).trim());
           if (!existing || existing.deletedAt) {
-            throw new Error(tr('dbCli.notFound', { id: args.idOrCode }));
+            throw new Error(effectiveTr('dbCli.notFound', { id: args.idOrCode }));
           }
         }
 
@@ -544,7 +859,7 @@ function executeToolCall(name, rawArgs, ctx) {
 
         const task = store.upsertTask(payload, {
           skipValidation: Boolean(args.skipValidation),
-          lang,
+          lang: effectiveLang,
         });
         return {
           action: existing ? 'updated' : 'created',
@@ -555,16 +870,70 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'acm_task_complete': {
         const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
         if (!idOrCode) {
-          throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
         }
         const commitSha =
           args.commitSha !== undefined && args.commitSha !== null && String(args.commitSha).trim()
             ? String(args.commitSha).trim()
             : null;
-        const task = store.completeTask(idOrCode, commitSha, { lang });
+        const task = store.completeTask(idOrCode, commitSha, { lang: effectiveLang });
         return {
           completed: true,
           task,
+        };
+      }
+
+      case 'acm_task_delete': {
+        const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
+        if (!idOrCode) {
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
+        }
+        const target = store.getTask(idOrCode);
+        if (!target || target.deletedAt) {
+          throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+        }
+        if (!isTaskDeletable(target)) {
+          throw new Error(
+            effectiveTr('storage.taskDeleteStatusBlocked', {
+              code: target.code,
+              status: toDisplayStatus(target.status, effectiveLang),
+            })
+          );
+        }
+        const notice = getTaskDeleteNonRevertNotice(effectiveLang);
+        const warning =
+          target.status === 'done'
+            ? effectiveTr('storage.taskDeleteDoneWarning', {
+                code: target.code,
+                shaSuffix: target.commitSha ? ` (SHA: ${String(target.commitSha).slice(0, 7)})` : '',
+              })
+            : null;
+
+        if (args.confirm !== true) {
+          return {
+            deleted: false,
+            requiresConfirmation: true,
+            task: {
+              uid: target.uid,
+              code: target.code,
+              title: target.title,
+              status: target.status,
+              commitSha: target.commitSha || null,
+            },
+            notice,
+            warning,
+            message: effectiveTr('dbCli.taskDeleteNeedsYes', {
+              code: target.code,
+              title: target.title,
+            }),
+          };
+        }
+
+        const deleted = store.deleteTask(target.uid, { lang: effectiveLang });
+        return {
+          deleted: true,
+          task: deleted,
+          notice,
         };
       }
 
@@ -582,7 +951,7 @@ function executeToolCall(name, rawArgs, ctx) {
           'author',
           'scope',
         ]);
-        const pattern = store.upsertPattern(payload, { lang });
+        const pattern = store.upsertPattern(payload, { lang: effectiveLang });
         return {
           saved: true,
           pattern,
@@ -592,11 +961,11 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'acm_pattern_get': {
         const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
         if (!idOrCode) {
-          throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
         }
         const pattern = store.getPattern(idOrCode);
         if (!pattern || pattern.deletedAt) {
-          throw new Error(tr('dbCli.notFound', { id: idOrCode }));
+          throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
         }
         return { pattern };
       }
@@ -615,7 +984,7 @@ function executeToolCall(name, rawArgs, ctx) {
           'author',
           'scope',
         ]);
-        const adr = store.upsertAdr(payload, { lang });
+        const adr = store.upsertAdr(payload, { lang: effectiveLang });
         return {
           saved: true,
           adr,
@@ -628,7 +997,7 @@ function executeToolCall(name, rawArgs, ctx) {
           dryRun,
           vacuum: args.vacuum !== undefined ? Boolean(args.vacuum) : true,
           exportArchive: Boolean(args.exportArchive),
-          lang,
+          lang: effectiveLang,
         };
         if (args.doneTaskFtsDays !== undefined) {
           compactOpts.doneTaskFtsDays = Number(args.doneTaskFtsDays);
@@ -688,6 +1057,7 @@ function handleJsonRpcMessage(msg, ctx) {
           protocolVersion: requestedVersion,
           capabilities: {
             tools: {},
+            resources: {},
           },
           serverInfo: {
             name: 'agent-context-memory',
@@ -715,6 +1085,54 @@ function handleJsonRpcMessage(msg, ctx) {
       };
     }
 
+    case 'resources/list': {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: RESOURCES,
+        },
+      };
+    }
+
+    case 'resources/read': {
+      const uri = params && typeof params.uri === 'string' ? params.uri : '';
+      if (uri !== ACM_VIEWER_RESOURCE_URI) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32602,
+            message: `Unknown resource URI: ${uri}`,
+          },
+        };
+      }
+      const html = renderViewerHtml({
+        mode: 'mcp-app',
+        lang: ctx.lang,
+        readOnly: false,
+        hostLabel: 'MCP App',
+      });
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [
+            {
+              uri: ACM_VIEWER_RESOURCE_URI,
+              mimeType: ACM_VIEWER_MIME_TYPE,
+              text: html,
+              _meta: {
+                ui: {
+                  prefersBorder: false,
+                },
+              },
+            },
+          ],
+        },
+      };
+    }
+
     case 'tools/call': {
       const toolName = params && typeof params.name === 'string' ? params.name : '';
       if (!toolName || !TOOLS_BY_NAME.has(toolName)) {
@@ -730,6 +1148,21 @@ function handleJsonRpcMessage(msg, ctx) {
 
       try {
         const payload = executeToolCall(toolName, params.arguments, ctx);
+        if (payload && payload.__mcpStructured) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: payload.text,
+                },
+              ],
+              structuredContent: payload.structuredContent,
+            },
+          };
+        }
         return {
           jsonrpc: '2.0',
           id,
@@ -778,9 +1211,10 @@ function createMcpServer(options = {}) {
   const rootDir = path.resolve(
     options.rootDir || process.env.ACM_ROOT_DIR || process.cwd()
   );
-  const lang = resolveLanguage(rootDir, options.lang || null);
+  const explicitLang = options.explicitLang !== undefined ? options.explicitLang : options.lang || null;
+  const lang = resolveLanguage(rootDir, explicitLang);
   const tr = createTranslator(lang);
-  const ctx = { rootDir, lang, tr };
+  const ctx = { rootDir, lang, explicitLang, tr };
 
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
@@ -875,7 +1309,7 @@ function main(argv = process.argv.slice(2)) {
     process.exit(0);
   }
 
-  const server = createMcpServer({ rootDir, lang });
+  const server = createMcpServer({ rootDir, lang, explicitLang: parsedLang || null });
   server.done.then((code) => process.exit(code));
 }
 
@@ -885,6 +1319,9 @@ if (require.main === module) {
 
 module.exports = {
   TOOLS,
+  RESOURCES,
+  ACM_VIEWER_RESOURCE_URI,
+  ACM_VIEWER_MIME_TYPE,
   DEFAULT_PROTOCOL_VERSION,
   parseMcpArgs,
   buildMcpConfigSnippets,

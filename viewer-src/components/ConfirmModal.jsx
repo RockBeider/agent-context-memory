@@ -1,0 +1,117 @@
+/**
+ * viewer-src/components/ConfirmModal.jsx
+ *
+ * 태스크 삭제(비원복 고지 포함) 및 완료 처리 재확인 모달.
+ * 샌드박스 MCP App iframe과 호환되도록 window.confirm 대신 모달 UI를 사용한다.
+ */
+
+import { useEffect, useState } from 'preact/hooks';
+import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-preact';
+
+export function ConfirmModal({
+  open,
+  mode,
+  task,
+  suggestedCommitSha,
+  loading,
+  errorMsg,
+  copy,
+  onClose,
+  onConfirm,
+}) {
+  const [commitSha, setCommitSha] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setCommitSha(suggestedCommitSha || '');
+    }
+  }, [open, suggestedCommitSha, task && task.code]);
+
+  if (!open || !task) return null;
+
+  const isDelete = mode === 'delete';
+  const titleText = isDelete ? copy.deleteModalTitle : copy.completeModalTitle;
+
+  return (
+    <div
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirmModalTitle"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loading) onClose();
+      }}
+    >
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="confirmModalTitle">{titleText}</h3>
+          <button
+            type="button"
+            class="btn btn-icon btn-ghost"
+            onClick={onClose}
+            disabled={loading}
+            aria-label={copy.cancel}
+          >
+            <X size={16} class="icon" />
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <div class="confirm-target-box">
+            <div class="confirm-target-top">
+              <span class="code-chip">{task.code}</span>
+              <span class="status-pill tone-neutral">{task.statusLabel || task.status}</span>
+            </div>
+            <div class="confirm-target-title">{task.title}</div>
+          </div>
+
+          {isDelete ? (
+            <>
+              <div class="notice-box warn">
+                <AlertTriangle size={14} class="icon" />
+                <span>{copy.deleteNonRevertNotice}</span>
+              </div>
+              {task.status === 'done' && (
+                <div class="notice-box danger">
+                  <AlertTriangle size={14} class="icon" />
+                  <span>{copy.deleteDoneWarning}</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div class="modal-hint">{copy.completeConfirmHint}</div>
+              <div class="field">
+                <label for="confirmCommitShaInput">{copy.completeCommitShaLabel}</label>
+                <input
+                  id="confirmCommitShaInput"
+                  type="text"
+                  value={commitSha}
+                  onInput={(e) => setCommitSha(e.target.value)}
+                  placeholder="e.g. 1af644c"
+                />
+              </div>
+            </>
+          )}
+
+          {errorMsg && <div class="status-banner err" style={{ margin: 0 }}>{errorMsg}</div>}
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn" onClick={onClose} disabled={loading}>
+            {copy.cancel}
+          </button>
+          <button
+            type="button"
+            class={`btn ${isDelete ? 'btn-danger' : 'btn-primary'}`}
+            disabled={loading}
+            onClick={() => onConfirm(commitSha.trim())}
+          >
+            {isDelete ? <Trash2 size={13} class="icon" /> : <CheckCircle2 size={13} class="icon" />}
+            <span>{isDelete ? copy.deleteConfirmBtn : copy.completeConfirmBtn}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

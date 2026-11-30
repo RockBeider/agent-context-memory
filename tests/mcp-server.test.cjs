@@ -9,6 +9,7 @@ const path = require('path');
 const assert = require('assert');
 const os = require('os');
 const readline = require('readline');
+const vm = require('vm');
 const { spawn, spawnSync, execSync } = require('child_process');
 
 console.log('=== Starting Agent Context Memory Stdio MCP Server E2E Tests ===');
@@ -155,6 +156,14 @@ async function runTests() {
         snippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/scripts/acm/mcp-server.cjs'),
       'Invalid localNodeScript config snippet (expected scripts/acm/mcp-server.cjs)'
     );
+    assert.ok(
+      snippets.globalMultiWorkspace &&
+        snippets.globalMultiWorkspace.mcpServers &&
+        snippets.globalMultiWorkspace.mcpServers['agent-context-memory'] &&
+        snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].args.includes('mcp') &&
+        !snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].env,
+      'Invalid globalMultiWorkspace config snippet'
+    );
 
     const printHumanRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config'], {
       cwd: ROOT_DIR,
@@ -211,6 +220,7 @@ async function runTests() {
     assert.strictEqual(initRpc.id, 1);
     assert.strictEqual(initRpc.result.serverInfo.name, 'agent-context-memory');
     assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.tools, 'capabilities.tools missing');
+    assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.resources, 'capabilities.resources missing');
 
     client.sendNotification('notifications/initialized', {});
     const pingRpc = await client.sendRequest('ping', {}, 2);
@@ -226,16 +236,25 @@ async function runTests() {
       'acm_task_list',
       'acm_task_upsert',
       'acm_task_complete',
+      'acm_task_delete',
       'acm_pattern_save',
       'acm_pattern_get',
       'acm_adr_add',
       'acm_sync',
       'acm_compact',
+      'acm_viewer',
+      'acm_viewer_data',
     ];
     assert.deepStrictEqual(toolNames, expectedTools, `Tool list mismatch: ${JSON.stringify(toolNames)}`);
     for (const tool of listRpc.result.tools) {
       assert.strictEqual(tool.inputSchema.type, 'object', `Invalid schema for ${tool.name}`);
     }
+    const viewerToolMeta = listRpc.result.tools.find((t) => t.name === 'acm_viewer')._meta;
+    assert.strictEqual(viewerToolMeta.ui.resourceUri, 'ui://acm/viewer.html');
+    const entryTypes = viewerToolMeta['com.google.antigravity/ui'].entrypoints.map((e) => e.type);
+    assert.ok(entryTypes.includes('aux_pane') && entryTypes.includes('global'), 'acm_viewer missing aux_pane/global entrypoints');
+    const viewerDataMeta = listRpc.result.tools.find((t) => t.name === 'acm_viewer_data')._meta;
+    assert.deepStrictEqual(viewerDataMeta.ui.visibility, ['app']);
 
     // 3-3. acm_status
     const statusPayload = parseToolPayload(
@@ -466,6 +485,365 @@ async function runTests() {
       `${optInPayload.task.code} was not projected to .agents/acm/task/task.md after opt-in`
     );
 
+    // 3-11d. Multi-workspace rootDir isolation on the same MCP server instance
+    const repoB = path.join(tempRoot, 'repo-b');
+    fs.mkdirSync(repoB, { recursive: true });
+    fs.writeFileSync(
+      path.join(repoB, 'package.json'),
+      JSON.stringify({ name: 'mcp-host-app-b', version: '1.0.0', scripts: {} }, null, 2)
+    );
+    const initBRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
+      { cwd: repoB, encoding: 'utf-8' }
+    );
+    assert.strictEqual(initBRes.status, 0, `repoB init failed: ${initBRes.stderr || initBRes.stdout}`);
+
+    const statusBPayload = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: { rootDir: repoB } }, 23)
+    );
+    assert.strictEqual(path.resolve(statusBPayload.rootDir), path.resolve(repoB));
+    assert.strictEqual(statusBPayload.stats.tasks.total, 0);
+
+    const upsertBPayload = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: {
+            rootDir: repoB,
+            title: 'Isolated RepoB MultiWorkspace Task',
+            status: 'in_progress',
+            purpose: 'Verify rootDir isolates RepoB from RepoA',
+          },
+        },
+        24
+      )
+    );
+    const taskBCode = upsertBPayload.task.code;
+
+    const listBPayload = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_task_list', arguments: { rootDir: repoB } }, 25)
+    );
+    assert.strictEqual(listBPayload.count, 1);
+    assert.strictEqual(listBPayload.tasks[0].code, taskBCode);
+
+    const searchBPayload = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { rootDir: repoB, query: 'MultiWorkspace' } },
+        26
+      )
+    );
+    assert.ok(searchBPayload.results.some((r) => r.code === taskBCode), 'RepoB search did not find RepoB task');
+
+    const listAPayload = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_task_list', arguments: { includeDone: true } }, 27)
+    );
+    assert.ok(!listAPayload.tasks.some((t) => t.code === taskBCode), 'RepoB task leaked into RepoA');
+
+    const invalidRootResp = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_status', arguments: { rootDir: path.join(tempRoot, 'nonexistent-workspace') } },
+      28
+    );
+    assert.strictEqual(invalidRootResp.result.isError, true, 'Invalid rootDir should return isError=true');
+    const invalidRootPayload = parseToolPayload(invalidRootResp);
+    assert.ok(invalidRootPayload.error.includes('Invalid rootDir'), `Unexpected error: ${invalidRootPayload.error}`);
+
+    // 3-11e. Phase B: MCP Apps resources/list, resources/read, acm_viewer, acm_viewer_data
+    const resListRpc = await client.sendRequest('resources/list', {}, 29);
+    assert.ok(Array.isArray(resListRpc.result.resources));
+    assert.strictEqual(resListRpc.result.resources[0].uri, 'ui://acm/viewer.html');
+    assert.strictEqual(resListRpc.result.resources[0].mimeType, 'text/html;profile=mcp-app');
+
+    const resReadRpc = await client.sendRequest('resources/read', { uri: 'ui://acm/viewer.html' }, 30);
+    const uiContent = resReadRpc.result.contents[0];
+    assert.strictEqual(uiContent.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(!/<script[^>]+src=/i.test(uiContent.text), 'MCP App HTML must not include external script src');
+    assert.ok(!/<link[^>]+href=/i.test(uiContent.text), 'MCP App HTML must not include external link href');
+    assert.ok(uiContent.text.includes('ui/initialize'), 'MCP App HTML missing ui/initialize');
+    assert.ok(uiContent.text.includes('com.google.antigravity/toggle-aux-pane'), 'MCP App HTML missing toggle-aux-pane');
+    const scriptMatch = uiContent.text.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'MCP App HTML missing inline script');
+    new vm.Script(scriptMatch[1]);
+
+    const resUnknownRpc = await client.sendRequest('resources/read', { uri: 'ui://acm/missing.html' }, 31);
+    assert.strictEqual(resUnknownRpc.error.code, -32602);
+
+    const viewerResp = await client.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 32);
+    assert.ok(viewerResp.result.content[0].text.includes('[ACM Viewer]'));
+    assert.ok(viewerResp.result.structuredContent && viewerResp.result.structuredContent.overview);
+    assert.strictEqual(
+      path.resolve(viewerResp.result.structuredContent.rootDir),
+      path.resolve(repoDir)
+    );
+
+    const viewerBResp = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer', arguments: { rootDir: repoB } },
+      33
+    );
+    assert.strictEqual(
+      path.resolve(viewerBResp.result.structuredContent.rootDir),
+      path.resolve(repoB)
+    );
+    assert.ok(
+      viewerBResp.result.structuredContent.items.some((i) => i.code === taskBCode),
+      'acm_viewer with rootDir=repoB must return RepoB tasks'
+    );
+
+    const dataOv = (
+      await client.sendRequest('tools/call', { name: 'acm_viewer_data', arguments: { action: 'overview' } }, 34)
+    ).result.structuredContent;
+    assert.strictEqual(dataOv.provider, 'sqlite');
+
+    const dataItemsTasks = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'tasks' } },
+        35
+      )
+    ).result.structuredContent;
+    assert.ok(Array.isArray(dataItemsTasks.items));
+
+    const dataItemsPat = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'patterns' } },
+        36
+      )
+    ).result.structuredContent;
+    assert.ok(dataItemsPat.items.length >= 1);
+
+    const dataItemsAdr = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'adrs' } },
+        37
+      )
+    ).result.structuredContent;
+    assert.ok(dataItemsAdr.items.length >= 1);
+
+    const dataSearch = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'search', query: 'Stdio' } },
+        38
+      )
+    ).result.structuredContent;
+    assert.ok(dataSearch.items.length >= 1);
+
+    const dataBlockedDone = await client.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: { action: 'task_upsert', payload: { title: 'Blocked', status: 'done' } },
+      },
+      39
+    );
+    assert.strictEqual(dataBlockedDone.result.isError, true, 'acm_viewer_data must block status=done');
+
+    const dataCreated = (
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: { action: 'task_upsert', payload: { title: 'Created From MCP App', status: 'todo' } },
+        },
+        40
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataCreated.ok, true);
+    assert.strictEqual(dataCreated.task.status, 'todo');
+
+    const dataCompact = (
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: { action: 'compact', payload: { dryRun: true } },
+        },
+        41
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataCompact.ok, true);
+    assert.strictEqual(dataCompact.result.dryRun, true);
+
+    // 3-11b. acm_task_delete policy + re-confirmation + cleanup suggestions + acm_viewer_data task_delete/task_complete
+    const mcpProg = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP InProgress Keep', status: 'in_progress' } },
+        42
+      )
+    ).task;
+    const mcpReady = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: {
+            title: 'MCP Ready Keep',
+            status: 'ready',
+            purpose: 'Verify ready delete block',
+            results: ['Blocked'],
+            targets: ['scripts/acm/mcp-server.cjs'],
+          },
+        },
+        43
+      )
+    ).task;
+    const mcpEmptyPaused = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Empty Paused Candidate', status: 'paused' } },
+        44
+      )
+    ).task;
+    const mcpDoneRef = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Base Completed Work', status: 'todo' } },
+        45
+      )
+    ).task;
+    await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_complete', arguments: { idOrCode: mcpDoneRef.code, commitSha: 'cafebabe123456' } },
+      46
+    );
+    const mcpDupPaused = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: { title: `Duplicate of ${mcpDoneRef.code}`, status: 'paused' },
+        },
+        47
+      )
+    ).task;
+
+    const statusWithSug = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, 48)
+    );
+    assert.ok(Array.isArray(statusWithSug.cleanupSuggestions));
+    assert.ok(statusWithSug.cleanupSuggestions.some((s) => s.code === mcpEmptyPaused.code && s.reasonCode === 'empty_paused'));
+    assert.ok(
+      statusWithSug.cleanupSuggestions.some(
+        (s) =>
+          s.code === mcpDupPaused.code &&
+          s.reasonCode === 'duplicate_or_superseded' &&
+          s.suggestedCommitSha === 'cafebabe123456'
+      )
+    );
+
+    const listPausedSug = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_task_list', arguments: { status: 'paused' } }, 49)
+    );
+    assert.ok(listPausedSug.cleanupSuggestions.some((s) => s.code === mcpEmptyPaused.code));
+
+    const delProgBlocked = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_delete', arguments: { idOrCode: mcpProg.code, confirm: true } },
+      50
+    );
+    assert.strictEqual(delProgBlocked.result.isError, true, 'Expected in_progress delete to fail');
+
+    const delReadyBlocked = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_delete', arguments: { idOrCode: mcpReady.code, confirm: true } },
+      51
+    );
+    assert.strictEqual(delReadyBlocked.result.isError, true, 'Expected ready delete to fail');
+
+    const delNeedConfirm = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_delete', arguments: { idOrCode: mcpEmptyPaused.code } },
+        52
+      )
+    );
+    assert.strictEqual(delNeedConfirm.deleted, false);
+    assert.strictEqual(delNeedConfirm.requiresConfirmation, true);
+    assert.ok(/not reverted|원복되지/i.test(delNeedConfirm.notice));
+
+    const delConfirmed = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_delete', arguments: { idOrCode: mcpEmptyPaused.code, confirm: true } },
+        53
+      )
+    );
+    assert.strictEqual(delConfirmed.deleted, true);
+    assert.strictEqual(delConfirmed.task.code, mcpEmptyPaused.code);
+    assert.ok(/not reverted|원복되지/i.test(delConfirmed.notice));
+
+    const delDoneWarn = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_delete', arguments: { idOrCode: mcpDoneRef.code, confirm: false } },
+        54
+      )
+    );
+    assert.strictEqual(delDoneWarn.requiresConfirmation, true);
+    assert.ok(delDoneWarn.warning && delDoneWarn.warning.includes(mcpDoneRef.code));
+
+    const delDoneOk = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_delete', arguments: { idOrCode: mcpDoneRef.code, confirm: true } },
+        55
+      )
+    );
+    assert.strictEqual(delDoneOk.deleted, true);
+    assert.strictEqual(delDoneOk.task.status, 'done');
+
+    const dataDelBlocked = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'task_delete', payload: { idOrCode: mcpReady.code, confirm: true } } },
+      56
+    );
+    assert.strictEqual(dataDelBlocked.result.isError, true);
+
+    const dataDelNoConfirm = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'task_delete', payload: { idOrCode: mcpDupPaused.code } } },
+      57
+    );
+    assert.strictEqual(dataDelNoConfirm.result.isError, true);
+
+    const dataDelOk = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'task_delete', payload: { idOrCode: mcpDupPaused.code, confirm: true } } },
+        58
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataDelOk.ok, true);
+    assert.strictEqual(dataDelOk.deleted.code, mcpDupPaused.code);
+    assert.ok(/not reverted|원복되지/i.test(dataDelOk.notice));
+
+    const dataCompleteNoConfirm = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'task_complete', payload: { idOrCode: mcpProg.code } } },
+      59
+    );
+    assert.strictEqual(dataCompleteNoConfirm.result.isError, true);
+
+    const dataCompleteOk = (
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: { action: 'task_complete', payload: { idOrCode: mcpProg.code, confirm: true, commitSha: 'feed567' } },
+        },
+        60
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataCompleteOk.ok, true);
+    assert.strictEqual(dataCompleteOk.task.status, 'done');
+
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping
     const unknownToolResp = await client.sendRequest(
       'tools/call',
@@ -498,7 +876,7 @@ async function runTests() {
       )
       .join('\n');
     assert.strictEqual(unexpectedStderr, '', `Unexpected stderr during clean run: ${client.getStderr()}`);
-    console.log('[PASS] All 10 MCP tools, JSON-RPC 2.0 error codes, FTS5 search, Git orphan sync, compact, and clean shutdown verified.');
+    console.log('[PASS] All 13 MCP tools, JSON-RPC 2.0 error codes, FTS5 search, Git orphan sync, compact, deletion guards, and clean shutdown verified.');
 
     console.log('=== All stdio MCP Server E2E tests passed (0 errors) ===\n');
   } finally {

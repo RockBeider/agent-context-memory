@@ -373,6 +373,74 @@ async function runTests() {
     assert.strictEqual(koListRes.status, 0);
     assert.ok(koListRes.stdout.includes('[태스크]'), 'Korean CLI header missing');
 
+    // Task deletion guard + explicit --yes confirmation + non-revert notice + cleanup suggestions
+    const delTodoCode = JSON.parse(
+      runCli(['task', 'add', '--title=CLI Delete Todo', '--status=todo', '--json'], workDir).stdout
+    ).task.code;
+    const delProgCode = JSON.parse(
+      runCli(['task', 'add', '--title=CLI Protected InProgress', '--status=in_progress', '--json'], workDir).stdout
+    ).task.code;
+    const delReadyCode = JSON.parse(
+      runCli(['task', 'add', '--title=CLI Protected Ready', '--status=todo', '--json'], workDir).stdout
+    ).task.code;
+    assert.strictEqual(
+      runCli(['task', 'update', delReadyCode, '--stdin', '--json'], workDir, {
+        input: JSON.stringify({ status: 'ready', purpose: 'Guard test', results: ['Done'], targets: ['a.js'] }),
+      }).status,
+      0
+    );
+    const delPausedEmptyCode = JSON.parse(
+      runCli(['task', 'add', '--title=CLI Paused Empty Candidate', '--status=paused', '--json'], workDir).stdout
+    ).task.code;
+    const delDoneCode = JSON.parse(
+      runCli(['task', 'add', '--title=CLI Done Delete Target', '--status=todo', '--json'], workDir).stdout
+    ).task.code;
+    assert.strictEqual(runCli(['task', 'complete', delDoneCode, '--sha=cafe1234', '--json'], workDir).status, 0);
+    const delDupCode = JSON.parse(
+      runCli(['task', 'add', `--title=Duplicate of ${delDoneCode}`, '--status=paused', '--json'], workDir).stdout
+    ).task.code;
+
+    const listSugRes = runCli(['task', 'list', '--json', '--lang=en'], workDir);
+    assert.strictEqual(listSugRes.status, 0);
+    const listSugJson = JSON.parse(listSugRes.stdout);
+    assert.ok(Array.isArray(listSugJson.cleanupSuggestions));
+    assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delPausedEmptyCode && s.reasonCode === 'empty_paused'));
+    assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delDupCode && s.reasonCode === 'duplicate_or_superseded'));
+
+    const statsSugRes = runCli(['stats', '--json', '--lang=en'], workDir);
+    assert.strictEqual(statsSugRes.status, 0);
+    assert.ok(JSON.parse(statsSugRes.stdout).cleanupSuggestions.length >= 2);
+    const statsTextRes = runCli(['stats', '--lang=ko'], workDir);
+    assert.strictEqual(statsTextRes.status, 0);
+    assert.ok(statsTextRes.stdout.includes('[정리 제안]'));
+
+    const blockProgRes = runCli(['task', 'delete', delProgCode, '--yes', '--json', '--lang=en'], workDir);
+    assert.strictEqual(blockProgRes.status, 1);
+    const blockReadyRes = runCli(['task', 'delete', delReadyCode, '--yes', '--json', '--lang=en'], workDir);
+    assert.strictEqual(blockReadyRes.status, 1);
+
+    const noYesRes = runCli(['task', 'delete', delPausedEmptyCode, '--json', '--lang=en'], workDir);
+    assert.strictEqual(noYesRes.status, 1);
+    const noYesErr = JSON.parse(noYesRes.stderr);
+    assert.strictEqual(noYesErr.requiresConfirmation, true);
+    assert.strictEqual(noYesErr.deleted, false);
+    assert.ok(/not reverted/i.test(noYesErr.notice));
+
+    const delPausedOk = runCli(['task', 'delete', delPausedEmptyCode, '--yes', '--json', '--lang=en'], workDir);
+    assert.strictEqual(delPausedOk.status, 0, delPausedOk.stderr);
+    const delPausedJson = JSON.parse(delPausedOk.stdout);
+    assert.strictEqual(delPausedJson.deleted, true);
+    assert.ok(/not reverted/i.test(delPausedJson.notice));
+    assert.strictEqual(runCli(['task', 'show', delPausedEmptyCode, '--json'], workDir).status, 1);
+
+    const delTodoOk = runCli(['task', 'rm', delTodoCode, '--yes', '--lang=ko'], workDir);
+    assert.strictEqual(delTodoOk.status, 0, delTodoOk.stderr);
+    assert.ok(/원복되지/.test(delTodoOk.stdout));
+
+    const delDoneOk = runCli(['task', 'delete', delDoneCode, '--yes', '--json', '--lang=en'], workDir);
+    assert.strictEqual(delDoneOk.status, 0, delDoneOk.stderr);
+    assert.strictEqual(JSON.parse(delDoneOk.stdout).task.status, 'done');
+
     // Uninstall removes scripts/acm/* and .agents/ (no EBUSY lock)
     const unRes = runCli(['uninstall', '--force', '--no-backup'], workDir);
     assert.strictEqual(unRes.status, 0, `uninstall failed: ${unRes.stderr || unRes.stdout}`);

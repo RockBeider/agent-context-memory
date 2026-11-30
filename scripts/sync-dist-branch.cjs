@@ -70,8 +70,11 @@ function generateDistributionPackageJson(pkgPath) {
     delete cleaned['dist:sync'];
     delete cleaned['dist:push'];
 
-    // 2) Remove test scripts referencing excluded tests/ directory
+    // 2) Remove test and build scripts referencing excluded directories/files
     delete cleaned['test'];
+    delete cleaned['test:changed'];
+    delete cleaned['test:serial'];
+    delete cleaned['build:viewer'];
     delete cleaned['prepublishOnly'];
 
     // 3) Remove local aliases replaced by CLI (`npx acm`)
@@ -141,9 +144,16 @@ function getPackageDistributionFiles() {
     return fs.existsSync(fullPath);
   });
 
+  const negatedExcludes = declaredFiles
+    .filter((item) => typeof item === 'string' && item.startsWith('!'))
+    .map((item) => String(item).slice(1).replace(/^\.?\//, '').trim())
+    .filter(Boolean);
+  const excludedFiles = Array.from(new Set([...EXCLUDED_DIST_FILES, ...negatedExcludes]));
+
   return {
     version: pkg.version || '0.0.0',
     validTargets,
+    excludedFiles,
   };
 }
 
@@ -171,10 +181,13 @@ function syncDistBranch(options = {}) {
     currentCommit = runGit(['rev-parse', '--short', 'HEAD']);
   } catch (_) {}
 
-  const { version, validTargets } = getPackageDistributionFiles();
+  const { version, validTargets, excludedFiles } = getPackageDistributionFiles();
   console.log(`[dist-sync] Package version: v${version}`);
   console.log(`[dist-sync] Source branch  : ${currentBranch} (${currentCommit})`);
   console.log(`[dist-sync] Sync targets (${validTargets.length}):`, validTargets.join(', '));
+  if (excludedFiles.length > 0) {
+    console.log(`[dist-sync] Excluded targets (${excludedFiles.length}):`, excludedFiles.join(', '));
+  }
 
   if (dryRun) {
     console.log('[dist-sync] --dry-run enabled; skipping dist commit creation.');
@@ -193,7 +206,7 @@ function syncDistBranch(options = {}) {
     console.log('[dist-sync] Staging distribution items into temporary index...');
     runGit(['add', '-A', '--', ...validTargets], { env: gitEnv });
 
-    for (const file of EXCLUDED_DIST_FILES) {
+    for (const file of excludedFiles) {
       try {
         runGit(['rm', '--cached', '-f', '--', file], {
           env: gitEnv,
@@ -287,6 +300,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  EXCLUDED_DIST_FILES,
   syncDistBranch,
   getPackageDistributionFiles,
+  generateDistributionPackageJson,
 };

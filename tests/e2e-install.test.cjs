@@ -30,8 +30,15 @@ const requiredFiles = [
   'scripts/acm/install-template.cjs',
   'scripts/acm/uninstall-template.cjs',
   'scripts/acm/acm-manifest.cjs',
+  'scripts/acm/backup-archive.cjs',
+  'scripts/acm/backup-git.cjs',
   'scripts/acm/acm-db-cli.cjs',
   'scripts/acm/mcp-server.cjs',
+  'scripts/acm/cli-viewer.cjs',
+  'scripts/acm/ui-viewer.cjs',
+  'scripts/acm/viewer/read-model.cjs',
+  'scripts/acm/viewer/ui-bundle.cjs',
+  'scripts/acm/viewer/ui-template.cjs',
   'scripts/acm/group-status.cjs',
   'scripts/acm/smart-pull.cjs',
   'scripts/acm/audit-push.cjs',
@@ -227,6 +234,10 @@ async function runTests() {
     assert.ok(Array.isArray(metaObj.hooks && metaObj.hooks.keys) && metaObj.hooks.keys.includes('acm-token-monitor'), 'meta.json hooks.keys missing acm-token-monitor');
     assert.ok(Array.isArray(metaObj.gitignoreEntries) && metaObj.gitignoreEntries.includes('/.agents/hooks.json'), 'meta.json gitignoreEntries missing /.agents/hooks.json');
     assert.ok(Array.isArray(metaObj.packageScripts) && metaObj.packageScripts.includes('acm:commit'), 'meta.json packageScripts missing acm:commit');
+    assert.ok(metaObj.packageScripts.includes('acm'), 'meta.json packageScripts missing acm');
+    assert.ok(metaObj.packageScripts.includes('acm:mcp'), 'meta.json packageScripts missing acm:mcp');
+    assert.ok(metaObj.packageScripts.includes('acm:view'), 'meta.json packageScripts missing acm:view');
+    assert.ok(metaObj.packageScripts.includes('acm:ui'), 'meta.json packageScripts missing acm:ui');
 
     const cfgObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'config.json'), 'utf-8'));
     assert.strictEqual(cfgObj.storage.provider, 'sqlite', '.agents/acm/config.json storage.provider should default to sqlite');
@@ -238,11 +249,25 @@ async function runTests() {
     assert.ok(gitignoreContent.includes('/.agents/acm/'), '/.agents/acm/ missing in .gitignore');
     assert.ok(gitignoreContent.includes('/.agents/rules/acm-task-memory-adr.md'), 'IDE rule entry missing in .gitignore');
     assert.ok(gitignoreContent.includes('/.agents/hooks.json'), '/.agents/hooks.json missing when ACM created hooks.json');
-    assert.ok(gitignoreContent.includes('/.acm-backup-*/'), '/.acm-backup-*/ missing in .gitignore');
+    assert.ok(gitignoreContent.includes('/.acm-backup-*'), '/.acm-backup-* missing in .gitignore');
+    assert.ok(!/^\/\.acm-backup-\*\/$/m.test(gitignoreContent), 'Legacy /.acm-backup-*/ should be replaced by /.acm-backup-*');
 
     const injectedPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8'));
+    assert.strictEqual(injectedPkg.scripts['acm'], 'node scripts/acm/acm-db-cli.cjs', 'acm script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:mcp'], 'node scripts/acm/mcp-server.cjs', 'acm:mcp script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:view'], 'node scripts/acm/cli-viewer.cjs', 'acm:view script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:ui'], 'node scripts/acm/ui-viewer.cjs', 'acm:ui script missing');
     assert.ok(injectedPkg.scripts['acm:status'], 'acm:status script missing');
     assert.ok(injectedPkg.scripts['acm:commit'], 'acm:commit script missing');
+
+    const localDbCliRes = spawnSync(
+      process.execPath,
+      [path.join(tempDir, 'scripts', 'acm', 'acm-db-cli.cjs'), 'stats', '--json'],
+      { cwd: tempDir, encoding: 'utf-8' }
+    );
+    assert.strictEqual(localDbCliRes.status, 0, `Host local acm-db-cli.cjs stats failed: ${localDbCliRes.stderr || localDbCliRes.stdout}`);
+    const localStats = JSON.parse(localDbCliRes.stdout);
+    assert.strictEqual(localStats.ok, true, 'Host local acm-db-cli.cjs stats returned ok != true');
     console.log('[PASS] English default init, locale overlay isolation, .gitignore, and package.json scripts verified.');
 
     // 4-3. check-git diagnostics
@@ -370,14 +395,16 @@ async function runTests() {
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), '.agents directory was not removed');
     assert.ok(!fs.existsSync(path.join(tempDir, 'scripts')), 'empty scripts directory was not removed');
 
+    const { readZipEntries } = require('../scripts/acm/backup-archive.cjs');
     const files = fs.readdirSync(tempDir);
-    const backupDir = files.find((f) => f.startsWith('.acm-backup-'));
-    assert.ok(backupDir, 'Uninstall .acm-backup-* directory was not created');
+    const backupZip = files.find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
+    assert.ok(backupZip, 'Uninstall .acm-backup-*.zip archive was not created');
+    const backupEntries = readZipEntries(fs.readFileSync(path.join(tempDir, backupZip)));
     assert.ok(
-      fs.existsSync(path.join(tempDir, backupDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')),
-      'Backup missing .agents/acm/ACM_GOVERNANCE.md'
+      backupEntries.some((e) => e.name === '.agents/acm/ACM_GOVERNANCE.md'),
+      'Backup zip missing .agents/acm/ACM_GOVERNANCE.md'
     );
-    console.log(`[PASS] Uninstall rollback and backup directory (${backupDir}) verified.`);
+    console.log(`[PASS] Uninstall rollback and backup archive (${backupZip}) verified.`);
 
     // 4-8. npm postinstall auto-initialization and 4 safety guards
     console.log('[Stage 6] npm postinstall hook and safety guards verification');
@@ -519,7 +546,80 @@ async function runTests() {
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
-    console.log('[PASS] @clack/prompts rule multiselect, cancel, and fallback verified.');
+
+    // Mock TTY tests for backup confirm, target select, and restore select prompts
+    const { promptBackupConfirm, promptBackupTarget } = require('../scripts/acm/uninstall-template.cjs');
+    const { promptBackupRestore } = require('../scripts/acm/install-template.cjs');
+
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupConfirm({ input, output, lang: 'en' });
+      setTimeout(() => input.write('\r'), 40);
+      assert.strictEqual(await p, true, 'promptBackupConfirm default Enter did not select true');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupConfirm({ input, output, lang: 'en' });
+      setTimeout(() => input.write('n\r'), 40);
+      assert.strictEqual(await p, false, 'promptBackupConfirm n did not select false');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupConfirm({ input, output, lang: 'en' });
+      setTimeout(() => input.write('\x03'), 40);
+      assert.strictEqual(await p, null, 'promptBackupConfirm Ctrl+C did not return null');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
+      setTimeout(() => input.write('\r'), 40);
+      assert.strictEqual(await p, 'local', 'promptBackupTarget default Enter did not select local');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
+      setTimeout(() => input.write('\x1b[B'), 40);
+      setTimeout(() => input.write('\r'), 80);
+      assert.strictEqual(await p, 'git', 'promptBackupTarget Down+Enter did not select git');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
+      setTimeout(() => input.write('\x03'), 40);
+      assert.strictEqual(await p, null, 'promptBackupTarget Ctrl+C did not return null');
+    }
+
+    const sampleBackups = [
+      {
+        source: 'local',
+        name: '.acm-backup-20261125_120000.zip',
+        format: 'zip',
+        sizeBytes: 2048,
+        createdAt: '2026-11-25T12:00:00.000Z',
+      },
+    ];
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
+      setTimeout(() => input.write('\r'), 40);
+      const selected = await p;
+      assert.strictEqual(selected && selected.name, sampleBackups[0].name, 'promptBackupRestore default Enter failed');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
+      setTimeout(() => input.write('\x1b[B'), 40);
+      setTimeout(() => input.write('\r'), 80);
+      assert.strictEqual(await p, false, 'promptBackupRestore fresh option did not return false');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
+      setTimeout(() => input.write('\x03'), 40);
+      assert.strictEqual(await p, null, 'promptBackupRestore Ctrl+C did not return null');
+    }
+
+    console.log('[PASS] @clack/prompts rule multiselect, backup prompts, cancel, and fallback verified.');
 
     // 4-10. Custom rule file rollback (.acm-meta.json) and shared/directory matching commits
     console.log('[Stage 8] Custom rule rollback and shared/root-isolated task commit verification');
@@ -890,6 +990,233 @@ async function runTests() {
     } finally {
       fs.rmSync(hostScriptDir, { recursive: true, force: true });
     }
+
+    // 4-14. Stage 12: Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety
+    console.log('[Stage 12] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety');
+    const {
+      isInteractiveTerminal,
+      promptConfirm: promptRuleConfirm,
+    } = require('../scripts/acm/sync-agent-rules.cjs');
+    const {
+      install: runInstallApi,
+      promptStorageProvider,
+    } = require('../scripts/acm/install-template.cjs');
+    const {
+      uninstall: runUninstallApi,
+      promptConfirm: promptUninstallConfirm,
+    } = require('../scripts/acm/uninstall-template.cjs');
+
+    {
+      const { input, output } = createMockTTY();
+      assert.strictEqual(isInteractiveTerminal({ input, output, env: {} }), true, 'Mock TTY should be interactive');
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: {}, nonInteractive: true, forceInteractive: true, isInteractive: true }),
+        false,
+        'nonInteractive must override forceInteractive and isInteractive'
+      );
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: { ACM_NON_INTERACTIVE: '1' } }),
+        false,
+        'ACM_NON_INTERACTIVE=1 should disable interactive mode'
+      );
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: { CI: 'true' } }),
+        false,
+        'CI=true should disable interactive mode'
+      );
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: { GITHUB_ACTIONS: 'true' } }),
+        false,
+        'GITHUB_ACTIONS=true should disable interactive mode'
+      );
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: { TERM: 'dumb' } }),
+        false,
+        'TERM=dumb should disable interactive mode'
+      );
+      assert.strictEqual(
+        isInteractiveTerminal({ input, output, env: { CI: 'true' }, forceInteractive: true }),
+        true,
+        'forceInteractive should override CI env when nonInteractive is not set'
+      );
+    }
+
+    // Mock TTY uninstall with nonInteractive: true skips prompts, creates zip backup, and preserves MODIFIED rule
+    const ttyUninstallDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-tty-noninteractive-'));
+    try {
+      await runInstallApi(ttyUninstallDir, { nonInteractive: true, noRestoreBackup: true, lang: 'en' });
+      const agentsPath = path.join(ttyUninstallDir, 'AGENTS.md');
+      const agentsContent = fs.readFileSync(agentsPath, 'utf-8');
+      fs.writeFileSync(
+        agentsPath,
+        agentsContent.replace('<!-- ACM_GOVERNANCE_END -->', '\n7. [User Custom Drift]\n<!-- ACM_GOVERNANCE_END -->'),
+        'utf-8'
+      );
+
+      const { input, output } = createMockTTY();
+      const unRes = await runUninstallApi(ttyUninstallDir, {
+        nonInteractive: true,
+        input,
+        output,
+        env: {},
+      });
+      assert.strictEqual(unRes.success, true, 'Mock TTY nonInteractive uninstall should succeed without prompt hang');
+      assert.ok(
+        unRes.stats.backups.some((b) => b.endsWith('.zip')),
+        'Mock TTY nonInteractive uninstall should create default zip backup'
+      );
+      assert.ok(
+        unRes.stats.ruleActions.some((a) => a.status === 'PRESERVED'),
+        'nonInteractive uninstall without --force must preserve MODIFIED rule block'
+      );
+      assert.ok(
+        fs.readFileSync(agentsPath, 'utf-8').includes('7. [User Custom Drift]'),
+        'Modified AGENTS.md governance block was unexpectedly deleted'
+      );
+      assert.ok(!fs.existsSync(path.join(ttyUninstallDir, '.agents', 'acm')), '.agents/acm should be removed');
+    } finally {
+      fs.rmSync(ttyUninstallDir, { recursive: true, force: true });
+    }
+
+    // Early EOF (.end()) on all readline fallback prompts resolves cleanly without hanging
+    {
+      const { input, output } = createMockTTY();
+      const p = promptLanguage({ useClack: false, input, output });
+      input.end();
+      assert.strictEqual(await p, null, 'promptLanguage fallback should return null on EOF');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptStorageProvider({ useClack: false, input, output, lang: 'en' });
+      input.end();
+      assert.strictEqual(await p, null, 'promptStorageProvider fallback should return null on EOF');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptCustomRuleFile({ useClack: false, input, output, silent: true, lang: 'en' });
+      input.end();
+      assert.strictEqual(await p, null, 'promptCustomRuleFile fallback should return null on EOF');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptUninstallConfirm('Confirm? ', { input, output });
+      input.end();
+      assert.strictEqual(await p, false, 'uninstall promptConfirm should return false on EOF');
+    }
+    {
+      const { input, output } = createMockTTY();
+      const p = promptRuleConfirm('Confirm? ', { input, output });
+      input.end();
+      assert.strictEqual(await p, false, 'rules promptConfirm should return false on EOF');
+    }
+
+    // smart-pull promptUserResolution EOF safety & group-status non-interactive check
+    const { promptUserResolution } = require('../scripts/acm/smart-pull.cjs');
+    {
+      const { input, output } = createMockTTY();
+      const p = promptUserResolution('ours', 'theirs', 'src/a.js', 1, { input, output, silent: true });
+      input.end();
+      assert.strictEqual(await p, null, 'promptUserResolution should return null on EOF');
+    }
+
+    const hookAndStatusDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hook-status-'));
+    const emptyHookDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hook-empty-'));
+    const createdStateFiles = [];
+    try {
+      execSync('git init', { cwd: hookAndStatusDir, stdio: 'ignore' });
+      execSync('git config user.name "Test Runner"', { cwd: hookAndStatusDir, stdio: 'ignore' });
+      execSync('git config user.email "test@example.com"', { cwd: hookAndStatusDir, stdio: 'ignore' });
+      fs.writeFileSync(path.join(hookAndStatusDir, 'README.md'), '# Hook Test\n', 'utf-8');
+      execSync('git add . && git commit -m "init"', { cwd: hookAndStatusDir, stdio: 'ignore' });
+
+      await runInstallApi(hookAndStatusDir, { nonInteractive: true, noRestoreBackup: true, lang: 'en' });
+      fs.writeFileSync(path.join(hookAndStatusDir, 'README.md'), '# Hook Test Dirty\n', 'utf-8');
+
+      const gsNonInt = spawnSync(
+        process.execPath,
+        [path.join(hookAndStatusDir, 'scripts', 'acm', 'group-status.cjs'), '--non-interactive'],
+        { cwd: hookAndStatusDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(gsNonInt.status, 0, `group-status --non-interactive failed: ${gsNonInt.stderr || gsNonInt.stdout}`);
+
+      const gsEnvNonInt = spawnSync(
+        process.execPath,
+        [path.join(hookAndStatusDir, 'scripts', 'acm', 'group-status.cjs')],
+        { cwd: hookAndStatusDir, env: { ...process.env, ACM_NON_INTERACTIVE: '1' }, encoding: 'utf-8' }
+      );
+      assert.strictEqual(gsEnvNonInt.status, 0, `group-status ACM_NON_INTERACTIVE=1 failed: ${gsEnvNonInt.stderr || gsEnvNonInt.stdout}`);
+
+      // hooks.json command works from nested a/b/c subdir and detects sqlite-only vs markdown mode
+      const hooksJson = JSON.parse(fs.readFileSync(path.join(hookAndStatusDir, '.agents', 'hooks.json'), 'utf-8'));
+      const hookCmd = hooksJson['acm-token-monitor'].PreInvocation[0].command;
+      const nestedDir = path.join(hookAndStatusDir, 'a', 'b', 'c');
+      fs.mkdirSync(nestedDir, { recursive: true });
+
+      const sqliteTranscript = path.join(hookAndStatusDir, 'transcript-sqlite.jsonl');
+      fs.writeFileSync(sqliteTranscript, Buffer.alloc(600 * 1024, 'a'));
+      const crypto = require('crypto');
+      createdStateFiles.push(
+        path.join(os.tmpdir(), `acm_token_monitor_${crypto.createHash('md5').update(sqliteTranscript).digest('hex').slice(0, 12)}.json`)
+      );
+
+      const hookSqliteRes = spawnSync(hookCmd, {
+        cwd: nestedDir,
+        input: JSON.stringify({ transcriptPath: sqliteTranscript }),
+        encoding: 'utf-8',
+        shell: true,
+      });
+      assert.strictEqual(hookSqliteRes.status, 0, `hooks.json command failed in nested dir: ${hookSqliteRes.stderr}`);
+      const hookSqliteOut = JSON.parse(hookSqliteRes.stdout.trim());
+      assert.ok(
+        hookSqliteOut.injectSteps &&
+          hookSqliteOut.injectSteps[0].ephemeralMessage.includes('acm_task_upsert') &&
+          !hookSqliteOut.injectSteps[0].ephemeralMessage.includes('updating task.md'),
+        `Expected sqlite-only hook message, got: ${hookSqliteRes.stdout}`
+      );
+
+      // Switch to ko + markdown mode and verify markdown alert branch
+      fs.writeFileSync(
+        path.join(hookAndStatusDir, '.agents', 'acm', 'config.json'),
+        JSON.stringify({ version: 1, language: 'ko', storage: { provider: 'markdown', markdownProjection: false } }),
+        'utf-8'
+      );
+      const mdTranscript = path.join(hookAndStatusDir, 'transcript-md.jsonl');
+      fs.writeFileSync(mdTranscript, Buffer.alloc(600 * 1024, 'b'));
+      createdStateFiles.push(
+        path.join(os.tmpdir(), `acm_token_monitor_${crypto.createHash('md5').update(mdTranscript).digest('hex').slice(0, 12)}.json`)
+      );
+      const hookMdRes = spawnSync(hookCmd, {
+        cwd: nestedDir,
+        input: JSON.stringify({ transcriptPath: mdTranscript }),
+        encoding: 'utf-8',
+        shell: true,
+      });
+      assert.strictEqual(hookMdRes.status, 0, `hooks.json markdown command failed: ${hookMdRes.stderr}`);
+      const hookMdOut = JSON.parse(hookMdRes.stdout.trim());
+      assert.ok(
+        hookMdOut.injectSteps && hookMdOut.injectSteps[0].ephemeralMessage.includes('/태스크(task.md)'),
+        `Expected Korean markdown hook message, got: ${hookMdRes.stdout}`
+      );
+
+      // Running hooks.json command in directory without ACM must exit 0 with valid JSON ({})
+      const hookEmptyRes = spawnSync(hookCmd, {
+        cwd: emptyHookDir,
+        input: JSON.stringify({}),
+        encoding: 'utf-8',
+        shell: true,
+      });
+      assert.strictEqual(hookEmptyRes.status, 0, `hooks.json empty fallback failed: ${hookEmptyRes.stderr}`);
+      assert.doesNotThrow(() => JSON.parse(hookEmptyRes.stdout.trim()), 'hooks.json fallback must emit valid JSON');
+    } finally {
+      for (const sf of createdStateFiles) {
+        try {
+          if (fs.existsSync(sf)) fs.unlinkSync(sf);
+        } catch (_) {}
+      }
+      fs.rmSync(hookAndStatusDir, { recursive: true, force: true });
+      fs.rmSync(emptyHookDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety verified.');
 
     console.log('=== All integrity and Git E2E tests passed (0 errors) ===\n');
   } finally {

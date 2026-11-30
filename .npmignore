@@ -1,5 +1,7 @@
 # Development and Release Tooling
 scripts/sync-dist-branch.cjs
+scripts/build-viewer.cjs
+viewer-src/
 .github/
 tests/
 docs/

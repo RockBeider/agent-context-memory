@@ -45,6 +45,11 @@ const {
   parsePatternsFromMd,
   parseAdrsFromMd,
 } = require('../scripts/acm/storage/markdown-bridge.cjs');
+const {
+  isTaskDeletable,
+  getTaskDeleteNonRevertNotice,
+  detectTaskCleanupSuggestions,
+} = require('../scripts/acm/storage/task-hygiene.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -633,6 +638,241 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     console.log('[PASS] 8. Legacy .agents/ read fallbacks verified.');
   } finally {
     fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 9. MarkdownProvider owner roundtrip & file-backed lease verification
+// ---------------------------------------------------------------------------
+{
+  assert.strictEqual(normalizeTaskStatus('[Ready (Agent: agent-worker-1)]'), 'ready');
+  assert.strictEqual(normalizeTaskStatus('[커밋 대기 (Agent: agent-worker-1)]'), 'ready');
+  assert.strictEqual(normalizeTaskStatus('[In Progress (Agent: w1)]'), 'in_progress');
+  assert.strictEqual(normalizeTaskStatus('[Paused (Agent: w1)]'), 'paused');
+
+  const mdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-md-owner-lease-'));
+  let mdStore = null;
+  try {
+    saveConfig(mdDir, { language: 'en', storage: { provider: 'markdown' } });
+    mdStore = createMemoryStore(mdDir, { lang: 'en' });
+    assert.strictEqual(mdStore.providerName, 'markdown');
+
+    const tTodo = mdStore.upsertTask({
+      title: 'Markdown todo with owner',
+      status: 'todo',
+      owner: 'agent-worker-1',
+    });
+    const tProg = mdStore.upsertTask({
+      title: 'Markdown in-progress with owner',
+      status: 'in_progress',
+      owner: 'agent-worker-2',
+    });
+    const tReady = mdStore.upsertTask({
+      title: 'Markdown ready with owner',
+      status: 'ready',
+      owner: 'agent-worker-1',
+      purpose: 'Verify owner and lease persistence in markdown mode',
+      results: ['Updated bridge and provider'],
+      targets: ['scripts/acm/storage/markdown-provider.cjs'],
+    });
+
+    const { taskFile } = resolveTaskFiles(mdDir);
+    const taskMdText = fs.readFileSync(taskFile, 'utf-8');
+    assert.ok(taskMdText.includes('[Todo (Agent: agent-worker-1)]'), 'Todo owner missing in task.md');
+    assert.ok(taskMdText.includes('[In Progress (Agent: agent-worker-2)]'), 'In Progress owner missing in task.md');
+    assert.ok(taskMdText.includes('[Ready (Agent: agent-worker-1)]'), 'Ready owner missing in task.md');
+
+    mdStore.close();
+    mdStore = createMemoryStore(mdDir, { lang: 'en' });
+    assert.strictEqual(mdStore.getTask(tTodo.code).owner, 'agent-worker-1');
+    assert.strictEqual(mdStore.getTask(tProg.code).owner, 'agent-worker-2');
+    assert.strictEqual(mdStore.getTask(tReady.code).owner, 'agent-worker-1');
+    assert.strictEqual(mdStore.getTask(tReady.code).status, 'ready');
+
+    // Lease acquisition, contention, mismatch rejection, force release, and completeTask cleanup
+    const lease1 = mdStore.acquireLease(tReady.code, 'agent-alpha', 300);
+    assert.strictEqual(lease1.acquired, true);
+    assert.strictEqual(lease1.owner, 'agent-alpha');
+    const leasesFile = path.join(mdDir, '.agents', 'acm', 'local', 'leases.json');
+    assert.ok(fs.existsSync(leasesFile), 'leases.json should be created on acquireLease');
+    assert.strictEqual(mdStore.getTask(tReady.code).leaseOwner, 'agent-alpha');
+
+    const leaseConflict = mdStore.acquireLease(tReady.code, 'agent-beta', 300);
+    assert.strictEqual(leaseConflict.acquired, false);
+    assert.strictEqual(leaseConflict.holder, 'agent-alpha');
+
+    const badRelease = mdStore.releaseLease(tReady.code, 'agent-beta');
+    assert.strictEqual(badRelease.released, false);
+    assert.strictEqual(badRelease.holder, 'agent-alpha');
+
+    const forcedRelease = mdStore.releaseLease(tReady.code, 'agent-beta', { force: true });
+    assert.strictEqual(forcedRelease.released, true);
+    assert.strictEqual(mdStore.getTask(tReady.code).leaseOwner, null);
+
+    const lease2 = mdStore.acquireLease(tReady.code, 'agent-beta', 300);
+    assert.strictEqual(lease2.acquired, true);
+    mdStore.completeTask(tReady.code, 'deadbeef');
+    assert.strictEqual(mdStore.getTask(tReady.code).leaseOwner, null);
+    const leasesAfterComplete = JSON.parse(fs.readFileSync(leasesFile, 'utf-8'));
+    assert.strictEqual(leasesAfterComplete[tReady.code], undefined, 'completeTask should clear task lease');
+
+    // Korean owner roundtrip + explicit Owner property line parsing
+    mdStore.close();
+    saveConfig(mdDir, { language: 'ko', storage: { provider: 'markdown' } });
+    mdStore = createMemoryStore(mdDir, { lang: 'ko' });
+    const tKo = mdStore.upsertTask({
+      title: '한글 소유자 테스트',
+      status: 'in_progress',
+      owner: '에이전트-1',
+    });
+    assert.ok(fs.readFileSync(taskFile, 'utf-8').includes('[진행 중 (Agent: 에이전트-1)]'));
+    assert.strictEqual(mdStore.getTask(tKo.code).owner, '에이전트-1');
+
+    fs.appendFileSync(
+      taskFile,
+      '- [ ] **TSK-M2K9Q4. Owner property line**\n  - **Owner**: explicit-prop-agent\n',
+      'utf-8'
+    );
+    const parsedWithProp = parseTaskMdFile(taskFile).find((t) => t.code === 'TSK-M2K9Q4');
+    assert.ok(parsedWithProp && parsedWithProp.owner === 'explicit-prop-agent', 'Explicit Owner line parsing failed');
+
+    console.log('[PASS] 9. MarkdownProvider owner roundtrip & file-backed lease verified.');
+  } finally {
+    if (mdStore) mdStore.close();
+    fs.rmSync(mdDir, { recursive: true, force: true });
+  }
+}
+
+// 10. Task deletion policy, soft-delete FTS cleanup, MarkdownProvider deletion & cleanup suggestion engine
+{
+  const delSqlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-del-sqlite-'));
+  const delMdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-del-md-'));
+  let delSqlStore = null;
+  let delMdStore = null;
+
+  try {
+    saveConfig(delSqlDir, {
+      ...DEFAULT_CONFIG,
+      language: 'en',
+      storage: { provider: 'sqlite', markdownProjection: false },
+    });
+    delSqlStore = createMemoryStore(delSqlDir, { lang: 'en' });
+
+    assert.strictEqual(isTaskDeletable({ status: 'todo' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'paused' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'done' }), true);
+    assert.strictEqual(isTaskDeletable({ status: 'in_progress' }), false);
+    assert.strictEqual(isTaskDeletable({ status: 'ready' }), false);
+    assert.ok(/not reverted/i.test(getTaskDeleteNonRevertNotice('en')));
+    assert.ok(/원복되지/.test(getTaskDeleteNonRevertNotice('ko')));
+
+    const todoT = delSqlStore.upsertTask({ title: 'DeleteTargetToken Todo task', status: 'todo' });
+    const leaseRes = delSqlStore.acquireLease(todoT.code, 'agent-del', 300);
+    assert.strictEqual(leaseRes.acquired, true);
+
+    const progT = delSqlStore.upsertTask({ title: 'InProgress protected task', status: 'in_progress' });
+    const readyT = delSqlStore.upsertTask({
+      title: 'Ready protected task',
+      status: 'ready',
+      purpose: 'Protect ready',
+      results: ['Verified'],
+      targets: ['scripts/acm/storage/sqlite-provider.cjs'],
+    });
+    const pausedT = delSqlStore.upsertTask({ title: 'Paused empty candidate', status: 'paused' });
+    const doneBaseT = delSqlStore.upsertTask({ title: 'Refactor storage token index', status: 'todo' });
+    delSqlStore.completeTask(doneBaseT.code, '1af644c1234567');
+    const dupPausedT = delSqlStore.upsertTask({
+      title: `Follow-up duplicate of ${doneBaseT.code}`,
+      status: 'paused',
+      purpose: 'Refactor storage token index follow-up',
+    });
+
+    assert.throws(() => delSqlStore.deleteTask(progT.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+    assert.throws(() => delSqlStore.deleteTask(readyT.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+
+    const visibleForHygiene = delSqlStore.listTasks({ includeDone: true, includeArchived: false });
+    const suggestions = detectTaskCleanupSuggestions(visibleForHygiene, { lang: 'en' });
+    const dupSug = suggestions.find((s) => s.code === dupPausedT.code);
+    const emptySug = suggestions.find((s) => s.code === pausedT.code);
+    assert.ok(dupSug && dupSug.reasonCode === 'duplicate_or_superseded', 'Expected duplicate suggestion');
+    assert.strictEqual(dupSug.deletable, true);
+    assert.strictEqual(dupSug.suggestedCommitSha, '1af644c1234567');
+    assert.ok(emptySug && emptySug.reasonCode === 'empty_paused', 'Expected empty_paused suggestion');
+    assert.strictEqual(suggestions.some((s) => s.code === doneBaseT.code), false);
+
+    const staleSuggestions = detectTaskCleanupSuggestions(
+      [
+        {
+          uid: 'u-stale',
+          code: 'TSK-STALE1',
+          title: 'Old stalled in-progress task',
+          status: 'in_progress',
+          results: ['partial'],
+          targets: ['a.js'],
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      { now: new Date('2026-02-01T00:00:00.000Z'), staleDays: 14, lang: 'en' }
+    );
+    assert.strictEqual(staleSuggestions.length, 1);
+    assert.strictEqual(staleSuggestions[0].reasonCode, 'stale_task');
+    assert.strictEqual(staleSuggestions[0].deletable, false);
+    assert.deepStrictEqual(staleSuggestions[0].recommendedActions, ['complete', 'pause_then_delete']);
+
+    const delTodo = delSqlStore.deleteTask(todoT.code, { lang: 'en' });
+    assert.strictEqual(delTodo.code, todoT.code);
+    assert.strictEqual(delSqlStore.getTask(todoT.code), null);
+    assert.strictEqual(delSqlStore.search('DeleteTargetToken', { kind: 'task' }).length, 0);
+
+    const delPaused = delSqlStore.deleteTask(pausedT.code, { lang: 'en' });
+    assert.strictEqual(delPaused.code, pausedT.code);
+    const delDone = delSqlStore.deleteTask(doneBaseT.code, { lang: 'en' });
+    assert.strictEqual(delDone.code, doneBaseT.code);
+    assert.strictEqual(delSqlStore.listTasks({ includeDone: true }).some((t) => t.code === doneBaseT.code), false);
+
+    // MarkdownProvider deleteTask parity
+    saveConfig(delMdDir, {
+      ...DEFAULT_CONFIG,
+      language: 'en',
+      storage: { provider: 'markdown' },
+    });
+    delMdStore = createMemoryStore(delMdDir, { lang: 'en' });
+    const mdTodo = delMdStore.upsertTask({ title: 'MD Todo delete', status: 'todo' });
+    const mdProg = delMdStore.upsertTask({ title: 'MD InProgress keep', status: 'in_progress' });
+    const mdReady = delMdStore.upsertTask({
+      title: 'MD Ready keep',
+      status: 'ready',
+      purpose: 'Ready purpose',
+      results: ['Result 1'],
+      targets: ['file.js'],
+    });
+    const mdPaused = delMdStore.upsertTask({ title: 'MD Paused delete', status: 'paused' });
+    const mdDone = delMdStore.upsertTask({ title: 'MD Done delete', status: 'todo' });
+    delMdStore.completeTask(mdDone.code, 'abc1234');
+
+    assert.throws(() => delMdStore.deleteTask(mdProg.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+    assert.throws(() => delMdStore.deleteTask(mdReady.code, { lang: 'en' }), /Cannot delete task|삭제할 수 없습니다/i);
+
+    delMdStore.deleteTask(mdTodo.code, { lang: 'en' });
+    delMdStore.deleteTask(mdPaused.code, { lang: 'en' });
+    delMdStore.deleteTask(mdDone.code, { lang: 'en' });
+
+    const { taskFile: delMdTaskFile, completedFile: delMdDoneFile } = resolveTaskFiles(delMdDir);
+    const remainingActiveCodes = parseTaskMdFile(delMdTaskFile).map((t) => t.code);
+    const remainingDoneCodes = parseTaskCompletedMdFile(delMdDoneFile).map((t) => t.code);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdTodo.code), false);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdPaused.code), false);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdProg.code), true);
+    assert.deepStrictEqual(remainingActiveCodes.includes(mdReady.code), true);
+    assert.deepStrictEqual(remainingDoneCodes.includes(mdDone.code), false);
+
+    console.log('[PASS] 10. Task deletion policy, FTS cleanup, MarkdownProvider deletion, and cleanup suggestion engine verified.');
+  } finally {
+    if (delSqlStore) delSqlStore.close();
+    if (delMdStore) delMdStore.close();
+    fs.rmSync(delSqlDir, { recursive: true, force: true });
+    fs.rmSync(delMdDir, { recursive: true, force: true });
   }
 }
 
