@@ -76,16 +76,85 @@ function normalizeRetentionConfig(rawRetention) {
   return normalized;
 }
 
+const SQLITE_WARNING_FILTER_INSTALLED = Symbol.for('acm.sqliteWarningFilterInstalled');
+
+/**
+ * Node.js 22 내장 SQLite 실험적 기능 경고(ExperimentalWarning)인지 판별한다.
+ */
+function isSqliteExperimentalWarning(warning, optionsOrType) {
+  const message =
+    typeof warning === 'string'
+      ? warning
+      : warning && typeof warning.message === 'string'
+        ? warning.message
+        : '';
+  const typeOrName =
+    typeof optionsOrType === 'string'
+      ? optionsOrType
+      : optionsOrType && (optionsOrType.type || optionsOrType.name)
+        ? optionsOrType.type || optionsOrType.name
+        : warning && warning.name
+          ? warning.name
+          : '';
+  return typeOrName === 'ExperimentalWarning' && /SQLite is an experimental feature/i.test(message);
+}
+
+/**
+ * 내장 node:sqlite 로드 시 발생하는 ExperimentalWarning만 선택적으로 억제한다.
+ * 다른 경고(DeprecationWarning 등)는 기존 리스너로 그대로 전달한다.
+ */
+function suppressSqliteExperimentalWarning() {
+  if (process[SQLITE_WARNING_FILTER_INSTALLED]) return;
+  process[SQLITE_WARNING_FILTER_INSTALLED] = true;
+
+  const existing = process.rawListeners('warning').slice();
+  if (existing.length === 0) return;
+
+  process.removeAllListeners('warning');
+  for (const rawListener of existing) {
+    const isOnce = typeof rawListener.listener === 'function';
+    const targetFn = isOnce ? rawListener.listener : rawListener;
+    const wrapped = function filteredWarningListener(warning, ...rest) {
+      if (isSqliteExperimentalWarning(warning)) return;
+      if (isOnce) {
+        process.removeListener('warning', wrapped);
+      }
+      return targetFn.apply(this, [warning, ...rest]);
+    };
+    process.on('warning', wrapped);
+  }
+}
+
+/**
+ * SQLite 실험적 경고를 억제한 상태로 내장 node:sqlite 모듈을 로드한다.
+ */
+function loadNodeSqlite() {
+  suppressSqliteExperimentalWarning();
+  const originalEmitWarning = process.emitWarning;
+  process.emitWarning = function filteredEmitWarning(warning, ...args) {
+    if (isSqliteExperimentalWarning(warning, args[0])) {
+      return;
+    }
+    return originalEmitWarning.apply(this, [warning, ...args]);
+  };
+  try {
+    const sqlite = require('node:sqlite');
+    if (sqlite && typeof sqlite.DatabaseSync === 'function') {
+      return sqlite;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  } finally {
+    process.emitWarning = originalEmitWarning;
+  }
+}
+
 /**
  * Checks whether the current Node.js runtime provides built-in node:sqlite (DatabaseSync).
  */
 function isNodeSqliteAvailable() {
-  try {
-    const sqlite = require('node:sqlite');
-    return Boolean(sqlite && typeof sqlite.DatabaseSync === 'function');
-  } catch (_) {
-    return false;
-  }
+  return Boolean(loadNodeSqlite());
 }
 
 /**
@@ -321,6 +390,8 @@ module.exports = {
   RETENTION_KEYS,
   validateRetentionValue,
   normalizeRetentionConfig,
+  suppressSqliteExperimentalWarning,
+  loadNodeSqlite,
   isNodeSqliteAvailable,
   normalizeStorageProvider,
   getConfigPath,

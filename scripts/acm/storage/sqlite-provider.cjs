@@ -18,6 +18,7 @@ const {
 } = require('./id-utils.cjs');
 const {
   isNodeSqliteAvailable,
+  loadNodeSqlite,
   loadConfig,
   resolveDbPath,
   resolveDefaultAuthor,
@@ -236,8 +237,11 @@ class SqliteProvider {
     if (this.db) return this;
 
     fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-    const { DatabaseSync } = require('node:sqlite');
-    this.db = new DatabaseSync(this.dbPath);
+    const sqlite = loadNodeSqlite();
+    if (!sqlite) {
+      throw new Error(t('storage.sqliteRequired', { version: process.version }));
+    }
+    this.db = new sqlite.DatabaseSync(this.dbPath);
 
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');

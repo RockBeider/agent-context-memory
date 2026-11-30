@@ -453,6 +453,40 @@ async function runTests() {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 
+  // Node 22 SQLite ExperimentalWarning suppression regression check
+  {
+    const configPath = path.join(ROOT_DIR, 'scripts', 'acm', 'storage', 'config.cjs');
+    const sqliteWarnScript = [
+      `const { loadNodeSqlite } = require(${JSON.stringify(configPath)});`,
+      'const sqlite = loadNodeSqlite();',
+      'if (!sqlite || typeof sqlite.DatabaseSync !== "function") process.exit(2);',
+      'process.emitWarning("SQLite is an experimental feature and might change at any time", "ExperimentalWarning");',
+      'console.error(JSON.stringify({ ok: false, requiresConfirmation: true }, null, 2));',
+    ].join('\n');
+    const sqliteWarnRes = spawnSync(process.execPath, ['-e', sqliteWarnScript], {
+      cwd: ROOT_DIR,
+      encoding: 'utf-8',
+    });
+    assert.strictEqual(sqliteWarnRes.status, 0, sqliteWarnRes.stderr);
+    const parsedErr = JSON.parse(sqliteWarnRes.stderr);
+    assert.strictEqual(parsedErr.requiresConfirmation, true);
+
+    const otherWarnScript = [
+      `const { loadNodeSqlite } = require(${JSON.stringify(configPath)});`,
+      'loadNodeSqlite();',
+      'process.emitWarning("Non-SQLite experimental feature", "ExperimentalWarning");',
+    ].join('\n');
+    const otherWarnRes = spawnSync(process.execPath, ['-e', otherWarnScript], {
+      cwd: ROOT_DIR,
+      encoding: 'utf-8',
+    });
+    assert.strictEqual(otherWarnRes.status, 0, otherWarnRes.stderr);
+    assert.ok(
+      /Non-SQLite experimental feature/.test(otherWarnRes.stderr),
+      `Expected non-SQLite ExperimentalWarning to pass through, got: ${otherWarnRes.stderr}`
+    );
+  }
+
   console.log('=== All Phase 2 DB CLI & Installer Storage UI Tests Passed (0 errors) ===\n');
 }
 
