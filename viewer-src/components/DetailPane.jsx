@@ -6,7 +6,18 @@
  */
 
 import { useState } from 'preact/hooks';
-import { ArrowLeft, Copy, Check, Pencil, ExternalLink, Trash2, CheckCircle2, AlertTriangle } from 'lucide-preact';
+import {
+  ArrowLeft,
+  Copy,
+  Check,
+  Pencil,
+  ExternalLink,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Play,
+  MessageSquarePlus,
+} from 'lucide-preact';
 import { copyToClipboard, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
@@ -29,10 +40,13 @@ export function DetailPane({
   rootDir,
   copy,
   statusUpdating,
+  canRunTask,
+  dispatching,
   suggestion,
   onBack,
   onEditTask,
   onQuickStatusChange,
+  onRunTask,
   onRequestDelete,
   onRequestComplete,
   onOpenWorkspaceFile,
@@ -56,6 +70,12 @@ export function DetailPane({
     !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
   const canOpenFile = config.mode === 'mcp-app' && Boolean(rootDir);
+  const isPaused = item.status === 'paused';
+  const showRunActions =
+    Boolean(canRunTask) &&
+    item.kind === 'task' &&
+    (item.status === 'todo' || isPaused) &&
+    !item.archivedAt;
 
   async function handleCopyId() {
     const ok = await copyToClipboard(item.code);
@@ -145,6 +165,35 @@ export function DetailPane({
       <div class="detail-scroll">
         <article class="detail-doc">
           <h2 class="doc-title">{item.title}</h2>
+
+          {showRunActions && (
+            <div class="task-run-bar" role="group" aria-label={copy.runTask}>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                disabled={dispatching || statusUpdating}
+                onClick={() => onRunTask(item, 'current')}
+              >
+                <Play size={12} class="icon" />
+                <span>
+                  {dispatching
+                    ? copy.runningTask || 'Sending...'
+                    : isPaused
+                      ? copy.resumeTask || 'Resume'
+                      : copy.runTask || 'Run'}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={dispatching || statusUpdating}
+                onClick={() => onRunTask(item, 'new')}
+              >
+                <MessageSquarePlus size={12} class="icon" />
+                <span>{copy.runTaskNewChat || 'Run in New Chat'}</span>
+              </button>
+            </div>
+          )}
 
           {suggestion && !config.readOnly && (
             <div class="cleanup-suggestion-card" role="region" aria-label={copy.cleanupCardTitle}>

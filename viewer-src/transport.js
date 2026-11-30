@@ -28,11 +28,12 @@ export async function apiPost(url, body, sessionToken) {
 /**
  * Antigravity / MCP App JSON-RPC 2.0 postMessage 브릿지를 생성한다.
  */
-export function createMcpBridge({ config, onHostContext, onToolResult }) {
+export function createMcpBridge({ config, onHostContext, onHostCapabilities, onToolResult }) {
   if (config.mode !== 'mcp-app') return null;
 
   let nextId = 1;
   let initialResultReceived = false;
+  let hostCapabilities = {};
   const pending = new Map();
 
   function handleMessage(event) {
@@ -99,6 +100,7 @@ export function createMcpBridge({ config, onHostContext, onToolResult }) {
 
   return {
     hasInitialToolResult: () => initialResultReceived,
+    canSendMessage: () => Boolean(hostCapabilities && hostCapabilities.message),
     destroy() {
       window.removeEventListener('message', handleMessage);
     },
@@ -108,6 +110,13 @@ export function createMcpBridge({ config, onHostContext, onToolResult }) {
         appInfo: { name: 'agent-context-memory', version: '0.2.0' },
         appCapabilities: {},
       });
+      if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {
+        hostCapabilities = initRes.hostCapabilities;
+        if (onHostCapabilities) onHostCapabilities(hostCapabilities);
+      } else {
+        hostCapabilities = {};
+        if (onHostCapabilities) onHostCapabilities({});
+      }
       if (initRes && initRes.hostContext && onHostContext) {
         onHostContext(initRes.hostContext);
       }
@@ -147,6 +156,37 @@ export function createMcpBridge({ config, onHostContext, onToolResult }) {
         tabType: 'fileView',
         uri,
       }).catch(() => {});
+    },
+    async sendMessage(text, { target = 'current' } = {}) {
+      const messageText = String(text || '').trim();
+      if (!messageText) {
+        throw new Error('Empty message text');
+      }
+      const params = {
+        role: 'user',
+        content: [{ type: 'text', text: messageText }],
+      };
+      if (target === 'new') {
+        params._meta = {
+          'com.google.antigravity/message': { target: 'new' },
+        };
+      }
+      const res = await request('ui/message', params);
+      if (res && res.isError) {
+        const txt = res.content && res.content[0] && res.content[0].text;
+        let errMsg = txt || 'Failed to send message to host';
+        try {
+          const parsed = JSON.parse(txt);
+          if (parsed && parsed.error) errMsg = parsed.error;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+      const agyMeta = res && res._meta && res._meta['com.google.antigravity/message'];
+      return {
+        ok: true,
+        target,
+        conversationId: agyMeta && agyMeta.conversationId ? String(agyMeta.conversationId) : null,
+      };
     },
   };
 }
@@ -304,6 +344,13 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         });
       }
       throw new Error('Read-only mode');
+    },
+
+    async dispatchTask(text, opts = {}) {
+      if (config.mode === 'mcp-app' && mcpBridge && !config.readOnly) {
+        return mcpBridge.sendMessage(text, opts);
+      }
+      throw new Error('Agent task dispatch is only available in interactive MCP App mode');
     },
   };
 }

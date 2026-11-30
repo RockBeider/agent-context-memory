@@ -131,6 +131,12 @@ const UI_COPY = {
     completeConfirmBtn: 'Confirm Complete',
     taskCompletedBanner: 'Marked task {code} as done.',
     pauseFirstToDelete: 'Pause First',
+    runTask: 'Run',
+    resumeTask: 'Resume',
+    runTaskNewChat: 'Run in New Chat',
+    runningTask: 'Sending...',
+    taskDispatchedCurrent: 'Sent execution request for {code} to the current conversation.',
+    taskDispatchedNew: 'Started a new conversation to execute {code}.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -237,6 +243,12 @@ const UI_COPY = {
     completeConfirmBtn: '완료 처리 확인',
     taskCompletedBanner: '태스크 {code}을(를) 완료 처리했습니다.',
     pauseFirstToDelete: '보류로 전환',
+    runTask: '진행',
+    resumeTask: '재개',
+    runTaskNewChat: '새 대화로 진행',
+    runningTask: '전송 중...',
+    taskDispatchedCurrent: '태스크 {code} 실행 요청을 현재 대화로 전송했습니다.',
+    taskDispatchedNew: '태스크 {code} 실행을 새 대화로 시작했습니다.',
   },
 };
 

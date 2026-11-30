@@ -13,7 +13,7 @@ import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
-import { fmt, fmtBytes } from './utils.js';
+import { buildTaskRunPrompt, fmt, fmtBytes } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 
@@ -70,6 +70,8 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [dispatching, setDispatching] = useState(false);
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
@@ -82,6 +84,11 @@ export function App({ initialConfig }) {
   const mcpBridge = useMemo(() => {
     return createMcpBridge({
       config: initialConfig,
+      onHostCapabilities(caps) {
+        setHostCapabilities({
+          message: Boolean(caps && caps.message),
+        });
+      },
       onHostContext(hostCtx) {
         if (!hostCtx || typeof hostCtx !== 'object') return;
         if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
@@ -379,6 +386,37 @@ export function App({ initialConfig }) {
     }
   }
 
+  async function handleRunTask(task, target = 'current') {
+    if (!task || dispatching) return;
+    setDispatching(true);
+    setBanner({ msg: '', isErr: false, actionItem: null });
+    try {
+      const prompt = buildTaskRunPrompt(task, configRef.current.lang);
+      const res = await transport.dispatchTask(prompt, { target });
+      const tpl =
+        target === 'new'
+          ? copy.taskDispatchedNew || 'Started a new conversation for {code}.'
+          : copy.taskDispatchedCurrent || 'Sent {code} to the current conversation.';
+      const convSuffix =
+        target === 'new' && res && res.conversationId
+          ? ` (${String(res.conversationId).slice(0, 8)})`
+          : '';
+      setBanner({
+        msg: `${fmt(tpl, { code: task.code })}${convSuffix}`,
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      setBanner({
+        msg: err && err.message ? err.message : String(err),
+        isErr: true,
+        actionItem: null,
+      });
+    } finally {
+      setDispatching(false);
+    }
+  }
+
   function openConfirmModal(mode, task, suggestedCommitSha = '') {
     if (!task || config.readOnly) return;
     setConfirmModal({
@@ -619,10 +657,17 @@ export function App({ initialConfig }) {
           rootDir={rootDir}
           copy={copy}
           statusUpdating={statusUpdating}
+          canRunTask={
+            config.mode === 'mcp-app' &&
+            !config.readOnly &&
+            Boolean(hostCapabilities.message)
+          }
+          dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}
           onEditTask={(t) => setTaskModal({ open: true, editingTask: t })}
           onQuickStatusChange={handleQuickStatusChange}
+          onRunTask={handleRunTask}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
           onRequestComplete={(t, sha) => openConfirmModal('complete', t, sha)}
           onOpenWorkspaceFile={(filePath) => {

@@ -101,3 +101,45 @@ export function groupTasksByStatus(items, copy) {
   }
   return groups;
 }
+
+/**
+ * 태스크 상태·목적·대상 영역과 거버넌스 지시를 포함한 에이전트 실행 프롬프트를 생성한다.
+ */
+export function buildTaskRunPrompt(task, lang = 'en') {
+  const isKo = lang === 'ko';
+  const isPaused = String((task && task.status) || '').toLowerCase() === 'paused';
+  const code = String((task && task.code) || '').trim();
+  const title = String((task && task.title) || '').trim();
+  const purpose = String((task && task.purpose) || '').trim();
+  const targets = Array.isArray(task && task.targets)
+    ? task.targets.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+
+  if (isKo) {
+    const lines = [
+      isPaused
+        ? `보류 중인 ACM 태스크 ${code} ("${title}") 작업을 재개해줘.`
+        : `ACM 태스크 ${code} ("${title}") 작업을 진행해줘.`,
+    ];
+    if (purpose) lines.push(`- 목적: ${purpose}`);
+    if (targets.length > 0) lines.push(`- 대상 영역: ${targets.join(', ')}`);
+    lines.push(
+      '',
+      '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
+    );
+    return lines.join('\n');
+  }
+
+  const lines = [
+    isPaused
+      ? `Resume paused ACM task ${code} ("${title}").`
+      : `Proceed with ACM task ${code} ("${title}").`,
+  ];
+  if (purpose) lines.push(`- Purpose: ${purpose}`);
+  if (targets.length > 0) lines.push(`- Targets: ${targets.join(', ')}`);
+  lines.push(
+    '',
+    'Inspect the task details first, transition its status to in_progress when starting, and present an implementation plan before editing code if the work involves new features, shared interface changes, or multi-file structural refactoring.'
+  );
+  return lines.join('\n');
+}

@@ -26,6 +26,7 @@ const {
   runViewerCompact,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
+const { UI_COPY } = require('../scripts/acm/viewer/ui-template.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
@@ -65,6 +66,56 @@ function requestHttp(url, { method = 'GET', headers = {}, body = null } = {}) {
     }
     req.end();
   });
+}
+
+function loadEsmViewerModule(relPath) {
+  const esbuild = require('esbuild');
+  const fullPath = path.join(ROOT_DIR, relPath);
+  const src = fs.readFileSync(fullPath, 'utf-8');
+  const transformed = esbuild.transformSync(src, { format: 'cjs', loader: 'js' });
+  const mod = { exports: {} };
+  const listeners = new Set();
+  const postedMessages = [];
+  const mockWindow = {
+    addEventListener(type, fn) {
+      if (type === 'message') listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === 'message') listeners.delete(fn);
+    },
+    parent: {
+      postMessage(msg) {
+        postedMessages.push(msg);
+        if (mockWindow.__onParentPost) {
+          mockWindow.__onParentPost(msg, (data) => {
+            for (const fn of listeners) fn({ data });
+          });
+        }
+      },
+    },
+  };
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require,
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    window: mockWindow,
+    document: {},
+    navigator: {},
+    fetch: async () => {
+      throw new Error('fetch not mocked');
+    },
+  };
+  vm.runInNewContext(transformed.code, sandbox, { filename: fullPath });
+  return {
+    exports: mod.exports,
+    mockWindow,
+    postedMessages,
+    getListenerCount: () => listeners.size,
+  };
 }
 
 async function runTests() {
@@ -578,6 +629,191 @@ async function runTests() {
     assert.strictEqual(mdCompact.result.skipped, true);
 
     console.log('[PASS] MarkdownProvider viewer parity verified.');
+
+    // 7. Test IDE MCP App run-task prompt builder, ui/message bridge, and UI_COPY/bundle
+    const runCopyKeys = [
+      'runTask',
+      'resumeTask',
+      'runTaskNewChat',
+      'runningTask',
+      'taskDispatchedCurrent',
+      'taskDispatchedNew',
+    ];
+    assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
+    for (const k of runCopyKeys) {
+      assert.ok(typeof UI_COPY.en[k] === 'string' && UI_COPY.en[k].length > 0, `Missing en copy key: ${k}`);
+      assert.ok(typeof UI_COPY.ko[k] === 'string' && UI_COPY.ko[k].length > 0, `Missing ko copy key: ${k}`);
+    }
+
+    const bundleMod = require('../scripts/acm/viewer/ui-bundle.cjs');
+    assert.ok(typeof bundleMod.BUNDLE_JS === 'string' && bundleMod.BUNDLE_JS.length > 0);
+    new vm.Script(bundleMod.BUNDLE_JS);
+    assert.ok(bundleMod.BUNDLE_JS.includes('ui/message'), 'Bundle missing ui/message');
+    assert.ok(
+      bundleMod.BUNDLE_JS.includes('com.google.antigravity/message'),
+      'Bundle missing com.google.antigravity/message'
+    );
+    assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
+
+    const { buildTaskRunPrompt } = loadEsmViewerModule('viewer-src/utils.js').exports;
+    const koTodoPrompt = buildTaskRunPrompt(
+      {
+        code: 'TSK-ABC123',
+        title: 'Add MCP run button',
+        status: 'todo',
+        purpose: 'Allow running pending tasks directly from IDE viewer',
+        targets: ['viewer-src/App.jsx', 'viewer-src/transport.js'],
+      },
+      'ko'
+    );
+    assert.ok(koTodoPrompt.includes('TSK-ABC123'));
+    assert.ok(koTodoPrompt.includes('Add MCP run button'));
+    assert.ok(koTodoPrompt.includes('진행해줘'));
+    assert.ok(koTodoPrompt.includes('Allow running pending tasks directly from IDE viewer'));
+    assert.ok(koTodoPrompt.includes('viewer-src/App.jsx, viewer-src/transport.js'));
+    assert.ok(koTodoPrompt.includes('in_progress'));
+    assert.ok(koTodoPrompt.includes('implementation_plan.md'));
+
+    const koPausedPrompt = buildTaskRunPrompt(
+      { code: 'TSK-PAU999', title: 'Paused work', status: 'paused' },
+      'ko'
+    );
+    assert.ok(koPausedPrompt.includes('재개해줘'));
+
+    const enTodoPrompt = buildTaskRunPrompt(
+      { code: 'TSK-ENG111', title: 'English Todo', status: 'todo' },
+      'en'
+    );
+    assert.ok(enTodoPrompt.includes('Proceed with ACM task TSK-ENG111'));
+    assert.ok(enTodoPrompt.includes('in_progress'));
+
+    const enPausedPrompt = buildTaskRunPrompt(
+      { code: 'TSK-ENG222', title: 'English Paused', status: 'paused' },
+      'en'
+    );
+    assert.ok(enPausedPrompt.includes('Resume paused ACM task TSK-ENG222'));
+
+    // Bridge with hostCapabilities.message enabled
+    const bridgeHarness = loadEsmViewerModule('viewer-src/transport.js');
+    const { createMcpBridge, createTransport } = bridgeHarness.exports;
+    let receivedCaps = null;
+    let nextMockBehavior = 'ok';
+    bridgeHarness.mockWindow.__onParentPost = (msg, emit) => {
+      queueMicrotask(() => {
+        if (msg.method === 'ui/initialize') {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: '2026-01-26',
+              hostCapabilities: { message: {}, serverTools: {} },
+              hostContext: { theme: 'dark' },
+            },
+          });
+          return;
+        }
+        if (msg.method === 'ui/message') {
+          if (nextMockBehavior === 'error') {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: 'Denied by host' }],
+              },
+            });
+            return;
+          }
+          const isNew =
+            msg.params &&
+            msg.params._meta &&
+            msg.params._meta['com.google.antigravity/message'] &&
+            msg.params._meta['com.google.antigravity/message'].target === 'new';
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: isNew
+              ? { _meta: { 'com.google.antigravity/message': { conversationId: 'conv-new-123' } } }
+              : {},
+          });
+        }
+      });
+    };
+
+    const bridge = createMcpBridge({
+      config: { mode: 'mcp-app', readOnly: false },
+      onHostCapabilities(caps) {
+        receivedCaps = caps;
+      },
+    });
+    assert.strictEqual(bridge.canSendMessage(), false);
+    await bridge.connect();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(receivedCaps)), { message: {}, serverTools: {} });
+    assert.strictEqual(bridge.canSendMessage(), true);
+
+    const curRes = await bridge.sendMessage('Run TSK-1', { target: 'current' });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(curRes)), { ok: true, target: 'current', conversationId: null });
+    const curReq = bridgeHarness.postedMessages.find(
+      (m) => m.method === 'ui/message' && m.params.content[0].text === 'Run TSK-1'
+    );
+    assert.ok(curReq);
+    assert.strictEqual(curReq.params.role, 'user');
+    assert.strictEqual(curReq.params._meta, undefined);
+
+    const transport = createTransport({
+      config: { mode: 'mcp-app', readOnly: false },
+      mcpBridge: bridge,
+      getRootDir: () => sqliteDir,
+      getSessionToken: () => '',
+    });
+    const newRes = await transport.dispatchTask('Run TSK-2', { target: 'new' });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(newRes)), { ok: true, target: 'new', conversationId: 'conv-new-123' });
+    const newReq = bridgeHarness.postedMessages.find(
+      (m) => m.method === 'ui/message' && m.params.content[0].text === 'Run TSK-2'
+    );
+    assert.ok(newReq);
+    assert.strictEqual(newReq.params._meta['com.google.antigravity/message'].target, 'new');
+
+    nextMockBehavior = 'error';
+    await assert.rejects(() => bridge.sendMessage('Run fail'), /Denied by host/);
+
+    bridge.destroy();
+    assert.strictEqual(bridgeHarness.getListenerCount(), 0);
+
+    // Global view simulation (no hostCapabilities.message) & non-interactive transport guards
+    const globalHarness = loadEsmViewerModule('viewer-src/transport.js');
+    globalHarness.mockWindow.__onParentPost = (msg, emit) => {
+      if (msg.method === 'ui/initialize') {
+        queueMicrotask(() => {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: '2026-01-26', hostCapabilities: {} },
+          });
+        });
+      }
+    };
+    let globalCaps = null;
+    const globalBridge = globalHarness.exports.createMcpBridge({
+      config: { mode: 'mcp-app', readOnly: false },
+      onHostCapabilities(caps) {
+        globalCaps = caps;
+      },
+    });
+    await globalBridge.connect();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(globalCaps)), {});
+    assert.strictEqual(globalBridge.canSendMessage(), false);
+    globalBridge.destroy();
+
+    const httpTransport = globalHarness.exports.createTransport({
+      config: { mode: 'http', readOnly: false },
+      mcpBridge: null,
+      getRootDir: () => '',
+      getSessionToken: () => 'tok',
+    });
+    await assert.rejects(() => httpTransport.dispatchTask('Run HTTP'), /MCP App mode/i);
+
+    console.log('[PASS] IDE MCP App run-task prompt builder, ui/message bridge, and bundle verified.');
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
     fs.rmSync(sqliteDir, { recursive: true, force: true });
