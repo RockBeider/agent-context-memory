@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 13개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 9/9 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 10/10 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -36,6 +36,7 @@
   <a href="#viewer">뷰어</a> &bull;
   <a href="#agents">지원 도구</a> &bull;
   <a href="#architecture">아키텍처</a> &bull;
+  <a href="#cloud-sync">클라우드 동기화</a> &bull;
   <a href="#mcp-server">MCP 서버</a> &bull;
   <a href="#cli-reference">CLI 레퍼런스</a> &bull;
   <a href="#why-acm">장점 비교</a> &bull;
@@ -54,9 +55,11 @@
 
 - **4채널 로컬 뷰어 & IDE MCP App**: IDE 사이드 패널(`acm_viewer`), 일회성 로컬 브라우저 UI(`acm ui`), 터미널 정적/대화형 TUI(`acm view`), 오프라인 HTML 스냅샷에서 메모리를 바로 조회·검색·편집·정리할 수 있습니다.
 
-- **무설정 stdio MCP 서버 (13개 도구)**: 표준 입출력 JSON-RPC 2.0(`acm mcp`)으로 연결하며, 다중 워크스페이스 `rootDir` 격리와 `ui://acm/viewer.html` 앱 UI를 기본 지원합니다.
+- **무설정 stdio MCP 서버 (14개 도구)**: 표준 입출력 JSON-RPC 2.0(`acm mcp`)으로 연결하며, 다중 워크스페이스 `rootDir` 격리와 `ui://acm/viewer.html` 앱 UI를 기본 지원합니다.
 
 - **작업별 분리 커밋 & 비-Git 지원**: `scripts/acm/group-status.cjs`로 `[커밋 대기]`/`[Ready]` 작업만 하나씩 커밋하고, Task Hygiene로 위험한 삭제를 막으며, Git이 없는 폴더에서도 오류 없이 동작합니다.
+
+- **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
 <br/>
 
@@ -100,7 +103,7 @@ npx agent-context-memory mcp --print-config     # IDE용 MCP 설정 JSON 출력
 <br/>
 
 ```bash
-# 방법 B. 개발 의존성으로 설치 (postinstall 자동 초기화 실행)
+# 방법 B. 개발 의존성으로 설치 (postinstall 자동 초기화 실행; macOS / Linux / Git Bash)
 npm install -D agent-context-memory
 ACM_LANG=ko npm install -D agent-context-memory
 ACM_SKIP_POSTINSTALL=1 npm install -D agent-context-memory
@@ -116,11 +119,27 @@ acm view
 node scripts/acm/install-template.cjs /path/to/my-project --lang=ko --rule-file=CLAUDE.md,GEMINI.md
 
 # 고급 npx 옵션
-ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko
+ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko   # macOS / Linux / Git Bash
 npx -y agent-context-memory init --markdown-projection    # SQLite와 .agents/acm/task/*.md 동시 유지
 npx -y agent-context-memory init --storage=markdown       # Markdown 파일 전용 모드
 npx -y agent-context-memory init --restore-backup=latest  # 기존 로컬/Git 백업에서 복원
 npx -y agent-context-memory --force                       # 기존 ACM 템플릿 파일 강제 덮어쓰기
+```
+
+**Windows 터미널 (PowerShell / CMD)** — `VAR=...` 대신 각 셸의 환경변수 문법을 사용하세요:
+
+```powershell
+# Windows PowerShell
+$env:ACM_LANG="ko"; npm install -D agent-context-memory
+$env:ACM_SKIP_POSTINSTALL="1"; npm install -D agent-context-memory
+$env:ACM_NON_INTERACTIVE="1"; npx -y agent-context-memory init --lang=ko
+```
+
+```bat
+:: Windows 명령 프롬프트 (CMD)
+set ACM_LANG=ko && npm install -D agent-context-memory
+set ACM_SKIP_POSTINSTALL=1 && npm install -D agent-context-memory
+set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko
 ```
 
 </details>
@@ -228,6 +247,9 @@ AI는 코딩이 끝났을 때 바로 Git에 올리지 않고 **`[커밋 대기]`
 - **Git을 쓰는 프로젝트라면**: 결과가 마음에 들 때 AI에게 `"이 태스크 커밋해 줘"`라고 말하거나 터미널에 `npm run acm:commit`을 실행합니다. 해당 작업 파일만 깔끔하게 커밋되고 카드가 **완료**로 이동합니다.
 
 - **Git을 안 쓰는 일반 폴더여도 괜찮습니다**: AI에게 `"이 태스크 완료 처리해 줘"`라고 말하면 Git 오류 없이 작업 기록만 안전하게 완료 보관함으로 옮겨 줍니다.
+
+> [!TIP]
+> **회사 PC와 집 PC를 오가며 작업하나요?** ACM은 기본적으로 100% 로컬에서 동작하지만, 필요할 때만 선택 기능인 [멀티 PC 온라인 동기화(`acm cloud`)](#cloud-sync)를 연결하면 프로젝트 Git 저장소를 건드리지 않고 작업과 메모리를 다른 PC로 이어갈 수 있습니다.
 
 <br/>
 
@@ -366,7 +388,7 @@ ACM은 프로젝트 루트의 규칙 파일을 찾아 기존 지침은 건드리
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 13개 MCP 도구 + 작업별 커밋</sub>
+      <sub><code>CLAUDE.md</code> + 14개 MCP 도구 + 작업별 커밋</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -420,7 +442,7 @@ ACM은 프로젝트 루트의 규칙 파일을 찾아 기존 지침은 건드리
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` 작업 공간, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), 서브에이전트(`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` 스킬 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (13개 도구) 및 `scripts/acm/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
+| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (14개 도구) 및 `scripts/acm/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
 | **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 |
 | **Windsurf** | `.windsurfrules` | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 |
 | **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회 및 작업 단위 Git 워크플로 |
@@ -494,9 +516,83 @@ flowchart TD
 
 <br/>
 
-<h2 id="mcp-server">6. Stdio MCP 서버 (<code>acm mcp</code>)</h2>
+<h2 id="cloud-sync">6. 멀티 PC 온라인 동기화 (<code>acm cloud</code>)</h2>
 
-외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 13개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
+ACM은 기본적으로 100% 로컬 퍼스트로 동작합니다. 회사 PC와 집 PC처럼 여러 작업 환경을 오갈 때만 선택적으로(Opt-in) `acm cloud`를 활성화하면, 유료 외부 서버나 프로젝트 Git 이력 오염 없이 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 에이전트 규칙/스킬을 무료 온라인 공간에 안전하게 동기화할 수 있습니다.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Private GitHub Vault (<code>github-vault</code>)</strong><br/>
+      <code>acm cloud setup --provider=github-vault</code><br/><br/>
+      GitHub 계정에 전용 <strong>비공개(Private)</strong> 저장소(기본: <code>&lt;user&gt;/acm-memory-vault</code>)를 자동 생성하거나 연결합니다.<br/><br/>
+      &#8226; Public 저장소는 원천 차단 (<code>REPO_PUBLIC_FORBIDDEN</code>)<br/>
+      &#8226; <code>ACM_GITHUB_TOKEN</code>, <code>gh auth login</code>, <code>--token</code> 지원<br/>
+      &#8226; 토큰은 프로젝트 외부 <code>~/.acm/credentials.json</code>(<code>0600</code>)에만 격리 저장<br/>
+      &#8226; 프로젝트 저장소의 Git 브랜치를 전혀 건드리지 않음
+    </td>
+    <td width="50%" valign="top">
+      <strong>로컬 클라우드 동기화 폴더 (<code>local-folder</code>)</strong><br/>
+      <code>acm cloud setup --provider=local-folder --folder=...</code><br/><br/>
+      PC에 설치된 OneDrive, Google Drive, iCloud, Dropbox 동기화 폴더를 저장소로 사용합니다.<br/><br/>
+      &#8226; 별도 API 토큰이나 GitHub 권한 불필요<br/>
+      &#8226; PC별 다른 폴더 경로를 <code>~/.acm/machine.json</code>에 격리 저장<br/>
+      &#8226; <code>projectId</code>별로 리비전 스냅샷과 매니페스트를 깔끔히 구분 저장<br/>
+      &#8226; Git 저장소와 비-Git 폴더 모두 동일하게 지원
+    </td>
+  </tr>
+</table>
+
+<br/>
+
+```bash
+# PC A에서 초기 연결 및 업로드
+npx agent-context-memory cloud setup
+npx agent-context-memory cloud push
+
+# PC B에서 동일 프로젝트 슬롯 연결 및 내려받기
+npx agent-context-memory cloud setup --provider=github-vault --project-id=my-app
+npx agent-context-memory cloud pull
+
+# 현재 동기화 리비전과 원격 프로젝트 슬롯 언제든 조회
+npx agent-context-memory cloud status
+npx agent-context-memory cloud list
+```
+
+<br/>
+
+### `acm sync` vs. `acm cloud`
+
+| 비교 항목 | `acm sync` (팀 지식 Git 동기화) | `acm cloud` (멀티 PC 온라인 동기화) |
+| :--- | :--- | :--- |
+| **주 용도** | 팀원 간 공용 패턴·ADR·완료 기록 공유 | 내 개인/멀티 PC 작업 환경 그대로 이어받기 |
+| **저장 위치** | 프로젝트 Git orphan 브랜치 (`acm-memory`) | 별도 Private GitHub Vault 또는 로컬 클라우드 동기화 폴더 |
+| **프로젝트 Git 영향** | 프로젝트 `origin`에 격리된 orphan 브랜치 푸시 | 프로젝트 Git 이력 무오염 (비-Git 폴더에서도 동작) |
+| **동기화 범위** | 공유 패턴, ADR, `done` 태스크만 | 전체 메모리(`todo`/`in_progress`/`ready` 포함), `config.json`, 선택적 커스텀 규칙 |
+| **병합 및 안전장치** | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber | 레코드 단위 LWW 병합, SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber |
+
+<details>
+<summary><strong>보안, 자동 백업 및 충돌 방지 정책</strong></summary>
+
+<br/>
+
+- **Private 저장소 강제**: `github-vault`는 대상 저장소가 Public이면 업로드를 즉시 차단해 비공개 컨텍스트 유출을 방지합니다.
+- **프로젝트 외부 자격증명·경로 격리**: 인증 토큰(`~/.acm/credentials.json`, `0600`)과 머신별 폴더 경로(`~/.acm/machine.json`)는 프로젝트 디렉터리 밖에 분리 보관되며(`ACM_HOME` 오버라이드 지원), 실수로 프로젝트에 커밋 시도 시 `acm audit`이 탐지합니다.
+- **아웃바운드 Secret Scrubber 기본 적용**: 업로드 전 레코드와 선택적 커스텀 설정 파일의 민감 토큰·키를 자동 마스킹하며, `--no-scrub`을 명시한 경우에만 비활성화됩니다.
+- **Pull 전 자동 백업 & 루트 규칙 파일 보호**: `acm cloud pull` 실행 시 반영 전 `.acm-backup-cloud-*.zip`을 생성하며(`--no-backup`으로 생략 가능), Git이 추적 중인 루트 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`)은 `--apply-root-rules`를 명시하지 않으면 덮어쓰지 않고 보호합니다.
+- **레코드 단위 LWW & SHA-256 무결성 검증**: 체크섬으로 스냅샷 무결성을 검증한 뒤 최신 수정 시각 기준(LWW, `--strategy=merge` 기본)으로 병합하며, 원격과 정확히 일치시킬 때는 `--strategy=replace`를 지원합니다.
+
+</details>
+
+<br/>
+
+---
+
+<br/>
+
+<h2 id="mcp-server">7. Stdio MCP 서버 (<code>acm mcp</code>)</h2>
+
+외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 14개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
 
 ```bash
 # 클라이언트에 바로 붙여넣을 MCP 설정 출력 (recommendedNpx, localNodeScript, globalMultiWorkspace)
@@ -559,9 +655,9 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 <br/>
 
-### MCP 도구 레퍼런스 (13개 도구)
+### MCP 도구 레퍼런스 (14개 도구)
 
-13개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
+14개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
 
 | 도구명 | 주요 파라미터 | 기능 요약 |
 | :--- | :--- | :--- |
@@ -578,6 +674,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | `acm_compact` | `dryRun` (기본 `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | 오래된 완료 태스크 아카이브, `sync_log` 정리 및 FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `query`, `readOnly`, `rootDir` | IDE 사이드 패널/사이드바에 MCP App UI(`ui://acm/viewer.html`) 표시 (비-UI 클라이언트 텍스트 폴백) |
 | `acm_viewer_data` | `action` (필수), `tab`, `status`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | `acm_viewer` UI 내부의 실시간 조회·태스크 조작·정리를 처리하는 앱 전용 브리지 (`visibility: ['app']`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 푸시, 풀 실행 (`github-vault` / `local-folder`) |
 
 <br/>
 
@@ -585,7 +682,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 <br/>
 
-<h2 id="cli-reference">7. CLI 전체 레퍼런스</h2>
+<h2 id="cli-reference">8. CLI 전체 레퍼런스</h2>
 
 모든 DB 명령어는 `--json` 출력과 셸 따옴표 오류를 피할 수 있는 `--stdin` JSON 입력을 지원합니다.
 
@@ -605,7 +702,7 @@ npx agent-context-memory search "원자 커밋" --budget=1500 --json
 <br/>
 
 <details>
-<summary><strong>7.1 기본 및 Git 워크플로 명령어 (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
+<summary><strong>8.1 기본 및 Git 워크플로 명령어 (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
 
 <br/>
 
@@ -641,7 +738,7 @@ npx agent-context-memory audit
 </details>
 
 <details>
-<summary><strong>7.2 로컬 DB 명령어 (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
+<summary><strong>8.2 로컬 DB 명령어 (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
 
 <br/>
 
@@ -689,7 +786,7 @@ npx agent-context-memory search "원자 커밋" --kind=all --limit=10 --budget=1
 </details>
 
 <details>
-<summary><strong>7.3 유지보수, 보존 정책, 마이그레이션, 내보내기 &amp; 팀 동기화 (<code>compact</code>, <code>config</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
+<summary><strong>8.3 유지보수, 보존 정책, 마이그레이션, 내보내기 &amp; 팀 동기화 (<code>compact</code>, <code>config</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
 
 <br/>
 
@@ -705,7 +802,7 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 # 변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection
+# storage.markdownProjection, online.includeCustomConfig, online.autoScrub, online.projectId
 
 # 저장소 레코드 수, 스키마 버전, DB 크기 및 보존 정책 확인
 npx agent-context-memory stats --json
@@ -737,7 +834,53 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 </details>
 
 <details>
-<summary><strong>7.4 <code>package.json</code>에 추가되는 단축 스크립트 (10종)</strong></summary>
+<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>push</code>, <code>pull</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+
+<br/>
+
+```bash
+# 대화형 설정 (github-vault / local-folder 선택, 프로젝트 슬롯, 커스텀 설정, 마스킹)
+npx agent-context-memory cloud setup
+
+# 비대화형 설정 예시
+npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
+npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
+
+# 동기화 리비전·연결 상태 확인 및 원격 프로젝트 슬롯 조회
+npx agent-context-memory cloud status --json
+npx agent-context-memory cloud list
+
+# 푸시 (기본: 원격 변경을 먼저 병합 후 업로드, Secret Scrubber 자동 적용)
+npx agent-context-memory cloud push --dry-run
+npx agent-context-memory cloud push --include-custom-config
+
+# 풀 (적용 전 .acm-backup-cloud-*.zip 자동 백업 생성)
+npx agent-context-memory cloud pull --strategy=merge
+npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
+
+# 현재 프로젝트 클라우드 연결 해제 또는 저장된 ~/.acm/credentials.json 토큰 삭제
+npx agent-context-memory cloud unlink
+npx agent-context-memory cloud logout --provider=github-vault
+```
+
+| 옵션 | 하위 명령어 | 설명 |
+| :--- | :--- | :--- |
+| `--provider=<github-vault\|local-folder>` | `setup`, `list`, `logout` | 대상 온라인 동기화 제공자 |
+| `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub 저장소(기본 `<user>/acm-memory-vault`) 및 브랜치(기본 `main`) |
+| `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT(`~/.acm/credentials.json`에만 저장) / 미존재 시 저장소 자동 생성 생략 |
+| `--folder=<path>` | `setup`, `list` | 로컬 OneDrive / Google Drive / iCloud / Dropbox 폴더 경로 |
+| `--project-id=<id>` | `setup` | 자동 도출된 프로젝트 식별자(`projectId`) 직접 지정 |
+| `--include-custom-config` / `--no-custom-config` | `setup`, `push` | 기본 템플릿 외 커스텀 규칙·스킬·에이전트 포함 여부 (기본: 미포함) |
+| `--no-scrub` | `setup`, `push` | 업로드 전 Secret Scrubber 마스킹 비활성화 (기본: 활성) |
+| `--strategy=<merge\|replace>` | `pull` | 레코드 단위 LWW 병합(기본) 또는 로컬 기록을 원격으로 덮어쓰기 |
+| `--apply-root-rules`, `--no-backup` | `pull` | Git 추적 루트 규칙 파일 덮어쓰기 허용 / Pull 전 `.acm-backup-cloud-*.zip` 생략 |
+| `--force` | `push` | 원격 변경 선병합 없이 원격 스냅샷 강제 덮어쓰기 |
+| `--dry-run`, `--non-interactive`, `--json` | 전체 | 실제 쓰기 없이 미리보기 / 프롬프트 생략 / JSON 형식 출력 |
+
+</details>
+
+<details>
+<summary><strong>8.5 <code>package.json</code>에 추가되는 단축 스크립트 (11종)</strong></summary>
 
 <br/>
 
@@ -753,6 +896,7 @@ npm run acm:commit          # 커밋 대기 작업을 차례로 커밋하고 완
 npm run acm:pull            # 원격 변경 사항 안전하게 가져오기 (3-Way 병합)
 npm run acm:resolve         # 충돌 해결 확인 및 병합 커밋 마무리
 npm run acm:audit-push      # 푸시 전 임시 파일, DB 유출, 충돌 마커 점검
+npm run acm:cloud           # 온라인 멀티 PC 동기화 CLI 실행 (setup, status, list, push, pull, unlink, logout)
 ```
 
 </details>
@@ -763,7 +907,7 @@ npm run acm:audit-push      # 푸시 전 임시 파일, DB 유출, 충돌 마커
 
 <br/>
 
-<h2 id="why-acm">8. 왜 ACM을 쓰나요? &amp; 기존 방식과의 비교</h2>
+<h2 id="why-acm">9. 왜 ACM을 쓰나요? &amp; 기존 방식과의 비교</h2>
 
 - **세션을 잇고 토큰을 아낍니다**: 활성 작업은 5KB 이하로 유지하고, `acm search` (FTS5 BM25)와 35줄 `ADR Index Map`으로 필요한 조각만 토큰 예산 안에서 불러옵니다.
 
@@ -786,6 +930,7 @@ npm run acm:audit-push      # 푸시 전 임시 파일, DB 유출, 충돌 마커
 | **커밋 깔끔함** | `git add .`로 여러 작업 파일이 뒤섞임 | 충돌 마커 점검 후 `[커밋 대기]`/`[Ready]` 작업만 작업별로 분리 커밋 |
 | **안전한 정리** | 수동 삭제 시 진행 중 작업이나 기존 규칙 손실 위험 | Task Hygiene 상태 보호 + 매니페스트 기반 `uninstall` 백업 및 ACM 파일만 선별 제거 |
 | **Git 없는 폴더** | Git 전용 스크립트가 오류를 내며 멈춤 | 비-Git 환경을 자동 감지해 메모리 뷰어와 사용자 확인 기반 아카이브로 정상 동작 |
+| **멀티 PC 동기화** | 수동으로 파일을 복사하거나 개인 메모를 프로젝트 Git에 커밋 | 선택형 `acm cloud`로 프로젝트 Git 오염 없이 Private GitHub Vault 또는 클라우드 폴더로 PC 간 동기화 |
 
 <br/>
 
@@ -793,7 +938,7 @@ npm run acm:audit-push      # 푸시 전 임시 파일, DB 유출, 충돌 마커
 
 <br/>
 
-<h2 id="structure">9. 프로젝트 폴더 구조 &amp; 라이선스</h2>
+<h2 id="structure">10. 프로젝트 폴더 구조 &amp; 라이선스</h2>
 
 ```text
 agent-context-memory/
@@ -803,18 +948,20 @@ agent-context-memory/
 ├── .agents/                    # 이 저장소 자체 개발에 사용하는 로컬 ACM 작업 공간
 ├── bin/                        # 통합 CLI 진입점 (agent-context-memory.js)
 ├── docs/                       # 아키텍처 분석 및 다크/라이트 SVG 시각 에셋 (docs/assets/)
-├── scripts/acm/                # 실행 스크립트, 설치/제거기, 다국어, DB CLI, MCP, 뷰어, 스토리지 모듈
+├── scripts/acm/                # 실행 스크립트, 설치/제거기, 다국어, DB CLI, MCP, 뷰어, 클라우드, 스토리지 모듈
 │   ├── i18n.cjs                # 외부 패키지 없는 영/한 메시지 처리기
 │   ├── locales/                # en.cjs (기본) 및 ko.cjs 문구 파일
 │   ├── acm-manifest.cjs        # 비파괴 설치/제거용 Manifest v2 자산 목록
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
-│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (13개 도구 + ui://acm/viewer.html)
+│   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
+│   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault & local-folder 제공자
+│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)
 │   ├── ui-viewer.cjs           # 일회성 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)
 │   ├── viewer/                 # 공용 Read-Model, HTML 템플릿 및 오프라인 Preact UI 번들
 │   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
-├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, 동기화, MCP 자동 테스트
+├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, 동기화, 클라우드 동기화, MCP 자동 테스트
 ├── README.md                   # 영문 안내서 (기본)
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스

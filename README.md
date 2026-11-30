@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 13 MCP Tools, 4 Viewer Channels, 0 External DBs, 9/9 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 10/10 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -36,6 +36,7 @@
   <a href="#viewer">Viewer</a> &bull;
   <a href="#agents">Agents</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
+  <a href="#cloud-sync">Cloud Sync</a> &bull;
   <a href="#mcp-server">MCP Server</a> &bull;
   <a href="#cli-reference">CLI Reference</a> &bull;
   <a href="#why-acm">Why ACM</a> &bull;
@@ -54,9 +55,11 @@
 
 - **4-Channel Local Viewer & IDE MCP App**: Browse, search, edit, compact, and dispatch tasks directly inside your IDE side pane (`acm_viewer`), a one-shot local browser UI (`acm ui`), terminal static/TUI mode (`acm view`), or an offline HTML snapshot.
 
-- **Zero-Setup Stdio MCP Server (13 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
+- **Zero-Setup Stdio MCP Server (14 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
 
 - **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `scripts/acm/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
+
+- **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
 <br/>
 
@@ -100,7 +103,7 @@ npx agent-context-memory mcp --print-config     # print MCP config JSON for your
 <br/>
 
 ```bash
-# Option B. Install as devDependency (runs postinstall setup automatically)
+# Option B. Install as devDependency (runs postinstall setup automatically; macOS / Linux / Git Bash)
 npm install -D agent-context-memory
 ACM_LANG=ko npm install -D agent-context-memory
 ACM_SKIP_POSTINSTALL=1 npm install -D agent-context-memory
@@ -116,11 +119,27 @@ acm view
 node scripts/acm/install-template.cjs /path/to/my-project --lang=ko --rule-file=CLAUDE.md,GEMINI.md
 
 # Advanced npx flags
-ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko
+ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko   # macOS / Linux / Git Bash
 npx -y agent-context-memory init --markdown-projection    # sync .agents/acm/task/*.md alongside SQLite
 npx -y agent-context-memory init --storage=markdown       # Markdown-only mode
 npx -y agent-context-memory init --restore-backup=latest  # restore from local or Git backup
 npx -y agent-context-memory --force                       # overwrite existing ACM template files
+```
+
+**Windows Terminal (PowerShell / CMD)** — use shell-native env var syntax instead of `VAR=...`:
+
+```powershell
+# Windows PowerShell
+$env:ACM_LANG="ko"; npm install -D agent-context-memory
+$env:ACM_SKIP_POSTINSTALL="1"; npm install -D agent-context-memory
+$env:ACM_NON_INTERACTIVE="1"; npx -y agent-context-memory init --lang=ko
+```
+
+```bat
+:: Windows Command Prompt (CMD)
+set ACM_LANG=ko && npm install -D agent-context-memory
+set ACM_SKIP_POSTINSTALL=1 && npm install -D agent-context-memory
+set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko
 ```
 
 </details>
@@ -228,6 +247,9 @@ When the AI finishes coding, it deliberately pauses your task at **`Ready`** ins
 - **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npm run acm:commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
 
 - **If your folder does NOT use Git**: No problem at all. Tell your AI `"Mark this task done"`—ACM cleanly archives the task record without any Git errors.
+
+> [!TIP]
+> **Switching between office and home PCs?** ACM stays 100% local by default, and you can optionally link [Multi-PC Online Sync (`acm cloud`)](#cloud-sync) to carry over your tasks and memories across machines without touching your project's Git history.
 
 <br/>
 
@@ -366,7 +388,7 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 13 MCP Tools + Task Commits</sub>
+      <sub><code>CLAUDE.md</code> + 14 MCP Tools + Task Commits</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -420,7 +442,7 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` workspace, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), subagents (`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` skill, and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (13 tools), plus `scripts/acm/group-status.cjs` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `scripts/acm/group-status.cjs` for per-task commits and auto-archiving |
 | **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration |
 | **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration |
 | **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, and task-based Git workflow |
@@ -494,9 +516,83 @@ flowchart TD
 
 <br/>
 
-<h2 id="mcp-server">6. Stdio MCP Server (<code>acm mcp</code>)</h2>
+<h2 id="cloud-sync">6. Multi-PC Online Sync (<code>acm cloud</code>)</h2>
 
-Expose 13 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
+ACM stays 100% local-first by default. When you work across multiple computers (such as office and home PCs), you can **opt in** to `acm cloud` to sync SQLite or Markdown memories, `config.json`, and optional custom agent rules/skills over free online storage—without paid servers or polluting your project's Git repository.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Private GitHub Vault (<code>github-vault</code>)</strong><br/>
+      <code>acm cloud setup --provider=github-vault</code><br/><br/>
+      Automatically creates or links a dedicated <strong>private</strong> repository on your GitHub account (default: <code>&lt;user&gt;/acm-memory-vault</code>).<br/><br/>
+      &#8226; Strictly blocks public repositories (<code>REPO_PUBLIC_FORBIDDEN</code>)<br/>
+      &#8226; Supports <code>ACM_GITHUB_TOKEN</code>, <code>gh auth login</code>, or <code>--token</code><br/>
+      &#8226; Isolates tokens in <code>~/.acm/credentials.json</code> (mode <code>0600</code>)<br/>
+      &#8226; Never touches your project repository's Git branches
+    </td>
+    <td width="50%" valign="top">
+      <strong>Local Cloud Sync Folder (<code>local-folder</code>)</strong><br/>
+      <code>acm cloud setup --provider=local-folder --folder=...</code><br/><br/>
+      Syncs project snapshots through an existing OneDrive, Google Drive, iCloud, or Dropbox sync folder on your machine.<br/><br/>
+      &#8226; Zero API tokens or GitHub scopes required<br/>
+      &#8226; Isolates per-PC folder paths in <code>~/.acm/machine.json</code><br/>
+      &#8226; Stores revisioned snapshots and manifests cleanly per <code>projectId</code><br/>
+      &#8226; Works identically for both Git and Non-Git projects
+    </td>
+  </tr>
+</table>
+
+<br/>
+
+```bash
+# On PC A (initial setup & push)
+npx agent-context-memory cloud setup
+npx agent-context-memory cloud push
+
+# On PC B (link existing remote project slot & pull)
+npx agent-context-memory cloud setup --provider=github-vault --project-id=my-app
+npx agent-context-memory cloud pull
+
+# Inspect sync revision & remote project slots anytime
+npx agent-context-memory cloud status
+npx agent-context-memory cloud list
+```
+
+<br/>
+
+### `acm sync` vs. `acm cloud`
+
+| Dimension | `acm sync` (Team Git Sync) | `acm cloud` (Multi-PC Online Sync) |
+| :--- | :--- | :--- |
+| **Primary Purpose** | Share team-wide patterns, ADRs, and finished work | Carry your personal/multi-PC workspace between machines |
+| **Storage Location** | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault or local cloud sync folder |
+| **Project Git Impact** | Pushes an isolated orphan branch to project `origin` | Zero impact on project Git history (works in Non-Git folders too) |
+| **Synced Data** | Shared patterns, ADRs, and `done` tasks only | Full memory (including `todo` / `in_progress` / `ready`), `config.json`, optional custom rules |
+| **Merge & Safety** | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber | Record-level LWW merge, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber |
+
+<details>
+<summary><strong>Security, Backup &amp; Conflict Guarantees</strong></summary>
+
+<br/>
+
+- **Strict Private Vault Enforcement**: `github-vault` rejects any public target repository before uploading so private context never leaks publicly.
+- **Out-of-Repo Credential & Path Isolation**: Tokens (`~/.acm/credentials.json`, `0600`) and per-machine sync folder paths (`~/.acm/machine.json`) stay outside project directories (`ACM_HOME` override supported) and are flagged if accidentally staged (`acm audit`).
+- **Outbound Secret Scrubber On by Default**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before upload unless `--no-scrub` is explicitly passed.
+- **Pre-Pull Backups & Root Rule Guard**: `acm cloud pull` creates `.acm-backup-cloud-*.zip` before applying remote changes (`--no-backup` to skip) and protects Git-tracked root rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`) from accidental overwrite unless `--apply-root-rules` is passed.
+- **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
+
+</details>
+
+<br/>
+
+---
+
+<br/>
+
+<h2 id="mcp-server">7. Stdio MCP Server (<code>acm mcp</code>)</h2>
+
+Expose 14 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
 
 ```bash
 # Print ready-to-paste client configs (recommendedNpx, localNodeScript, globalMultiWorkspace)
@@ -559,9 +655,9 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 <br/>
 
-### MCP Tools Reference (13 Tools)
+### MCP Tools Reference (14 Tools)
 
-All 13 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
+All 14 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
 
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
@@ -578,6 +674,7 @@ All 13 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, task actions, and compact inside `acm_viewer` |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `local-folder`) |
 
 <br/>
 
@@ -585,7 +682,7 @@ All 13 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 
 <br/>
 
-<h2 id="cli-reference">7. Complete CLI Reference</h2>
+<h2 id="cli-reference">8. Complete CLI Reference</h2>
 
 All DB commands support `--json` for machine-readable output and `--stdin` to pipe JSON payloads cleanly without shell quoting problems.
 
@@ -605,7 +702,7 @@ npx agent-context-memory search "atomic commit" --budget=1500 --json
 <br/>
 
 <details>
-<summary><strong>7.1 Core &amp; Git Workflow Commands (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
+<summary><strong>8.1 Core &amp; Git Workflow Commands (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
 
 <br/>
 
@@ -641,7 +738,7 @@ npx agent-context-memory audit
 </details>
 
 <details>
-<summary><strong>7.2 Local DB Commands (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
+<summary><strong>8.2 Local DB Commands (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
 
 <br/>
 
@@ -689,7 +786,7 @@ npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1
 </details>
 
 <details>
-<summary><strong>7.3 Maintenance, Retention, Migration, Export/Import &amp; Team Sync (<code>compact</code>, <code>config</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
+<summary><strong>8.3 Maintenance, Retention, Migration, Export/Import &amp; Team Sync (<code>compact</code>, <code>config</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
 
 <br/>
 
@@ -705,7 +802,7 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 # Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection
+# storage.markdownProjection, online.includeCustomConfig, online.autoScrub, online.projectId
 
 # View store counts, schema version, DB size, and active retention policy
 npx agent-context-memory stats --json
@@ -737,7 +834,53 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 </details>
 
 <details>
-<summary><strong>7.4 Shortcut Scripts Added to <code>package.json</code> (10 Scripts)</strong></summary>
+<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>push</code>, <code>pull</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+
+<br/>
+
+```bash
+# Interactive setup (choose github-vault or local-folder, project slot, custom config, scrub)
+npx agent-context-memory cloud setup
+
+# Non-interactive setup examples
+npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
+npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
+
+# Check revision & link state, or list remote project slots
+npx agent-context-memory cloud status --json
+npx agent-context-memory cloud list
+
+# Push (merges remote first unless --force; applies Secret Scrubber unless --no-scrub)
+npx agent-context-memory cloud push --dry-run
+npx agent-context-memory cloud push --include-custom-config
+
+# Pull (creates .acm-backup-cloud-*.zip before applying unless --no-backup)
+npx agent-context-memory cloud pull --strategy=merge
+npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
+
+# Disconnect current project or clear saved ~/.acm/credentials.json tokens
+npx agent-context-memory cloud unlink
+npx agent-context-memory cloud logout --provider=github-vault
+```
+
+| Option | Subcommand(s) | Description |
+| :--- | :--- | :--- |
+| `--provider=<github-vault\|local-folder>` | `setup`, `list`, `logout` | Target online sync provider |
+| `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub vault repo (default `<user>/acm-memory-vault`) and branch (default `main`) |
+| `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT (stored only in `~/.acm/credentials.json`) / skip auto-creating missing private repo |
+| `--folder=<path>` | `setup`, `list` | Local OneDrive / Google Drive / iCloud / Dropbox folder path |
+| `--project-id=<id>` | `setup` | Override auto-derived project identifier |
+| `--include-custom-config` / `--no-custom-config` | `setup`, `push` | Include or exclude non-builtin rules, skills, and agents (default: disabled) |
+| `--no-scrub` | `setup`, `push` | Disable outbound Secret Scrubber (default: enabled) |
+| `--strategy=<merge\|replace>` | `pull` | Record-level LWW merge (default) or replace local records |
+| `--apply-root-rules`, `--no-backup` | `pull` | Overwrite Git-tracked root rule files / skip pre-pull `.acm-backup-cloud-*.zip` |
+| `--force` | `push` | Force overwrite remote snapshot without merging remote changes first |
+| `--dry-run`, `--non-interactive`, `--json` | All | Preview actions / skip prompts / machine-readable JSON output |
+
+</details>
+
+<details>
+<summary><strong>8.5 Shortcut Scripts Added to <code>package.json</code> (11 Scripts)</strong></summary>
 
 <br/>
 
@@ -753,6 +896,7 @@ npm run acm:commit          # Commit all [Ready] tasks atomically & archive them
 npm run acm:pull            # Safe remote pull with 3-Way hybrid merge
 npm run acm:resolve         # Verify conflict resolution & complete merge commit
 npm run acm:audit-push      # Pre-push check for temp files, DB leaks, and conflict markers
+npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list, push, pull, unlink, logout)
 ```
 
 </details>
@@ -763,7 +907,7 @@ npm run acm:audit-push      # Pre-push check for temp files, DB leaks, and confl
 
 <br/>
 
-<h2 id="why-acm">8. Why ACM? &amp; Comparison</h2>
+<h2 id="why-acm">9. Why ACM? &amp; Comparison</h2>
 
 - **Save Tokens While Bridging Sessions**: Active work in `task.md` stays under 5KB, while `acm search` (FTS5 BM25) and the 35-line `ADR Index Map` load only matching snippets within your token budget.
 
@@ -786,6 +930,7 @@ npm run acm:audit-push      # Pre-push check for temp files, DB leaks, and confl
 | **Commit Hygiene** | `git add .` mixes unrelated files together | Commits only `[Ready]` tasks separately after verifying no leftover conflict markers |
 | **Safe Cleanup** | Manual deletes risk losing active work or custom rules | Task Hygiene guards active states; manifest-tracked `uninstall` backs up and removes only ACM assets |
 | **Non-Git Folders** | Git-only scripts fail with errors | Auto-detects non-Git folders and switches cleanly to Memory Viewer + user-confirmed archive |
+| **Multi-PC Sync** | Manual file copies or committing personal AI notes into project Git | Opt-in `acm cloud` syncs across PCs via a private GitHub vault or cloud folder without touching project Git |
 
 <br/>
 
@@ -793,7 +938,7 @@ npm run acm:audit-push      # Pre-push check for temp files, DB leaks, and confl
 
 <br/>
 
-<h2 id="structure">9. Repository Structure &amp; License</h2>
+<h2 id="structure">10. Repository Structure &amp; License</h2>
 
 ```text
 agent-context-memory/
@@ -803,18 +948,20 @@ agent-context-memory/
 ├── .agents/                    # ACM's own local workspace for developing this repo
 ├── bin/                        # Unified CLI entry point (agent-context-memory.js)
 ├── docs/                       # Architecture analysis and dark/light SVG visual assets (docs/assets/)
-├── scripts/acm/                # Runtime scripts, installer/uninstaller, i18n, DB CLI, MCP server, viewer, storage
+├── scripts/acm/                # Runtime scripts, installer/uninstaller, i18n, DB CLI, MCP server, viewer, cloud, storage
 │   ├── i18n.cjs                # Zero-dependency EN/KO message resolver
 │   ├── locales/                # en.cjs (default) and ko.cjs message catalogs
 │   ├── acm-manifest.cjs        # Manifest v2 asset tracking for non-destructive install/uninstall
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
-│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (13 tools + ui://acm/viewer.html)
+│   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
+│   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
+│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
 │   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
-├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, and MCP
+├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License
