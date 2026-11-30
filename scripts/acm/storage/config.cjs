@@ -39,8 +39,88 @@ const DEFAULT_CONFIG = {
   },
   online: {
     provider: null,
+    projectId: null,
+    autoScrub: true,
+    includeCustomConfig: false,
+    customConfigPaths: [],
+    githubVault: {
+      repo: null,
+      branch: 'main',
+    },
+    localFolder: {
+      path: null,
+    },
   },
 };
+
+const SENSITIVE_ONLINE_KEYS = new Set([
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'password',
+  'secret',
+  'credentials',
+  'apikey',
+  'pat',
+]);
+
+function stripSensitiveOnlineFields(obj) {
+  if (!isPlainObject(obj)) return {};
+  const cleaned = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (SENSITIVE_ONLINE_KEYS.has(String(k).toLowerCase())) {
+      continue;
+    }
+    if (isPlainObject(v)) {
+      cleaned[k] = stripSensitiveOnlineFields(v);
+    } else if (v !== undefined) {
+      cleaned[k] = clonePlain(v);
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Normalizes the online sync configuration object and strips accidental secret fields.
+ */
+function normalizeOnlineConfig(rawOnline) {
+  const src = stripSensitiveOnlineFields(isPlainObject(rawOnline) ? rawOnline : {});
+  const rawProvider = typeof src.provider === 'string' ? src.provider.trim().toLowerCase() : '';
+  const rawProjectId = typeof src.projectId === 'string' ? src.projectId.trim() : '';
+  const rawPaths = Array.isArray(src.customConfigPaths) ? src.customConfigPaths : [];
+  const customConfigPaths = Array.from(
+    new Set(
+      rawPaths
+        .map((p) => String(p || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+        .filter(Boolean)
+    )
+  );
+
+  const gvSrc = isPlainObject(src.githubVault) ? src.githubVault : {};
+  const gvRepo = typeof gvSrc.repo === 'string' && gvSrc.repo.trim() ? gvSrc.repo.trim() : null;
+  const gvBranch =
+    typeof gvSrc.branch === 'string' && gvSrc.branch.trim() ? gvSrc.branch.trim() : 'main';
+
+  const lfSrc = isPlainObject(src.localFolder) ? src.localFolder : {};
+  const lfPath = typeof lfSrc.path === 'string' && lfSrc.path.trim() ? lfSrc.path.trim() : null;
+
+  const normalized = {
+    ...src,
+    provider: rawProvider || null,
+    projectId: rawProjectId || null,
+    autoScrub: src.autoScrub !== false,
+    includeCustomConfig: Boolean(src.includeCustomConfig),
+    customConfigPaths,
+    githubVault: {
+      repo: gvRepo,
+      branch: gvBranch,
+    },
+    localFolder: {
+      path: lfPath,
+    },
+  };
+  return normalized;
+}
 
 /**
  * Validates a retention policy integer value (must be an integer >= -1).
@@ -261,6 +341,7 @@ function loadConfig(rootDir) {
     }
     const merged = deepMerge(DEFAULT_CONFIG, parsed);
     merged.retention = normalizeRetentionConfig(merged.retention);
+    merged.online = normalizeOnlineConfig(merged.online);
     if (
       isLegacyConfig &&
       (!parsed || !parsed.storage || !parsed.storage.dbPath) &&
@@ -329,7 +410,7 @@ function saveConfig(rootDir, config = {}) {
       autoScrub: Boolean(merged.sync.autoScrub),
       shareCompletedTasks: Boolean(merged.sync.shareCompletedTasks),
     },
-    online: merged.online,
+    online: normalizeOnlineConfig(merged.online),
   };
 
   const explicitLang = normalizeLanguage(config.language || merged.language);
@@ -390,6 +471,7 @@ module.exports = {
   RETENTION_KEYS,
   validateRetentionValue,
   normalizeRetentionConfig,
+  normalizeOnlineConfig,
   suppressSqliteExperimentalWarning,
   loadNodeSqlite,
   isNodeSqliteAvailable,

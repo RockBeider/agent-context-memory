@@ -1690,9 +1690,11 @@ class SqliteProvider {
     recordsPushed = 0,
     recordsPulled = 0,
     conflictsResolved = 0,
+    revision = null,
   }) {
     this.open();
     const now = new Date().toISOString();
+    const providerName = String(provider || 'git-orphan');
     const res = this.db
       .prepare(
         `INSERT INTO sync_log (
@@ -1701,15 +1703,26 @@ class SqliteProvider {
       )
       .run(
         String(direction || 'both'),
-        String(provider || 'git-orphan'),
+        providerName,
         commitRef ? String(commitRef) : null,
         Number(recordsPushed) || 0,
         Number(recordsPulled) || 0,
         Number(conflictsResolved) || 0,
         now
       );
-    if (commitRef) {
-      this._setMeta('last_sync_commit', String(commitRef));
+    if (providerName === 'git-orphan') {
+      if (commitRef) {
+        this._setMeta('last_sync_commit', String(commitRef));
+      }
+    } else {
+      this._setMeta('last_online_sync_provider', providerName);
+      this._setMeta('last_online_sync_at', now);
+      if (commitRef) {
+        this._setMeta('last_online_sync_ref', String(commitRef));
+      }
+      if (revision !== null && revision !== undefined && Number.isFinite(Number(revision))) {
+        this._setMeta('last_online_revision', String(Number(revision)));
+      }
     }
     const retention = normalizeRetentionConfig(this.config && this.config.retention);
     if (retention.syncLogMaxRows >= 0) {
@@ -1718,7 +1731,7 @@ class SqliteProvider {
     return {
       id: Number(res.lastInsertRowid),
       direction: String(direction || 'both'),
-      provider: String(provider || 'git-orphan'),
+      provider: providerName,
       commitRef: commitRef ? String(commitRef) : null,
       recordsPushed: Number(recordsPushed) || 0,
       recordsPulled: Number(recordsPulled) || 0,
@@ -1746,6 +1759,29 @@ class SqliteProvider {
   getLastSyncCommit() {
     this.open();
     return this._getMeta('last_sync_commit', '');
+  }
+
+  getLastOnlineSync() {
+    this.open();
+    const provider = this._getMeta('last_online_sync_provider', '');
+    const ref = this._getMeta('last_online_sync_ref', '');
+    const syncedAt = this._getMeta('last_online_sync_at', '');
+    const revisionStr = this._getMeta('last_online_revision', '');
+    if (!provider && !ref && !syncedAt && !revisionStr) {
+      return null;
+    }
+    const revNum = revisionStr ? Number(revisionStr) : null;
+    return {
+      provider: provider || null,
+      ref: ref || null,
+      syncedAt: syncedAt || null,
+      revision: Number.isFinite(revNum) ? revNum : null,
+    };
+  }
+
+  checkpointWal() {
+    this.open();
+    this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
   }
 }
 

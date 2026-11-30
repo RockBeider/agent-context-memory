@@ -21,7 +21,7 @@ const {
 } = require('../scripts/acm/i18n.cjs');
 
 const pkgPath = path.resolve(__dirname, '../package.json');
-let pkgVersion = '0.3.1';
+let pkgVersion = '0.4.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
   pkgVersion = pkg.version;
@@ -257,6 +257,7 @@ const KNOWN_COMMANDS = new Set([
   'view',
   'ui',
   'mcp',
+  'cloud',
   'help',
   'version',
 ]);
@@ -330,6 +331,7 @@ async function main() {
       args[0] !== 'mcp' &&
       args[0] !== 'view' &&
       args[0] !== 'ui' &&
+      args[0] !== 'cloud' &&
       (args.includes('-h') || args.includes('--help')))
   ) {
     printHelp(parsedLang);
@@ -504,6 +506,11 @@ async function main() {
 
     case 'mcp': {
       runEngine('mcp-server.cjs', args.slice(1), effectiveLang);
+      break;
+    }
+
+    case 'cloud': {
+      runEngine('cloud-cli.cjs', args.slice(1), effectiveLang);
       break;
     }
 

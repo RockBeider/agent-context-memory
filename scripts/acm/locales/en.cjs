@@ -46,6 +46,7 @@ Commands:
   export [options]            Export full memory store as JSON, Markdown, or static HTML
   import <file> [options]     Import a JSON snapshot into memory store
   sync [options]              Sync shared memories with Git orphan branch (acm-memory)
+  cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / local-folder)
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
   stats [--json]              Display memory store counts, DB size, and active retention policy
@@ -590,6 +591,8 @@ Examples:
     reasonBakFile: 'Backup file (*.bak)',
     reasonLogFile: 'Log file (*.log)',
     reasonLocalDbFile: 'Local SQLite DB file (*.db / *.db-wal / *.db-shm)',
+    reasonCloudBackup: 'ACM backup archive (.acm-backup-*)',
+    reasonCredentialsFile: 'Local credentials or machine config file',
     forbiddenDetected: '\n  [Warn] Unwanted temporary or one-off files detected in push payload:',
     remediationHeader: '\n  [Action Required] Remove them with git rm and amend/commit before pushing:',
     remediationCommit: '    git commit -m "chore: remove temporary scripts"\n',
@@ -916,5 +919,88 @@ Options:
     serverReadOnlyNote: '         Mode: Read-Only (--read-only)',
     serverStopHint: '         Press Ctrl+C to stop the server.',
     serverClosed: '[ACM UI] Viewer server stopped.',
+  },
+
+  cloud: {
+    help: `
+Usage: acm cloud <subcommand> [options]
+
+Subcommands:
+  setup               Configure online sync provider (github-vault or local-folder)
+  status              Show local vs. remote revision and online sync status
+  list                List projects stored in the remote online vault/folder
+  push                Merge remote updates and upload DB/MD memory, config, and optional custom settings
+  pull                Download remote snapshot, create pre-pull backup, and merge/replace locally
+  unlink              Disconnect online sync from the current project
+  logout              Remove locally saved online credentials (~/.acm/credentials.json)
+
+Setup Options:
+  --provider=<name>         Provider: github-vault or local-folder
+  --repo=<owner/repo>       Private GitHub vault repo (default: <user>/acm-memory-vault)
+  --branch=<name>           GitHub vault branch (default: main)
+  --token=<pat>             GitHub token (saved only in ~/.acm/credentials.json, never in project)
+  --no-create-repo          Do not auto-create the private GitHub repo if missing
+  --folder=<path>           Local cloud sync folder path (OneDrive / Google Drive / iCloud / Dropbox)
+  --project-id=<id>         Override auto-derived project identifier
+  --include-custom-config   Include project custom rules/skills/agents outside ACM defaults
+  --no-custom-config        Do not include project custom rules/skills/agents (default)
+  --no-scrub                Disable outbound secret redaction (default: enabled)
+  --non-interactive         Run without interactive prompts
+  --dry-run                 Preview actions without remote/local writes
+  --json                    Output machine-readable JSON
+
+Push / Pull Options:
+  --strategy=<merge|replace>  (pull) Merge via LWW (default) or replace local records
+  --apply-root-rules          (pull) Allow overwriting Git-tracked root rule files (AGENTS.md, etc.)
+  --no-backup                 (pull) Skip creating .acm-backup-cloud-*.zip before applying
+  --force                     (push) Force overwrite remote without pulling remote changes first
+`,
+    notConfigured: '[Error] Online sync is not configured for this project. Run `acm cloud setup` first.',
+    providerRequired: '[Error] Online sync provider is required (--provider=github-vault|local-folder).',
+    unsupportedProvider: '[Error] Unsupported online provider: "{{provider}}". Supported: {{supported}}',
+    invalidProjectId: '[Error] Invalid projectId: "{{projectId}}". Use lowercase letters, digits, ".", "_", or "-".',
+    invalidStrategy: '[Error] Invalid pull strategy: "{{strategy}}". Expected "merge" or "replace".',
+    githubTokenMissing:
+      '[Error] GitHub authentication token not found. Set ACM_GITHUB_TOKEN, log in with `gh auth login`, or pass --token=<pat>.',
+    folderMissing: '[Error] Local cloud sync folder path is required (--folder=<path>).',
+    githubPrivateRepoHint: 'Creates/uses a dedicated PRIVATE repository on your GitHub account (free, multi-PC)',
+    localFolderHint: 'Uses your local OneDrive / Google Drive app / iCloud / Dropbox sync folder (no API token needed)',
+    githubPrivateNotice:
+      '[Notice] github-vault stores project memory in a strictly PRIVATE repository on your GitHub account. Public repositories are blocked.',
+    githubPromptToken: 'Enter GitHub Personal Access Token (PAT with repo scope):',
+    githubPromptRepo: 'Enter private vault repository ([owner/]repo):',
+    githubPromptCreateRepo:
+      'Private repository "{{repo}}" does not exist yet. Create a new PRIVATE repository on GitHub now?',
+    githubRepoNotFoundHint:
+      '[Hint] Re-run without --no-create-repo or create the private repository manually first.',
+    githubRepoPublicError:
+      '[Error] Target repository "{{repo}}" is PUBLIC. ACM blocks public vault repositories to prevent leaking sensitive project context.',
+    githubRepoCreatePermError:
+      '[Error] Insufficient GitHub token permissions to create private repository "{{repo}}". Ensure Classic "repo" scope or Fine-grained "Administration: Read & Write".',
+    githubPrivateRepoCreated: '[Cloud] Created new PRIVATE GitHub vault repository: {{repo}} ({{url}})',
+    githubPrivateRepoWouldCreate: '[Dry-Run] Would create new PRIVATE GitHub vault repository: {{repo}} ({{url}})',
+    githubPrivateRepoLinked: '[Cloud] Linked existing PRIVATE GitHub vault repository: {{repo}} ({{url}})',
+    localFolderLinked: '[Cloud] Linked local cloud sync folder: {{folder}}',
+    setupCancelled: '[Cloud] Setup cancelled.',
+    promptProvider: 'Select online sync provider:',
+    promptFolder: 'Enter local cloud sync folder path (e.g. OneDrive/Google Drive folder):',
+    promptProjectSlot: 'Existing remote projects found. Select a slot to link:',
+    promptProjectSlotNew: 'Create / use new project slot: {{projectId}}',
+    promptProjectId: 'Project identifier (projectId):',
+    promptIncludeCustomConfig:
+      'Include project-specific custom agent rules/skills/agents (.agents/rules/*, etc.) in cloud sync?',
+    promptAutoScrub: 'Enable automatic Secret Scrubber redaction before cloud upload? (recommended)',
+    setupDone: '[Cloud] Setup complete: provider={{provider}} projectId={{projectId}} customConfig={{includeCustomConfig}}',
+    statusHeader: '[Cloud Status] provider={{provider}} projectId={{projectId}} state={{syncState}}',
+    listEmpty: '[Cloud] No projects found in remote storage.',
+    listHeader: '[Cloud] Remote projects ({{count}}):',
+    pushDone: '[Cloud Push] projectId={{projectId}} rev={{revision}} pushed={{pushed}} mergedFromRemote={{pulled}} conflicts={{conflicts}} redacted={{redacted}}',
+    pushDryRun: '[Cloud Push Dry-Run] projectId={{projectId}} nextRev={{revision}} wouldPush={{pushed}} wouldMerge={{pulled}} redacted={{redacted}}',
+    pullEmpty: '[Cloud Pull] No remote snapshot found for projectId={{projectId}}.',
+    pullDone: '[Cloud Pull] projectId={{projectId}} rev={{revision}} strategy={{strategy}} pulled={{pulled}} conflicts={{conflicts}} backup={{backup}}',
+    pullDryRun: '[Cloud Pull Dry-Run] projectId={{projectId}} rev={{revision}} strategy={{strategy}} wouldPull={{pulled}} conflicts={{conflicts}}',
+    pullSkippedRootRules: '[Notice] Skipped overwriting Git-tracked root rule file(s): {{files}} (pass --apply-root-rules to force)',
+    unlinkDone: '[Cloud] Unlinked online sync from project (projectId={{projectId}}).',
+    logoutDone: '[Cloud] Cleared saved online credentials (provider={{provider}}).',
   },
 };

@@ -1393,6 +1393,10 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  storage.provider           : ${cfg.storage.provider}`,
       `  storage.markdownProjection : ${cfg.storage.markdownProjection}`,
       ...RETENTION_KEYS.map((k) => `  retention.${k.padEnd(23)}: ${cfg.retention[k]}`),
+      `  online.provider            : ${(cfg.online && cfg.online.provider) || 'none'}`,
+      `  online.projectId           : ${(cfg.online && cfg.online.projectId) || 'auto'}`,
+      `  online.includeCustomConfig : ${Boolean(cfg.online && cfg.online.includeCustomConfig)}`,
+      `  online.autoScrub           : ${cfg.online ? cfg.online.autoScrub !== false : true}`,
     ];
     emitOutput(flags, cfg, lines);
     return 0;
@@ -1498,6 +1502,51 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       flags,
       { ok: true, key, value: boolVal, config: saved },
       tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'online.includeCustomConfig' || key === 'online.autoScrub') {
+    const norm = String(rawVal).trim().toLowerCase();
+    if (!['true', 'false', '1', '0'].includes(norm)) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const boolVal = norm === 'true' || norm === '1';
+    const subKey = key.slice('online.'.length);
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      online: {
+        ...(cfg.online || {}),
+        [subKey]: boolVal,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: boolVal, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'online.projectId') {
+    const { isValidProjectId } = require('./cloud/project-identity.cjs');
+    const cleaned = String(rawVal || '').trim();
+    if (!isValidProjectId(cleaned)) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      online: {
+        ...(cfg.online || {}),
+        projectId: cleaned,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: cleaned, config: saved },
+      tr('dbCli.configUpdated', { key, value: cleaned })
     );
     return 0;
   }
