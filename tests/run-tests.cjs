@@ -133,6 +133,21 @@ const SUITES = [
       'scripts/acm/locales/',
     ],
   },
+  {
+    file: 'tests/cloud-sync.test.cjs',
+    matches: [
+      'bin/',
+      'scripts/acm/cloud/',
+      'scripts/acm/cloud-cli.cjs',
+      'scripts/acm/storage/',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/audit-push.cjs',
+      'scripts/acm/locales/',
+      'package.json',
+    ],
+  },
 ];
 
 function parseCliArgs(argv = []) {

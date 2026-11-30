@@ -46,6 +46,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   export [옵션]           전체 메모리 저장소 JSON, Markdown 또는 정적 HTML 내보내기
   import <파일> [옵션]    JSON 스냅샷을 메모리 저장소로 가져오기
   sync [옵션]             Git orphan 브랜치(acm-memory)와 공유 메모리 동기화
+  cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / local-folder)
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력
@@ -590,6 +591,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     reasonBakFile: '백업 파일 (*.bak)',
     reasonLogFile: '로그 파일 (*.log)',
     reasonLocalDbFile: '로컬 SQLite DB 파일 (*.db / *.db-wal / *.db-shm)',
+    reasonCloudBackup: 'ACM 백업 아카이브 (.acm-backup-*)',
+    reasonCredentialsFile: '로컬 인증 정보 또는 머신 설정 파일',
     forbiddenDetected: '\n  [경고] 프로젝트에 불필요한 1회성/임시 파일이 푸시 대상에서 감지되었습니다:',
     remediationHeader: '\n  [조치 방법]: 아래 명령어로 제거 커밋 후 다시 시도하세요:',
     remediationCommit: '    git commit -m "chore: 1회성 스크립트 정리"\n',
@@ -916,5 +919,88 @@ ACM Stdio MCP 서버
     serverReadOnlyNote: '         모드: 읽기 전용 (--read-only)',
     serverStopHint: '         종료하려면 Ctrl+C를 누르십시오.',
     serverClosed: '[ACM UI] 로컬 뷰어 서버가 종료되었습니다.',
+  },
+
+  cloud: {
+    help: `
+사용법: acm cloud <하위명령> [옵션]
+
+하위 명령:
+  setup               온라인 동기화 Provider 설정 (github-vault 또는 local-folder)
+  status              로컬 vs 원격 리비전 및 온라인 동기화 상태 조회
+  list                원격 저장소/폴더에 등록된 전체 프로젝트 목록 조회
+  push                원격 변경사항 선병합 후 DB/MD 메모리·설정·선택적 커스텀 설정 업로드
+  pull                원격 스냅샷 다운로드, 사전 백업 생성 후 로컬 병합/복원
+  unlink              현재 프로젝트의 온라인 동기화 연결 해제
+  logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json)
+
+setup 옵션:
+  --provider=<이름>         Provider 지정: github-vault 또는 local-folder
+  --repo=<owner/repo>       비공개 GitHub 금고 저장소명 (기본값: <사용자>/acm-memory-vault)
+  --branch=<이름>           GitHub 금고 브랜치 (기본값: main)
+  --token=<pat>             GitHub 토큰 (~/.acm/credentials.json에만 격리 저장, 프로젝트에 미저장)
+  --no-create-repo          대상 비공개 저장소가 없을 때 자동 생성하지 않음
+  --folder=<경로>           로컬 클라우드 동기화 폴더 경로 (OneDrive / Google Drive 앱 / iCloud / Dropbox)
+  --project-id=<ID>         자동 생성되는 프로젝트 식별자 직접 지정
+  --include-custom-config   ACM 기본 자산 외 프로젝트별 커스텀 규칙/스킬/에이전트 설정도 함께 동기화
+  --no-custom-config        프로젝트별 커스텀 설정 제외 (기본값)
+  --no-scrub                업로드 전 민감정보 마스킹(Secret Scrubber) 비활성화 (기본: 활성)
+  --non-interactive         프롬프트 없이 비대화형 실행
+  --dry-run                 원격/로컬 변경 없이 미리보기
+  --json                    JSON 형식으로 출력
+
+push / pull 옵션:
+  --strategy=<merge|replace>  (pull) LWW 병합(기본값) 또는 로컬 레코드 교체
+  --apply-root-rules          (pull) Git 추적 중인 루트 규칙 파일(AGENTS.md 등) 덮어쓰기 허용
+  --no-backup                 (pull) 적용 전 .acm-backup-cloud-*.zip 사전 백업 생성 건너뛰기
+  --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
+`,
+    notConfigured: '[오류] 이 프로젝트에 온라인 동기화가 설정되지 않았습니다. 먼저 `acm cloud setup`을 실행하십시오.',
+    providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|local-folder).',
+    unsupportedProvider: '[오류] 지원하지 않는 온라인 Provider입니다: "{{provider}}". 지원 목록: {{supported}}',
+    invalidProjectId: '[오류] 잘못된 projectId입니다: "{{projectId}}". 영문 소문자, 숫자, ".", "_", "-"만 사용할 수 있습니다.',
+    invalidStrategy: '[오류] 잘못된 pull 전략입니다: "{{strategy}}". "merge" 또는 "replace"를 지정하십시오.',
+    githubTokenMissing:
+      '[오류] GitHub 인증 토큰을 찾을 수 없습니다. ACM_GITHUB_TOKEN 설정, `gh auth login` 실행, 또는 --token=<pat>를 지정하십시오.',
+    folderMissing: '[오류] 로컬 클라우드 동기화 폴더 경로가 필요합니다 (--folder=<경로>).',
+    githubPrivateRepoHint: '개인 GitHub 계정에 비공개(Private) 저장소가 생성·사용됩니다 (무료, 멀티 PC 동기화)',
+    localFolderHint: 'PC의 OneDrive / Google Drive 앱 / iCloud / Dropbox 동기화 폴더 사용 (토큰 불필요)',
+    githubPrivateNotice:
+      '[안내] github-vault 방식을 선택하면 개인 GitHub 계정에 비공개(Private) 저장소가 생성·사용됩니다. 보안을 위해 공개(Public) 저장소는 허용되지 않습니다.',
+    githubPromptToken: 'GitHub Personal Access Token(PAT, repo 권한 포함)을 입력하십시오:',
+    githubPromptRepo: '사용할 비공개 금고 저장소명을 입력하십시오 ([owner/]repo):',
+    githubPromptCreateRepo:
+      '비공개 저장소 "{{repo}}"가 아직 없습니다. 지금 GitHub에 새 비공개(Private) 저장소를 생성해 연결할까요?',
+    githubRepoNotFoundHint:
+      '[안내] --no-create-repo 옵션을 제거하고 다시 실행하거나 GitHub에서 비공개 저장소를 먼저 생성하십시오.',
+    githubRepoPublicError:
+      '[오류] 대상 저장소 "{{repo}}"는 공개(Public) 저장소입니다. 민감한 작업 문맥 유출 방지를 위해 공개 저장소는 차단됩니다.',
+    githubRepoCreatePermError:
+      '[오류] 비공개 저장소 "{{repo}}"를 생성할 토큰 권한이 부족합니다. Classic 토큰의 "repo" 또는 Fine-grained 토큰의 "Administration: Read & Write" 권한을 확인하십시오.',
+    githubPrivateRepoCreated: '[Cloud] 새 비공개(Private) GitHub 금고 저장소를 생성했습니다: {{repo}} ({{url}})',
+    githubPrivateRepoWouldCreate: '[Dry-Run] 새 비공개(Private) GitHub 금고 저장소를 생성할 예정입니다: {{repo}} ({{url}})',
+    githubPrivateRepoLinked: '[Cloud] 기존 비공개(Private) GitHub 금고 저장소에 연결했습니다: {{repo}} ({{url}})',
+    localFolderLinked: '[Cloud] 로컬 클라우드 동기화 폴더에 연결했습니다: {{folder}}',
+    setupCancelled: '[Cloud] 온라인 동기화 설정을 취소했습니다.',
+    promptProvider: '사용할 온라인 동기화 방식을 선택하십시오:',
+    promptFolder: '로컬 클라우드 동기화 폴더 경로를 입력하십시오 (예: OneDrive/Google Drive 폴더):',
+    promptProjectSlot: '원격에 등록된 프로젝트가 발견되었습니다. 연결할 슬롯을 선택하십시오:',
+    promptProjectSlotNew: '새 프로젝트 슬롯 생성/사용: {{projectId}}',
+    promptProjectId: '프로젝트 식별자(projectId):',
+    promptIncludeCustomConfig:
+      'ACM 기본 파일 외 프로젝트별 커스텀 설정(.agents/rules/* 등)도 함께 동기화할까요?',
+    promptAutoScrub: '업로드 전 민감정보 자동 마스킹(Secret Scrubber)을 활성화할까요? (권장)',
+    setupDone: '[Cloud] 설정 완료: provider={{provider}} projectId={{projectId}} customConfig={{includeCustomConfig}}',
+    statusHeader: '[Cloud 상태] provider={{provider}} projectId={{projectId}} state={{syncState}}',
+    listEmpty: '[Cloud] 원격 저장소에 등록된 프로젝트가 없습니다.',
+    listHeader: '[Cloud] 원격 프로젝트 목록 ({{count}}건):',
+    pushDone: '[Cloud Push] projectId={{projectId}} rev={{revision}} 업로드={{pushed}} 원격병합={{pulled}} 충돌해결={{conflicts}} 마스킹={{redacted}}',
+    pushDryRun: '[Cloud Push Dry-Run] projectId={{projectId}} 다음리비전={{revision}} 업로드예정={{pushed}} 원격병합예정={{pulled}} 마스킹={{redacted}}',
+    pullEmpty: '[Cloud Pull] projectId={{projectId}}에 대한 원격 스냅샷이 아직 없습니다.',
+    pullDone: '[Cloud Pull] projectId={{projectId}} rev={{revision}} 전략={{strategy}} 가져옴={{pulled}} 충돌해결={{conflicts}} 사전백업={{backup}}',
+    pullDryRun: '[Cloud Pull Dry-Run] projectId={{projectId}} rev={{revision}} 전략={{strategy}} 가져올항목={{pulled}} 충돌={{conflicts}}',
+    pullSkippedRootRules: '[안내] Git 추적 보호로 루트 규칙 파일 덮어쓰기를 건너뛰었습니다: {{files}} (강제 적용은 --apply-root-rules)',
+    unlinkDone: '[Cloud] 현재 프로젝트의 온라인 동기화 연결을 해제했습니다 (projectId={{projectId}}).',
+    logoutDone: '[Cloud] 로컬에 저장된 온라인 인증 정보를 삭제했습니다 (provider={{provider}}).',
   },
 };

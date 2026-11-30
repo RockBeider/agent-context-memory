@@ -63,6 +63,8 @@ const FORBIDDEN_PATTERNS = [
   { pattern: /\.log$/i, reasonKey: 'auditPush.reasonLogFile' },
   { pattern: /(?:^|\/)\.agents\/(?:acm\/)?local\/.*\.db(?:-wal|-shm)?$/i, reasonKey: 'auditPush.reasonLocalDbFile' },
   { pattern: /\.(?:sqlite|sqlite3|db-wal|db-shm)$/i, reasonKey: 'auditPush.reasonLocalDbFile' },
+  { pattern: /(?:^|\/)\.acm-backup-.*$/i, reasonKey: 'auditPush.reasonCloudBackup' },
+  { pattern: /(?:^|\/)(?:credentials\.json|machine\.json|\.acm\/credentials\.json)$/i, reasonKey: 'auditPush.reasonCredentialsFile' },
 ];
 
 function main() {
