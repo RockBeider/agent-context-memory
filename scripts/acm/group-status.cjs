@@ -53,7 +53,47 @@ const PATTERN_INDEX_ROW_RE = new RegExp(
 );
 const PATTERN_SHARD_HEADER_RE = new RegExp(`^#\\s*\\[(${PATTERN_ID_REGEX_SOURCE})\\]\\s*(.+)$`, 'im');
 
-const ROOT_DIR = process.env.ACM_ROOT_DIR ? path.resolve(process.env.ACM_ROOT_DIR) : path.resolve(__dirname, '..', '..');
+function resolveProjectRoot() {
+  if (process.env.ACM_ROOT_DIR) {
+    return path.resolve(process.env.ACM_ROOT_DIR);
+  }
+  const normDir = __dirname.replace(/\\/g, '/');
+  if (normDir.endsWith('/.agents/acm/runtime')) {
+    return path.resolve(__dirname, '..', '..', '..');
+  }
+  if (normDir.endsWith('/scripts/acm')) {
+    return path.resolve(__dirname, '..', '..');
+  }
+  return process.cwd();
+}
+
+function resolveGitToplevel(rootDir) {
+  try {
+    const raw = execSync('git rev-parse --show-toplevel', {
+      cwd: rootDir,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (raw) {
+      return path.resolve(raw);
+    }
+  } catch (_) {
+    // Non-Git directory or git unavailable
+  }
+  return path.resolve(rootDir);
+}
+
+function resolveGitSubdirPrefix(gitToplevel, rootDir) {
+  const rel = path.relative(path.resolve(gitToplevel), path.resolve(rootDir)).replace(/\\/g, '/');
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return '';
+  }
+  return rel.replace(/\/+$/, '');
+}
+
+const ROOT_DIR = resolveProjectRoot();
+const GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
+const GIT_SUBDIR_PREFIX = resolveGitSubdirPrefix(GIT_TOPLEVEL, ROOT_DIR);
 const ACTIVE_LANG = resolveLanguage(ROOT_DIR, parseLangFlag(process.argv.slice(2)).lang);
 const tr = createTranslator(ACTIVE_LANG);
 
@@ -73,7 +113,7 @@ const {
 function getGitStatus() {
   try {
     const raw = execSync('git --no-pager status --porcelain=v1 -uall', {
-      cwd: ROOT_DIR,
+      cwd: GIT_TOPLEVEL,
       encoding: 'utf-8',
       env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -473,14 +513,7 @@ function parseLearnedPatterns() {
   return patterns;
 }
 
-/**
- * 5. Determines whether a file path matches a target pattern.
- */
-function isFileMatch(filePath, pattern) {
-  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-  const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '').trim();
-  if (!normPat) return false;
-
+function matchesSinglePattern(normFile, normPat) {
   if (normFile === normPat) return true;
 
   const cleanDirPat = normPat.replace(/\/$/, '');
@@ -500,11 +533,40 @@ function isFileMatch(filePath, pattern) {
   }
 
   if (!normPat.includes('/') && path.basename(normFile) === normPat) {
-    const rootEquivalentExists = fs.existsSync(path.join(ROOT_DIR, normPat));
-    if (rootEquivalentExists && normFile !== normPat) {
+    const rootEquivalent = GIT_SUBDIR_PREFIX ? `${GIT_SUBDIR_PREFIX}/${normPat}` : normPat;
+    const rootEquivalentExists =
+      fs.existsSync(path.join(ROOT_DIR, normPat)) ||
+      fs.existsSync(path.join(GIT_TOPLEVEL, normPat));
+    if (rootEquivalentExists && normFile !== rootEquivalent && normFile !== normPat) {
       return false;
     }
     return true;
+  }
+
+  return false;
+}
+
+/**
+ * 5. Determines whether a file path matches a target pattern (supports subproject paths under a parent .git).
+ */
+function isFileMatch(filePath, pattern) {
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const normPat = pattern.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  if (!normPat) return false;
+
+  if (matchesSinglePattern(normFile, normPat)) {
+    return true;
+  }
+
+  if (
+    GIT_SUBDIR_PREFIX &&
+    normPat !== GIT_SUBDIR_PREFIX &&
+    !normPat.startsWith(GIT_SUBDIR_PREFIX + '/')
+  ) {
+    const scopedPat = normPat === '.' ? `${GIT_SUBDIR_PREFIX}/` : `${GIT_SUBDIR_PREFIX}/${normPat}`;
+    if (matchesSinglePattern(normFile, scopedPat)) {
+      return true;
+    }
   }
 
   return false;
@@ -518,8 +580,15 @@ function isDirectoryPattern(pattern) {
   if (!clean) return false;
   if (clean.endsWith('/')) return true;
   try {
-    const full = path.join(ROOT_DIR, clean);
-    return fs.existsSync(full) && fs.statSync(full).isDirectory();
+    const fullInRoot = path.join(ROOT_DIR, clean);
+    if (fs.existsSync(fullInRoot) && fs.statSync(fullInRoot).isDirectory()) {
+      return true;
+    }
+    if (GIT_TOPLEVEL !== ROOT_DIR) {
+      const fullInGit = path.join(GIT_TOPLEVEL, clean);
+      return fs.existsSync(fullInGit) && fs.statSync(fullInGit).isDirectory();
+    }
+    return false;
   } catch (_) {
     return false;
   }
@@ -779,7 +848,10 @@ function classifyChanges() {
     };
 
     for (const f of remainingFiles) {
-      const p = f.file;
+      const p =
+        GIT_SUBDIR_PREFIX && f.file.startsWith(GIT_SUBDIR_PREFIX + '/')
+          ? f.file.slice(GIT_SUBDIR_PREFIX.length + 1)
+          : f.file;
       if (p.includes('rules/') || p.includes('GEMINI.md') || p.includes('AGENTS.md') || p.includes('README')) {
         subBuckets.rules.files.push(f);
       } else if (
@@ -1133,7 +1205,7 @@ function executeCommitGroup(group) {
     if (remainingDirty.length === 0) {
       let sha = '';
       try {
-        sha = execSync('git rev-parse --short HEAD', { cwd: ROOT_DIR, encoding: 'utf-8' }).trim();
+        sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
       } catch (_) {}
       if (!sha) {
         console.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
@@ -1154,7 +1226,7 @@ function executeCommitGroup(group) {
   const filesToRemove = [];
 
   for (const f of targetFiles) {
-    const fullPath = path.join(ROOT_DIR, f.file);
+    const fullPath = path.join(GIT_TOPLEVEL, f.file);
     const isStagedDeletion = f.rawCode ? f.rawCode[0] === 'D' : f.code === 'D';
     if (isStagedDeletion || !fs.existsSync(fullPath)) {
       filesToRemove.push(f.file);
@@ -1162,15 +1234,15 @@ function executeCommitGroup(group) {
       filesToAdd.push(f.file);
     }
 
-    if (f.isRename && f.oldFile && !fs.existsSync(path.join(ROOT_DIR, f.oldFile))) {
+    if (f.isRename && f.oldFile && !fs.existsSync(path.join(GIT_TOPLEVEL, f.oldFile))) {
       filesToRemove.push(f.oldFile);
     }
   }
 
   const uniqueFilesToAdd = Array.from(new Set(filesToAdd));
   const uniqueFilesToRemove = Array.from(new Set(filesToRemove));
-  const hasHead = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: ROOT_DIR, stdio: 'ignore' }).status === 0;
-  const hasCachedOnlyRemoval = uniqueFilesToRemove.some((p) => fs.existsSync(path.join(ROOT_DIR, p)));
+  const hasHead = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0;
+  const hasCachedOnlyRemoval = uniqueFilesToRemove.some((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p)));
 
   let sha = '';
 
@@ -1178,8 +1250,8 @@ function executeCommitGroup(group) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
     let tempIndexPath = '';
     try {
-      const gitDirRaw = execSync('git rev-parse --git-dir', { cwd: ROOT_DIR, encoding: 'utf-8' }).trim();
-      tempIndexPath = path.resolve(ROOT_DIR, gitDirRaw, 'temp-acm-commit-index');
+      const gitDirRaw = execSync('git rev-parse --git-dir', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
+      tempIndexPath = path.resolve(GIT_TOPLEVEL, gitDirRaw, 'temp-acm-commit-index');
       if (fs.existsSync(tempIndexPath)) {
         fs.unlinkSync(tempIndexPath);
       }
@@ -1188,9 +1260,9 @@ function executeCommitGroup(group) {
       let headFullSha = '';
 
       if (hasHead) {
-        headFullSha = execSync('git rev-parse HEAD', { cwd: ROOT_DIR, encoding: 'utf-8' }).trim();
+        headFullSha = execSync('git rev-parse HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
         const readTreeRes = spawnSync('git', ['read-tree', 'HEAD'], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           env: tempEnv,
           encoding: 'utf-8',
         });
@@ -1202,7 +1274,7 @@ function executeCommitGroup(group) {
 
       if (uniqueFilesToRemove.length > 0) {
         const rmRes = spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           env: tempEnv,
           stdio: 'inherit',
         });
@@ -1214,7 +1286,7 @@ function executeCommitGroup(group) {
 
       if (uniqueFilesToAdd.length > 0) {
         const addRes = spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           env: tempEnv,
           stdio: 'inherit',
         });
@@ -1224,7 +1296,7 @@ function executeCommitGroup(group) {
         }
 
         const checkRes = spawnSync('git', ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           env: tempEnv,
           encoding: 'utf-8',
         });
@@ -1236,7 +1308,7 @@ function executeCommitGroup(group) {
       }
 
       const writeTreeRes = spawnSync('git', ['write-tree'], {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         env: tempEnv,
         encoding: 'utf-8',
       });
@@ -1247,7 +1319,7 @@ function executeCommitGroup(group) {
       const treeHash = writeTreeRes.stdout.trim();
 
       if (hasHead) {
-        const headTreeRes = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: ROOT_DIR, encoding: 'utf-8' });
+        const headTreeRes = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: GIT_TOPLEVEL, encoding: 'utf-8' });
         const headTree = (headTreeRes.stdout || '').trim();
         if (headTreeRes.status === 0 && treeHash === headTree) {
           console.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
@@ -1257,7 +1329,7 @@ function executeCommitGroup(group) {
 
       const commitTreeArgs = ['commit-tree', treeHash, ...(hasHead ? ['-p', headFullSha] : []), '-F', '-'];
       const commitTreeRes = spawnSync('git', commitTreeArgs, {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         env: tempEnv,
         input: group.message.full,
         encoding: 'utf-8',
@@ -1269,7 +1341,7 @@ function executeCommitGroup(group) {
       const newCommitHash = commitTreeRes.stdout.trim();
 
       const updateRefRes = spawnSync('git', ['update-ref', '-m', `commit: ${group.message.header}`, 'HEAD', newCommitHash], {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         encoding: 'utf-8',
       });
       if (updateRefRes.status !== 0) {
@@ -1280,18 +1352,18 @@ function executeCommitGroup(group) {
       // Sync real .git/index for committed paths without touching other staged files
       if (uniqueFilesToRemove.length > 0) {
         spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           stdio: 'ignore',
         });
       }
       if (uniqueFilesToAdd.length > 0) {
         spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
-          cwd: ROOT_DIR,
+          cwd: GIT_TOPLEVEL,
           stdio: 'ignore',
         });
       }
 
-      sha = execSync('git rev-parse --short HEAD', { cwd: ROOT_DIR, encoding: 'utf-8' }).trim();
+      sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
     } finally {
       if (tempIndexPath && fs.existsSync(tempIndexPath)) {
         try {
@@ -1302,7 +1374,7 @@ function executeCommitGroup(group) {
   } else {
     if (uniqueFilesToRemove.length > 0) {
       const rmRes = spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         stdio: 'inherit',
       });
       if (rmRes.status !== 0) {
@@ -1313,7 +1385,7 @@ function executeCommitGroup(group) {
 
     if (uniqueFilesToAdd.length > 0) {
       const addRes = spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         stdio: 'inherit',
       });
       if (addRes.status !== 0) {
@@ -1322,7 +1394,7 @@ function executeCommitGroup(group) {
       }
 
       const checkRes = spawnSync('git', ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
-        cwd: ROOT_DIR,
+        cwd: GIT_TOPLEVEL,
         encoding: 'utf-8',
         env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
       });
@@ -1335,7 +1407,7 @@ function executeCommitGroup(group) {
 
     const trackedRemovals = hasHead
       ? uniqueFilesToRemove.filter(
-          (p) => spawnSync('git', ['cat-file', '-e', `HEAD:${p}`], { cwd: ROOT_DIR, stdio: 'ignore' }).status === 0
+          (p) => spawnSync('git', ['cat-file', '-e', `HEAD:${p}`], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0
         )
       : [];
 
@@ -1346,7 +1418,7 @@ function executeCommitGroup(group) {
     }
 
     const commitRes = spawnSync('git', ['commit', '-F', '-', '--', ...commitPaths], {
-      cwd: ROOT_DIR,
+      cwd: GIT_TOPLEVEL,
       input: group.message.full,
       encoding: 'utf-8',
     });
@@ -1357,7 +1429,7 @@ function executeCommitGroup(group) {
     }
 
     try {
-      sha = execSync('git rev-parse --short HEAD', { cwd: ROOT_DIR, encoding: 'utf-8' }).trim();
+      sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
     } catch (_) {}
   }
 

@@ -57,7 +57,7 @@
 
 - **Zero-Setup Stdio MCP Server (14 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
 
-- **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `scripts/acm/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
+- **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `.agents/acm/runtime/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -442,7 +442,7 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` workspace, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), subagents (`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` skill, and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `scripts/acm/group-status.cjs` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
 | **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration |
 | **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration |
 | **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, and task-based Git workflow |
@@ -632,7 +632,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
   "mcpServers": {
     "agent-context-memory": {
       "command": "node",
-      "args": ["/path/to/your/project/scripts/acm/mcp-server.cjs", "--root=/path/to/your/project"]
+      "args": ["/path/to/your/project/.agents/acm/runtime/mcp-server.cjs", "--root=/path/to/your/project"]
     }
   }
 }
@@ -913,7 +913,7 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 
 - **Visual Inspection Without Context Switching**: Browse tasks, patterns, ADRs, and archives right inside your IDE side pane (`acm_viewer`), local browser (`acm ui`), or terminal (`acm view`).
 
-- **Clean Per-Task Commits Instead of `git add .`**: `scripts/acm/group-status.cjs` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
+- **Clean Per-Task Commits Instead of `git add .`**: `.agents/acm/runtime/group-status.cjs` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
 
 - **No More Premature "Done" or Unsafe Deletes**: Work pauses at `[Ready]` until tested and explicitly committed, while Task Hygiene blocks deletion of `in_progress` / `ready` tasks and guarantees code/Git are never reverted.
 

@@ -7,7 +7,7 @@
 ## 1. Three Canonical Stores & Immutable IDs
 1. **Working Memory (L1)**: `.agents/acm/task/task.md`
    - Single Source of Truth for active tasks, kept at **<= 5KB** (temporary overflow is allowed only while multiple `[Ready]` tasks await commit approval, resolved automatically upon commit).
-   - ID format: `TSK-XXXXXX` (immutable 6-char Crockford Base32 starting with an alpha char, issued via `acm` / `npm run acm --` / `node scripts/acm/acm-db-cli.cjs` `task add` / `id` or MCP; legacy `TSK-{N}` supported). Never invent random IDs manually; exclude `TSK-SAMPLE` from parsing and execution.
+   - ID format: `TSK-XXXXXX` (immutable 6-char Crockford Base32 starting with an alpha char, issued via `acm` / `npm run acm --` / `node .agents/acm/runtime/acm-db-cli.cjs` `task add` / `id` or MCP; legacy `TSK-{N}` supported). Never invent random IDs manually; exclude `TSK-SAMPLE` from parsing and execution.
    - Supported formats: bullet style (`- [Status] **TSK-XXXXXX. Title**`) or heading style (`### TSK-XXXXXX. Title` with `- **Status**: [Status]`).
 2. **Long-Term Knowledge (L2)**: `.agents/acm/memory/patterns-index.md` / `patterns/`
    - Pattern ID: `P-XXXXXX` (issued via `acm pattern add` / `acm id pattern` / MCP; legacy `P-{NN}` supported; exclude `P-00` sample).
@@ -32,7 +32,7 @@
    - **Multi-Phase Gate**: Only multi-`TSK` plans require per-phase verification reports and approval between phases.
    - **Task-Only Command (`/task`, `/태스크`)**: Skip codebase exploration and formal plans ONLY when viewing, adding, or updating `task.md`; code implementation follows the standard execution gate.
 4. **Explicit Commit Approval Gate & Auto-Archiving**:
-   - **Commit on Explicit Approval ONLY**: Plan approval does NOT authorize Git commits. After updating `task.md` to `[Ready]` and reporting verification, run `npm run acm:commit` (`node scripts/acm/group-status.cjs --all`) ONCE **only upon explicit user commit instruction** (e.g. "commit", "apply").
+   - **Commit on Explicit Approval ONLY**: Plan approval does NOT authorize Git commits. After updating `task.md` to `[Ready]` and reporting verification, run `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`) ONCE **only upon explicit user commit instruction** (e.g. "commit", "apply").
    - **Git One-Stop Commit & Archive**: `group-status.cjs --all` filters `[Ready]` tasks only, runs `git diff --cached --check`, creates per-task atomic commits (obtaining SHAs), and auto-archives into `task-completed.md` while cleaning `task.md`. Unmapped working tree files are safely preserved.
    - **Non-Git Manual Approval Archive**: In non-Git environments, report verification results to the user, obtain confirmation, and archive with `(Completed: YYYY-MM-DD / Non-Git)`.
    - **Strict `.agents/` Local Isolation**: In host projects, `.agents/` ACM assets are local-only via `.gitignore`; never attempt a secondary Git commit for them.
@@ -72,7 +72,7 @@
    - Generate Markdown snapshots on demand via `acm export --format=md`, or explicitly opt in to continuous task projection via `acm init --markdown-projection` or `acm config set storage.markdownProjection true`.
    - Legacy projects or older Node.js runtimes operate transparently in `markdown` mode (`--storage=markdown`), and future remote/cloud backends plug into `registerProvider()`.
 2. **Structured CLI & Daemonless Stdio MCP Access**:
-   - In `sqlite` mode, use `acm` DB subcommands (`npm run acm -- <cmd>` or `node scripts/acm/acm-db-cli.cjs <cmd>` when `acm` is not in PATH: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `migrate`, `export`, `import`) with `--json` / `--stdin`, or run the zero-dependency JSON-RPC 2.0 stdio MCP server (`acm mcp`, `npm run acm:mcp`, `node scripts/acm/mcp-server.cjs --print-config`) instead of hand-editing Markdown files.
+   - In `sqlite` mode, use `acm` DB subcommands (`npm run acm -- <cmd>` or `node .agents/acm/runtime/acm-db-cli.cjs <cmd>` when `acm` is not in PATH: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `migrate`, `export`, `import`) with `--json` / `--stdin`, or run the zero-dependency JSON-RPC 2.0 stdio MCP server (`acm mcp`, `npm run acm:mcp`, `node .agents/acm/runtime/mcp-server.cjs --print-config`) instead of hand-editing Markdown files.
    - **State-Guarded Task Deletion & Cleanup Suggestions**: `in_progress` and `ready` tasks cannot be deleted. Only `todo`, `paused`, and `done` tasks may be deleted (`acm task delete <idOrCode> [-y|--yes]`, `acm_task_delete`, or viewer UI/TUI), always requiring explicit user re-confirmation and stating that **deleting a task removes ONLY the ACM tracking record and does NOT revert code changes or Git commits**. Duplicate, empty-paused, or stale task candidates are surfaced via cleanup suggestions (`task list`, `stats`, `acm_status`, viewer) for user-approved completion or deletion.
    - Exposed MCP tools (13): `acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_viewer_data`.
 3. **Git Orphan Branch Collaboration (`acm sync`)**:

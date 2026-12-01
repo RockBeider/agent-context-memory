@@ -13,6 +13,7 @@ const crypto = require('crypto');
 
 const DEFAULT_BACKUP_FORMAT = 'zip';
 const DEFAULT_BACKUP_TARGET = 'local';
+const DEFAULT_BACKUP_EXCLUDE_PREFIXES = ['.agents/acm/runtime'];
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -104,19 +105,36 @@ function isPathInsideBase(baseDir, fullPath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function isExcludedRelPath(relPosix, excludePrefixes = []) {
+  const clean = normPosix(relPosix);
+  if (!clean) return false;
+  return excludePrefixes.some((prefix) => clean === prefix || clean.startsWith(`${prefix}/`));
+}
+
 /**
  * Recursively collects file and empty directory entries from targetDir for the given relative paths.
  * Includes hidden files and SQLite -wal / -shm companions in deterministic POSIX order.
+ * Excludes runtime binaries (.agents/acm/runtime) by default.
  */
-function collectEntriesFromTargets(targetDir, relTargets = []) {
+function collectEntriesFromTargets(targetDir, relTargets = [], options = {}) {
   const resolvedRoot = path.resolve(targetDir);
   const collected = new Map();
+  const excludePrefixes = Array.isArray(options.excludePrefixes)
+    ? options.excludePrefixes.map(normPosix).filter(Boolean)
+    : DEFAULT_BACKUP_EXCLUDE_PREFIXES;
 
   function walk(fullPath, relPosix) {
+    if (isExcludedRelPath(relPosix, excludePrefixes)) {
+      return;
+    }
     const stat = fs.statSync(fullPath);
     if (stat.isDirectory()) {
       const children = fs
         .readdirSync(fullPath, { withFileTypes: true })
+        .filter((child) => {
+          const childRel = relPosix ? `${relPosix}/${child.name}` : child.name;
+          return !isExcludedRelPath(childRel, excludePrefixes);
+        })
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       if (children.length === 0) {
         const dirKey = `${relPosix}/`;
@@ -148,6 +166,9 @@ function collectEntriesFromTargets(targetDir, relTargets = []) {
 
   const sortedTargets = Array.from(new Set(relTargets.map(normPosix).filter(Boolean))).sort();
   for (const rel of sortedTargets) {
+    if (isExcludedRelPath(rel, excludePrefixes)) {
+      continue;
+    }
     const full = path.resolve(resolvedRoot, rel);
     if (!isPathInsideBase(resolvedRoot, full) || !fs.existsSync(full)) {
       continue;
@@ -621,8 +642,8 @@ function readTarGzEntries(gzBuffer) {
   return results;
 }
 
-function writeDirectoryBackup(destDir, targetDir, relTargets = []) {
-  const entries = collectEntriesFromTargets(targetDir, relTargets);
+function writeDirectoryBackup(destDir, targetDir, relTargets = [], options = {}) {
+  const entries = collectEntriesFromTargets(targetDir, relTargets, options);
   const resolvedDest = path.resolve(destDir);
   fs.mkdirSync(resolvedDest, { recursive: true });
   for (const entry of entries) {
@@ -850,7 +871,11 @@ function validateAndMapRestorePath(rawName) {
   }
 
   if (trimmed.startsWith('.agents/acm/')) {
-    if (V2_SKIP_RESTORE_REL.has(trimmed)) {
+    if (
+      V2_SKIP_RESTORE_REL.has(trimmed) ||
+      trimmed === '.agents/acm/runtime' ||
+      trimmed.startsWith('.agents/acm/runtime/')
+    ) {
       return null;
     }
     return isDir ? `${trimmed}/` : trimmed;

@@ -57,7 +57,7 @@
 
 - **무설정 stdio MCP 서버 (14개 도구)**: 표준 입출력 JSON-RPC 2.0(`acm mcp`)으로 연결하며, 다중 워크스페이스 `rootDir` 격리와 `ui://acm/viewer.html` 앱 UI를 기본 지원합니다.
 
-- **작업별 분리 커밋 & 비-Git 지원**: `scripts/acm/group-status.cjs`로 `[커밋 대기]`/`[Ready]` 작업만 하나씩 커밋하고, Task Hygiene로 위험한 삭제를 막으며, Git이 없는 폴더에서도 오류 없이 동작합니다.
+- **작업별 분리 커밋 & 비-Git 지원**: `.agents/acm/runtime/group-status.cjs`로 `[커밋 대기]`/`[Ready]` 작업만 하나씩 커밋하고, Task Hygiene로 위험한 삭제를 막으며, Git이 없는 폴더에서도 오류 없이 동작합니다.
 
 - **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
@@ -442,7 +442,7 @@ ACM은 프로젝트 루트의 규칙 파일을 찾아 기존 지침은 건드리
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` 작업 공간, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), 서브에이전트(`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` 스킬 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (14개 도구) 및 `scripts/acm/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
+| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (14개 도구) 및 `.agents/acm/runtime/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
 | **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 |
 | **Windsurf** | `.windsurfrules` | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 |
 | **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회 및 작업 단위 Git 워크플로 |
@@ -632,7 +632,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
   "mcpServers": {
     "agent-context-memory": {
       "command": "node",
-      "args": ["/path/to/your/project/scripts/acm/mcp-server.cjs", "--root=/path/to/your/project"]
+      "args": ["/path/to/your/project/.agents/acm/runtime/mcp-server.cjs", "--root=/path/to/your/project"]
     }
   }
 }
@@ -913,7 +913,7 @@ npm run acm:cloud           # 온라인 멀티 PC 동기화 CLI 실행 (setup, s
 
 - **컨텍스트 전환 없이 바로 확인·조작합니다**: IDE 사이드 패널(`acm_viewer`), 로컬 브라우저(`acm ui`), 터미널(`acm view`)에서 작업·패턴·ADR을 즉시 살펴보고 관리합니다.
 
-- **`git add .` 대신 작업 단위로 깨끗하게 커밋합니다**: `scripts/acm/group-status.cjs`가 충돌 마커(`git diff --cached --check`)를 점검한 뒤 `[커밋 대기]`/`[Ready]` 작업만 개별 커밋하고 SHA와 함께 아카이브합니다.
+- **`git add .` 대신 작업 단위로 깨끗하게 커밋합니다**: `.agents/acm/runtime/group-status.cjs`가 충돌 마커(`git diff --cached --check`)를 점검한 뒤 `[커밋 대기]`/`[Ready]` 작업만 개별 커밋하고 SHA와 함께 아카이브합니다.
 
 - **성급한 "완료"와 위험한 삭제를 방지합니다**: 테스트와 명시적 커밋 지시 전에는 `[Ready]`에 머물며, Task Hygiene가 `in_progress`/`ready` 삭제를 차단하고 코드·Git 미원복을 보장합니다.
 
