@@ -27,7 +27,7 @@
 
     <text x="30" y="17" fill="#09090B" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="13.5" font-weight="700">ACM Local Viewer</text>
     <rect x="156" y="4" width="44" height="18" rx="9" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="178" y="16" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.0</text>
+    <text x="178" y="16" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
     <rect x="206" y="4" width="90" height="18" rx="9" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
     <text x="251" y="16" fill="#52525B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">SQLite &#183; 384 KB</text>
 
@@ -171,7 +171,7 @@
   <g transform="translate(632, 54)">
     <text x="0" y="16" fill="#09090B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="13" font-weight="700">ACM Memory</text>
     <rect x="90" y="4" width="40" height="17" rx="8.5" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="110" y="15.5" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.0</text>
+    <text x="110" y="15.5" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
     <rect x="158" y="2" width="48" height="21" rx="6" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
     <text x="182" y="16" fill="#18181B" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Cloud</text>
     <rect x="212" y="2" width="52" height="21" rx="6" fill="#2563EB"/>

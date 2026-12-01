@@ -102,7 +102,7 @@ export function TopHeader({
     config.mode === 'snapshot'
       ? copy.snapshotBadge
       : config.hostLabel || (config.mode === 'mcp-app' ? 'MCP App' : '127.0.0.1');
-  const acmVer = (overview && overview.acmVersion) || '0.5.0';
+  const acmVer = (overview && overview.acmVersion) || '0.5.1';
   const wsList = Array.isArray(workspaces) ? workspaces : [];
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
   const wsName =
