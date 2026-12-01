@@ -57,7 +57,7 @@
 
 - **무설정 stdio MCP 서버 (14개 도구)**: 표준 입출력 JSON-RPC 2.0(`acm mcp`)으로 연결하며, 다중 워크스페이스 `rootDir` 격리와 `ui://acm/viewer.html` 앱 UI를 기본 지원합니다.
 
-- **작업별 분리 커밋 & 비-Git 지원**: `.agents/acm/runtime/group-status.cjs`로 `[커밋 대기]`/`[Ready]` 작업만 하나씩 커밋하고, Task Hygiene로 위험한 삭제를 막으며, Git이 없는 폴더에서도 오류 없이 동작합니다.
+- **격리 런타임 & 모노레포·비-Git 지원**: 호스트 런타임을 `.agents/acm/runtime/`(`.gitignore` 자동 격리, 프로젝트 `scripts/` 무오염)에 설치하며, 상위 `.git` 모노레포 하위 패키지에서도 `[커밋 대기]`/`[Ready]` 작업별 분리 커밋, Task Hygiene 삭제 가드, 비-Git 폴더 무오류 동작을 지원합니다.
 
 - **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
@@ -96,6 +96,17 @@ npx agent-context-memory mcp --print-config     # IDE용 MCP 설정 JSON 출력
 > 내장 `node:sqlite` 사용을 위해 **Node.js `>=22.13.0`** 이 필요합니다. **v0.3.1**부터는 Node 22의 `node:sqlite` `ExperimentalWarning`을 내부적으로 선택 억제하여 다른 경고는 유지한 채 `--json` CLI 및 stdio MCP 출력 파싱이 깨지지 않습니다.
 >
 > `.agents/acm/`(또는 예전 `.agents/`)에 기존 Markdown 기록이 있으면 설치 시 `.agents/acm/local/memory.db`로 자동 임포트되며, 기존 로컬·Git 백업(`acm-backups`)도 자동 탐지해 복원(`--restore-backup`)할 수 있습니다.
+
+<details>
+<summary><strong>격리 런타임, 비파괴 업그레이드 (<code>acm update</code>) &amp; 자동 업데이트 (v0.5.0+)</strong></summary>
+
+<br/>
+
+- **격리 런타임 (`.agents/acm/runtime/`)**: 호스트 런타임 스크립트를 `.agents/acm/runtime/`(`.gitignore`의 `/.agents/acm/`로 자동 제외)에 격리 설치해 프로젝트 `scripts/` 디렉터리와 Git 이력을 오염시키지 않습니다. `uninstall`·`cloud pull` 백업 및 복원 시에도 런타임 폴더는 자동 제외·보호됩니다.
+- **비파괴 업그레이드 및 기존 `scripts/acm/` 자동 이관 (`acm update`)**: `npx agent-context-memory update` 실행 시 작업·기억·`[보존]` 파일·커스텀 규칙을 보존한 채 `.agents/acm/runtime/`을 갱신하며, 기존 `v0.4.0` 이하(`scripts/acm/` 설치) 프로젝트의 `package.json` 스크립트·구 `scripts/acm/` 파일·미수정 규칙 블록을 자동 이관하고 기존 Antigravity 플러그인도 함께 갱신합니다.
+- **자동 업데이트 (`postinstall`)·최신 번들 우선·MCP 핫 리로드**: `npm postinstall` 시 상위 버전이 감지되면 런타임을 자동 갱신합니다(`postinstall` 중 `package.json` 불변 계약을 지키기 위해 구 `scripts/acm/` 설치 프로젝트는 기존 경로를 무중단 유지하며, `package.json` 이관은 `acm update` 실행 시 수행). 또한 `acm` CLI는 호스트 런타임보다 패키지 번들이 최신일 때 패키지 번들을 우선 실행하며, 장수 `acm mcp` 서버는 `ui-bundle.cjs` 변경을 감지해 재시작 없이 핫 리로드합니다.
+
+</details>
 
 <details>
 <summary><strong>다른 설치 방법 (<code>npm install</code>, 전역 CLI, 로컬 스크립트 &amp; 고급 옵션)</strong></summary>
@@ -316,6 +327,7 @@ npx agent-context-memory uninstall
       &#8226; <code>Ctrl+C</code>로 즉시 종료 (백그라운드 데몬 없음)<br/>
       &#8226; Host/Origin 검증 + 세션별 CSRF 토큰 적용<br/>
       &#8226; 키보드 단축키 지원 (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
+      &#8226; 상단 버전 배지 &amp; Cloud Sync 모달 (상태 조회·Push/Pull, <code>readOnly</code> 가드)<br/>
       &#8226; 태스크 생성/편집, Dry-Run Compact 모달 &amp; JSON/HTML 저장
     </td>
   </tr>
@@ -443,10 +455,10 @@ ACM은 프로젝트 루트의 규칙 파일을 찾아 기존 지침은 건드리
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` 작업 공간, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), 서브에이전트(`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` 스킬 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (14개 도구) 및 `.agents/acm/runtime/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
-| **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 |
-| **Windsurf** | `.windsurfrules` | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 |
-| **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회 및 작업 단위 Git 워크플로 |
+| **Claude Code** | `CLAUDE.md` | 핵심 규칙 자동 주입, `acm mcp` (14개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 `.agents/acm/runtime/group-status.cjs` 기반 작업별 분리 커밋·자동 이관 |
+| **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=cursor`) |
+| **Windsurf** | `.windsurfrules` | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=windsurf`) |
+| **Codex / Copilot (VS Code)** | `AGENTS.md` / `.github/copilot-instructions.md` | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회, 작업 단위 Git 워크플로 및 `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`)·Copilot Chat MCP App Webview (`acm_viewer`) |
 | **OpenCode** | `AGENTS.md` | 마크다운 규칙 계약, 경량 키워드 검색 및 `acm` CLI / MCP 워크플로 |
 
 </details>
@@ -672,6 +684,31 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 </details>
 
+<details>
+<summary><strong>멀티 IDE 자동 동기화 옵션 및 설정 파일 경로 (<code>acm mcp --sync-plugin</code>)</strong></summary>
+
+<br/>
+
+기존 다른 MCP 서버 설정을 덮어쓰지 않고 `agent-context-memory` 항목만 비파괴 JSON 병합합니다. 손상된 JSON 파일은 덮어쓰지 않고 `parse_error`로 보호하며, `--dedupe-global` 적용 전에는 타임스탬프 `.acm-backup-*.json` 백업을 자동 생성합니다.
+
+| 옵션 / 환경변수 | 지원 값 / 기본값 | 설명 |
+| :--- | :--- | :--- |
+| `--ide=<targets>` | `antigravity`, `vscode`, `cursor`, `claude`, `windsurf`, `all` (기본: `antigravity`) | 쉼표로 구분해 대상 IDE 다중 지정 가능 |
+| `--scope=<scope>` | `project` \| `global` | 설정 범위 지정 (`vscode`·`claude` 기본 `project`, `cursor` 기본 `global`, `windsurf`는 `global` 전용) |
+| `--dedupe-global` | 플래그 (`antigravity` 전용) | `~/.gemini/config/mcp_config.json`의 중복 `agent-context-memory` 항목을 백업 후 정리 |
+| `--dry-run` / `--json` | 플래그 | 파일 수정 없이 대상 경로·병합 결과 미리보기 / JSON 형식 출력 |
+| `ACM_SKIP_PLUGIN_SYNC=1` | 환경변수 | `postinstall` 및 `acm update` 시 기존 Antigravity 플러그인 자동 갱신 생략 (CI 환경은 자동 생략) |
+
+| IDE | `project` 범위 경로 | `global` 범위 경로 | 비고 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity IDE** | — | `~/.gemini/config/plugins/agent-context-memory/{plugin.json,mcp_config.json}` | 이미 설치된 경우 `acm update` / `postinstall` 시 자동 갱신 |
+| **VS Code** | `.vscode/mcp.json` | OS 사용자별 `Code/User/mcp.json` | `"type": "stdio"` 포함 `servers` 스키마 사용 |
+| **Cursor** | `.cursor/mcp.json` | `~/.cursor/mcp.json` | 기본 범위: `global` |
+| **Claude Code** | `.mcp.json` | `~/.claude.json` | 기본 범위: `project` |
+| **Windsurf** | — | `~/.codeium/windsurf/mcp_config.json` | `global` 범위 전용 |
+
+</details>
+
 <br/>
 
 ### MCP 도구 레퍼런스 (14개 도구)
@@ -730,7 +767,8 @@ npx agent-context-memory search "원자 커밋" --budget=1500 --json
 npx agent-context-memory init [경로] [옵션]
 
 # 사용자 데이터 및 [보존] 파일을 유지한 채 호스트 런타임(.agents/acm/runtime/) 비파괴 업그레이드
-# (패키지 버전 상향 시 npm postinstall 에서도 자동 실행됨)
+# (구 scripts/acm/·package.json 스크립트·미수정 규칙 블록 자동 이관 및 기존 Antigravity 플러그인 갱신 포함;
+#  npm postinstall 시에도 런타임을 자동 갱신하되, 구버전 package.json 이관은 명시적 `acm update` 시에만 수행)
 npx agent-context-memory update [경로] [--force]
 
 # 백업 생성 후 ACM 파일만 안전하게 제거 (별칭: remove)
@@ -953,6 +991,7 @@ npm run acm:cloud           # 온라인 멀티 PC 동기화 CLI 실행 (setup, s
 | **커밋 깔끔함** | `git add .`로 여러 작업 파일이 뒤섞임 | 충돌 마커 점검 후 `[커밋 대기]`/`[Ready]` 작업만 작업별로 분리 커밋 |
 | **안전한 정리** | 수동 삭제 시 진행 중 작업이나 기존 규칙 손실 위험 | Task Hygiene 상태 보호 + 매니페스트 기반 `uninstall` 백업 및 ACM 파일만 선별 제거 |
 | **Git 없는 폴더** | Git 전용 스크립트가 오류를 내며 멈춤 | 비-Git 환경을 자동 감지해 메모리 뷰어와 사용자 확인 기반 아카이브로 정상 동작 |
+| **모노레포 &amp; 저장소 격리** | 호스트 `scripts/`가 오염되거나 상위 `.git` 하위 패키지에서 실패 | `.agents/acm/runtime/`에 런타임을 격리하고 상위 `.git` 모노레포 하위 디렉터리에서도 정상 커밋·감사를 지원 |
 | **멀티 PC 동기화** | 수동으로 파일을 복사하거나 개인 메모를 프로젝트 Git에 커밋 | 선택형 `acm cloud`로 프로젝트 Git 오염 없이 Private GitHub Vault 또는 클라우드 폴더로 PC 간 동기화 |
 
 <br/>
@@ -979,6 +1018,7 @@ agent-context-memory/
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault & local-folder 제공자
 │   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
+│   ├── ide-plugin-sync.cjs     # 멀티 IDE MCP 설정 & Antigravity 플러그인 비파괴 동기화 (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)
 │   ├── ui-viewer.cjs           # 일회성 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)
 │   ├── viewer/                 # 공용 Read-Model, HTML 템플릿 및 오프라인 Preact UI 번들
