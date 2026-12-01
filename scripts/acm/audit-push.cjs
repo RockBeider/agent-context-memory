@@ -12,10 +12,25 @@ const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs
 
 const ROOT_DIR = process.env.ACM_ROOT_DIR ? path.resolve(process.env.ACM_ROOT_DIR) : process.cwd();
 
+function resolveGitToplevel(rootDir) {
+  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: rootDir,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (!res.error && res.status === 0 && res.stdout && res.stdout.trim()) {
+    return path.resolve(res.stdout.trim());
+  }
+  return path.resolve(rootDir);
+}
+
+const GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
+
 /**
  * Synchronous Git command wrapper using argument arrays (shell: false) with pager deadlock protection.
  */
-function runGit(args, ignoreError = false, cwd = ROOT_DIR) {
+function runGit(args, ignoreError = false, cwd = GIT_TOPLEVEL) {
   const res = spawnSync('git', args, {
     cwd,
     encoding: 'utf-8',
@@ -36,7 +51,7 @@ function runGit(args, ignoreError = false, cwd = ROOT_DIR) {
 }
 
 // Dynamically locate target upstream tracking branch
-function getTargetRemoteBranch(cwd = ROOT_DIR) {
+function getTargetRemoteBranch(cwd = GIT_TOPLEVEL) {
   try {
     const upstream = runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], true, cwd);
     if (upstream && !upstream.includes('fatal')) return upstream;
@@ -54,10 +69,10 @@ function getTargetRemoteBranch(cwd = ROOT_DIR) {
 
 // Disallowed temporary or one-off artifact patterns
 const FORBIDDEN_PATTERNS = [
-  { pattern: /^scripts\/temp-.*\.cjs$/, reasonKey: 'auditPush.reasonTempScript' },
-  { pattern: /^scripts\/scratch_.*$/, reasonKey: 'auditPush.reasonScratchScript' },
-  { pattern: /^scripts\/test-.*\.cjs$/, reasonKey: 'auditPush.reasonLocalTestScript' },
-  { pattern: /^scripts\/.*_report\.txt$/, reasonKey: 'auditPush.reasonReportTxt' },
+  { pattern: /(?:^|\/)scripts\/temp-.*\.cjs$/, reasonKey: 'auditPush.reasonTempScript' },
+  { pattern: /(?:^|\/)scripts\/scratch_.*$/, reasonKey: 'auditPush.reasonScratchScript' },
+  { pattern: /(?:^|\/)scripts\/test-.*\.cjs$/, reasonKey: 'auditPush.reasonLocalTestScript' },
+  { pattern: /(?:^|\/)scripts\/.*_report\.txt$/, reasonKey: 'auditPush.reasonReportTxt' },
   { pattern: /\.tmp$/i, reasonKey: 'auditPush.reasonTmpFile' },
   { pattern: /\.bak$/i, reasonKey: 'auditPush.reasonBakFile' },
   { pattern: /\.log$/i, reasonKey: 'auditPush.reasonLogFile' },

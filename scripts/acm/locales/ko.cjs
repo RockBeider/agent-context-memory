@@ -24,12 +24,13 @@ Three-Tier Context Memory Governance & Task-Centric Engine
 
 사용법:
   npx agent-context-memory [명령어] [옵션]
-  npm run acm -- [DB 명령어] [옵션]  (또는: node scripts/acm/acm-db-cli.cjs [DB 명령어])
+  npm run acm -- [DB 명령어] [옵션]  (또는: node .agents/acm/runtime/acm-db-cli.cjs [DB 명령어])
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
+  update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 런타임 스크립트(.agents/acm/runtime/**)를 비파괴 업그레이드
   uninstall [경로] [옵션]  지정된 경로(기본값: '.')에서 ACM 자산 및 주입 내용 안전 롤백/제거 (별칭: remove)
   check-git               현재 환경의 Git 설치 유무 및 연동 상태 진단
   status [옵션]           작업 단위 Git 상태 점검 (group-status)
@@ -195,6 +196,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     pkgSyncStart: '\n[추가 연동 1/2] 대상 package.json 스크립트 설정 중...',
     pkgParseWarn: '  [경고] 기존 package.json 파싱 실패. 스크립트 주입을 건너뜁니다.',
     pkgSynced: '  -> package.json 내 acm:* 스크립트 {{count}}개 항목 동기화 완료.',
+    pkgMigrated: '  -> package.json 내 기존 scripts/acm/ 스크립트 {{count}}개를 .agents/acm/runtime/ 경로로 전환 완료.',
+    legacyV2Migrated: '  [이관] 기존 scripts/acm/ 런타임({{count}}개 파일)을 격리된 .agents/acm/runtime/ 경로로 이관했습니다.',
+    legacyV2GitTrackedHint: '  [안내] 기존 scripts/acm/ 하위 {{count}}개 파일이 Git에 추적되고 있었습니다. "git rm -r --cached scripts/acm" 또는 삭제 커밋으로 추적을 해제하세요.',
+    legacyV2McpHint: '  [안내] IDE MCP 설정이 scripts/acm/mcp-server.cjs를 직접 가리키는 경우 .agents/acm/runtime/mcp-server.cjs로 갱신하세요 (npx 방식은 수정 불필요).',
+    postinstallLegacyScriptsNotice: '  [안내] 호스트 package.json이 기존 scripts/acm/을 참조 중이므로 postinstall 중에는 기존 경로를 유지합니다. "npx agent-context-memory update"를 실행하면 .agents/acm/runtime/로 완전 전환됩니다.',
     gitignoreGitDetected: '\n[추가 연동 2/2] Git 환경 감지: .gitignore 동기화 중...',
     gitignoreNoGit: '\n[추가 연동 2/2] Git 미설치 환경: .gitignore 동기화를 건너뜁니다.',
     gitignoreCreated: '  [생성] .gitignore ({{entries}} 등록 완료)',
@@ -208,6 +214,12 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     nextNonGitNote: '[주의] Git 미설치 환경이므로 Git 커밋 도구는 제한 모드입니다.',
     postinstallStart: '\n[ACM postinstall] 호스트 프로젝트 감지에 따른 자동 초기화를 시작합니다...',
     postinstallWarn: '[ACM postinstall 경고] 자동 초기화 중 예외가 발생하여 건너뜁니다: {{message}}',
+    postinstallUpgradeStart: '\n[ACM postinstall] 호스트 ACM 런타임 비파괴 자동 업그레이드를 시작합니다 ({{from}} -> {{to}})...',
+    postinstallUpgradeDone: '[ACM postinstall] 런타임 업그레이드 완료: 갱신 {{overwritten}}건 / 신규 {{created}}건 / 보존 {{skipped}}건.',
+    updateStart: '[ACM 업데이트] {{dir}} 런타임 스크립트 업그레이드 중 ({{from}} -> {{to}})...',
+    updateDone: '[ACM 업데이트] v{{to}} 업그레이드 완료: 신규 {{created}}건 / 갱신 {{overwritten}}건 / 보존 {{skipped}}건.',
+    updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
+    updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
   },
 
   uninstall: {
@@ -216,7 +228,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
 =======================================================
 
 사용법:
-  node scripts/acm/uninstall-template.cjs [target-directory] [옵션]
+  node .agents/acm/runtime/uninstall-template.cjs [target-directory] [옵션]
 
 옵션:
   --dry-run                : 실제 삭제 없이 제거 대상 시뮬레이션 출력
@@ -453,9 +465,9 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     reportSharedTag: '[공유]',
     reportCommitMsgLabel: '\n  [자동 생성 커밋 메시지]:',
     optionsTitle: '  [실행 옵션 안내]',
-    optCommitOne: '  - 특정 작업만 커밋 : node scripts/acm/group-status.cjs --commit=<번호|TSK-XXXXXX|접두사>',
-    optCommitAll: '  - 전체 순차 커밋   : node scripts/acm/group-status.cjs --all',
-    optCompact: '  - 에이전트 요약    : node scripts/acm/group-status.cjs --compact',
+    optCommitOne: '  - 특정 작업만 커밋 : node .agents/acm/runtime/group-status.cjs --commit=<번호|TSK-XXXXXX|접두사>',
+    optCommitAll: '  - 전체 순차 커밋   : node .agents/acm/runtime/group-status.cjs --all',
+    optCompact: '  - 에이전트 요약    : node .agents/acm/runtime/group-status.cjs --compact',
     dryRunDone: '[드라이런 완료] 커밋을 실행하지 않고 종료합니다.',
     nonInteractiveSkip1: '[비대화형 세션] 대화형 프롬프트를 건너뛰고 정상 종료합니다.',
     nonInteractiveSkip2: '               커밋 실행 시 --commit=<번호> 또는 --all 옵션을 사용하세요.\n',
@@ -865,17 +877,28 @@ ACM Stdio MCP 서버
 
 사용법:
   npx agent-context-memory mcp [옵션]
-  node scripts/acm/mcp-server.cjs [옵션]
+  node .agents/acm/runtime/mcp-server.cjs [옵션]
 
 옵션:
   --print-config         MCP 클라이언트용 JSON 설정 스니펫 출력
-  --json                 --print-config 와 함께 순수 JSON만 출력
+  --sync-plugin          Antigravity 플러그인 또는 IDE MCP 설정 파일 비파괴 자동 동기화
+  --ide=<목록>           대상 IDE: antigravity(기본값), vscode, cursor, claude, windsurf, all
+  --scope=<범위>         설정 범위: project 또는 global (IDE별 기본값 지원)
+  --dedupe-global        ~/.gemini/config/mcp_config.json 내 중복 agent-context-memory 항목 정리 (백업 생성)
+  --dry-run              파일을 변경하지 않고 동기화 결과만 미리보기
+  --json                 --print-config 또는 --sync-plugin 결과를 순수 JSON으로 출력
   --root=<경로>          대상 워크스페이스 루트 경로 (기본값: 현재 디렉터리)
   -l, --lang <en|ko>     CLI 안내 및 검증 오류 언어 지정
   -h, --help             도움말 표시
 `,
     printConfigHeader: '[ACM MCP] 바로 붙여넣을 수 있는 MCP 클라이언트 JSON 설정 스니펫 (대상 경로: {{rootDir}}):',
     printConfigNote: '안내: 위 "mcpServers" 항목 중 하나를 Antigravity, Claude Code, Cursor 등의 MCP 설정 파일에 병합하세요. 로그는 stderr로만 출력되며 stdio로 JSON-RPC 2.0 통신합니다.',
+    syncHeader: '[ACM MCP 동기화] IDE 플러그인/MCP 설정 동기화 결과 (v{{version}}):',
+    syncItem: '  - {{ide}}: [{{status}}] {{files}}',
+    syncDuplicateWarn: '    [안내] {{path}} 에 중복 등록이 감지되었습니다. --dedupe-global 옵션으로 백업 후 안전하게 정리할 수 있습니다.',
+    syncDeduped: '    [정리 완료] {{path}} 의 중복 항목을 제거했습니다 (백업: {{backup}}).',
+    syncParseError: '    [경고] {{file}} JSON 파싱 실패({{error}})로 원본 파일을 보존했습니다.',
+    syncInvalidIde: '[오류] 지원하지 않는 IDE 대상입니다: "{{ide}}". 지원 목록: {{supported}}',
   },
 
   viewer: {

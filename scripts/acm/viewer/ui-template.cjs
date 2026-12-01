@@ -5,7 +5,61 @@
  * 로컬 HTTP(acm ui), 정적 HTML 스냅샷(export --format=html), MCP Apps 공용.
  */
 
-const { BUNDLE_CSS, BUNDLE_JS } = require('./ui-bundle.cjs');
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_BUNDLE_PATH = require.resolve('./ui-bundle.cjs');
+const bundleCache = new Map();
+
+/**
+ * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ */
+function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
+  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
+  const cached = bundleCache.get(resolvedPath);
+
+  let sig = '';
+  try {
+    const stat = fs.statSync(resolvedPath);
+    sig = `${stat.mtimeMs}:${stat.size}`;
+    if (cached && cached.sig === sig) {
+      return cached.bundle;
+    }
+  } catch (err) {
+    if (cached && cached.bundle) {
+      return cached.bundle;
+    }
+    throw err;
+  }
+
+  const prevModule = require.cache[resolvedPath];
+  try {
+    delete require.cache[resolvedPath];
+    const loaded = require(resolvedPath);
+    if (
+      !loaded ||
+      typeof loaded.BUNDLE_CSS !== 'string' ||
+      typeof loaded.BUNDLE_JS !== 'string'
+    ) {
+      throw new Error(`Invalid viewer bundle exports: ${resolvedPath}`);
+    }
+    const bundle = {
+      BUNDLE_CSS: loaded.BUNDLE_CSS,
+      BUNDLE_JS: loaded.BUNDLE_JS,
+    };
+    bundleCache.set(resolvedPath, { sig, bundle });
+    return bundle;
+  } catch (err) {
+    if (prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    if (cached && cached.bundle) {
+      return cached.bundle;
+    }
+    throw err;
+  }
+}
 
 function escapeHtml(value) {
   return String(value === null || value === undefined ? '' : value)
@@ -137,6 +191,30 @@ const UI_COPY = {
     runningTask: 'Sending...',
     taskDispatchedCurrent: 'Sent execution request for {code} to the current conversation.',
     taskDispatchedNew: 'Started a new conversation to execute {code}.',
+    versionLabel: 'Version',
+    workspace: 'Workspace',
+    switchWorkspace: 'Switch Workspace',
+    cloudSync: 'Cloud Sync',
+    cloudTitle: 'ACM Cloud Sync',
+    cloudLoading: 'Checking cloud sync status...',
+    cloudUnconfigured: 'Cloud sync is not configured for this workspace.',
+    cloudUnconfiguredHint: 'Run "acm cloud setup" in terminal to link github-vault or local-folder.',
+    cloudProvider: 'Provider',
+    cloudProject: 'Project',
+    cloudTarget: 'Target',
+    cloudState: 'State',
+    cloudRevision: 'Revision',
+    cloudDryRun: 'Dry-run (preview only)',
+    cloudPush: 'Push',
+    cloudPull: 'Pull (Merge)',
+    cloudStateInSync: 'In Sync',
+    cloudStateLocalAhead: 'Local Ahead',
+    cloudStateRemoteAhead: 'Remote Ahead',
+    cloudStateNotUploaded: 'Not Uploaded',
+    cloudStateError: 'Error',
+    cloudPushDone: 'Cloud push completed (rev {rev}).',
+    cloudPullDone: 'Cloud pull completed (merged {count}).',
+    cloudDryRunDone: 'Dry-run preview completed (rev {rev}).',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -249,6 +327,30 @@ const UI_COPY = {
     runningTask: '전송 중...',
     taskDispatchedCurrent: '태스크 {code} 실행 요청을 현재 대화로 전송했습니다.',
     taskDispatchedNew: '태스크 {code} 실행을 새 대화로 시작했습니다.',
+    versionLabel: '버전',
+    workspace: '워크스페이스',
+    switchWorkspace: '워크스페이스 전환',
+    cloudSync: '클라우드 동기화',
+    cloudTitle: 'ACM 클라우드 동기화',
+    cloudLoading: '클라우드 동기화 상태를 확인하는 중...',
+    cloudUnconfigured: '이 워크스페이스에 클라우드 동기화가 설정되지 않았습니다.',
+    cloudUnconfiguredHint: '터미널에서 "acm cloud setup"을 실행해 github-vault 또는 local-folder를 연결하세요.',
+    cloudProvider: '프로바이더',
+    cloudProject: '프로젝트',
+    cloudTarget: '대상',
+    cloudState: '상태',
+    cloudRevision: '리비전',
+    cloudDryRun: 'Dry-run (미리보기만)',
+    cloudPush: 'Push (업로드)',
+    cloudPull: 'Pull (병합)',
+    cloudStateInSync: '동기화됨',
+    cloudStateLocalAhead: '로컬 앞섬',
+    cloudStateRemoteAhead: '원격 앞섬',
+    cloudStateNotUploaded: '미업로드',
+    cloudStateError: '오류',
+    cloudPushDone: '클라우드 Push 완료 (rev {rev}).',
+    cloudPullDone: '클라우드 Pull 완료 (병합 {count}건).',
+    cloudDryRunDone: 'Dry-run 미리보기 완료 (rev {rev}).',
   },
 };
 
@@ -263,7 +365,9 @@ function renderViewerHtml({
   snapshot = null,
   initialTab = 'tasks',
   hostLabel = '',
+  bundlePath,
 } = {}) {
+  const { BUNDLE_CSS, BUNDLE_JS } = loadViewerBundle(bundlePath);
   const effLang = lang === 'ko' ? 'ko' : 'en';
   const copy = UI_COPY[effLang];
   const writable = mode !== 'snapshot' && !readOnly;
@@ -297,6 +401,7 @@ function renderViewerHtml({
 module.exports = {
   escapeHtml,
   serializeInlineJson,
+  loadViewerBundle,
   renderViewerHtml,
   UI_COPY,
 };

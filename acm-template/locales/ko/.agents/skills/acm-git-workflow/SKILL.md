@@ -23,12 +23,12 @@ description: 작업 단위(Task-Centric) 자동 분류 커밋, 지능형 3-Way �
    ```bash
    npm run acm:pull
    ```
-   - `fetch`, 인메모리 3-Way 가상 사전 진단, 자동 병합, 충돌 시 하이브리드 결합까지 일괄 수행합니다 (`node scripts/acm/smart-pull.cjs`).
+   - `fetch`, 인메모리 3-Way 가상 사전 진단, 자동 병합, 충돌 시 하이브리드 결합까지 일괄 수행합니다 (`node .agents/acm/runtime/smart-pull.cjs`).
 3. **충돌 발생 시 전용 해소**:
    ```bash
    npm run acm:resolve
    ```
-   - 이미 충돌(Unmerged) 상태인 경우 하이브리드 결합 규칙으로 해소합니다 (`node scripts/acm/smart-pull.cjs --resolve`).
+   - 이미 충돌(Unmerged) 상태인 경우 하이브리드 결합 규칙으로 해소합니다 (`node .agents/acm/runtime/smart-pull.cjs --resolve`).
 
 ---
 
@@ -53,8 +53,8 @@ description: 작업 단위(Task-Centric) 자동 분류 커밋, 지능형 3-Way �
 무관한 파일을 한꺼번에 묶는 임의 커밋(`git add .`)을 금지하고, **"`[커밋 대기]`/`[Ready]` 3요소 기록 -> 사용자 명시적 커밋 승인 후 `npm run acm:commit` 원스톱 실행"** 순서로 완결합니다.
 
 1. **`[커밋 대기]` 선행 기록 및 3요소 작성 (필수)**:
-   - **`sqlite` 모드**(`markdownProjection: false` 기본값): `task.md`를 임의로 생성하지 않고 `npm run acm -- task add` / `npm run acm -- task update --stdin` (또는 `acm` / `node scripts/acm/acm-db-cli.cjs` / MCP `acm_task_upsert`)로 `status: "ready"`와 3요소(`purpose`, `results`, `targets`)를 `.agents/acm/local/memory.db`에 직접 기록합니다.
-   - **`markdown` 모드**(또는 `markdownProjection: true` 활성화 시): 커밋할 작업을 `.agents/acm/task/task.md`에 `[커밋 대기] TSK-XXXXXX` 상태로 등록(`npm run acm -- task add` / `npm run acm -- id` / `node scripts/acm/acm-db-cli.cjs` / MCP 발급) 또는 갱신하며 아래 **3요소(목적 / 수행결과 / 대상영역)**를 빠짐없이 작성합니다:
+   - **`sqlite` 모드**(`markdownProjection: false` 기본값): `task.md`를 임의로 생성하지 않고 `npm run acm -- task add` / `npm run acm -- task update --stdin` (또는 `acm` / `node .agents/acm/runtime/acm-db-cli.cjs` / MCP `acm_task_upsert`)로 `status: "ready"`와 3요소(`purpose`, `results`, `targets`)를 `.agents/acm/local/memory.db`에 직접 기록합니다.
+   - **`markdown` 모드**(또는 `markdownProjection: true` 활성화 시): 커밋할 작업을 `.agents/acm/task/task.md`에 `[커밋 대기] TSK-XXXXXX` 상태로 등록(`npm run acm -- task add` / `npm run acm -- id` / `node .agents/acm/runtime/acm-db-cli.cjs` / MCP 발급) 또는 갱신하며 아래 **3요소(목적 / 수행결과 / 대상영역)**를 빠짐없이 작성합니다:
      ```markdown
      ### [작업 소제목]
      - [커밋 대기] **TSK-XXXXXX. 핵심 작업 요약 제목**
@@ -71,11 +71,11 @@ description: 작업 단위(Task-Centric) 자동 분류 커밋, 지능형 3-Way �
    ```bash
    npm run acm:commit
    ```
-   - `npm run acm:commit` (`node scripts/acm/group-status.cjs --all`)은 `[커밋 대기]`/`[Ready]` 상태인 태스크들만 선별하여 **① `git diff --cached --check` 검증 -> ② 태스크별 개별 원자 커밋 (`SHA` 획득) -> ③ SQLite DB 완료 기록 (`markdown` 모드 또는 `markdownProjection: true`일 때는 `.agents/acm/task/task-completed.md` 자동 이관 및 `task.md` 정리)**까지 일괄 완결합니다. (매핑되지 않은 미등록 파일은 오커밋 방지를 위해 워킹 트리에 안전하게 보존됩니다.)
+   - `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`)은 `[커밋 대기]`/`[Ready]` 상태인 태스크들만 선별하여 **① `git diff --cached --check` 검증 -> ② 태스크별 개별 원자 커밋 (`SHA` 획득) -> ③ SQLite DB 완료 기록 (`markdown` 모드 또는 `markdownProjection: true`일 때는 `.agents/acm/task/task-completed.md` 자동 이관 및 `task.md` 정리)**까지 일괄 완결합니다. (매핑되지 않은 미등록 파일은 오커밋 방지를 위해 워킹 트리에 안전하게 보존됩니다.)
    - **기타 실행 옵션**:
-     - 커밋 없이 분류 및 커밋 메시지 미리보기: `npm run acm:status` (`node scripts/acm/group-status.cjs --dry-run`)
-     - 초경량 1줄 요약 조회: `npm run acm:summary` (`node scripts/acm/group-status.cjs --compact`)
-     - 특정 태스크만 선택 커밋: `node scripts/acm/group-status.cjs --commit=<번호|TSK-XXXXXX|접두사>`
+     - 커밋 없이 분류 및 커밋 메시지 미리보기: `npm run acm:status` (`node .agents/acm/runtime/group-status.cjs --dry-run`)
+     - 초경량 1줄 요약 조회: `npm run acm:summary` (`node .agents/acm/runtime/group-status.cjs --compact`)
+     - 특정 태스크만 선택 커밋: `node .agents/acm/runtime/group-status.cjs --commit=<번호|TSK-XXXXXX|접두사>`
 3. **`.agents/` 로컬 전용 문서 2차 커밋 금지 (호스트 프로젝트)**:
    - `.gitignore`에 의해 `.agents/` ACM 자산이 제외된 호스트 프로젝트에서는 커밋 완료 후 해당 문서를 Git에 커밋하려는 추가 명령을 실행하지 마십시오.
 

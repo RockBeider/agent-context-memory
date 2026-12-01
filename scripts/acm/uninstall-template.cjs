@@ -327,7 +327,9 @@ function executePreDeleteBackup(targetDir, options, stats, tr, context) {
     return;
   }
 
-  const entries = collectEntriesFromTargets(targetDir, backupTargets);
+  const entries = collectEntriesFromTargets(targetDir, backupTargets, {
+    excludePrefixes: ['.agents/acm/runtime'],
+  });
   if (entries.length === 0) return;
 
   let cachedZipBuf = null;
@@ -353,7 +355,9 @@ function executePreDeleteBackup(targetDir, options, stats, tr, context) {
         })
       );
     } else {
-      writeDirectoryBackup(backupState.fullPath, targetDir, backupTargets);
+      writeDirectoryBackup(backupState.fullPath, targetDir, backupTargets, {
+        excludePrefixes: ['.agents/acm/runtime'],
+      });
       console.log(tr('uninstall.backupDone', { src: backupTargets.join(', '), dest: backupState.fileName }));
     }
     stats.backups.push(backupState.fileName);
@@ -618,15 +622,33 @@ function rollbackHooksJson(targetDir, options, stats, tr, context) {
  */
 function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
   console.log(tr('uninstall.step2'));
-  const { meta, isV2, skippedSet, cleanedDirs, backupState, isLegacyInstall, hasLegacyScripts } = context;
+  const {
+    meta,
+    isV2,
+    skippedSet,
+    cleanedDirs,
+    isLegacyInstall,
+    hasLegacyScripts,
+    hasLegacyV2Scripts,
+  } = context;
   const hooksRel = normPosix((ACM_MANIFEST.hooks && ACM_MANIFEST.hooks.file) || '.agents/hooks.json');
   const legacyAgentFileSet = new Set(
     ((ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.files) || []).map(normPosix)
   );
 
+  const legacyV2ScriptFiles =
+    hasLegacyV2Scripts && ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.v2ScriptFiles)
+      ? ACM_MANIFEST.legacy.v2ScriptFiles.map(normPosix)
+      : [];
+
   let targetFiles = [];
   if (isV2 && Array.isArray(meta.installedFiles)) {
-    targetFiles = meta.installedFiles.map(normPosix).filter(Boolean);
+    targetFiles = Array.from(
+      new Set([
+        ...meta.installedFiles.map(normPosix).filter(Boolean),
+        ...legacyV2ScriptFiles,
+      ])
+    );
   } else {
     const ideFiles = (ACM_MANIFEST.ideFiles || []).map(normPosix);
     const runtimeFiles = (ACM_MANIFEST.files || []).map((f) => normPosix(f.path));
@@ -635,7 +657,15 @@ function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
       hasLegacyScripts && ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.scriptFiles)
         ? ACM_MANIFEST.legacy.scriptFiles.map(normPosix)
         : [];
-    targetFiles = Array.from(new Set([...ideFiles, ...runtimeFiles, ...legacyFiles, ...legacyScriptFiles]));
+    targetFiles = Array.from(
+      new Set([
+        ...ideFiles,
+        ...runtimeFiles,
+        ...legacyV2ScriptFiles,
+        ...legacyFiles,
+        ...legacyScriptFiles,
+      ])
+    );
   }
 
   for (const relFile of targetFiles) {
@@ -715,18 +745,22 @@ function rollbackPackageJson(targetDir, options, stats, tr) {
   }
 
   const acmScripts = ACM_MANIFEST.packageJson.scripts;
+  const legacyV2Scripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.v2Scripts) || {};
   const legacyScripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.scripts) || {};
   let removedCount = 0;
 
   for (const [key, expectedCmd] of Object.entries(acmScripts)) {
     if (pkg.scripts[key]) {
-      const currentCmd = pkg.scripts[key];
-      if (currentCmd.trim() === expectedCmd.trim()) {
+      const currentCmd = String(pkg.scripts[key]).trim();
+      const matchesCurrent = currentCmd === String(expectedCmd).trim();
+      const matchesLegacyV2 =
+        Boolean(legacyV2Scripts[key]) && currentCmd === String(legacyV2Scripts[key]).trim();
+      if (matchesCurrent || matchesLegacyV2) {
         if (options.dryRun) {
           console.log(tr('uninstall.dryScriptRemove', { key }));
         } else {
           delete pkg.scripts[key];
-          console.log(tr('uninstall.scriptRemoved', { key, cmd: currentCmd }));
+          console.log(tr('uninstall.scriptRemoved', { key, cmd: pkg.scripts[key] || currentCmd }));
         }
         removedCount++;
       } else {
@@ -961,6 +995,14 @@ async function uninstall(targetPath = '.', options = {}) {
       : []
   );
   const hasLegacyScripts = fs.existsSync(path.join(targetDir, 'scripts', 'acm-manifest.cjs'));
+  const hasLegacyV2Scripts =
+    fs.existsSync(path.join(targetDir, 'scripts', 'acm', 'acm-manifest.cjs')) ||
+    Boolean(
+      isV2 &&
+        meta &&
+        Array.isArray(meta.installedFiles) &&
+        meta.installedFiles.some((f) => normPosix(f).startsWith('scripts/acm/'))
+    );
   const isLegacyInstall =
     !isV2 &&
     (fs.existsSync(path.join(targetDir, '.agents', '.acm-meta.json')) ||
@@ -1035,6 +1077,7 @@ async function uninstall(targetPath = '.', options = {}) {
     isV2,
     skippedSet,
     hasLegacyScripts,
+    hasLegacyV2Scripts,
     isLegacyInstall,
     cleanedDirs: new Set(),
     noBackup: effectiveNoBackup,

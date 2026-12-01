@@ -4,7 +4,9 @@
  * SQLite / Markdown 저장소 공용 로컬 뷰어 Read-Model 및 안전 가드 기반 경량 쓰기 계층.
  */
 
+const fs = require('fs');
 const path = require('path');
+const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
 const { loadConfig, normalizeRetentionConfig, validateRetentionValue } = require('../storage/config.cjs');
 const { normalizeTaskStatus, toDisplayStatus } = require('../storage/id-utils.cjs');
@@ -139,6 +141,65 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
   return null;
 }
 
+function normalizeWorkspaceKey(dirPath) {
+  const resolved = path.resolve(dirPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Checks whether a directory contains ACM initialization markers.
+ */
+function isAcmWorkspace(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  try {
+    const resolved = path.resolve(dirPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return false;
+    const markers = [
+      path.join(resolved, '.agents', 'acm', 'config.json'),
+      path.join(resolved, '.agents', 'acm', 'ACM_GOVERNANCE.md'),
+      path.join(resolved, '.agents', 'acm', 'local', 'memory.db'),
+      path.join(resolved, '.agents', 'acm', 'meta.json'),
+      path.join(resolved, '.agents', 'MEMORY_GOVERNANCE.md'),
+    ];
+    return markers.some((m) => fs.existsSync(m));
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Normalizes, deduplicates, and summarizes candidate workspaces for the viewer switcher.
+ */
+function listViewerWorkspaces(activeRootDir, candidateRoots = []) {
+  const activeResolved = path.resolve(activeRootDir || process.cwd());
+  const activeKey = normalizeWorkspaceKey(activeResolved);
+  const seen = new Set();
+  const out = [];
+  const rawList = [activeResolved, ...(Array.isArray(candidateRoots) ? candidateRoots : [])];
+
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'string' || !raw.trim()) continue;
+    let resolved;
+    try {
+      resolved = path.resolve(raw.trim());
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) continue;
+    } catch (_) {
+      continue;
+    }
+    const key = normalizeWorkspaceKey(resolved);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      path: resolved,
+      name: path.basename(resolved) || resolved,
+      initialized: isAcmWorkspace(resolved),
+      active: key === activeKey,
+    });
+  }
+
+  return out;
+}
+
 /**
  * Returns storage stats, retention policy, record counts, and Git metadata for the workspace.
  */
@@ -148,6 +209,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   const config = loadConfig(resolvedRoot);
   const retention = normalizeRetentionConfig(config.retention);
   const git = checkGitEnvironment(resolvedRoot);
+  const onlineCfg = config && config.online && typeof config.online === 'object' ? config.online : {};
 
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
@@ -158,13 +220,21 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
     const patArchived = Number(stats.patterns && stats.patterns.archived) || 0;
     return {
+      acmVersion: ACM_MANIFEST.version,
       rootDir: resolvedRoot,
+      workspaceName: path.basename(resolvedRoot) || resolvedRoot,
       provider: stats.provider || (config.storage && config.storage.provider) || 'markdown',
       schemaVersion: String(stats.schemaVersion || ''),
       dbSizeBytes: Number(stats.dbSizeBytes) || 0,
       markdownProjection: Boolean(config.storage && config.storage.markdownProjection),
       language: effLang,
       retention,
+      online: {
+        configured: Boolean(onlineCfg.provider),
+        provider: onlineCfg.provider || null,
+        projectId: onlineCfg.projectId || null,
+        includeCustomConfig: Boolean(onlineCfg.includeCustomConfig),
+      },
       cleanupSuggestions,
       counts: {
         tasks: {
@@ -635,6 +705,8 @@ module.exports = {
   ALLOWED_TASK_FILTERS,
   WRITABLE_TASK_STATUSES,
   normalizeRecordForViewer,
+  isAcmWorkspace,
+  listViewerWorkspaces,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,

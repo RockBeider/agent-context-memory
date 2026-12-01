@@ -17,7 +17,35 @@ const readline = require('readline');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
 
-const ROOT_DIR = process.env.ACM_ROOT_DIR ? path.resolve(process.env.ACM_ROOT_DIR) : path.resolve(__dirname, '..', '..');
+function resolveProjectRoot() {
+  if (process.env.ACM_ROOT_DIR) {
+    return path.resolve(process.env.ACM_ROOT_DIR);
+  }
+  const normDir = __dirname.replace(/\\/g, '/');
+  if (normDir.endsWith('/.agents/acm/runtime')) {
+    return path.resolve(__dirname, '..', '..', '..');
+  }
+  if (normDir.endsWith('/scripts/acm')) {
+    return path.resolve(__dirname, '..', '..');
+  }
+  return process.cwd();
+}
+
+function resolveGitToplevel(rootDir) {
+  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: rootDir,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (!res.error && res.status === 0 && res.stdout && res.stdout.trim()) {
+    return path.resolve(res.stdout.trim());
+  }
+  return path.resolve(rootDir);
+}
+
+const ROOT_DIR = resolveProjectRoot();
+const GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
 const ACTIVE_LANG = resolveLanguage(ROOT_DIR, parseLangFlag(process.argv.slice(2)).lang);
 const tr = createTranslator(ACTIVE_LANG);
 
@@ -27,7 +55,7 @@ const ALLOWED_NPM_GATE_SCRIPTS = new Set(['lint', 'typecheck', 'build']);
  * Synchronous Git command wrapper using argument arrays (shell: false) with Windows pager deadlock protection.
  */
 function runGit(args, options = {}) {
-  const { ignoreError = false, cwd = ROOT_DIR, stdio = ['pipe', 'pipe', 'pipe'], input } = options;
+  const { ignoreError = false, cwd = GIT_TOPLEVEL, stdio = ['pipe', 'pipe', 'pipe'], input } = options;
   const spawnOpts = {
     cwd,
     encoding: 'utf-8',
@@ -61,7 +89,7 @@ function runGit(args, options = {}) {
 /**
  * Validates branch name against leading-dash flag injection and Git ref format rules.
  */
-function isValidBranchName(branch, cwd = ROOT_DIR) {
+function isValidBranchName(branch, cwd = GIT_TOPLEVEL) {
   if (typeof branch !== 'string') return false;
   const trimmed = branch.trim();
   if (!trimmed || trimmed.startsWith('-') || /[\s;&|`$><\\]/.test(trimmed)) {
@@ -207,7 +235,7 @@ function getUnmergedFiles() {
       const rawPath = line.slice(3).trim();
       const unquoted = rawPath.includes(' -> ') ? rawPath.split(' -> ').pop().trim() : rawPath;
       const filePath = unquoted.replace(/^"|"$/g, '').replace(/\\/g, '/');
-      const absPath = path.join(ROOT_DIR, filePath);
+      const absPath = path.join(GIT_TOPLEVEL, filePath);
       if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
         try {
           const content = fs.readFileSync(absPath, 'utf-8');
@@ -402,7 +430,7 @@ function resolveConflictChunk(ours, theirs, filePath) {
  * Parses all conflict markers in a file and applies auto-resolution when safe.
  */
 function resolveFileConflicts(filePath, dryRun = false) {
-  const absPath = path.join(ROOT_DIR, filePath);
+  const absPath = path.join(GIT_TOPLEVEL, filePath);
   if (!fs.existsSync(absPath)) return { success: false, reason: tr('smartPull.fileNotFound') };
 
   const content = fs.readFileSync(absPath, 'utf-8');
@@ -574,6 +602,19 @@ function promptUserResolution(ours, theirs, filePath, chunkIdx, options = {}) {
   });
 }
 
+function isGitMergeInProgress(cwd = GIT_TOPLEVEL) {
+  try {
+    const mergeHeadPath = runGit(['rev-parse', '--git-path', 'MERGE_HEAD'], {
+      ignoreError: true,
+      cwd,
+    });
+    if (mergeHeadPath && !mergeHeadPath.startsWith('fatal:')) {
+      return fs.existsSync(path.resolve(cwd, mergeHeadPath));
+    }
+  } catch (_) {}
+  return fs.existsSync(path.join(cwd, '.git', 'MERGE_HEAD'));
+}
+
 /**
  * Main CLI execution flow.
  */
@@ -650,7 +691,7 @@ async function main() {
   if (isResolveMode) {
     console.log(tr('smartPull.resolveModeStart'));
     const unmergedFiles = getUnmergedFiles();
-    const isMerging = fs.existsSync(path.join(ROOT_DIR, '.git', 'MERGE_HEAD'));
+    const isMerging = isGitMergeInProgress(GIT_TOPLEVEL);
 
     if (unmergedFiles.length === 0) {
       if (isMerging) {
@@ -684,7 +725,7 @@ async function main() {
           if (d.unresolved && !isDryRun && canPrompt) {
             const chosen = await promptUserResolution(d.ours, d.theirs, file, d.index);
             if (chosen !== null) {
-              const absPath = path.join(ROOT_DIR, file);
+              const absPath = path.join(GIT_TOPLEVEL, file);
               const currentTxt = fs.readFileSync(absPath, 'utf-8');
               const escOurs = d.ours.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
               const escTheirs = d.theirs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -816,7 +857,7 @@ async function main() {
         if (d.unresolved && !isDryRun && canPrompt) {
           const chosen = await promptUserResolution(d.ours, d.theirs, file, d.index);
           if (chosen !== null) {
-            const absPath = path.join(ROOT_DIR, file);
+            const absPath = path.join(GIT_TOPLEVEL, file);
             const currentTxt = fs.readFileSync(absPath, 'utf-8');
             const escOurs = d.ours.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const escTheirs = d.theirs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
