@@ -12,6 +12,7 @@ import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
+import { CloudModal } from './components/CloudModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
 import { buildTaskRunPrompt, fmt, fmtBytes } from './utils.js';
 
@@ -40,6 +41,7 @@ export function App({ initialConfig }) {
   const copy = config.copy || {};
 
   const [rootDir, setRootDir] = useState('');
+  const [workspaces, setWorkspaces] = useState([]);
   const [overview, setOverview] = useState(
     config.snapshot ? config.snapshot.overview : null
   );
@@ -59,6 +61,14 @@ export function App({ initialConfig }) {
     open: false,
     loading: false,
     preview: null,
+    errorMsg: '',
+  });
+  const [cloudModal, setCloudModal] = useState({
+    open: false,
+    loading: false,
+    status: null,
+    dryRun: false,
+    actionMsg: '',
     errorMsg: '',
   });
   const [confirmModal, setConfirmModal] = useState({
@@ -109,7 +119,13 @@ export function App({ initialConfig }) {
       },
       onToolResult(sc) {
         if (!sc || typeof sc !== 'object') return;
-        if (sc.rootDir) setRootDir(String(sc.rootDir));
+        if (sc.rootDir) {
+          rootDirRef.current = String(sc.rootDir);
+          setRootDir(String(sc.rootDir));
+        }
+        if (Array.isArray(sc.workspaces)) {
+          setWorkspaces(sc.workspaces);
+        }
         if (sc.readOnly !== undefined) {
           setConfig((prev) => ({ ...prev, readOnly: Boolean(sc.readOnly) }));
         }
@@ -175,9 +191,17 @@ export function App({ initialConfig }) {
     if (initialConfig.mode === 'mcp-app' && mcpBridge) {
       mcpBridge
         .connect()
-        .then(() => {
+        .then(async () => {
           if (!mcpBridge.hasInitialToolResult()) {
-            return refreshAll();
+            await refreshAll();
+            const wsRes = await transport.loadWorkspaces().catch(() => null);
+            if (wsRes && Array.isArray(wsRes.workspaces)) {
+              setWorkspaces(wsRes.workspaces);
+              if (wsRes.activeRootDir && !rootDirRef.current) {
+                rootDirRef.current = wsRes.activeRootDir;
+                setRootDir(wsRes.activeRootDir);
+              }
+            }
           }
           return undefined;
         })
@@ -530,6 +554,56 @@ export function App({ initialConfig }) {
     }
   }
 
+  async function handleSwitchWorkspace(nextRootDir) {
+    if (!nextRootDir || nextRootDir === rootDirRef.current) return;
+    rootDirRef.current = nextRootDir;
+    setRootDir(nextRootDir);
+    setSelectedUid(null);
+    setMobileDetailOpen(false);
+    setWorkspaces((prev) => prev.map((w) => ({ ...w, active: w.path === nextRootDir })));
+    await refreshAll();
+  }
+
+  async function refreshCloudStatus(keepActionMsg = false) {
+    setCloudModal((prev) => ({
+      ...prev,
+      open: true,
+      loading: true,
+      errorMsg: '',
+      actionMsg: keepActionMsg ? prev.actionMsg : '',
+    }));
+    try {
+      const st = await transport.loadCloudStatus();
+      setCloudModal((prev) => ({ ...prev, loading: false, status: st, errorMsg: '' }));
+    } catch (err) {
+      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
+    }
+  }
+
+  async function handleCloudSyncAction(kind) {
+    if (configRef.current && configRef.current.readOnly) return;
+    const isDryRun = Boolean(cloudModal.dryRun);
+    setCloudModal((prev) => ({ ...prev, loading: true, actionMsg: '', errorMsg: '' }));
+    try {
+      const res =
+        kind === 'push'
+          ? await transport.runCloudPush({ dryRun: isDryRun })
+          : await transport.runCloudPull({ dryRun: isDryRun, strategy: 'merge' });
+      const msg = isDryRun
+        ? fmt(copy.cloudDryRunDone, { rev: res.revision || res.remoteRevision || 0 })
+        : kind === 'push'
+          ? fmt(copy.cloudPushDone, { rev: res.revision || 0 })
+          : fmt(copy.cloudPullDone, { count: (res.mergeSummary && res.mergeSummary.applied) || 0 });
+      setCloudModal((prev) => ({ ...prev, loading: false, actionMsg: msg, errorMsg: '' }));
+      await refreshCloudStatus(true);
+      if (!isDryRun && kind === 'pull') {
+        await refreshAll();
+      }
+    } catch (err) {
+      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
+    }
+  }
+
   function handleExportJson() {
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=json';
@@ -560,6 +634,8 @@ export function App({ initialConfig }) {
         config={config}
         copy={copy}
         overview={overview}
+        rootDir={rootDir}
+        workspaces={workspaces}
         tab={tab}
         statusFilter={statusFilter}
         query={query}
@@ -586,11 +662,13 @@ export function App({ initialConfig }) {
           setSelectedUid(null);
           setMobileDetailOpen(false);
         }}
+        onSwitchWorkspace={handleSwitchWorkspace}
         onOpenNewTask={() => setTaskModal({ open: true, editingTask: null })}
         onToggleMore={() => setMoreOpen((v) => !v)}
         onCloseMore={() => setMoreOpen(false)}
         onRefresh={refreshAll}
         onOpenCompact={handleOpenCompact}
+        onOpenCloud={() => refreshCloudStatus(false)}
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
@@ -720,6 +798,24 @@ export function App({ initialConfig }) {
           )
         }
         onConfirm={handleConfirmAction}
+      />
+
+      <CloudModal
+        open={cloudModal.open}
+        loading={cloudModal.loading}
+        status={cloudModal.status}
+        dryRun={cloudModal.dryRun}
+        actionMsg={cloudModal.actionMsg}
+        errorMsg={cloudModal.errorMsg}
+        readOnly={Boolean(config.readOnly)}
+        copy={copy}
+        onToggleDryRun={(val) => setCloudModal((prev) => ({ ...prev, dryRun: val }))}
+        onRefresh={() => refreshCloudStatus(false)}
+        onPush={() => handleCloudSyncAction('push')}
+        onPull={() => handleCloudSyncAction('pull')}
+        onClose={() =>
+          setCloudModal((prev) => (prev.loading ? prev : { ...prev, open: false, errorMsg: '' }))
+        }
       />
     </div>
   );

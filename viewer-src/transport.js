@@ -362,5 +362,61 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       }
       return mcpBridge.sendMessage(text, opts);
     },
+
+    async loadWorkspaces() {
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'workspaces',
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      return { ok: true, workspaces: [] };
+    },
+
+    async loadCloudStatus() {
+      if (config.mode === 'snapshot') {
+        return { ok: true, configured: false, syncState: 'unconfigured' };
+      }
+      if (config.mode === 'http') {
+        return apiGet('/api/cloud/status');
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'cloud_status',
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      return { ok: true, configured: false, syncState: 'unconfigured' };
+    },
+
+    async runCloudPush(opts = {}) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/cloud/push', opts, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'cloud_push',
+          payload: opts,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async runCloudPull(opts = {}) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/cloud/pull', opts, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'cloud_pull',
+          payload: opts,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
   };
 }

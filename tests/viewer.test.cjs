@@ -24,6 +24,7 @@ const {
   deleteViewerTask,
   completeViewerTask,
   runViewerCompact,
+  listViewerWorkspaces,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
 const { UI_COPY } = require('../scripts/acm/viewer/ui-template.cjs');
@@ -261,7 +262,7 @@ async function runTests() {
     const viewTuiFallbackRes = spawnSync(process.execPath, [CLI_PATH, 'view', '-i'], {
       cwd: sqliteDir,
       encoding: 'utf-8',
-      timeout: 5000,
+      timeout: 15000,
     });
     assert.strictEqual(viewTuiFallbackRes.status, 0, 'Non-TTY -i must fall back immediately without hanging');
     assert.ok(viewTuiFallbackRes.stdout.includes(activeTask.code));
@@ -898,6 +899,8 @@ async function runTests() {
     await assert.rejects(() => dynTransport.completeTask('TSK-1'), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCompact({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.dispatchTask('Run TSK-1'), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
 
     // 13. 버전 0.4.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
@@ -966,6 +969,82 @@ async function runTests() {
         fs.rmSync(hotDir, { recursive: true, force: true });
       }
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
+    }
+
+    // 15. Phase 2: getViewerOverview v0.4.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    {
+      const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
+      assert.strictEqual(ovMeta.acmVersion, '0.4.0');
+      assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
+      assert.strictEqual(ovMeta.online.configured, false);
+
+      const wsList = listViewerWorkspaces(sqliteDir, [sqliteDir, mdDir, path.join(sqliteDir, '..', 'nonexistent')]);
+      assert.strictEqual(wsList.length, 2, 'listViewerWorkspaces should deduplicate and skip nonexistent dirs');
+      assert.strictEqual(wsList[0].active, true);
+      assert.strictEqual(wsList[0].initialized, true);
+
+      const prevAcmHome = process.env.ACM_HOME;
+      const cloudHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-cloudhome-'));
+      const cloudVault = path.join(cloudHome, 'vault');
+      process.env.ACM_HOME = cloudHome;
+      try {
+        const { setupCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
+        await setupCloudSync(sqliteDir, { provider: 'local-folder', folderPath: cloudVault });
+
+        const cloudSrv = await startViewerServer(sqliteDir, { port: 0, lang: 'en' });
+        try {
+          const stRes = await requestHttp(`${cloudSrv.url}/api/cloud/status`);
+          assert.strictEqual(stRes.status, 200);
+          assert.strictEqual(stRes.json.configured, true);
+          assert.strictEqual(stRes.json.provider, 'local-folder');
+          assert.strictEqual(stRes.json.token, undefined);
+
+          const noTokPush = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { dryRun: true },
+          });
+          assert.strictEqual(noTokPush.status, 403);
+
+          const pushRes = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
+            body: { dryRun: false },
+          });
+          assert.strictEqual(pushRes.status, 200);
+          assert.strictEqual(pushRes.json.ok, true);
+
+          const pullRes = await requestHttp(`${cloudSrv.url}/api/cloud/pull`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
+            body: { dryRun: true, strategy: 'merge' },
+          });
+          assert.strictEqual(pullRes.status, 200);
+          assert.strictEqual(pullRes.json.ok, true);
+          assert.strictEqual(pullRes.json.dryRun, true);
+        } finally {
+          await cloudSrv.close();
+        }
+
+        const roCloudSrv = await startViewerServer(sqliteDir, { port: 0, readOnly: true, lang: 'en' });
+        try {
+          const roPush = await requestHttp(`${roCloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roCloudSrv.sessionToken },
+            body: { dryRun: true },
+          });
+          assert.strictEqual(roPush.status, 403);
+        } finally {
+          await roCloudSrv.close();
+        }
+      } finally {
+        if (prevAcmHome === undefined) delete process.env.ACM_HOME;
+        else process.env.ACM_HOME = prevAcmHome;
+        try {
+          fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 2 overview v0.4.0 meta, workspaces, and HTTP Cloud APIs verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

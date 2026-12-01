@@ -1354,3 +1354,77 @@ button, input, select, textarea {
     }
   }
 }
+
+.ver-badge,
+.ws-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--subtle);
+  white-space: nowrap;
+}
+
+.ws-pill {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+
+.ws-select {
+  max-width: 140px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg);
+  outline: none;
+  flex-shrink: 1;
+}
+
+.ws-select:focus {
+  border-color: var(--primary);
+}
+
+.cloud-grid {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.cloud-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.cloud-row:last-child {
+  border-bottom: none;
+}
+
+.cloud-row > span {
+  color: var(--subtle);
+  flex-shrink: 0;
+}
+
+.cloud-row > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cloud-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}

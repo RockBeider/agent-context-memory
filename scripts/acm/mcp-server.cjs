@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
+const { fileURLToPath } = require('url');
 const { ACM_MANIFEST } = require('./acm-manifest.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
@@ -30,6 +31,8 @@ const {
   deleteViewerTask,
   completeViewerTask,
   runViewerCompact,
+  isAcmWorkspace,
+  listViewerWorkspaces,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
@@ -476,13 +479,26 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact, workspaces, cloud_status, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['overview', 'items', 'search', 'detail', 'task_upsert', 'task_delete', 'task_complete', 'compact'],
+          enum: [
+            'overview',
+            'items',
+            'search',
+            'detail',
+            'task_upsert',
+            'task_delete',
+            'task_complete',
+            'compact',
+            'workspaces',
+            'cloud_status',
+            'cloud_push',
+            'cloud_pull',
+          ],
           description: 'Viewer operation to execute.',
         },
         tab: {
@@ -582,8 +598,13 @@ function pickDefined(obj, keys) {
 function parseMcpArgs(argv = []) {
   let help = false;
   let printConfig = false;
+  let syncPlugin = false;
+  let dedupeGlobal = false;
+  let dryRun = false;
   let json = false;
   let rootDir = null;
+  let ide = null;
+  let scope = null;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '');
@@ -591,8 +612,28 @@ function parseMcpArgs(argv = []) {
       help = true;
     } else if (arg === '--print-config') {
       printConfig = true;
+    } else if (arg === '--sync-plugin') {
+      syncPlugin = true;
+    } else if (arg === '--dedupe-global') {
+      dedupeGlobal = true;
+    } else if (arg === '--dry-run') {
+      dryRun = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg.startsWith('--ide=')) {
+      ide = arg.slice('--ide='.length);
+    } else if (arg === '--ide') {
+      if (argv[i + 1] && !String(argv[i + 1]).startsWith('-')) {
+        ide = String(argv[i + 1]);
+        i += 1;
+      }
+    } else if (arg.startsWith('--scope=')) {
+      scope = arg.slice('--scope='.length);
+    } else if (arg === '--scope') {
+      if (argv[i + 1] && !String(argv[i + 1]).startsWith('-')) {
+        scope = String(argv[i + 1]);
+        i += 1;
+      }
     } else if (arg.startsWith('--root=')) {
       rootDir = arg.slice('--root='.length);
     } else if (arg === '--root') {
@@ -607,7 +648,7 @@ function parseMcpArgs(argv = []) {
     }
   }
 
-  return { help, printConfig, json, rootDir };
+  return { help, printConfig, syncPlugin, dedupeGlobal, dryRun, json, rootDir, ide, scope };
 }
 
 /**
@@ -651,7 +692,61 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
       },
       note: 'Omit fixed ACM_ROOT_DIR / --root and pass optional rootDir per tool call to isolate multiple workspaces safely.',
     },
+    vscodeProject: {
+      servers: {
+        'agent-context-memory': {
+          type: 'stdio',
+          command: 'npx',
+          args: ['-y', 'agent-context-memory@latest', 'mcp'],
+        },
+      },
+      note: 'Target file: .vscode/mcp.json (VS Code Copilot Chat MCP Apps webview).',
+    },
   };
+}
+
+function fileUriToLocalDir(uriOrPath) {
+  if (!uriOrPath || typeof uriOrPath !== 'string') return null;
+  const trimmed = uriOrPath.trim();
+  if (!trimmed) return null;
+  let localPath = null;
+  try {
+    localPath = trimmed.startsWith('file://') ? fileURLToPath(trimmed) : path.resolve(trimmed);
+  } catch (_) {
+    return null;
+  }
+  try {
+    const resolved = path.resolve(localPath);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+      return resolved;
+    }
+  } catch (_) {}
+  return null;
+}
+
+function recordRecentWorkspace(ctx, dirPath) {
+  if (!ctx || !dirPath) return;
+  if (!Array.isArray(ctx.recentWorkspaces)) {
+    ctx.recentWorkspaces = [];
+  }
+  const resolved = path.resolve(dirPath);
+  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const filtered = ctx.recentWorkspaces.filter(
+    (p) => (process.platform === 'win32' ? p.toLowerCase() : p) !== key
+  );
+  filtered.unshift(resolved);
+  ctx.recentWorkspaces = filtered.slice(0, 20);
+}
+
+function sanitizeCloudViewerResult(res) {
+  if (!res || typeof res !== 'object') return res;
+  const out = Array.isArray(res) ? [] : {};
+  for (const [k, v] of Object.entries(res)) {
+    const lower = String(k).toLowerCase();
+    if (lower === 'token' || lower === 'authorization' || lower === 'pat') continue;
+    out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
+  }
+  return out;
 }
 
 function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
@@ -675,9 +770,67 @@ function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
   return resolved;
 }
 
+function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
+  const tab = args.tab || 'tasks';
+  const status = args.status || 'all';
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  const readOnly = Boolean(args.readOnly);
+  const overview = getViewerOverview(effectiveRootDir, { lang });
+  const listRes = query
+    ? searchViewerItems(effectiveRootDir, {
+        query,
+        kind: tab === 'archive' ? 'archive' : 'all',
+        limit: 100,
+        lang,
+      })
+    : listViewerItems(effectiveRootDir, {
+        tab,
+        status,
+        limit: 100,
+        lang,
+      });
+
+  const workspaces = listViewerWorkspaces(effectiveRootDir, [
+    ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
+    ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+    ctx.rootDir,
+  ]);
+
+  const topLines = (listRes.items || [])
+    .slice(0, 5)
+    .map((it) => `- ${it.code} [${it.statusLabel || it.status}] ${it.title}`);
+  const summaryText = [
+    `[ACM Viewer] provider=${overview.provider} tasks=${overview.counts.tasks.visible} (active=${overview.counts.tasks.active}, ready=${overview.counts.tasks.ready}) patterns=${overview.counts.patterns.total} adrs=${overview.counts.adrs.total} archive=${overview.counts.archive}`,
+    `Tab=${tab} (${listRes.total} total)${query ? ` query="${query}"` : ''}:`,
+    ...topLines,
+  ].join('\n');
+
+  return {
+    __mcpStructured: true,
+    text: summaryText,
+    structuredContent: {
+      ok: true,
+      rootDir: effectiveRootDir,
+      workspaces,
+      readOnly,
+      tab,
+      status,
+      query,
+      overview,
+      items: listRes.items,
+      total: listRes.total,
+    },
+  };
+}
+
 function executeToolCall(name, rawArgs, ctx) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+  const hasExplicitRoot =
+    args.rootDir !== undefined && args.rootDir !== null && String(args.rootDir).trim() !== '';
   const effectiveRootDir = resolveEffectiveRootDir(args.rootDir, ctx.rootDir);
+  if (hasExplicitRoot) {
+    recordRecentWorkspace(ctx, effectiveRootDir);
+  }
   const isDefaultRoot = effectiveRootDir === ctx.rootDir;
   const effectiveLang = isDefaultRoot
     ? ctx.lang
@@ -738,54 +891,105 @@ function executeToolCall(name, rawArgs, ctx) {
   }
 
   if (name === 'acm_viewer') {
-    const tab = args.tab || 'tasks';
-    const status = args.status || 'all';
-    const query = typeof args.query === 'string' ? args.query.trim() : '';
-    const readOnly = Boolean(args.readOnly);
-    const overview = getViewerOverview(effectiveRootDir, { lang: effectiveLang });
-    const listRes = query
-      ? searchViewerItems(effectiveRootDir, {
-          query,
-          kind: tab === 'archive' ? 'archive' : 'all',
-          limit: 100,
-          lang: effectiveLang,
-        })
-      : listViewerItems(effectiveRootDir, {
-          tab,
-          status,
-          limit: 100,
-          lang: effectiveLang,
-        });
-
-    const topLines = (listRes.items || [])
-      .slice(0, 5)
-      .map((it) => `- ${it.code} [${it.statusLabel || it.status}] ${it.title}`);
-    const summaryText = [
-      `[ACM Viewer] provider=${overview.provider} tasks=${overview.counts.tasks.visible} (active=${overview.counts.tasks.active}, ready=${overview.counts.tasks.ready}) patterns=${overview.counts.patterns.total} adrs=${overview.counts.adrs.total} archive=${overview.counts.archive}`,
-      `Tab=${tab} (${listRes.total} total)${query ? ` query="${query}"` : ''}:`,
-      ...topLines,
-    ].join('\n');
-
-    return {
-      __mcpStructured: true,
-      text: summaryText,
-      structuredContent: {
-        ok: true,
-        rootDir: effectiveRootDir,
-        readOnly,
-        tab,
-        status,
-        query,
-        overview,
-        items: listRes.items,
-        total: listRes.total,
-      },
-    };
+    if (!hasExplicitRoot && ctx.clientSupportsRoots && typeof ctx.requestClientRoots === 'function') {
+      return ctx.requestClientRoots(false).then((roots) => {
+        const list = Array.isArray(roots) ? roots : [];
+        const chosen = list.find((r) => isAcmWorkspace(r)) || list[0] || effectiveRootDir;
+        recordRecentWorkspace(ctx, chosen);
+        const targetLang =
+          chosen === ctx.rootDir
+            ? ctx.lang
+            : resolveLanguage(chosen, ctx.explicitLang || null);
+        return buildViewerToolResponse(chosen, args, ctx, targetLang);
+      });
+    }
+    return buildViewerToolResponse(effectiveRootDir, args, ctx, effectiveLang);
   }
 
   if (name === 'acm_viewer_data') {
     const action = String(args.action || '').trim();
     const payload = args.payload && typeof args.payload === 'object' ? args.payload : {};
+    if (action === 'workspaces') {
+      const finishWorkspaces = (roots) => {
+        const list = Array.isArray(roots) ? roots : [];
+        const activeRoot =
+          hasExplicitRoot
+            ? effectiveRootDir
+            : list.find((r) => isAcmWorkspace(r)) || list[0] || effectiveRootDir;
+        const data = {
+          ok: true,
+          activeRootDir: activeRoot,
+          workspaces: listViewerWorkspaces(activeRoot, [
+            ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
+            ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+            ctx.rootDir,
+          ]),
+        };
+        return {
+          __mcpStructured: true,
+          text: JSON.stringify(data, null, 2),
+          structuredContent: data,
+        };
+      };
+      if (ctx.clientSupportsRoots && typeof ctx.requestClientRoots === 'function') {
+        return ctx.requestClientRoots(true).then(finishWorkspaces);
+      }
+      return finishWorkspaces(ctx.clientRoots);
+    }
+
+    if (action === 'cloud_status') {
+      return getCloudStatus(effectiveRootDir, { lang: effectiveLang }).then((res) => {
+        const data = sanitizeCloudViewerResult(res);
+        return {
+          __mcpStructured: true,
+          text: JSON.stringify(data, null, 2),
+          structuredContent: data,
+        };
+      });
+    }
+
+    if (action === 'cloud_push') {
+      if (payload.readOnly === true) {
+        throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      }
+      return pushCloudSync(effectiveRootDir, {
+        dryRun: Boolean(payload.dryRun),
+        force: Boolean(payload.force),
+        includeCustomConfig:
+          payload.includeCustomConfig !== undefined
+            ? Boolean(payload.includeCustomConfig)
+            : undefined,
+        lang: effectiveLang,
+      }).then((res) => {
+        const data = sanitizeCloudViewerResult(res);
+        return {
+          __mcpStructured: true,
+          text: JSON.stringify(data, null, 2),
+          structuredContent: data,
+        };
+      });
+    }
+
+    if (action === 'cloud_pull') {
+      if (payload.readOnly === true) {
+        throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      }
+      const strategy = payload.strategy === 'replace' ? 'replace' : 'merge';
+      return pullCloudSync(effectiveRootDir, {
+        strategy,
+        dryRun: Boolean(payload.dryRun),
+        applyRootRules: false,
+        lang: effectiveLang,
+      }).then((res) => {
+        const data = sanitizeCloudViewerResult(res);
+        return {
+          __mcpStructured: true,
+          text: JSON.stringify(data, null, 2),
+          structuredContent: data,
+        };
+      });
+    }
+
     let data;
     switch (action) {
       case 'overview':
@@ -1177,6 +1381,10 @@ function handleJsonRpcMessage(msg, ctx) {
     method === 'notifications/cancelled' ||
     method.startsWith('notifications/')
   ) {
+    if (method === 'notifications/roots/list_changed' && ctx) {
+      ctx.clientRootsLoaded = false;
+      ctx.clientRoots = [];
+    }
     return null;
   }
 
@@ -1186,6 +1394,9 @@ function handleJsonRpcMessage(msg, ctx) {
         params && typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
           ? params.protocolVersion.trim()
           : DEFAULT_PROTOCOL_VERSION;
+      if (ctx && params && params.capabilities && params.capabilities.roots) {
+        ctx.clientSupportsRoots = true;
+      }
       return {
         jsonrpc: '2.0',
         id,
@@ -1317,7 +1528,6 @@ function createMcpServer(options = {}) {
   const explicitLang = options.explicitLang !== undefined ? options.explicitLang : options.lang || null;
   const lang = resolveLanguage(rootDir, explicitLang);
   const tr = createTranslator(lang);
-  const ctx = { rootDir, lang, explicitLang, tr };
 
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
@@ -1331,6 +1541,58 @@ function createMcpServer(options = {}) {
   const writeResponse = (resp) => {
     if (resp === null || resp === undefined) return;
     output.write(`${JSON.stringify(resp)}\n`);
+  };
+
+  const pendingClientRequests = new Map();
+  let serverReqSeq = 0;
+
+  const sendClientRequest = (method, params = {}, timeoutMs = 1500) => {
+    return new Promise((resolve, reject) => {
+      const id = `acm-srv-${++serverReqSeq}`;
+      const timer = setTimeout(() => {
+        pendingClientRequests.delete(id);
+        reject(new Error(`Client request timeout: ${method}`));
+      }, timeoutMs);
+      pendingClientRequests.set(id, { resolve, reject, timer });
+      try {
+        writeResponse({ jsonrpc: '2.0', id, method, params });
+      } catch (err) {
+        clearTimeout(timer);
+        pendingClientRequests.delete(id);
+        reject(err);
+      }
+    });
+  };
+
+  const ctx = {
+    rootDir,
+    lang,
+    explicitLang,
+    tr,
+    clientSupportsRoots: false,
+    clientRoots: [],
+    clientRootsLoaded: false,
+    recentWorkspaces: [],
+    async requestClientRoots(forceRefresh = false) {
+      if (!ctx.clientSupportsRoots) return [];
+      if (!forceRefresh && ctx.clientRootsLoaded) return ctx.clientRoots;
+      try {
+        const result = await sendClientRequest('roots/list', {}, 1500);
+        const rawRoots = Array.isArray(result && result.roots) ? result.roots : [];
+        const resolved = [];
+        for (const item of rawRoots) {
+          const uri = item && typeof item.uri === 'string' ? item.uri : '';
+          const localDir = fileUriToLocalDir(uri);
+          if (localDir) resolved.push(localDir);
+        }
+        ctx.clientRoots = resolved;
+        ctx.clientRootsLoaded = true;
+        return resolved;
+      } catch (_) {
+        ctx.clientRootsLoaded = true;
+        return ctx.clientRoots || [];
+      }
+    },
   };
 
   let pendingCount = 0;
@@ -1361,6 +1623,28 @@ function createMcpServer(options = {}) {
           message: 'Parse error',
         },
       });
+      return;
+    }
+
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      parsed.method === undefined &&
+      parsed.id !== undefined &&
+      (parsed.result !== undefined || parsed.error !== undefined)
+    ) {
+      const reqKey = String(parsed.id);
+      const pending = pendingClientRequests.get(reqKey);
+      if (pending) {
+        pendingClientRequests.delete(reqKey);
+        clearTimeout(pending.timer);
+        if (parsed.error) {
+          pending.reject(new Error(parsed.error.message || 'Client RPC error'));
+        } else {
+          pending.resolve(parsed.result);
+        }
+      }
       return;
     }
 
@@ -1408,6 +1692,11 @@ function createMcpServer(options = {}) {
   });
 
   rl.on('close', () => {
+    for (const [reqKey, pending] of pendingClientRequests.entries()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error('MCP stream closed before client response'));
+      pendingClientRequests.delete(reqKey);
+    }
     streamClosed = true;
     maybeResolveDone();
   });
@@ -1448,6 +1737,53 @@ function main(argv = process.argv.slice(2)) {
       process.stdout.write(`${tr('mcp.printConfigNote')}\n`);
     }
     process.exit(0);
+  }
+
+  if (parsedArgs.syncPlugin) {
+    try {
+      const { syncIdePlugins } = require('./ide-plugin-sync.cjs');
+      const syncResult = syncIdePlugins({
+        rootDir,
+        ide: parsedArgs.ide,
+        scope: parsedArgs.scope,
+        dedupeGlobal: parsedArgs.dedupeGlobal,
+        dryRun: parsedArgs.dryRun,
+        lang,
+      });
+      if (parsedArgs.json) {
+        process.stdout.write(`${JSON.stringify(syncResult, null, 2)}\n`);
+      } else {
+        process.stdout.write(`${tr('mcp.syncHeader', { version: syncResult.version })}\n`);
+        for (const item of syncResult.results) {
+          process.stdout.write(
+            `${tr('mcp.syncItem', {
+              ide: item.ide,
+              status: item.status,
+              files: (item.files || []).join(', '),
+            })}\n`
+          );
+          if (item.status === 'parse_error') {
+            process.stderr.write(
+              `${tr('mcp.syncParseError', { file: (item.files || []).join(', '), error: item.error || '' })}\n`
+            );
+          }
+          if (item.duplicateGlobalDetected && !item.globalDedupeStatus) {
+            process.stdout.write(
+              `${tr('mcp.syncDuplicateWarn', { path: item.globalConfigPath })}\n`
+            );
+          }
+          if (item.globalDedupeStatus === 'deduped') {
+            process.stdout.write(
+              `${tr('mcp.syncDeduped', { path: item.globalConfigPath, backup: item.globalBackupPath || '' })}\n`
+            );
+          }
+        }
+      }
+      process.exit(0);
+    } catch (err) {
+      process.stderr.write(`${err.message}\n`);
+      process.exit(1);
+    }
   }
 
   const server = createMcpServer({ rootDir, lang, explicitLang: parsedLang || null });
