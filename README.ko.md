@@ -305,6 +305,7 @@ npx agent-context-memory uninstall
       &#8226; 4개 탭 (태스크, 패턴, ADR, 아카이브) + FTS 검색<br/>
       &#8226; Task Hygiene 정리 배너, <code>완료 처리</code> / <code>삭제</code> 모달 &amp; <code>readOnly</code> 가드<br/>
       &#8226; <code>ui/message</code> 작업 위임 (<code>진행</code> / <code>재개</code> / <code>새 대화로 진행</code>)<br/>
+      &#8226; 상단 버전 배지, <code>roots/list</code> 워크스페이스 전환기 &amp; Cloud Sync 모달<br/>
       &#8226; UI 미지원 MCP 클라이언트용 간결한 텍스트 요약 자동 폴백
     </td>
     <td width="50%" valign="top">
@@ -595,9 +596,13 @@ npx agent-context-memory cloud list
 외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 14개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
 
 ```bash
-# 클라이언트에 바로 붙여넣을 MCP 설정 출력 (recommendedNpx, localNodeScript, globalMultiWorkspace)
+# 클라이언트에 바로 붙여넣을 MCP 설정 출력 (recommendedNpx, localNodeScript, globalMultiWorkspace, vscodeProject)
 npx agent-context-memory mcp --print-config
 npx agent-context-memory mcp --print-config --json
+
+# Antigravity 플러그인 또는 멀티 IDE MCP 설정 비파괴 자동 동기화
+npx agent-context-memory mcp --sync-plugin --ide=antigravity --dedupe-global
+npx agent-context-memory mcp --sync-plugin --ide=vscode,cursor,claude,windsurf
 
 # stdio MCP 서버 직접 실행
 npx agent-context-memory mcp --root=/path/to/project --lang=ko
@@ -608,7 +613,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
   "mcpServers": {
     "agent-context-memory": {
       "command": "npx",
-      "args": ["-y", "agent-context-memory", "mcp"],
+      "args": ["-y", "agent-context-memory@latest", "mcp"],
       "env": {
         "ACM_ROOT_DIR": "/path/to/your/project"
       }
@@ -618,10 +623,10 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 ```
 
 > [!TIP]
-> **다중 워크스페이스 세션**: 전역 설정에서 `ACM_ROOT_DIR` / `--root`를 생략하고 도구 호출마다 `rootDir`을 전달하면 하나의 MCP 설정으로 여러 프로젝트를 안전하게 격리해 제어할 수 있습니다.
+> **다중 워크스페이스 세션**: 전역 설정에서 `ACM_ROOT_DIR` / `--root`를 생략하면 도구 호출별 `rootDir` 전달 또는 MCP `roots/list` 지원 호스트의 활성 워크스페이스 자동 선택으로 여러 프로젝트를 안전하게 전환할 수 있습니다. VS Code(`.vscode/mcp.json`)는 `acm mcp --sync-plugin --ide=vscode`로 `servers`(`type: "stdio"`) 스키마에 자동 병합됩니다.
 
 <details>
-<summary><strong>다른 MCP 설정 방식 (로컬 스크립트 직접 실행 &amp; 전역 다중 워크스페이스)</strong></summary>
+<summary><strong>다른 MCP 설정 방식 (로컬 스크립트 직접 실행, 전역 다중 워크스페이스 &amp; VS Code)</strong></summary>
 
 <br/>
 
@@ -638,14 +643,28 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 }
 ```
 
-**전역 다중 워크스페이스 (`globalMultiWorkspace`)** — 도구 호출마다 `rootDir` 전달:
+**전역 다중 워크스페이스 (`globalMultiWorkspace`)** — 도구 호출별 `rootDir` 또는 MCP `roots/list` 자동 전환:
 
 ```json
 {
   "mcpServers": {
     "agent-context-memory": {
       "command": "npx",
-      "args": ["-y", "agent-context-memory", "mcp"]
+      "args": ["-y", "agent-context-memory@latest", "mcp"]
+    }
+  }
+}
+```
+
+**VS Code 프로젝트 (`.vscode/mcp.json`)** — Copilot Chat 내 MCP Apps Webview (`acm_viewer`):
+
+```json
+{
+  "servers": {
+    "agent-context-memory": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "agent-context-memory@latest", "mcp"]
     }
   }
 }
@@ -702,13 +721,17 @@ npx agent-context-memory search "원자 커밋" --budget=1500 --json
 <br/>
 
 <details>
-<summary><strong>8.1 기본 및 Git 워크플로 명령어 (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
+<summary><strong>8.1 기본 및 Git 워크플로 명령어 (<code>init</code>, <code>update</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
 
 <br/>
 
 ```bash
 # 템플릿 설치 및 초기화
 npx agent-context-memory init [경로] [옵션]
+
+# 사용자 데이터 및 [보존] 파일을 유지한 채 호스트 런타임(.agents/acm/runtime/) 비파괴 업그레이드
+# (패키지 버전 상향 시 npm postinstall 에서도 자동 실행됨)
+npx agent-context-memory update [경로] [--force]
 
 # 백업 생성 후 ACM 파일만 안전하게 제거 (별칭: remove)
 npx agent-context-memory uninstall [경로] [옵션]

@@ -881,13 +881,24 @@ ACM Stdio MCP 서버
 
 옵션:
   --print-config         MCP 클라이언트용 JSON 설정 스니펫 출력
-  --json                 --print-config 와 함께 순수 JSON만 출력
+  --sync-plugin          Antigravity 플러그인 또는 IDE MCP 설정 파일 비파괴 자동 동기화
+  --ide=<목록>           대상 IDE: antigravity(기본값), vscode, cursor, claude, windsurf, all
+  --scope=<범위>         설정 범위: project 또는 global (IDE별 기본값 지원)
+  --dedupe-global        ~/.gemini/config/mcp_config.json 내 중복 agent-context-memory 항목 정리 (백업 생성)
+  --dry-run              파일을 변경하지 않고 동기화 결과만 미리보기
+  --json                 --print-config 또는 --sync-plugin 결과를 순수 JSON으로 출력
   --root=<경로>          대상 워크스페이스 루트 경로 (기본값: 현재 디렉터리)
   -l, --lang <en|ko>     CLI 안내 및 검증 오류 언어 지정
   -h, --help             도움말 표시
 `,
     printConfigHeader: '[ACM MCP] 바로 붙여넣을 수 있는 MCP 클라이언트 JSON 설정 스니펫 (대상 경로: {{rootDir}}):',
     printConfigNote: '안내: 위 "mcpServers" 항목 중 하나를 Antigravity, Claude Code, Cursor 등의 MCP 설정 파일에 병합하세요. 로그는 stderr로만 출력되며 stdio로 JSON-RPC 2.0 통신합니다.',
+    syncHeader: '[ACM MCP 동기화] IDE 플러그인/MCP 설정 동기화 결과 (v{{version}}):',
+    syncItem: '  - {{ide}}: [{{status}}] {{files}}',
+    syncDuplicateWarn: '    [안내] {{path}} 에 중복 등록이 감지되었습니다. --dedupe-global 옵션으로 백업 후 안전하게 정리할 수 있습니다.',
+    syncDeduped: '    [정리 완료] {{path}} 의 중복 항목을 제거했습니다 (백업: {{backup}}).',
+    syncParseError: '    [경고] {{file}} JSON 파싱 실패({{error}})로 원본 파일을 보존했습니다.',
+    syncInvalidIde: '[오류] 지원하지 않는 IDE 대상입니다: "{{ide}}". 지원 목록: {{supported}}',
   },
 
   viewer: {

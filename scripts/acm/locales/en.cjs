@@ -881,13 +881,24 @@ Usage:
 
 Options:
   --print-config         Print ready-to-paste MCP client JSON configuration snippets
-  --json                 Print raw JSON snippets when combined with --print-config
+  --sync-plugin          Non-destructively sync Antigravity plugin or IDE MCP configs
+  --ide=<list>           Target IDE(s): antigravity (default), vscode, cursor, claude, windsurf, all
+  --scope=<scope>        Target config scope: project or global (IDE-dependent)
+  --dedupe-global        Remove duplicate agent-context-memory entry from ~/.gemini/config/mcp_config.json (with backup)
+  --dry-run              Preview sync changes without modifying files
+  --json                 Print raw JSON output with --print-config or --sync-plugin
   --root=<dir>           Target workspace root directory (default: current directory)
   -l, --lang <en|ko>     Output language for CLI notices and validation messages
   -h, --help             Show this help message
 `,
     printConfigHeader: '[ACM MCP] Ready-to-paste MCP client configuration snippets (workspace: {{rootDir}}):',
     printConfigNote: 'Tip: Merge either "mcpServers" entry into your MCP client config (Antigravity, Claude Code, Cursor, etc.). Diagnostics log to stderr; stdio speaks JSON-RPC 2.0.',
+    syncHeader: '[ACM MCP Sync] Syncing IDE plugin/MCP configuration (v{{version}}):',
+    syncItem: '  - {{ide}}: [{{status}}] {{files}}',
+    syncDuplicateWarn: '    [Notice] Duplicate entry detected in {{path}}. Re-run with --dedupe-global to migrate cleanly (backup created).',
+    syncDeduped: '    [Deduped] Removed duplicate entry from {{path}} (backup: {{backup}}).',
+    syncParseError: '    [Warn] Could not parse {{file}} as JSON ({{error}}); left untouched.',
+    syncInvalidIde: '[Error] Unsupported IDE target: "{{ide}}". Supported: {{supported}}',
   },
 
   viewer: {

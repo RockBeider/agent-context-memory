@@ -63,6 +63,7 @@ const RUNTIME_RELATIVE_FILES = [
   'uninstall-template.cjs',
   'acm-db-cli.cjs',
   'mcp-server.cjs',
+  'ide-plugin-sync.cjs',
   'cli-viewer.cjs',
   'ui-viewer.cjs',
   'viewer/read-model.cjs',

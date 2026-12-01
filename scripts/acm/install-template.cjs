@@ -1910,6 +1910,13 @@ function upgradeInstalledRuntime(targetDir = '.', options = {}) {
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   fs.writeFileSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf-8');
 
+  try {
+    const { syncExistingIdePlugins } = require('./ide-plugin-sync.cjs');
+    syncExistingIdePlugins({ rootDir: resolvedTarget, lang: effectiveLang, silent });
+  } catch (_) {
+    // Non-fatal: host runtime upgrade must succeed even if IDE plugin sync fails
+  }
+
   if (!silent) {
     console.log(
       tr('install.updateDone', {
