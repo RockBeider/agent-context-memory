@@ -107,7 +107,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
     async connect() {
       const initRes = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'agent-context-memory', version: '0.4.0' },
+        appInfo: { name: 'agent-context-memory', version: '0.5.0' },
         appCapabilities: {},
       });
       if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {

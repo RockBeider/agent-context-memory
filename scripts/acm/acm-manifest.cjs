@@ -13,7 +13,7 @@ const { normalizeLanguage, DEFAULT_LANGUAGE } = require('./i18n.cjs');
  * Resolves the ACM package version only when reading ACM's own package.json (never host package.json).
  */
 function resolveAcmVersion() {
-  const fallback = '0.4.0';
+  const fallback = '0.5.0';
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     if (fs.existsSync(pkgPath)) {
