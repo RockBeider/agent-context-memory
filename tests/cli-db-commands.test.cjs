@@ -441,12 +441,10 @@ async function runTests() {
     assert.strictEqual(delDoneOk.status, 0, delDoneOk.stderr);
     assert.strictEqual(JSON.parse(delDoneOk.stdout).task.status, 'done');
 
-    // Uninstall removes scripts/acm/* and .agents/ (no EBUSY lock)
+    // Uninstall removes .agents/acm/runtime/* and .agents/ (no EBUSY lock) and leaves no scripts/acm/
     const unRes = runCli(['uninstall', '--force', '--no-backup'], workDir);
     assert.strictEqual(unRes.status, 0, `uninstall failed: ${unRes.stderr || unRes.stdout}`);
     assert.ok(!fs.existsSync(path.join(workDir, '.agents')), '.agents directory remained after uninstall');
-    assert.ok(!fs.existsSync(path.join(workDir, 'scripts', 'acm', 'acm-db-cli.cjs')), 'scripts/acm/acm-db-cli.cjs remained after uninstall');
-    assert.ok(!fs.existsSync(path.join(workDir, 'scripts', 'acm', 'storage')), 'scripts/acm/storage remained after uninstall');
     assert.ok(!fs.existsSync(path.join(workDir, 'scripts', 'acm')), 'scripts/acm remained after uninstall');
     assert.ok(!fs.existsSync(path.join(workDir, 'scripts')), 'empty scripts directory remained after uninstall');
   } finally {

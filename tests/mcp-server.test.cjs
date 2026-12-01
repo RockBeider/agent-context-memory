@@ -10,6 +10,7 @@ const assert = require('assert');
 const os = require('os');
 const readline = require('readline');
 const vm = require('vm');
+const { pathToFileURL } = require('url');
 const { spawn, spawnSync, execSync } = require('child_process');
 
 console.log('=== Starting Agent Context Memory Stdio MCP Server E2E Tests ===');
@@ -25,7 +26,7 @@ function runGit(args, cwd) {
   return res.stdout.trim();
 }
 
-function createMcpClient(proc) {
+function createMcpClient(proc, onServerRequest = null) {
   const pending = new Map();
   const nullIdWaiters = [];
   const stderrChunks = [];
@@ -47,6 +48,20 @@ function createMcpClient(proc) {
       msg = JSON.parse(trimmed);
     } catch (err) {
       throw new Error(`MCP server emitted non-JSON line on stdout: ${trimmed}\n${err.message}`);
+    }
+
+    if (typeof msg.method === 'string' && msg.id !== undefined) {
+      Promise.resolve()
+        .then(() => (typeof onServerRequest === 'function' ? onServerRequest(msg) : {}))
+        .then((result) => {
+          proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: result || {} })}\n`);
+        })
+        .catch((err) => {
+          proc.stdin.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: err.message } })}\n`
+          );
+        });
+      return;
     }
 
     if (msg.id === null && nullIdWaiters.length > 0) {
@@ -146,23 +161,48 @@ async function runTests() {
       snippets.recommendedNpx &&
         snippets.recommendedNpx.mcpServers &&
         snippets.recommendedNpx.mcpServers['agent-context-memory'] &&
+        snippets.recommendedNpx.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest') &&
         snippets.recommendedNpx.mcpServers['agent-context-memory'].args.includes('mcp'),
-      'Invalid recommendedNpx config snippet'
+      'Invalid recommendedNpx config snippet (expected agent-context-memory@latest)'
     );
     assert.ok(
       snippets.localNodeScript &&
         snippets.localNodeScript.mcpServers &&
         snippets.localNodeScript.mcpServers['agent-context-memory'] &&
         snippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/scripts/acm/mcp-server.cjs'),
-      'Invalid localNodeScript config snippet (expected scripts/acm/mcp-server.cjs)'
+      'Invalid localNodeScript config snippet in source repo (expected scripts/acm/mcp-server.cjs fallback)'
+    );
+
+    const hostSnippetsRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--print-config', '--json', `--root=${tempRoot}`],
+      { cwd: tempRoot, encoding: 'utf-8' }
+    );
+    assert.strictEqual(hostSnippetsRes.status, 0, `host mcp --print-config --json failed: ${hostSnippetsRes.stderr || hostSnippetsRes.stdout}`);
+    const hostSnippets = JSON.parse(hostSnippetsRes.stdout);
+    assert.ok(
+      hostSnippets.localNodeScript &&
+        hostSnippets.localNodeScript.mcpServers &&
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'] &&
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/.agents/acm/runtime/mcp-server.cjs'),
+      'Invalid localNodeScript config snippet for host project (expected .agents/acm/runtime/mcp-server.cjs)'
     );
     assert.ok(
       snippets.globalMultiWorkspace &&
         snippets.globalMultiWorkspace.mcpServers &&
         snippets.globalMultiWorkspace.mcpServers['agent-context-memory'] &&
+        snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest') &&
         snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].args.includes('mcp') &&
         !snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].env,
-      'Invalid globalMultiWorkspace config snippet'
+      'Invalid globalMultiWorkspace config snippet (expected agent-context-memory@latest)'
+    );
+    assert.ok(
+      snippets.vscodeProject &&
+        snippets.vscodeProject.servers &&
+        snippets.vscodeProject.servers['agent-context-memory'] &&
+        snippets.vscodeProject.servers['agent-context-memory'].type === 'stdio' &&
+        snippets.vscodeProject.servers['agent-context-memory'].args.includes('agent-context-memory@latest'),
+      'Invalid vscodeProject config snippet (expected servers[].type=stdio)'
     );
 
     const printHumanRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config'], {
@@ -202,10 +242,12 @@ async function runTests() {
 
     // 3. Spawn stdio MCP server and test full JSON-RPC 2.0 protocol + all 9 tools
     console.log('[Stage 3] Spawn stdio MCP server (`acm mcp`) and test JSON-RPC lifecycle + all 9 tools');
+    const acmHomeDir = path.join(tempRoot, 'acm-home');
     const proc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
       cwd: repoDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      env: { ...process.env, ACM_HOME: acmHomeDir },
     });
     activeProc = proc;
     const client = createMcpClient(proc);
@@ -845,6 +887,65 @@ async function runTests() {
     assert.strictEqual(dataCompleteOk.ok, true);
     assert.strictEqual(dataCompleteOk.task.status, 'done');
 
+    // 3-11c. Phase 2: acm_viewer_data cloud_status, cloud_push, cloud_pull & readOnly guard
+    const cloudUnconf = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'cloud_status', rootDir: repoB } },
+        61
+      )
+    ).result.structuredContent;
+    assert.strictEqual(cloudUnconf.ok, true);
+    assert.strictEqual(cloudUnconf.configured, false);
+    assert.strictEqual(cloudUnconf.syncState, 'unconfigured');
+
+    const { setupCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const vaultFolder = path.join(tempRoot, 'viewer-cloud-vault');
+    await setupCloudSync(repoB, {
+      provider: 'local-folder',
+      folderPath: vaultFolder,
+      env: { ...process.env, ACM_HOME: acmHomeDir },
+    });
+
+    const cloudConf = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'cloud_status', rootDir: repoB } },
+        62
+      )
+    ).result.structuredContent;
+    assert.strictEqual(cloudConf.ok, true);
+    assert.strictEqual(cloudConf.configured, true);
+    assert.strictEqual(cloudConf.provider, 'local-folder');
+    assert.strictEqual(cloudConf.token, undefined);
+
+    const cloudPushDry = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'cloud_push', payload: { dryRun: true }, rootDir: repoB } },
+        63
+      )
+    ).result.structuredContent;
+    assert.strictEqual(cloudPushDry.ok, true);
+    assert.strictEqual(cloudPushDry.dryRun, true);
+
+    const cloudPullDry = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'cloud_pull', payload: { dryRun: true }, rootDir: repoB } },
+        64
+      )
+    ).result.structuredContent;
+    assert.strictEqual(cloudPullDry.ok, true);
+    assert.strictEqual(cloudPullDry.dryRun, true);
+
+    const cloudRoPush = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'cloud_push', payload: { readOnly: true }, rootDir: repoB } },
+      65
+    );
+    assert.strictEqual(cloudRoPush.result.isError, true, 'cloud_push must block readOnly=true');
+
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping
     const unknownToolResp = await client.sendRequest(
       'tools/call',
@@ -878,6 +979,227 @@ async function runTests() {
       .join('\n');
     assert.strictEqual(unexpectedStderr, '', `Unexpected stderr during clean run: ${client.getStderr()}`);
     console.log('[PASS] All 13 MCP tools, JSON-RPC 2.0 error codes, FTS5 search, Git orphan sync, compact, deletion guards, and clean shutdown verified.');
+
+    // 3-13. Phase 2: Bidirectional MCP roots/list workspace auto-selection & list_changed
+    console.log('[Stage 4] Verify bidirectional MCP roots/list auto-workspace selection and list_changed');
+    let advertisedRoots = [repoB];
+    const rootsProc = spawn(process.execPath, [CLI_PATH, 'mcp', `--root=${repoDir}`], {
+      cwd: repoDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, ACM_HOME: acmHomeDir },
+    });
+    activeProc = rootsProc;
+    const rootsClient = createMcpClient(rootsProc, (srvReq) => {
+      if (srvReq.method === 'roots/list') {
+        return {
+          roots: advertisedRoots.map((p) => ({
+            uri: pathToFileURL(p).href,
+            name: path.basename(p),
+          })),
+        };
+      }
+      return {};
+    });
+
+    const rootsInit = await rootsClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'roots-test-client', version: '1.0' },
+      },
+      101
+    );
+    assert.strictEqual(rootsInit.id, 101);
+    rootsClient.sendNotification('notifications/initialized', {});
+
+    const autoViewer = (
+      await rootsClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 102)
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(autoViewer.rootDir),
+      path.resolve(repoB),
+      'acm_viewer({}) should auto-select roots/list workspace repoB over default --root'
+    );
+    assert.ok(
+      Array.isArray(autoViewer.workspaces) &&
+        autoViewer.workspaces.some((w) => path.resolve(w.path) === path.resolve(repoB) && w.active),
+      'workspaces list missing active repoB'
+    );
+    assert.strictEqual(autoViewer.overview.acmVersion, '0.5.0');
+
+    advertisedRoots = [repoDir];
+    rootsClient.sendNotification('notifications/roots/list_changed', {});
+    const wsAfterChange = (
+      await rootsClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'workspaces' } },
+        103
+      )
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(wsAfterChange.activeRootDir),
+      path.resolve(repoDir),
+      'notifications/roots/list_changed did not refresh activeRootDir to repoDir'
+    );
+    const rootsExit = await rootsClient.close();
+    assert.strictEqual(rootsExit, 0);
+    console.log('[PASS] Bidirectional MCP roots/list workspace switching verified.');
+
+    // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)
+    console.log('[Stage 5] Verify multi-IDE MCP config and Antigravity plugin sync (--sync-plugin)');
+    const ideHome = path.join(tempRoot, 'ide-home');
+    const ideProj = path.join(tempRoot, 'ide-project');
+    const emptyIdeHome = path.join(tempRoot, 'empty-ide-home');
+    fs.mkdirSync(path.join(ideHome, '.gemini', 'config'), { recursive: true });
+    fs.mkdirSync(path.join(ideProj, '.vscode'), { recursive: true });
+    fs.mkdirSync(emptyIdeHome, { recursive: true });
+
+    const { syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
+    const notInstalledRes = syncExistingIdePlugins({
+      homeDir: emptyIdeHome,
+      rootDir: ideProj,
+      env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
+    });
+    assert.strictEqual(notInstalledRes.skipped, true, 'syncExistingIdePlugins must not create unrequested plugin');
+    assert.strictEqual(
+      fs.existsSync(path.join(emptyIdeHome, '.gemini', 'config', 'plugins', 'agent-context-memory')),
+      false
+    );
+
+    const globalGeminiMcpPath = path.join(ideHome, '.gemini', 'config', 'mcp_config.json');
+    fs.writeFileSync(
+      globalGeminiMcpPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            figma: { command: 'npx', args: ['-y', 'figma-developer-mcp'] },
+            'agent-context-memory': { command: 'node', args: ['old/mcp-server.cjs'] },
+          },
+        },
+        null,
+        2
+      ) + '\n',
+      'utf-8'
+    );
+
+    const syncAgyRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--json', `--root=${ideProj}`],
+      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    );
+    assert.strictEqual(syncAgyRes.status, 0, syncAgyRes.stderr || syncAgyRes.stdout);
+    const syncAgyJson = JSON.parse(syncAgyRes.stdout);
+    assert.strictEqual(syncAgyJson.ok, true);
+    assert.strictEqual(syncAgyJson.results[0].duplicateGlobalDetected, true);
+
+    const pluginJson = JSON.parse(
+      fs.readFileSync(
+        path.join(ideHome, '.gemini', 'config', 'plugins', 'agent-context-memory', 'plugin.json'),
+        'utf-8'
+      )
+    );
+    assert.strictEqual(pluginJson.name, 'agent-context-memory');
+    assert.strictEqual(pluginJson.version, '0.5.0');
+
+    // Dry-run dedupe must leave global mcp_config.json unchanged
+    const dryDedupeRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--dry-run', '--json'],
+      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    );
+    assert.strictEqual(dryDedupeRes.status, 0);
+    assert.ok(
+      JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8')).mcpServers['agent-context-memory'],
+      '--dry-run must not mutate global mcp_config.json'
+    );
+
+    // Real dedupe creates backup, removes agent-context-memory, and preserves figma
+    const realDedupeRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--json'],
+      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    );
+    assert.strictEqual(realDedupeRes.status, 0);
+    const dedupeJson = JSON.parse(realDedupeRes.stdout);
+    assert.strictEqual(dedupeJson.results[0].globalDedupeStatus, 'deduped');
+    assert.ok(fs.existsSync(dedupeJson.results[0].globalBackupPath), 'Global backup missing after dedupe');
+    const afterGlobal = JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8'));
+    assert.strictEqual(afterGlobal.mcpServers['agent-context-memory'], undefined);
+    assert.deepStrictEqual(afterGlobal.mcpServers.figma, {
+      command: 'npx',
+      args: ['-y', 'figma-developer-mcp'],
+    });
+
+    // Existing Antigravity plugin auto-updates via syncExistingIdePlugins
+    const pluginJsonPath = path.join(
+      ideHome,
+      '.gemini',
+      'config',
+      'plugins',
+      'agent-context-memory',
+      'plugin.json'
+    );
+    fs.writeFileSync(
+      pluginJsonPath,
+      JSON.stringify({ name: 'agent-context-memory', version: '0.3.0' }, null, 2),
+      'utf-8'
+    );
+    const existingSyncRes = syncExistingIdePlugins({
+      homeDir: ideHome,
+      rootDir: ideProj,
+      env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
+    });
+    assert.strictEqual(existingSyncRes.skipped, false);
+    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.5.0');
+
+    // VS Code, Cursor, Claude, Windsurf non-destructive sync
+    const vscodePath = path.join(ideProj, '.vscode', 'mcp.json');
+    fs.writeFileSync(
+      vscodePath,
+      JSON.stringify(
+        {
+          inputs: [{ id: 'demo', type: 'promptString' }],
+          servers: { other: { type: 'stdio', command: 'echo' } },
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    );
+    const multiIdeRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode,cursor,claude,windsurf', '--json', `--root=${ideProj}`],
+      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    );
+    assert.strictEqual(multiIdeRes.status, 0, multiIdeRes.stderr || multiIdeRes.stdout);
+    const vscodeObj = JSON.parse(fs.readFileSync(vscodePath, 'utf-8'));
+    assert.strictEqual(vscodeObj.servers['agent-context-memory'].type, 'stdio');
+    assert.ok(vscodeObj.servers.other && Array.isArray(vscodeObj.inputs), 'VS Code existing keys lost');
+
+    const cursorObj = JSON.parse(fs.readFileSync(path.join(ideHome, '.cursor', 'mcp.json'), 'utf-8'));
+    assert.ok(cursorObj.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest'));
+    const claudeObj = JSON.parse(fs.readFileSync(path.join(ideProj, '.mcp.json'), 'utf-8'));
+    assert.ok(claudeObj.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest'));
+    const windsurfObj = JSON.parse(
+      fs.readFileSync(path.join(ideHome, '.codeium', 'windsurf', 'mcp_config.json'), 'utf-8')
+    );
+    assert.ok(windsurfObj.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest'));
+
+    // Malformed JSONC/JSON must not be overwritten
+    const badJson = '{ invalid json // comment\n';
+    fs.writeFileSync(vscodePath, badJson, 'utf-8');
+    const badRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode', '--json', `--root=${ideProj}`],
+      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    );
+    assert.strictEqual(badRes.status, 0);
+    assert.strictEqual(JSON.parse(badRes.stdout).results[0].status, 'parse_error');
+    assert.strictEqual(fs.readFileSync(vscodePath, 'utf-8'), badJson, 'Malformed .vscode/mcp.json was overwritten');
+
+    console.log('[PASS] Multi-IDE MCP & Antigravity plugin sync, dedupe backup, and parse protection verified.');
 
     console.log('=== All stdio MCP Server E2E tests passed (0 errors) ===\n');
   } finally {

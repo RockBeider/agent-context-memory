@@ -57,7 +57,7 @@
 
 - **Zero-Setup Stdio MCP Server (14 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
 
-- **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `scripts/acm/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
+- **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `.agents/acm/runtime/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -305,6 +305,7 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
       &#8226; Task Hygiene banners, <code>Mark Done</code> / <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
       &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>)<br/>
+      &#8226; Header version badge, <code>roots/list</code> workspace switcher &amp; Cloud Sync modal<br/>
       &#8226; Concise text summary fallback for non-UI MCP clients
     </td>
     <td width="50%" valign="top">
@@ -442,7 +443,7 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` workspace, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), subagents (`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` skill, and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `scripts/acm/group-status.cjs` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
 | **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration |
 | **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration |
 | **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, and task-based Git workflow |
@@ -595,9 +596,13 @@ npx agent-context-memory cloud list
 Expose 14 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
 
 ```bash
-# Print ready-to-paste client configs (recommendedNpx, localNodeScript, globalMultiWorkspace)
+# Print ready-to-paste client configs (recommendedNpx, localNodeScript, globalMultiWorkspace, vscodeProject)
 npx agent-context-memory mcp --print-config
 npx agent-context-memory mcp --print-config --json
+
+# Sync Antigravity plugin or multi-IDE MCP configs non-destructively
+npx agent-context-memory mcp --sync-plugin --ide=antigravity --dedupe-global
+npx agent-context-memory mcp --sync-plugin --ide=vscode,cursor,claude,windsurf
 
 # Run stdio MCP server directly
 npx agent-context-memory mcp --root=/path/to/project --lang=ko
@@ -608,7 +613,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
   "mcpServers": {
     "agent-context-memory": {
       "command": "npx",
-      "args": ["-y", "agent-context-memory", "mcp"],
+      "args": ["-y", "agent-context-memory@latest", "mcp"],
       "env": {
         "ACM_ROOT_DIR": "/path/to/your/project"
       }
@@ -618,10 +623,10 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 ```
 
 > [!TIP]
-> **Multi-Workspace Sessions**: Omit fixed `ACM_ROOT_DIR` / `--root` and pass `rootDir` on individual MCP tool calls to safely query or update multiple repositories from one global MCP configuration.
+> **Multi-Workspace Sessions**: Omit fixed `ACM_ROOT_DIR` / `--root` and pass `rootDir` on individual MCP tool calls (or let MCP `roots/list`-capable hosts auto-select the active workspace for `acm_viewer`). For VS Code (`.vscode/mcp.json`), run `acm mcp --sync-plugin --ide=vscode` to merge the `servers` schema with `type: "stdio"`.
 
 <details>
-<summary><strong>Alternative MCP Configs (Fast Local Script &amp; Global Multi-Workspace)</strong></summary>
+<summary><strong>Alternative MCP Configs (Fast Local Script, Global Multi-Workspace &amp; VS Code)</strong></summary>
 
 <br/>
 
@@ -632,20 +637,34 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
   "mcpServers": {
     "agent-context-memory": {
       "command": "node",
-      "args": ["/path/to/your/project/scripts/acm/mcp-server.cjs", "--root=/path/to/your/project"]
+      "args": ["/path/to/your/project/.agents/acm/runtime/mcp-server.cjs", "--root=/path/to/your/project"]
     }
   }
 }
 ```
 
-**Global Multi-Workspace (`globalMultiWorkspace`)** — pass `rootDir` per tool call:
+**Global Multi-Workspace (`globalMultiWorkspace`)** — pass `rootDir` per tool call or resolve via MCP `roots/list`:
 
 ```json
 {
   "mcpServers": {
     "agent-context-memory": {
       "command": "npx",
-      "args": ["-y", "agent-context-memory", "mcp"]
+      "args": ["-y", "agent-context-memory@latest", "mcp"]
+    }
+  }
+}
+```
+
+**VS Code Project (`.vscode/mcp.json`)** — Copilot Chat MCP Apps webview (`acm_viewer`):
+
+```json
+{
+  "servers": {
+    "agent-context-memory": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "agent-context-memory@latest", "mcp"]
     }
   }
 }
@@ -702,13 +721,17 @@ npx agent-context-memory search "atomic commit" --budget=1500 --json
 <br/>
 
 <details>
-<summary><strong>8.1 Core &amp; Git Workflow Commands (<code>init</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
+<summary><strong>8.1 Core &amp; Git Workflow Commands (<code>init</code>, <code>update</code>, <code>uninstall</code>, <code>status</code>, <code>commit</code>, <code>pull</code>, <code>resolve</code>, <code>audit</code>)</strong></summary>
 
 <br/>
 
 ```bash
 # Install templates and initialize
 npx agent-context-memory init [path] [options]
+
+# Non-destructively upgrade host runtime (.agents/acm/runtime/) while keeping user data & [KEEP] files
+# (also triggered automatically by npm postinstall on newer package versions)
+npx agent-context-memory update [path] [--force]
 
 # Back up and safely remove ACM files (alias: remove)
 npx agent-context-memory uninstall [path] [options]
@@ -913,7 +936,7 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 
 - **Visual Inspection Without Context Switching**: Browse tasks, patterns, ADRs, and archives right inside your IDE side pane (`acm_viewer`), local browser (`acm ui`), or terminal (`acm view`).
 
-- **Clean Per-Task Commits Instead of `git add .`**: `scripts/acm/group-status.cjs` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
+- **Clean Per-Task Commits Instead of `git add .`**: `.agents/acm/runtime/group-status.cjs` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
 
 - **No More Premature "Done" or Unsafe Deletes**: Work pauses at `[Ready]` until tested and explicitly committed, while Task Hygiene blocks deletion of `in_progress` / `ready` tasks and guarantees code/Git are never reverted.
 

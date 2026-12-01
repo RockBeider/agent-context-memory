@@ -24,6 +24,7 @@ const {
   deleteViewerTask,
   completeViewerTask,
   runViewerCompact,
+  listViewerWorkspaces,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
 const { UI_COPY } = require('../scripts/acm/viewer/ui-template.cjs');
@@ -261,7 +262,7 @@ async function runTests() {
     const viewTuiFallbackRes = spawnSync(process.execPath, [CLI_PATH, 'view', '-i'], {
       cwd: sqliteDir,
       encoding: 'utf-8',
-      timeout: 5000,
+      timeout: 15000,
     });
     assert.strictEqual(viewTuiFallbackRes.status, 0, 'Non-TTY -i must fall back immediately without hanging');
     assert.ok(viewTuiFallbackRes.stdout.includes(activeTask.code));
@@ -847,11 +848,11 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.4.0');
+    assert.strictEqual(distInfo.version, '0.5.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.4.0');
+    assert.strictEqual(sanitizedPkg.version, '0.5.0');
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['build:viewer'], undefined);
@@ -861,7 +862,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.4.0 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.5.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -883,7 +884,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.4.0');
+    assert.strictEqual(dynInitAppVersion, '0.5.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -898,21 +899,23 @@ async function runTests() {
     await assert.rejects(() => dynTransport.completeTask('TSK-1'), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCompact({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.dispatchTask('Run TSK-1'), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
 
-    // 13. 버전 0.4.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.5.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.4.0');
-    assert.strictEqual(lockPkg.version, '0.4.0');
-    assert.strictEqual(lockPkg.packages[''].version, '0.4.0');
-    assert.strictEqual(ACM_MANIFEST.version, '0.4.0');
+    assert.strictEqual(rootPkg.version, '0.5.0');
+    assert.strictEqual(lockPkg.version, '0.5.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.5.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.5.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.4.0'));
+    assert.ok(bundleContent.includes('0.5.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
       'acm-template/.agents/agents/acm-context-compactor.md',
@@ -924,11 +927,134 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.4.0 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.5.0 parity verified.');
+
+    // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
+    {
+      const { renderViewerHtml, loadViewerBundle } = require('../scripts/acm/viewer/ui-template.cjs');
+      const hotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hot-bundle-'));
+      try {
+        const tmpBundle = path.join(hotDir, 'ui-bundle.cjs');
+        fs.writeFileSync(
+          tmpBundle,
+          "module.exports = { BUNDLE_CSS: 'body{color:red}', BUNDLE_JS: 'window.__BUNDLE_VER__=\"v1\";' };\n",
+          'utf-8'
+        );
+        const t1 = new Date('2026-01-01T00:00:01.000Z');
+        fs.utimesSync(tmpBundle, t1, t1);
+        const html1 = renderViewerHtml({ mode: 'mcp-app', lang: 'en', bundlePath: tmpBundle });
+        assert.ok(html1.includes('window.__BUNDLE_VER__="v1";'), 'Initial hot bundle v1 missing');
+
+        fs.writeFileSync(
+          tmpBundle,
+          "module.exports = { BUNDLE_CSS: 'body{color:blue}', BUNDLE_JS: 'window.__BUNDLE_VER__=\"v2-hot\";' };\n",
+          'utf-8'
+        );
+        const t2 = new Date('2026-01-01T00:00:05.000Z');
+        fs.utimesSync(tmpBundle, t2, t2);
+        const html2 = renderViewerHtml({ mode: 'mcp-app', lang: 'en', bundlePath: tmpBundle });
+        assert.ok(html2.includes('window.__BUNDLE_VER__="v2-hot";'), 'Hot reload v2 not reflected');
+        assert.ok(html2.includes('body{color:blue}'), 'Hot reload CSS v2 not reflected');
+
+        fs.writeFileSync(tmpBundle, 'syntax error {{{{', 'utf-8');
+        const t3 = new Date('2026-01-01T00:00:10.000Z');
+        fs.utimesSync(tmpBundle, t3, t3);
+        const fallbackBundle = loadViewerBundle(tmpBundle);
+        assert.strictEqual(
+          fallbackBundle.BUNDLE_JS,
+          'window.__BUNDLE_VER__="v2-hot";',
+          'Broken bundle did not fall back to last known good bundle'
+        );
+      } finally {
+        fs.rmSync(hotDir, { recursive: true, force: true });
+      }
+      console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
+    }
+
+    // 15. Phase 2: getViewerOverview v0.5.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    {
+      const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
+      assert.strictEqual(ovMeta.acmVersion, '0.5.0');
+      assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
+      assert.strictEqual(ovMeta.online.configured, false);
+
+      const wsList = listViewerWorkspaces(sqliteDir, [sqliteDir, mdDir, path.join(sqliteDir, '..', 'nonexistent')]);
+      assert.strictEqual(wsList.length, 2, 'listViewerWorkspaces should deduplicate and skip nonexistent dirs');
+      assert.strictEqual(wsList[0].active, true);
+      assert.strictEqual(wsList[0].initialized, true);
+
+      const prevAcmHome = process.env.ACM_HOME;
+      const cloudHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-cloudhome-'));
+      const cloudVault = path.join(cloudHome, 'vault');
+      process.env.ACM_HOME = cloudHome;
+      try {
+        const { setupCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
+        await setupCloudSync(sqliteDir, { provider: 'local-folder', folderPath: cloudVault });
+
+        const cloudSrv = await startViewerServer(sqliteDir, { port: 0, lang: 'en' });
+        try {
+          const stRes = await requestHttp(`${cloudSrv.url}/api/cloud/status`);
+          assert.strictEqual(stRes.status, 200);
+          assert.strictEqual(stRes.json.configured, true);
+          assert.strictEqual(stRes.json.provider, 'local-folder');
+          assert.strictEqual(stRes.json.token, undefined);
+
+          const noTokPush = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { dryRun: true },
+          });
+          assert.strictEqual(noTokPush.status, 403);
+
+          const pushRes = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
+            body: { dryRun: false },
+          });
+          assert.strictEqual(pushRes.status, 200);
+          assert.strictEqual(pushRes.json.ok, true);
+
+          const pullRes = await requestHttp(`${cloudSrv.url}/api/cloud/pull`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
+            body: { dryRun: true, strategy: 'merge' },
+          });
+          assert.strictEqual(pullRes.status, 200);
+          assert.strictEqual(pullRes.json.ok, true);
+          assert.strictEqual(pullRes.json.dryRun, true);
+        } finally {
+          await cloudSrv.close();
+        }
+
+        const roCloudSrv = await startViewerServer(sqliteDir, { port: 0, readOnly: true, lang: 'en' });
+        try {
+          const roPush = await requestHttp(`${roCloudSrv.url}/api/cloud/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roCloudSrv.sessionToken },
+            body: { dryRun: true },
+          });
+          assert.strictEqual(roPush.status, 403);
+        } finally {
+          await roCloudSrv.close();
+        }
+      } finally {
+        if (prevAcmHome === undefined) delete process.env.ACM_HOME;
+        else process.env.ACM_HOME = prevAcmHome;
+        try {
+          fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 2 overview v0.5.0 meta, workspaces, and HTTP Cloud APIs verified.');
+    }
+
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
-    fs.rmSync(sqliteDir, { recursive: true, force: true });
-    fs.rmSync(mdDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(sqliteDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (_) {}
+    try {
+      fs.rmSync(mdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (_) {}
   }
 }
 

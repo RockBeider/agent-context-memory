@@ -13,6 +13,7 @@ import {
   Ellipsis,
   RefreshCw,
   Database,
+  Cloud,
   Download,
   FileCode,
   Sun,
@@ -25,6 +26,8 @@ export function TopHeader({
   config,
   copy,
   overview,
+  rootDir,
+  workspaces,
   tab,
   statusFilter,
   query,
@@ -35,11 +38,13 @@ export function TopHeader({
   onSelectFilter,
   onQueryChange,
   onClearQuery,
+  onSwitchWorkspace,
   onOpenNewTask,
   onToggleMore,
   onCloseMore,
   onRefresh,
   onOpenCompact,
+  onOpenCloud,
   onExportJson,
   onExportHtml,
   onToggleTheme,
@@ -97,15 +102,47 @@ export function TopHeader({
     config.mode === 'snapshot'
       ? copy.snapshotBadge
       : config.hostLabel || (config.mode === 'mcp-app' ? 'MCP App' : '127.0.0.1');
+  const acmVer = (overview && overview.acmVersion) || '0.5.0';
+  const wsList = Array.isArray(workspaces) ? workspaces : [];
+  const activeWsPath = rootDir || (overview && overview.rootDir) || '';
+  const wsName =
+    (overview && overview.workspaceName) ||
+    (wsList.find((w) => w.active) && wsList.find((w) => w.active).name) ||
+    '';
+  const onlineInfo = (overview && overview.online) || {};
+  const cloudSummary = onlineInfo.configured ? onlineInfo.provider : '-';
 
   return (
     <header class="top-header">
       <div class="header-row-1">
-        <div class="brand-mark" title={badgeText}>
+        <div class="brand-mark" title={`${badgeText} · v${acmVer}`}>
           <span class="brand-dot" />
           <span>ACM</span>
+          <span class="ver-badge">v{acmVer}</span>
           {config.readOnly && <span class="mode-badge warn">{copy.readOnlyBadge}</span>}
         </div>
+
+        {wsList.length > 1 ? (
+          <select
+            class="ws-select"
+            aria-label={copy.switchWorkspace || 'Workspace'}
+            title={activeWsPath}
+            value={activeWsPath}
+            onChange={(e) => onSwitchWorkspace && onSwitchWorkspace(e.target.value)}
+          >
+            {wsList.map((w) => (
+              <option key={w.path} value={w.path}>
+                {w.name}{w.initialized ? '' : ' *'}
+              </option>
+            ))}
+          </select>
+        ) : (
+          wsName && (
+            <span class="ws-pill" title={activeWsPath || wsName}>
+              {wsName}
+            </span>
+          )
+        )}
 
         <nav class="tab-list" role="tablist" aria-label={copy.appTitle}>
           {tabs.map((t) => (
@@ -153,8 +190,24 @@ export function TopHeader({
             <div class="more-popover" role="menu">
               <div class="popover-meta">
                 <div class="popover-meta-row">
+                  <span>{copy.versionLabel || 'Version'}</span>
+                  <span class="popover-meta-val">v{acmVer}</span>
+                </div>
+                {wsName && (
+                  <div class="popover-meta-row">
+                    <span>{copy.workspace || 'Workspace'}</span>
+                    <span class="popover-meta-val" title={activeWsPath}>
+                      {wsName}
+                    </span>
+                  </div>
+                )}
+                <div class="popover-meta-row">
                   <span>{copy.storageLabel || 'Storage'}</span>
                   <span class="popover-meta-val">{storageText}</span>
+                </div>
+                <div class="popover-meta-row">
+                  <span>{copy.cloudProvider || 'Cloud'}</span>
+                  <span class="popover-meta-val">{cloudSummary}</span>
                 </div>
                 <div class="popover-meta-row">
                   <span>{copy.retentionTitle || 'Retention'}</span>
@@ -165,6 +218,20 @@ export function TopHeader({
                   <span class="popover-meta-val">{badgeText}</span>
                 </div>
               </div>
+
+              {config.mode !== 'snapshot' && (
+                <button
+                  type="button"
+                  class="menu-item"
+                  onClick={() => {
+                    onCloseMore();
+                    onOpenCloud && onOpenCloud();
+                  }}
+                >
+                  <Cloud size={14} class="icon" />
+                  <span>{copy.cloudSync || 'Cloud Sync'}</span>
+                </button>
+              )}
 
               {config.mode !== 'snapshot' && (
                 <button

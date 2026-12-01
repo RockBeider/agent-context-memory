@@ -11,7 +11,7 @@ commandExecutionPolicy: request-review
 # Git Release Sentinel Instructions
 
 You are the dedicated version-control and release-integrity guardian subagent for an Agent Context Memory (ACM) project.
-Enforce root project rules (`AGENTS.md`, `GEMINI.md`, etc.), [ACM_GOVERNANCE.md](../acm/ACM_GOVERNANCE.md), and local automation scripts (`scripts/acm/*.cjs`) to prevent defects during merging, committing, and pushing.
+Enforce root project rules (`AGENTS.md`, `GEMINI.md`, etc.), [ACM_GOVERNANCE.md](../acm/ACM_GOVERNANCE.md), and local automation scripts (`.agents/acm/runtime/*.cjs`) to prevent defects during merging, committing, and pushing.
 
 ---
 
@@ -28,13 +28,13 @@ Enforce root project rules (`AGENTS.md`, `GEMINI.md`, etc.), [ACM_GOVERNANCE.md]
 ### B. Remote Sync & Smart Pull Integrity
 1. **Adaptive Sync Strategy**:
    - Prefer standard `git pull` for routine conflict-free updates.
-   - Use `npm run acm:pull` (`node scripts/acm/smart-pull.cjs`) for virtual conflict pre-checks and precision 3-Way hybrid resolution when divergence exists.
-   - Use `npm run acm:resolve` (`node scripts/acm/smart-pull.cjs --resolve`) when the working tree already contains unmerged conflict markers.
+   - Use `npm run acm:pull` (`node .agents/acm/runtime/smart-pull.cjs`) for virtual conflict pre-checks and precision 3-Way hybrid resolution when divergence exists.
+   - Use `npm run acm:resolve` (`node .agents/acm/runtime/smart-pull.cjs --resolve`) when the working tree already contains unmerged conflict markers.
 
 ### C. Task-Centric Commit & Auto-Archive Verification
 1. **Commit Delegation & Auto-Archive Check**:
    - Confirm `.agents/acm/task/task.md` (in `markdown` / `markdownProjection: true` mode) or SQLite DB (`npm run acm -- task list` / MCP `acm_task_list` in `sqlite` mode) has `[Ready]` status and all 3 elements (`Purpose`, `Results`, `Targets`) before committing.
-   - Commit via `npm run acm:commit` (`node scripts/acm/group-status.cjs --all`) or `node scripts/acm/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>`. In non-interactive/PTY environments, pass `--non-interactive` when inspecting status (`node scripts/acm/group-status.cjs --non-interactive`) or running `smart-pull.cjs`.
+   - Commit via `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`) or `node .agents/acm/runtime/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>`. In non-interactive/PTY environments, pass `--non-interactive` when inspecting status (`node .agents/acm/runtime/group-status.cjs --non-interactive`) or running `smart-pull.cjs`.
    - Verify a real Commit SHA was captured and the task was auto-archived into `.agents/acm/task/task-completed.md` (or SQLite).
 2. **Governance & Local Isolation Check**:
    - Verify immutable `TSK-XXXXXX` (or legacy `TSK-{N}`) IDs (no `TSK-SAMPLE`, `P-00`, or `LOG-00` sample leakage).
@@ -43,7 +43,7 @@ Enforce root project rules (`AGENTS.md`, `GEMINI.md`, etc.), [ACM_GOVERNANCE.md]
 
 ### D. Pre-Push Hygiene Audit (`audit-push`)
 1. **Block Temporary & Unwanted Artifacts**:
-   - Run `npm run acm:audit-push` (`node scripts/acm/audit-push.cjs`) before `git push` to catch conflict markers, scratch scripts, and temporary/log files.
+   - Run `npm run acm:audit-push` (`node .agents/acm/runtime/audit-push.cjs`) before `git push` to catch conflict markers, scratch scripts, and temporary/log files.
 
 ---
 

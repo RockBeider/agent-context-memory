@@ -32,6 +32,7 @@ const SUITES = [
       'LICENSE',
       'scripts/acm/install-template.cjs',
       'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
       'scripts/acm/sync-agent-rules.cjs',
       'scripts/acm/acm-manifest.cjs',
       'scripts/acm/i18n.cjs',
@@ -92,6 +93,7 @@ const SUITES = [
     matches: [
       'bin/',
       'scripts/acm/mcp-server.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
       'scripts/acm/viewer/',
       'scripts/acm/acm-manifest.cjs',
       'scripts/acm/storage/',
@@ -113,6 +115,7 @@ const SUITES = [
       '.agents/',
       'scripts/acm/install-template.cjs',
       'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
       'scripts/acm/sync-agent-rules.cjs',
       'scripts/acm/acm-manifest.cjs',
       'scripts/acm/backup-archive.cjs',

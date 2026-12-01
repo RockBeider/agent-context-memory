@@ -117,8 +117,9 @@ assert.ok(
 
 const normalizeEol = (s) => s.replace(/\r\n/g, '\n');
 for (const fileMeta of ACM_MANIFEST.files) {
-  const rootScriptPath = path.join(ROOT_DIR, fileMeta.path);
-  assert.ok(fs.existsSync(rootScriptPath), `Missing manifest script in root scripts/acm/: ${fileMeta.path}`);
+  const srcRel = fileMeta.src || fileMeta.path;
+  const rootScriptPath = path.join(ROOT_DIR, srcRel);
+  assert.ok(fs.existsSync(rootScriptPath), `Missing manifest script in root scripts/acm/: ${srcRel}`);
 }
 
 const sharedAgentFiles = [
@@ -215,12 +216,12 @@ async function runTests() {
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'rules', 'acm-task-memory-adr.md')), 'acm-task-memory-adr.md missing');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'agents', 'acm-git-release-sentinel.md')), 'acm-git-release-sentinel.md missing');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), '.agents/acm/ACM_GOVERNANCE.md missing');
-    assert.ok(fs.existsSync(path.join(tempDir, 'scripts', 'acm', 'i18n.cjs')), 'scripts/acm/i18n.cjs missing');
-    assert.ok(fs.existsSync(path.join(tempDir, 'scripts', 'acm', 'locales', 'en.cjs')), 'scripts/acm/locales/en.cjs missing');
+    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'i18n.cjs')), '.agents/acm/runtime/i18n.cjs missing');
+    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'locales', 'en.cjs')), '.agents/acm/runtime/locales/en.cjs missing');
     for (const fileMeta of ACM_MANIFEST.files) {
       const hostScriptPath = path.join(tempDir, fileMeta.path);
       assert.ok(fs.existsSync(hostScriptPath), `Host missing manifest script: ${fileMeta.path}`);
-      const expectedScript = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, fileMeta.path), 'utf-8'));
+      const expectedScript = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, fileMeta.src || fileMeta.path), 'utf-8'));
       const actualScript = normalizeEol(fs.readFileSync(hostScriptPath, 'utf-8'));
       assert.strictEqual(actualScript, expectedScript, `Host copied script mismatch: ${fileMeta.path}`);
     }
@@ -262,16 +263,22 @@ async function runTests() {
     assert.ok(!/^\/\.acm-backup-\*\/$/m.test(gitignoreContent), 'Legacy /.acm-backup-*/ should be replaced by /.acm-backup-*');
 
     const injectedPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8'));
-    assert.strictEqual(injectedPkg.scripts['acm'], 'node scripts/acm/acm-db-cli.cjs', 'acm script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:mcp'], 'node scripts/acm/mcp-server.cjs', 'acm:mcp script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:view'], 'node scripts/acm/cli-viewer.cjs', 'acm:view script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:ui'], 'node scripts/acm/ui-viewer.cjs', 'acm:ui script missing');
+    assert.strictEqual(injectedPkg.scripts['acm'], 'node .agents/acm/runtime/acm-db-cli.cjs', 'acm script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:mcp'], 'node .agents/acm/runtime/mcp-server.cjs', 'acm:mcp script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:view'], 'node .agents/acm/runtime/cli-viewer.cjs', 'acm:view script missing');
+    assert.strictEqual(injectedPkg.scripts['acm:ui'], 'node .agents/acm/runtime/ui-viewer.cjs', 'acm:ui script missing');
     assert.ok(injectedPkg.scripts['acm:status'], 'acm:status script missing');
     assert.ok(injectedPkg.scripts['acm:commit'], 'acm:commit script missing');
 
+    assert.ok(!fs.existsSync(path.join(tempDir, 'scripts', 'acm')), 'Host scripts/acm/ must not be created');
+    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs')), 'Host .agents/acm/runtime/acm-db-cli.cjs missing');
+    const gitStatusAfterInit = execSync('git status --porcelain', { cwd: tempDir, encoding: 'utf-8' });
+    assert.ok(!gitStatusAfterInit.includes('.agents/acm/runtime'), 'Runtime scripts leaked into git status');
+    assert.ok(!gitStatusAfterInit.includes('scripts/acm'), 'Legacy scripts/acm leaked into git status');
+
     const localDbCliRes = spawnSync(
       process.execPath,
-      [path.join(tempDir, 'scripts', 'acm', 'acm-db-cli.cjs'), 'stats', '--json'],
+      [path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs'), 'stats', '--json'],
       { cwd: tempDir, encoding: 'utf-8' }
     );
     assert.strictEqual(localDbCliRes.status, 0, `Host local acm-db-cli.cjs stats failed: ${localDbCliRes.stderr || localDbCliRes.stdout}`);
@@ -329,9 +336,9 @@ async function runTests() {
         purpose: 'Introduce Agent Context Memory governance and automation scripts.',
         results: [
           '`AGENTS.md`: Injected ACM governance guardrails',
-          '`scripts/`: Installed task-centric commit and smart-pull scripts',
+          '`package.json`: Added ACM scripts',
         ],
-        targets: ['package.json', 'AGENTS.md', '.gitignore', 'scripts/'],
+        targets: ['package.json', 'AGENTS.md', '.gitignore'],
       }),
     });
     assert.strictEqual(addTsk1Res.status, 0, `task add TSK-1 failed: ${addTsk1Res.stderr || addTsk1Res.stdout}`);
@@ -980,19 +987,22 @@ async function runTests() {
       assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host custom i18n\n');
       assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n');
 
-      // CLI must run scripts/acm/group-status.cjs, NOT host scripts/group-status.cjs
+      assert.ok(!fs.existsSync(path.join(hostScriptDir, 'scripts', 'acm')), 'scripts/acm must not be created');
+      assert.ok(fs.existsSync(path.join(hostScriptDir, '.agents', 'acm', 'runtime', 'group-status.cjs')), '.agents/acm/runtime/group-status.cjs missing');
+
+      // CLI must run .agents/acm/runtime/group-status.cjs, NOT host scripts/group-status.cjs
       const hostStatus = spawnSync(process.execPath, [CLI_PATH, 'status', '--compact'], {
         cwd: hostScriptDir,
         encoding: 'utf-8',
       });
-      assert.strictEqual(hostStatus.status, 0, `CLI picked wrong host script instead of scripts/acm/: ${hostStatus.stderr || hostStatus.stdout}`);
+      assert.strictEqual(hostStatus.status, 0, `CLI picked wrong host script instead of .agents/acm/runtime/: ${hostStatus.stderr || hostStatus.stdout}`);
 
       const hostUn = spawnSync(process.execPath, [CLI_PATH, 'uninstall', '--force', '--no-backup'], {
         cwd: hostScriptDir,
         encoding: 'utf-8',
       });
       assert.strictEqual(hostUn.status, 0, `Host scripts uninstall failed: ${hostUn.stderr || hostUn.stdout}`);
-      assert.ok(!fs.existsSync(path.join(hostScriptDir, 'scripts', 'acm')), 'scripts/acm should be removed');
+      assert.ok(!fs.existsSync(path.join(hostScriptDir, '.agents', 'acm')), '.agents/acm should be removed');
       assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host custom i18n\n', 'Host scripts/i18n.cjs lost');
       assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n', 'Host scripts/storage/config.cjs lost');
       console.log('[PASS] Host scripts/ non-collision and preservation verified.');
@@ -1143,14 +1153,14 @@ async function runTests() {
 
       const gsNonInt = spawnSync(
         process.execPath,
-        [path.join(hookAndStatusDir, 'scripts', 'acm', 'group-status.cjs'), '--non-interactive'],
+        [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--non-interactive'],
         { cwd: hookAndStatusDir, encoding: 'utf-8' }
       );
       assert.strictEqual(gsNonInt.status, 0, `group-status --non-interactive failed: ${gsNonInt.stderr || gsNonInt.stdout}`);
 
       const gsEnvNonInt = spawnSync(
         process.execPath,
-        [path.join(hookAndStatusDir, 'scripts', 'acm', 'group-status.cjs')],
+        [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs')],
         { cwd: hookAndStatusDir, env: { ...process.env, ACM_NON_INTERACTIVE: '1' }, encoding: 'utf-8' }
       );
       assert.strictEqual(gsEnvNonInt.status, 0, `group-status ACM_NON_INTERACTIVE=1 failed: ${gsEnvNonInt.stderr || gsEnvNonInt.stdout}`);
@@ -1226,6 +1236,123 @@ async function runTests() {
       fs.rmSync(emptyHookDir, { recursive: true, force: true });
     }
     console.log('[PASS] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety verified.');
+
+    // 4-15. Stage 13: Monorepo / parent .git directory support (repo/.git with ACM in repo/apps/web)
+    console.log('[Stage 13] Parent .git monorepo subfolder installation, commit, smart-pull, and audit-push');
+    const parentGitRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-parent-git-'));
+    try {
+      execSync('git init', { cwd: parentGitRepo, stdio: 'ignore' });
+      execSync('git config user.name "Test Runner"', { cwd: parentGitRepo, stdio: 'ignore' });
+      execSync('git config user.email "test@example.com"', { cwd: parentGitRepo, stdio: 'ignore' });
+      fs.writeFileSync(path.join(parentGitRepo, 'README.md'), '# Monorepo Root\n', 'utf-8');
+      execSync('git add README.md && git commit -m "chore: monorepo root init"', {
+        cwd: parentGitRepo,
+        stdio: 'ignore',
+      });
+
+      const webDir = path.join(parentGitRepo, 'apps', 'web');
+      fs.mkdirSync(path.join(webDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(webDir, 'package.json'),
+        JSON.stringify({ name: 'web-app', version: '1.0.0', private: true }, null, 2) + '\n',
+        'utf-8'
+      );
+
+      const subInit = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'init', '--non-interactive', '--no-restore-backup', '--lang=en'],
+        { cwd: webDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(subInit.status, 0, `Subfolder init failed: ${subInit.stderr || subInit.stdout}`);
+      assert.ok(!fs.existsSync(path.join(webDir, 'scripts')), 'Subfolder init must not create scripts/');
+      const monorepoGitStatus = execSync('git status --porcelain', { cwd: parentGitRepo, encoding: 'utf-8' });
+      assert.ok(
+        !monorepoGitStatus.includes('.agents/acm/runtime'),
+        `Runtime leaked into parent git status: ${monorepoGitStatus}`
+      );
+
+      fs.writeFileSync(path.join(webDir, 'src', 'feature.js'), 'export const feature = true;\n', 'utf-8');
+      const subDbCli = path.join(webDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs');
+      const addSubTask = spawnSync(process.execPath, [subDbCli, 'task', 'add', '--stdin', '--json'], {
+        cwd: webDir,
+        encoding: 'utf-8',
+        input: JSON.stringify({
+          title: 'Add web feature under parent .git',
+          status: 'ready',
+          purpose: 'Verify group-status handles subproject targets under parent .git.',
+          results: ['`src/feature.js`: Added web feature module'],
+          targets: ['src/feature.js'],
+        }),
+      });
+      assert.strictEqual(addSubTask.status, 0, addSubTask.stderr || addSubTask.stdout);
+      const subTaskCode = JSON.parse(addSubTask.stdout).task.code;
+
+      const subCommit = spawnSync(
+        process.execPath,
+        [path.join(webDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--all'],
+        { cwd: webDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(subCommit.status, 0, `Parent .git group-status --all failed: ${subCommit.stderr || subCommit.stdout}`);
+      const lastCommitFiles = execSync('git log -1 --name-only --pretty=format:', {
+        cwd: parentGitRepo,
+        encoding: 'utf-8',
+      });
+      assert.ok(
+        lastCommitFiles.includes('apps/web/src/feature.js'),
+        `Expected apps/web/src/feature.js in commit, got:\n${lastCommitFiles}`
+      );
+
+      const showSubTask = spawnSync(process.execPath, [subDbCli, 'task', 'show', subTaskCode, '--json'], {
+        cwd: webDir,
+        encoding: 'utf-8',
+      });
+      assert.strictEqual(showSubTask.status, 0, showSubTask.stderr);
+      const subTaskAfter = JSON.parse(showSubTask.stdout);
+      assert.strictEqual(subTaskAfter.status, 'done');
+      assert.ok(subTaskAfter.commitSha, 'commitSha missing for parent .git commit');
+
+      // Verify smart-pull --resolve detects MERGE_HEAD in parent .git
+      const headSha = execSync('git rev-parse HEAD', { cwd: parentGitRepo, encoding: 'utf-8' }).trim();
+      const mergeHeadFile = path.join(parentGitRepo, '.git', 'MERGE_HEAD');
+      fs.writeFileSync(mergeHeadFile, `${headSha}\n`, 'utf-8');
+      try {
+        const resolveRes = spawnSync(
+          process.execPath,
+          [path.join(webDir, '.agents', 'acm', 'runtime', 'smart-pull.cjs'), '--resolve', '--dry-run'],
+          { cwd: webDir, encoding: 'utf-8' }
+        );
+        assert.strictEqual(resolveRes.status, 0, resolveRes.stderr || resolveRes.stdout);
+        assert.ok(
+          resolveRes.stdout.includes('already resolved') || resolveRes.stdout.includes('Quality Gates'),
+          `smart-pull --resolve failed to detect parent .git/MERGE_HEAD: ${resolveRes.stdout}`
+        );
+      } finally {
+        if (fs.existsSync(mergeHeadFile)) fs.unlinkSync(mergeHeadFile);
+      }
+
+      // Verify audit-push works cleanly and detects temp script under subproject
+      const subAuditPass = spawnSync(
+        process.execPath,
+        [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
+        { cwd: webDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(subAuditPass.status, 0, `audit-push under parent .git failed: ${subAuditPass.stderr || subAuditPass.stdout}`);
+
+      fs.mkdirSync(path.join(webDir, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(webDir, 'scripts', 'temp-debug.cjs'), 'console.log("temp");\n', 'utf-8');
+      execSync('git add apps/web/scripts/temp-debug.cjs', { cwd: parentGitRepo, stdio: 'ignore' });
+      const subAuditBlock = spawnSync(
+        process.execPath,
+        [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
+        { cwd: webDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(subAuditBlock.status, 1, 'audit-push must block staged subproject scripts/temp-*.cjs');
+      execSync('git reset HEAD -- apps/web/scripts/temp-debug.cjs', { cwd: parentGitRepo, stdio: 'ignore' });
+      fs.rmSync(path.join(webDir, 'scripts'), { recursive: true, force: true });
+      console.log('[PASS] Parent .git monorepo subfolder installation, commit, smart-pull, and audit-push verified.');
+    } finally {
+      fs.rmSync(parentGitRepo, { recursive: true, force: true });
+    }
 
     console.log('=== All integrity and Git E2E tests passed (0 errors) ===\n');
   } finally {

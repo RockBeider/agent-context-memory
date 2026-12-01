@@ -532,7 +532,9 @@ function createPrePullBackup(rootDir, store = null) {
     return null;
   }
 
-  const entries = collectEntriesFromTargets(resolvedRoot, targets);
+  const entries = collectEntriesFromTargets(resolvedRoot, targets, {
+    excludePrefixes: ['.agents/acm/runtime'],
+  });
   if (entries.length === 0) {
     return null;
   }
