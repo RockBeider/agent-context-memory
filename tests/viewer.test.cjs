@@ -925,10 +925,57 @@ async function runTests() {
     }
 
     console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.4.0 parity verified.');
+
+    // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
+    {
+      const { renderViewerHtml, loadViewerBundle } = require('../scripts/acm/viewer/ui-template.cjs');
+      const hotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hot-bundle-'));
+      try {
+        const tmpBundle = path.join(hotDir, 'ui-bundle.cjs');
+        fs.writeFileSync(
+          tmpBundle,
+          "module.exports = { BUNDLE_CSS: 'body{color:red}', BUNDLE_JS: 'window.__BUNDLE_VER__=\"v1\";' };\n",
+          'utf-8'
+        );
+        const t1 = new Date('2026-01-01T00:00:01.000Z');
+        fs.utimesSync(tmpBundle, t1, t1);
+        const html1 = renderViewerHtml({ mode: 'mcp-app', lang: 'en', bundlePath: tmpBundle });
+        assert.ok(html1.includes('window.__BUNDLE_VER__="v1";'), 'Initial hot bundle v1 missing');
+
+        fs.writeFileSync(
+          tmpBundle,
+          "module.exports = { BUNDLE_CSS: 'body{color:blue}', BUNDLE_JS: 'window.__BUNDLE_VER__=\"v2-hot\";' };\n",
+          'utf-8'
+        );
+        const t2 = new Date('2026-01-01T00:00:05.000Z');
+        fs.utimesSync(tmpBundle, t2, t2);
+        const html2 = renderViewerHtml({ mode: 'mcp-app', lang: 'en', bundlePath: tmpBundle });
+        assert.ok(html2.includes('window.__BUNDLE_VER__="v2-hot";'), 'Hot reload v2 not reflected');
+        assert.ok(html2.includes('body{color:blue}'), 'Hot reload CSS v2 not reflected');
+
+        fs.writeFileSync(tmpBundle, 'syntax error {{{{', 'utf-8');
+        const t3 = new Date('2026-01-01T00:00:10.000Z');
+        fs.utimesSync(tmpBundle, t3, t3);
+        const fallbackBundle = loadViewerBundle(tmpBundle);
+        assert.strictEqual(
+          fallbackBundle.BUNDLE_JS,
+          'window.__BUNDLE_VER__="v2-hot";',
+          'Broken bundle did not fall back to last known good bundle'
+        );
+      } finally {
+        fs.rmSync(hotDir, { recursive: true, force: true });
+      }
+      console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
+    }
+
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
-    fs.rmSync(sqliteDir, { recursive: true, force: true });
-    fs.rmSync(mdDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(sqliteDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (_) {}
+    try {
+      fs.rmSync(mdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (_) {}
   }
 }
 

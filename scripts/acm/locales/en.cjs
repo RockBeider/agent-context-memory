@@ -24,12 +24,13 @@ Three-Tier Context Memory Governance & Task-Centric Engine
 
 Usage:
   npx agent-context-memory [command] [options]
-  npm run acm -- [db-command] [options]  (or: node scripts/acm/acm-db-cli.cjs [db-command])
+  npm run acm -- [db-command] [options]  (or: node .agents/acm/runtime/acm-db-cli.cjs [db-command])
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
+  update [path] [options]     Non-destructively upgrade ACM runtime scripts (.agents/acm/runtime/**) while preserving data & [KEEP] files
   uninstall [path] [options]  Safely remove and roll back ACM assets & injected rules (alias: remove)
   check-git                   Diagnose Git installation and repository status
   status [options]            Inspect task-centric Git status (group-status)
@@ -195,6 +196,11 @@ Examples:
     pkgSyncStart: '\n[Hook 1/2] Configuring target package.json scripts...',
     pkgParseWarn: '  [Warn] Failed to parse existing package.json. Skipping script injection.',
     pkgSynced: '  -> Synced {{count}} acm:* script(s) into package.json.',
+    pkgMigrated: '  -> Migrated {{count}} legacy scripts/acm/ script(s) in package.json to .agents/acm/runtime/.',
+    legacyV2Migrated: '  [MIGRATE] Moved legacy scripts/acm/ runtime ({{count}} file(s)) to isolated .agents/acm/runtime/.',
+    legacyV2GitTrackedHint: '  [Note] Detected {{count}} Git-tracked legacy file(s) under scripts/acm/. Run "git rm -r --cached scripts/acm" (or commit the removal) to stop tracking them.',
+    legacyV2McpHint: '  [Note] If your IDE MCP config points directly to scripts/acm/mcp-server.cjs, update it to .agents/acm/runtime/mcp-server.cjs (npx setups need no change).',
+    postinstallLegacyScriptsNotice: '  [Note] Host package.json still references scripts/acm/; keeping legacy scripts/acm/ intact during postinstall. Run "npx agent-context-memory update" to finish migrating to .agents/acm/runtime/.',
     gitignoreGitDetected: '\n[Hook 2/2] Git environment detected: syncing .gitignore...',
     gitignoreNoGit: '\n[Hook 2/2] Git not installed: skipping .gitignore sync.',
     gitignoreCreated: '  [CREATE] .gitignore (registered {{entries}})',
@@ -208,6 +214,12 @@ Examples:
     nextNonGitNote: '[Note] Git is unavailable; commit tools run in limited mode.',
     postinstallStart: '\n[ACM postinstall] Host project detected; starting automatic initialization...',
     postinstallWarn: '[ACM postinstall Warn] Skipping auto-init due to exception: {{message}}',
+    postinstallUpgradeStart: '\n[ACM postinstall] Upgrading host ACM runtime ({{from}} -> {{to}}) non-destructively...',
+    postinstallUpgradeDone: '[ACM postinstall] Runtime upgrade complete: {{overwritten}} updated / {{created}} created / {{skipped}} preserved.',
+    updateStart: '[ACM Update] Upgrading runtime scripts in {{dir}} ({{from}} -> {{to}})...',
+    updateDone: '[ACM Update] Runtime upgraded to v{{to}}: {{created}} created / {{overwritten}} updated / {{skipped}} preserved.',
+    updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
+    updateException: '[Error] Exception during runtime update:',
   },
 
   uninstall: {
@@ -216,7 +228,7 @@ Examples:
 =======================================================
 
 Usage:
-  node scripts/acm/uninstall-template.cjs [target-directory] [options]
+  node .agents/acm/runtime/uninstall-template.cjs [target-directory] [options]
 
 Options:
   --dry-run                : Simulate removal without deleting or modifying files
@@ -453,9 +465,9 @@ Examples:
     reportSharedTag: '[SHARED]',
     reportCommitMsgLabel: '\n  [Generated Commit Message]:',
     optionsTitle: '  [Execution Options]',
-    optCommitOne: '  - Commit single group : node scripts/acm/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>',
-    optCommitAll: '  - Commit all [Ready]  : node scripts/acm/group-status.cjs --all',
-    optCompact: '  - Agent compact view  : node scripts/acm/group-status.cjs --compact',
+    optCommitOne: '  - Commit single group : node .agents/acm/runtime/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>',
+    optCommitAll: '  - Commit all [Ready]  : node .agents/acm/runtime/group-status.cjs --all',
+    optCompact: '  - Agent compact view  : node .agents/acm/runtime/group-status.cjs --compact',
     dryRunDone: '[Dry-Run Complete] Exited without executing commits.',
     nonInteractiveSkip1: '[Non-Interactive] Skipping interactive prompt and exiting cleanly.',
     nonInteractiveSkip2: '                  Use --commit=<num> or --all to execute commits.\n',
@@ -865,7 +877,7 @@ ACM Stdio MCP Server
 
 Usage:
   npx agent-context-memory mcp [options]
-  node scripts/acm/mcp-server.cjs [options]
+  node .agents/acm/runtime/mcp-server.cjs [options]
 
 Options:
   --print-config         Print ready-to-paste MCP client JSON configuration snippets

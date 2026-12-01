@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
+const { spawnSync } = require('child_process');
 const { checkGitEnvironment, printGitNotice } = require('./check-git.cjs');
 const {
   isInteractiveTerminal,
@@ -19,6 +20,8 @@ const {
   scanPresetRules,
   resolveTargetRuleFiles,
   applyGovernanceRules,
+  checkRuleContentDrift,
+  injectRuleToFile,
 } = require('./sync-agent-rules.cjs');
 const { ACM_MANIFEST, getGitignoreEntries, buildGitignoreTemplate } = require('./acm-manifest.cjs');
 const {
@@ -448,6 +451,86 @@ function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function parseSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^v/i, '');
+  const match = trimmed.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split('.') : [],
+  };
+}
+
+/**
+ * Compares two semver strings. Returns 1 if a > b, -1 if a < b, 0 if equal, or null if invalid.
+ */
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+
+  const preA = pa.prerelease;
+  const preB = pb.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1;
+  if (preB.length === 0) return -1;
+
+  const len = Math.max(preA.length, preB.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= preA.length) return -1;
+    if (i >= preB.length) return 1;
+    const idA = preA[i];
+    const idB = preB[i];
+    if (idA === idB) continue;
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) {
+      return Number(idA) > Number(idB) ? 1 : -1;
+    }
+    if (numA !== numB) {
+      return numA ? -1 : 1;
+    }
+    return idA < idB ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Reads the ACM version currently installed in targetDir without executing host scripts.
+ */
+function readInstalledAcmVersion(targetDir, prevMeta = null) {
+  if (prevMeta && typeof prevMeta.version === 'string' && prevMeta.version.trim()) {
+    return prevMeta.version.trim();
+  }
+  const manifestPaths = [
+    path.join(path.resolve(targetDir), '.agents', 'acm', 'runtime', 'acm-manifest.cjs'),
+    path.join(path.resolve(targetDir), 'scripts', 'acm', 'acm-manifest.cjs'),
+    path.join(path.resolve(targetDir), 'scripts', 'acm-manifest.cjs'),
+  ];
+  for (const manifestPath of manifestPaths) {
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const content = fs.readFileSync(manifestPath, 'utf-8');
+      const match = content.match(
+        /const\s+fallback\s*=\s*['"]([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)['"]/
+      );
+      if (match && match[1]) {
+        return match[1];
+      }
+    } catch (_) {
+      // Ignore unreadable host manifest
+    }
+  }
+  return null;
+}
+
 function ensureInventoryStats(stats) {
   if (!Array.isArray(stats.createdFiles)) stats.createdFiles = [];
   if (!Array.isArray(stats.overwrittenFiles)) stats.overwrittenFiles = [];
@@ -538,17 +621,19 @@ function copyTemplateForLocale(src, dest, lang, force, stats, silent = false, op
 }
 
 /**
- * Copies ACM-owned runtime scripts listed in ACM_MANIFEST.files from the package's root scripts/ directory.
+ * Copies ACM-owned runtime scripts listed in ACM_MANIFEST.files from package scripts/acm/
+ * into the isolated host runtime directory (.agents/acm/runtime/).
  */
 function copyRuntimeScriptsFromManifest(targetDir, lang, force, stats, silent = false) {
   ensureInventoryStats(stats);
   const tr = createTranslator(lang);
 
   for (const fileMeta of ACM_MANIFEST.files) {
-    const srcPath = path.resolve(ROOT_DIR, fileMeta.path);
+    const srcRel = fileMeta.src || fileMeta.path;
+    const srcPath = path.resolve(ROOT_DIR, srcRel);
     const destPath = path.resolve(targetDir, fileMeta.path);
     if (!fs.existsSync(srcPath)) {
-      throw new Error(`Missing ACM runtime script in package bundle: ${fileMeta.path}`);
+      throw new Error(`Missing ACM runtime script in package bundle: ${srcRel}`);
     }
 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -683,22 +768,42 @@ function syncHooksJson(targetDir, options = {}) {
   };
 }
 
-function updateTargetPackageJson(targetDir, silent = false, lang = DEFAULT_LANGUAGE) {
+function updateTargetPackageJson(targetDir, silent = false, lang = DEFAULT_LANGUAGE, options = {}) {
   const tr = createTranslator(lang);
   const pkgPath = path.join(targetDir, 'package.json');
   const acmScripts = ACM_MANIFEST.packageJson.scripts;
+  const legacyV2Scripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.v2Scripts) || {};
+  const createIfMissing = options.createIfMissing !== false;
+  const pkgExisted = fs.existsSync(pkgPath);
 
   let pkg = {};
-  if (fs.existsSync(pkgPath)) {
+  if (pkgExisted) {
     try {
       pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
     } catch (_) {
       if (!silent) {
         console.warn(tr('install.pkgParseWarn'));
       }
-      return { addedCount: 0, addedKeys: [], managedKeys: [], skipped: true };
+      return {
+        addedCount: 0,
+        migratedCount: 0,
+        addedKeys: [],
+        migratedKeys: [],
+        managedKeys: [],
+        skipped: true,
+      };
     }
   } else {
+    if (!createIfMissing) {
+      return {
+        addedCount: 0,
+        migratedCount: 0,
+        addedKeys: [],
+        migratedKeys: [],
+        managedKeys: [],
+        skipped: true,
+      };
+    }
     pkg = {
       name: path.basename(targetDir),
       version: '0.1.0',
@@ -708,7 +813,9 @@ function updateTargetPackageJson(targetDir, silent = false, lang = DEFAULT_LANGU
 
   pkg.scripts = pkg.scripts || {};
   let addedCount = 0;
+  let migratedCount = 0;
   const addedKeys = [];
+  const migratedKeys = [];
   const managedKeys = [];
   for (const [key, cmd] of Object.entries(acmScripts)) {
     if (!pkg.scripts[key]) {
@@ -716,16 +823,168 @@ function updateTargetPackageJson(targetDir, silent = false, lang = DEFAULT_LANGU
       addedCount++;
       addedKeys.push(key);
       managedKeys.push(key);
+    } else if (
+      legacyV2Scripts[key] &&
+      String(pkg.scripts[key]).trim() === String(legacyV2Scripts[key]).trim()
+    ) {
+      pkg.scripts[key] = cmd;
+      migratedCount++;
+      migratedKeys.push(key);
+      managedKeys.push(key);
     } else if (String(pkg.scripts[key]).trim() === String(cmd).trim()) {
       managedKeys.push(key);
     }
   }
 
-  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8');
+  if (!pkgExisted || addedCount > 0 || migratedCount > 0) {
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8');
+  }
   if (!silent) {
     console.log(tr('install.pkgSynced', { count: addedCount }));
+    if (migratedCount > 0) {
+      console.log(tr('install.pkgMigrated', { count: migratedCount }));
+    }
   }
-  return { addedCount, addedKeys, managedKeys, skipped: false };
+  return { addedCount, migratedCount, addedKeys, migratedKeys, managedKeys, skipped: false };
+}
+
+function hasLegacyV2PackageScripts(targetDir) {
+  const pkgPath = path.join(path.resolve(targetDir), 'package.json');
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    if (!pkg || !isPlainObject(pkg.scripts)) return false;
+    const legacyValues = new Set(
+      Object.values((ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.v2Scripts) || {}).map((v) =>
+        String(v).trim()
+      )
+    );
+    return Object.values(pkg.scripts).some((val) => {
+      const str = String(val || '').trim();
+      return legacyValues.has(str) || str.includes('scripts/acm/');
+    });
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Cleans up legacy v2 runtime files under scripts/acm/ while preserving [KEEP] host files
+ * and reporting any Git-tracked legacy files or local MCP configs for user follow-up.
+ */
+function migrateLegacyV2Runtime(targetDir, options = {}) {
+  const resolvedTarget = path.resolve(targetDir);
+  const installedSet = options.installedSet instanceof Set ? options.installedSet : new Set();
+  const skippedSet = options.skippedSet instanceof Set ? options.skippedSet : new Set();
+  const silent = Boolean(options.silent);
+  const lang = options.lang || DEFAULT_LANGUAGE;
+  const tr = createTranslator(lang);
+
+  const legacyV2Files =
+    ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.v2ScriptFiles)
+      ? ACM_MANIFEST.legacy.v2ScriptFiles
+      : [];
+  const metaLegacyFiles = Array.from(installedSet).filter((rel) =>
+    normPosix(rel).startsWith('scripts/acm/')
+  );
+  const candidates = Array.from(
+    new Set(
+      [...legacyV2Files, ...metaLegacyFiles]
+        .map(normPosix)
+        .filter((rel) => rel.startsWith('scripts/acm/'))
+    )
+  );
+
+  const existingDeletables = candidates.filter((rel) => {
+    if (skippedSet.has(rel)) return false;
+    const fullPath = path.resolve(resolvedTarget, rel);
+    return fs.existsSync(fullPath) && fs.statSync(fullPath).isFile();
+  });
+
+  for (const rel of candidates) {
+    if (!skippedSet.has(rel)) {
+      installedSet.delete(rel);
+    }
+  }
+
+  let trackedCount = 0;
+  let hadMcpScript = false;
+
+  if (existingDeletables.length > 0) {
+    try {
+      const gitRes = spawnSync('git', ['ls-files', '--', 'scripts/acm'], {
+        cwd: resolvedTarget,
+        encoding: 'utf-8',
+        shell: false,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      if (!gitRes.error && gitRes.status === 0 && gitRes.stdout && gitRes.stdout.trim()) {
+        trackedCount = gitRes.stdout
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean).length;
+      }
+    } catch (_) {}
+
+    hadMcpScript = existingDeletables.includes('scripts/acm/mcp-server.cjs');
+
+    const candidateDirs = new Set();
+    const scriptsRoot = path.resolve(resolvedTarget, 'scripts');
+    for (const rel of existingDeletables) {
+      const fullPath = path.resolve(resolvedTarget, rel);
+      try {
+        fs.unlinkSync(fullPath);
+      } catch (_) {}
+
+      let cur = path.dirname(fullPath);
+      while (cur && cur !== resolvedTarget) {
+        const relCur = toPosixRel(resolvedTarget, cur);
+        if (relCur !== 'scripts' && !relCur.startsWith('scripts/acm')) {
+          break;
+        }
+        candidateDirs.add(cur);
+        if (cur === scriptsRoot) break;
+        cur = path.dirname(cur);
+      }
+    }
+
+    candidateDirs.add(path.resolve(resolvedTarget, 'scripts', 'acm'));
+    candidateDirs.add(scriptsRoot);
+    const sortedDirs = Array.from(candidateDirs).sort((a, b) => b.length - a.length);
+    for (const dirPath of sortedDirs) {
+      if (!fs.existsSync(dirPath)) continue;
+      try {
+        if (fs.readdirSync(dirPath).length === 0) {
+          fs.rmdirSync(dirPath);
+        }
+      } catch (_) {}
+    }
+
+    if (!silent) {
+      console.log(tr('install.legacyV2Migrated', { count: existingDeletables.length }));
+      if (trackedCount > 0) {
+        console.log(tr('install.legacyV2GitTrackedHint', { count: trackedCount }));
+      }
+      if (hadMcpScript) {
+        console.log(tr('install.legacyV2McpHint'));
+      }
+    }
+  } else {
+    const legacyAcmDir = path.resolve(resolvedTarget, 'scripts', 'acm');
+    if (fs.existsSync(legacyAcmDir)) {
+      try {
+        if (fs.readdirSync(legacyAcmDir).length === 0) {
+          fs.rmdirSync(legacyAcmDir);
+        }
+      } catch (_) {}
+    }
+  }
+
+  return {
+    removedCount: existingDeletables.length,
+    trackedCount,
+    hadMcpScript,
+  };
 }
 
 function updateGitIgnore(targetDir, silent = false, lang = DEFAULT_LANGUAGE, options = {}) {
@@ -986,12 +1245,23 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
       new Set([...prevPackageScripts, ...(pkgResult.managedKeys || [])])
     );
 
+    if (!skipPackageJsonUpdate || !hasLegacyV2PackageScripts(targetDir)) {
+      migrateLegacyV2Runtime(targetDir, {
+        installedSet,
+        skippedSet,
+        silent,
+        lang,
+      });
+    }
+
     fs.mkdirSync(path.dirname(metaPath), { recursive: true });
     fs.writeFileSync(
       metaPath,
       JSON.stringify(
         {
           schemaVersion: 2,
+          version: ACM_MANIFEST.version,
+          runtimeRoot: ACM_MANIFEST.runtime.targetDir,
           language: lang,
           storageProvider: effectiveStorage,
           ruleFiles: mergedRuleFiles,
@@ -1470,6 +1740,197 @@ async function install(targetPath = '.', options = {}) {
 }
 
 /**
+ * Non-destructively upgrades ACM-owned runtime scripts (scripts/acm/**) in an already
+ * initialized v2 host project while preserving [KEEP] skippedExistingFiles and user data.
+ */
+function upgradeInstalledRuntime(targetDir = '.', options = {}) {
+  const force = Boolean(options.force);
+  const silent = Boolean(options.silent);
+  const skipPackageJsonUpdate = Boolean(options.skipPackageJsonUpdate);
+  const resolvedTarget = path.resolve(process.cwd(), targetDir);
+
+  const isV2Initialized =
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'ACM_GOVERNANCE.md')) ||
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'meta.json'));
+
+  const stats = {
+    created: 0,
+    overwritten: 0,
+    skipped: 0,
+    createdFiles: [],
+    overwrittenFiles: [],
+    skippedFiles: [],
+    targetRoot: resolvedTarget,
+  };
+
+  if (!isV2Initialized) {
+    return {
+      upgraded: false,
+      skipped: true,
+      reason: 'not_initialized',
+      fromVersion: null,
+      toVersion: ACM_MANIFEST.version,
+      stats,
+    };
+  }
+
+  const metaPath = getMetaPath(resolvedTarget);
+  const readMetaPath = resolveMetaPath(resolvedTarget);
+  let prevMeta = null;
+  if (fs.existsSync(readMetaPath)) {
+    try {
+      prevMeta = JSON.parse(fs.readFileSync(readMetaPath, 'utf-8'));
+    } catch (_) {
+      prevMeta = null;
+    }
+  }
+
+  const effectiveLang = resolveLanguage(
+    resolvedTarget,
+    normalizeLanguage(options.lang) || (prevMeta && prevMeta.language) || null
+  );
+  const tr = createTranslator(effectiveLang);
+  const fromVersion = readInstalledAcmVersion(resolvedTarget, prevMeta);
+  const toVersion = ACM_MANIFEST.version;
+
+  const installedSet = new Set(
+    Array.isArray(prevMeta && prevMeta.installedFiles)
+      ? prevMeta.installedFiles.map(normPosix).filter(Boolean)
+      : []
+  );
+  const skippedSet = new Set(
+    Array.isArray(prevMeta && prevMeta.skippedExistingFiles)
+      ? prevMeta.skippedExistingFiles.map(normPosix).filter(Boolean)
+      : []
+  );
+
+  if (!silent) {
+    console.log(
+      tr('install.updateStart', {
+        dir: resolvedTarget,
+        from: fromVersion || 'unknown',
+        to: toVersion,
+      })
+    );
+  }
+
+  for (const fileMeta of ACM_MANIFEST.files) {
+    const relPosix = normPosix(fileMeta.path);
+    const srcRel = fileMeta.src || fileMeta.path;
+    const srcPath = path.resolve(ROOT_DIR, srcRel);
+    const destPath = path.resolve(resolvedTarget, fileMeta.path);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Missing ACM runtime script in package bundle: ${srcRel}`);
+    }
+
+    const relDest = path.relative(resolvedTarget, destPath);
+    if (!force && skippedSet.has(relPosix)) {
+      stats.skipped++;
+      stats.skippedFiles.push(relPosix);
+      if (!silent) {
+        console.log(tr('install.copyKeep', { file: relDest }));
+      }
+      continue;
+    }
+
+    const exists = fs.existsSync(destPath);
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.copyFileSync(srcPath, destPath);
+    installedSet.add(relPosix);
+    skippedSet.delete(relPosix);
+
+    if (exists) {
+      stats.overwritten++;
+      stats.overwrittenFiles.push(relPosix);
+      if (!silent) {
+        console.log(tr('install.copyOverwrite', { file: relDest }));
+      }
+    } else {
+      stats.created++;
+      stats.createdFiles.push(relPosix);
+      if (!silent) {
+        console.log(tr('install.copyCreate', { file: relDest }));
+      }
+    }
+  }
+
+  const prevPackageScripts = Array.isArray(prevMeta && prevMeta.packageScripts)
+    ? prevMeta.packageScripts
+    : [];
+  let mergedPackageScripts = [...prevPackageScripts];
+
+  if (!skipPackageJsonUpdate) {
+    const pkgResult = updateTargetPackageJson(resolvedTarget, silent, effectiveLang, {
+      createIfMissing: false,
+    });
+    mergedPackageScripts = Array.from(
+      new Set([...prevPackageScripts, ...(pkgResult.managedKeys || [])])
+    );
+
+    migrateLegacyV2Runtime(resolvedTarget, {
+      installedSet,
+      skippedSet,
+      silent,
+      lang: effectiveLang,
+    });
+
+    const ruleFiles = Array.isArray(prevMeta && prevMeta.ruleFiles) ? prevMeta.ruleFiles : [];
+    for (const relRule of ruleFiles) {
+      const fullRulePath = path.resolve(resolvedTarget, relRule);
+      if (!fs.existsSync(fullRulePath)) continue;
+      const drift = checkRuleContentDrift(fullRulePath);
+      if (drift.status === 'EXACT_MATCH') {
+        injectRuleToFile(fullRulePath, { lang: effectiveLang });
+      }
+    }
+  } else if (hasLegacyV2PackageScripts(resolvedTarget)) {
+    if (!silent) {
+      console.log(tr('install.postinstallLegacyScriptsNotice'));
+    }
+  } else {
+    migrateLegacyV2Runtime(resolvedTarget, {
+      installedSet,
+      skippedSet,
+      silent,
+      lang: effectiveLang,
+    });
+  }
+
+  const nextMeta = {
+    ...(prevMeta && isPlainObject(prevMeta) ? prevMeta : {}),
+    schemaVersion: 2,
+    version: toVersion,
+    runtimeRoot: ACM_MANIFEST.runtime.targetDir,
+    language: (prevMeta && prevMeta.language) || effectiveLang,
+    installedFiles: Array.from(installedSet),
+    skippedExistingFiles: Array.from(skippedSet),
+    packageScripts: mergedPackageScripts,
+  };
+
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+  fs.writeFileSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf-8');
+
+  if (!silent) {
+    console.log(
+      tr('install.updateDone', {
+        created: stats.created,
+        overwritten: stats.overwritten,
+        skipped: stats.skipped,
+        to: toVersion,
+      })
+    );
+  }
+
+  return {
+    upgraded: true,
+    skipped: false,
+    fromVersion,
+    toVersion,
+    stats,
+  };
+}
+
+/**
  * Runs automatic host initialization from npm postinstall unless guarded out.
  */
 async function runPostInstall(env = process.env) {
@@ -1521,8 +1982,56 @@ async function runPostInstall(env = process.env) {
 
   if (
     fs.existsSync(path.join(resolvedInitCwd, '.agents', 'acm', 'ACM_GOVERNANCE.md')) ||
+    fs.existsSync(path.join(resolvedInitCwd, '.agents', 'acm', 'meta.json')) ||
     fs.existsSync(path.join(resolvedInitCwd, '.agents', 'MEMORY_GOVERNANCE.md'))
   ) {
+    const isV2 =
+      fs.existsSync(path.join(resolvedInitCwd, '.agents', 'acm', 'ACM_GOVERNANCE.md')) ||
+      fs.existsSync(path.join(resolvedInitCwd, '.agents', 'acm', 'meta.json'));
+    if (isV2) {
+      const readMetaPath = resolveMetaPath(resolvedInitCwd);
+      let prevMeta = null;
+      if (fs.existsSync(readMetaPath)) {
+        try {
+          prevMeta = JSON.parse(fs.readFileSync(readMetaPath, 'utf-8'));
+        } catch (_) {
+          prevMeta = null;
+        }
+      }
+      const installedVersion = readInstalledAcmVersion(resolvedInitCwd, prevMeta);
+      const cmp = installedVersion ? compareSemver(ACM_MANIFEST.version, installedVersion) : null;
+      if (cmp !== null && cmp > 0) {
+        const upgradeLang = resolveLanguage(
+          resolvedInitCwd,
+          normalizeLanguage(env.ACM_LANG) || null
+        );
+        const tr = createTranslator(upgradeLang);
+        try {
+          console.log(
+            tr('install.postinstallUpgradeStart', {
+              from: installedVersion,
+              to: ACM_MANIFEST.version,
+            })
+          );
+          const result = upgradeInstalledRuntime(resolvedInitCwd, {
+            force: false,
+            silent: false,
+            lang: upgradeLang,
+            skipPackageJsonUpdate: true,
+          });
+          return {
+            skipped: false,
+            upgraded: true,
+            fromVersion: installedVersion,
+            toVersion: ACM_MANIFEST.version,
+            result,
+          };
+        } catch (err) {
+          console.warn(tr('install.postinstallWarn', { message: err.message }));
+          return { skipped: true, reason: err.message, error: err };
+        }
+      }
+    }
     return { skipped: true, reason: 'ACM is already initialized in target project' };
   }
 
@@ -1712,6 +2221,9 @@ module.exports = {
   promptStorageProvider,
   discoverAllBackups,
   promptBackupRestore,
+  compareSemver,
+  readInstalledAcmVersion,
+  upgradeInstalledRuntime,
   install,
   runPostInstall,
   syncHooksJson,

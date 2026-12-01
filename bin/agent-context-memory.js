@@ -8,11 +8,6 @@
 const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
-const { install } = require('../scripts/acm/install-template.cjs');
-const { uninstall } = require('../scripts/acm/uninstall-template.cjs');
-const { checkGitEnvironment, printGitNotice } = require('../scripts/acm/check-git.cjs');
-const { normalizeStorageProvider } = require('../scripts/acm/storage/config.cjs');
-const { normalizeBackupFormat, normalizeBackupTarget } = require('../scripts/acm/backup-archive.cjs');
 const {
   normalizeLanguage,
   parseLangFlag,
@@ -166,23 +161,114 @@ function parseCliArgs(argv = []) {
   };
 }
 
-/**
- * Resolves engine script path, preferring the host project's scripts/acm/ over legacy scripts/ (only when ACM legacy marker exists) or the package bundle.
- */
-function resolveEngineScript(scriptName) {
-  const hostNamespacedScript = path.resolve(process.cwd(), 'scripts', 'acm', scriptName);
-  if (fs.existsSync(hostNamespacedScript)) {
-    return hostNamespacedScript;
+function parseSemver(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^v/i, '');
+  const match = trimmed.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split('.') : [],
+  };
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+
+  const preA = pa.prerelease;
+  const preB = pb.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1;
+  if (preB.length === 0) return -1;
+
+  const len = Math.max(preA.length, preB.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= preA.length) return -1;
+    if (i >= preB.length) return 1;
+    const idA = preA[i];
+    const idB = preB[i];
+    if (idA === idB) continue;
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) {
+      return Number(idA) > Number(idB) ? 1 : -1;
+    }
+    if (numA !== numB) {
+      return numA ? -1 : 1;
+    }
+    return idA < idB ? -1 : 1;
   }
-  const hasLegacyAcmMarker = fs.existsSync(path.resolve(process.cwd(), 'scripts', 'acm-manifest.cjs'));
-  if (hasLegacyAcmMarker) {
-    const hostLegacyScript = path.resolve(process.cwd(), 'scripts', scriptName);
-    if (fs.existsSync(hostLegacyScript)) {
-      return hostLegacyScript;
+  return 0;
+}
+
+function readHostManifestVersion(manifestPath) {
+  if (!manifestPath || !fs.existsSync(manifestPath)) return null;
+  try {
+    const content = fs.readFileSync(manifestPath, 'utf-8');
+    const match = content.match(
+      /const\s+fallback\s*=\s*['"]([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)['"]/
+    );
+    return match && match[1] ? match[1] : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Resolves engine script path across 3 generations:
+ * 1) Isolated .agents/acm/runtime/ (current v2)
+ * 2) Legacy scripts/acm/ (prior v2)
+ * 3) Legacy scripts/ (v1, only when scripts/acm-manifest.cjs exists)
+ * Falls back to package bundle whenever no host script exists or package bundle is strictly newer.
+ */
+function resolveEngineScript(scriptName, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const bundleScript = path.resolve(__dirname, '../scripts/acm', scriptName);
+  const hasBundle = fs.existsSync(bundleScript);
+
+  const candidates = [
+    {
+      script: path.resolve(cwd, '.agents', 'acm', 'runtime', scriptName),
+      manifest: path.resolve(cwd, '.agents', 'acm', 'runtime', 'acm-manifest.cjs'),
+      requireManifest: false,
+    },
+    {
+      script: path.resolve(cwd, 'scripts', 'acm', scriptName),
+      manifest: path.resolve(cwd, 'scripts', 'acm', 'acm-manifest.cjs'),
+      requireManifest: false,
+    },
+    {
+      script: path.resolve(cwd, 'scripts', scriptName),
+      manifest: path.resolve(cwd, 'scripts', 'acm-manifest.cjs'),
+      requireManifest: true,
+    },
+  ];
+
+  for (const cand of candidates) {
+    if (cand.requireManifest && !fs.existsSync(cand.manifest)) {
+      continue;
+    }
+    if (fs.existsSync(cand.script)) {
+      const hostVersion = readHostManifestVersion(cand.manifest);
+      if (hostVersion && hasBundle) {
+        const cmp = compareSemver(pkgVersion, hostVersion);
+        if (cmp !== null && cmp > 0) {
+          return bundleScript;
+        }
+      }
+      return cand.script;
     }
   }
-  const bundleScript = path.resolve(__dirname, '../scripts/acm', scriptName);
-  if (fs.existsSync(bundleScript)) {
+
+  if (hasBundle) {
     return bundleScript;
   }
   return null;
@@ -244,6 +330,7 @@ const DB_COMMANDS = new Set([
 
 const KNOWN_COMMANDS = new Set([
   'init',
+  'update',
   'uninstall',
   'remove',
   'check-git',
@@ -302,6 +389,7 @@ function isImplicitInitInvocation(firstArg) {
 }
 
 function ensureGit(actionName, explicitLang = null) {
+  const { checkGitEnvironment } = require('../scripts/acm/check-git.cjs');
   const gitEnv = checkGitEnvironment(process.cwd());
   if (!gitEnv.available || !gitEnv.isRepo) {
     const tr = createTranslator(resolveLanguage(process.cwd(), explicitLang));
@@ -353,6 +441,7 @@ async function main() {
       const parsed = parseCliArgs(commandArgs);
       let storage = null;
       if (parsed.storage !== null) {
+        const { normalizeStorageProvider } = require('../scripts/acm/storage/config.cjs');
         storage = normalizeStorageProvider(parsed.storage);
         if (!storage) {
           const tr = createTranslator(resolveLanguage(process.cwd(), effectiveLang));
@@ -361,6 +450,7 @@ async function main() {
         }
       }
       try {
+        const { install } = require('../scripts/acm/install-template.cjs');
         const result = await install(parsed.targetDir, {
           force: parsed.force,
           ruleFile: parsed.ruleFile,
@@ -384,26 +474,56 @@ async function main() {
       break;
     }
 
+    case 'update': {
+      const parsed = parseCliArgs(commandArgs);
+      try {
+        const { upgradeInstalledRuntime } = require('../scripts/acm/install-template.cjs');
+        const result = upgradeInstalledRuntime(parsed.targetDir, {
+          force: parsed.force,
+          lang: effectiveLang,
+          silent: false,
+        });
+        if (result && result.reason === 'not_initialized') {
+          const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
+          console.error(
+            tr('install.updateNotInitialized', {
+              dir: path.resolve(process.cwd(), parsed.targetDir),
+            })
+          );
+          process.exit(1);
+        }
+      } catch (err) {
+        const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
+        console.error(tr('install.updateException'), err.message);
+        process.exit(1);
+      }
+      break;
+    }
+
     case 'uninstall':
     case 'remove': {
       const parsed = parseCliArgs(args.slice(1));
-      if (parsed.backupFormat !== null) {
-        const normFmt = normalizeBackupFormat(parsed.backupFormat);
-        if (!normFmt) {
-          const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
-          console.error(tr('cli.unsupportedBackupFormat', { format: parsed.backupFormat }));
-          process.exit(1);
+      if (parsed.backupFormat !== null || parsed.backupTarget !== null) {
+        const { normalizeBackupFormat, normalizeBackupTarget } = require('../scripts/acm/backup-archive.cjs');
+        if (parsed.backupFormat !== null) {
+          const normFmt = normalizeBackupFormat(parsed.backupFormat);
+          if (!normFmt) {
+            const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
+            console.error(tr('cli.unsupportedBackupFormat', { format: parsed.backupFormat }));
+            process.exit(1);
+          }
         }
-      }
-      if (parsed.backupTarget !== null) {
-        const normTgt = normalizeBackupTarget(parsed.backupTarget);
-        if (!normTgt) {
-          const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
-          console.error(tr('cli.unsupportedBackupTarget', { target: parsed.backupTarget }));
-          process.exit(1);
+        if (parsed.backupTarget !== null) {
+          const normTgt = normalizeBackupTarget(parsed.backupTarget);
+          if (!normTgt) {
+            const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
+            console.error(tr('cli.unsupportedBackupTarget', { target: parsed.backupTarget }));
+            process.exit(1);
+          }
         }
       }
       try {
+        const { uninstall } = require('../scripts/acm/uninstall-template.cjs');
         const result = await uninstall(parsed.targetDir, {
           force: parsed.force,
           nonInteractive: parsed.nonInteractive,
@@ -428,6 +548,7 @@ async function main() {
     }
 
     case 'check-git': {
+      const { checkGitEnvironment, printGitNotice } = require('../scripts/acm/check-git.cjs');
       const status = checkGitEnvironment();
       printGitNotice(status, resolveLanguage(process.cwd(), effectiveLang));
       break;

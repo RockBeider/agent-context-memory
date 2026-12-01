@@ -615,13 +615,19 @@ function parseMcpArgs(argv = []) {
  */
 function buildMcpConfigSnippets(rootDir = process.cwd()) {
   const resolvedRoot = path.resolve(rootDir);
-  const localScriptPath = path.join(resolvedRoot, 'scripts', 'acm', 'mcp-server.cjs').replace(/\\/g, '/');
+  const newRuntimeScript = path.join(resolvedRoot, '.agents', 'acm', 'runtime', 'mcp-server.cjs');
+  const legacyV2Script = path.join(resolvedRoot, 'scripts', 'acm', 'mcp-server.cjs');
+  const chosenScript =
+    !fs.existsSync(newRuntimeScript) && fs.existsSync(legacyV2Script)
+      ? legacyV2Script
+      : newRuntimeScript;
+  const localScriptPath = chosenScript.replace(/\\/g, '/');
   return {
     recommendedNpx: {
       mcpServers: {
         'agent-context-memory': {
           command: 'npx',
-          args: ['-y', 'agent-context-memory', 'mcp'],
+          args: ['-y', 'agent-context-memory@latest', 'mcp'],
           env: {
             ACM_ROOT_DIR: resolvedRoot.replace(/\\/g, '/'),
           },
@@ -640,7 +646,7 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
       mcpServers: {
         'agent-context-memory': {
           command: 'npx',
-          args: ['-y', 'agent-context-memory', 'mcp'],
+          args: ['-y', 'agent-context-memory@latest', 'mcp'],
         },
       },
       note: 'Omit fixed ACM_ROOT_DIR / --root and pass optional rootDir per tool call to isolate multiple workspaces safely.',

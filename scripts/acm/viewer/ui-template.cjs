@@ -5,7 +5,61 @@
  * 로컬 HTTP(acm ui), 정적 HTML 스냅샷(export --format=html), MCP Apps 공용.
  */
 
-const { BUNDLE_CSS, BUNDLE_JS } = require('./ui-bundle.cjs');
+const fs = require('fs');
+const path = require('path');
+
+const DEFAULT_BUNDLE_PATH = require.resolve('./ui-bundle.cjs');
+const bundleCache = new Map();
+
+/**
+ * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ */
+function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
+  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
+  const cached = bundleCache.get(resolvedPath);
+
+  let sig = '';
+  try {
+    const stat = fs.statSync(resolvedPath);
+    sig = `${stat.mtimeMs}:${stat.size}`;
+    if (cached && cached.sig === sig) {
+      return cached.bundle;
+    }
+  } catch (err) {
+    if (cached && cached.bundle) {
+      return cached.bundle;
+    }
+    throw err;
+  }
+
+  const prevModule = require.cache[resolvedPath];
+  try {
+    delete require.cache[resolvedPath];
+    const loaded = require(resolvedPath);
+    if (
+      !loaded ||
+      typeof loaded.BUNDLE_CSS !== 'string' ||
+      typeof loaded.BUNDLE_JS !== 'string'
+    ) {
+      throw new Error(`Invalid viewer bundle exports: ${resolvedPath}`);
+    }
+    const bundle = {
+      BUNDLE_CSS: loaded.BUNDLE_CSS,
+      BUNDLE_JS: loaded.BUNDLE_JS,
+    };
+    bundleCache.set(resolvedPath, { sig, bundle });
+    return bundle;
+  } catch (err) {
+    if (prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    if (cached && cached.bundle) {
+      return cached.bundle;
+    }
+    throw err;
+  }
+}
 
 function escapeHtml(value) {
   return String(value === null || value === undefined ? '' : value)
@@ -263,7 +317,9 @@ function renderViewerHtml({
   snapshot = null,
   initialTab = 'tasks',
   hostLabel = '',
+  bundlePath,
 } = {}) {
+  const { BUNDLE_CSS, BUNDLE_JS } = loadViewerBundle(bundlePath);
   const effLang = lang === 'ko' ? 'ko' : 'en';
   const copy = UI_COPY[effLang];
   const writable = mode !== 'snapshot' && !readOnly;
@@ -297,6 +353,7 @@ function renderViewerHtml({
 module.exports = {
   escapeHtml,
   serializeInlineJson,
+  loadViewerBundle,
   renderViewerHtml,
   UI_COPY,
 };

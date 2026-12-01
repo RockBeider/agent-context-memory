@@ -146,23 +146,40 @@ async function runTests() {
       snippets.recommendedNpx &&
         snippets.recommendedNpx.mcpServers &&
         snippets.recommendedNpx.mcpServers['agent-context-memory'] &&
+        snippets.recommendedNpx.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest') &&
         snippets.recommendedNpx.mcpServers['agent-context-memory'].args.includes('mcp'),
-      'Invalid recommendedNpx config snippet'
+      'Invalid recommendedNpx config snippet (expected agent-context-memory@latest)'
     );
     assert.ok(
       snippets.localNodeScript &&
         snippets.localNodeScript.mcpServers &&
         snippets.localNodeScript.mcpServers['agent-context-memory'] &&
         snippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/scripts/acm/mcp-server.cjs'),
-      'Invalid localNodeScript config snippet (expected scripts/acm/mcp-server.cjs)'
+      'Invalid localNodeScript config snippet in source repo (expected scripts/acm/mcp-server.cjs fallback)'
+    );
+
+    const hostSnippetsRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'mcp', '--print-config', '--json', `--root=${tempRoot}`],
+      { cwd: tempRoot, encoding: 'utf-8' }
+    );
+    assert.strictEqual(hostSnippetsRes.status, 0, `host mcp --print-config --json failed: ${hostSnippetsRes.stderr || hostSnippetsRes.stdout}`);
+    const hostSnippets = JSON.parse(hostSnippetsRes.stdout);
+    assert.ok(
+      hostSnippets.localNodeScript &&
+        hostSnippets.localNodeScript.mcpServers &&
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'] &&
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/.agents/acm/runtime/mcp-server.cjs'),
+      'Invalid localNodeScript config snippet for host project (expected .agents/acm/runtime/mcp-server.cjs)'
     );
     assert.ok(
       snippets.globalMultiWorkspace &&
         snippets.globalMultiWorkspace.mcpServers &&
         snippets.globalMultiWorkspace.mcpServers['agent-context-memory'] &&
+        snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest') &&
         snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].args.includes('mcp') &&
         !snippets.globalMultiWorkspace.mcpServers['agent-context-memory'].env,
-      'Invalid globalMultiWorkspace config snippet'
+      'Invalid globalMultiWorkspace config snippet (expected agent-context-memory@latest)'
     );
 
     const printHumanRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config'], {
