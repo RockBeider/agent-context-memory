@@ -26,10 +26,15 @@
     <circle cx="16.5" cy="13" r="2.2" fill="#10B981"/>
 
     <text x="30" y="17" fill="#09090B" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="13.5" font-weight="700">ACM Local Viewer</text>
-    <rect x="158" y="4" width="90" height="18" rx="9" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
-    <text x="203" y="16" fill="#52525B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">SQLite &#183; 384 KB</text>
+    <rect x="156" y="4" width="44" height="18" rx="9" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="178" y="16" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
+    <rect x="206" y="4" width="90" height="18" rx="9" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
+    <text x="251" y="16" fill="#52525B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">SQLite &#183; 384 KB</text>
 
     <!-- Header Action Buttons -->
+    <rect x="320" y="2" width="52" height="22" rx="6" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
+    <text x="346" y="16.5" fill="#18181B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Cloud</text>
+
     <rect x="378" y="2" width="60" height="22" rx="6" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
     <text x="408" y="16.5" fill="#18181B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Compact</text>
 
@@ -165,6 +170,10 @@
   <!-- Compact Header -->
   <g transform="translate(632, 54)">
     <text x="0" y="16" fill="#09090B" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="13" font-weight="700">ACM Memory</text>
+    <rect x="90" y="4" width="40" height="17" rx="8.5" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="110" y="15.5" fill="#1D4ED8" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
+    <rect x="158" y="2" width="48" height="21" rx="6" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
+    <text x="182" y="16" fill="#18181B" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Cloud</text>
     <rect x="212" y="2" width="52" height="21" rx="6" fill="#2563EB"/>
     <text x="238" y="16" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">+ New</text>
 
@@ -175,6 +184,8 @@
       <text x="52" y="13" fill="#52525B" font-family='ui-sans-serif, sans-serif' font-size="11">Patterns</text>
       <text x="114" y="13" fill="#52525B" font-family='ui-sans-serif, sans-serif' font-size="11">ADRs</text>
       <text x="158" y="13" fill="#52525B" font-family='ui-sans-serif, sans-serif' font-size="11">Archive</text>
+      <rect x="202" y="0" width="62" height="16" rx="5" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="1"/>
+      <text x="233" y="11.5" fill="#52525B" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">my-app &#9662;</text>
       <line x1="0" y1="20" x2="264" y2="20" stroke="#E4E4E7" stroke-width="1"/>
     </g>
   </g>
