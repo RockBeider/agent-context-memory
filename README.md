@@ -57,7 +57,7 @@
 
 - **Zero-Setup Stdio MCP Server (14 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
 
-- **Clean Per-Task Commits & Non-Git Support**: Commits only `[Ready]` tasks individually via `.agents/acm/runtime/group-status.cjs`, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
+- **Isolated Host Runtime & Monorepo / Non-Git Support**: Installs runtime scripts into `.agents/acm/runtime/` (`.gitignore`-isolated, keeping host `scripts/` clean), commits `[Ready]` tasks individually even in subdirectories under a parent `.git` monorepo, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -96,6 +96,17 @@ npx agent-context-memory mcp --print-config     # print MCP config JSON for your
 > **Node.js `>=22.13.0`** is required for built-in `node:sqlite`. Starting in **v0.3.1**, ACM selectively suppresses Node 22's `node:sqlite` `ExperimentalWarning` internally so `--json` CLI and stdio MCP output never breaks while other warnings still surface.
 >
 > Existing Markdown records under `.agents/acm/` (or legacy `.agents/`) are imported into `.agents/acm/local/memory.db` automatically on setup, and previous local or Git backups (`acm-backups`) are detected for optional restore (`--restore-backup`).
+
+<details>
+<summary><strong>Isolated Runtime, Non-Destructive Upgrades (<code>acm update</code>) &amp; Auto-Update (v0.5.0+)</strong></summary>
+
+<br/>
+
+- **Isolated Runtime (`.agents/acm/runtime/`)**: Host runtime files live inside `.agents/acm/runtime/` (covered by `/.agents/acm/` in `.gitignore`), keeping your repository's `scripts/` directory and Git history clean. Backup and restore (`uninstall`, `cloud pull`) automatically exclude and protect `.agents/acm/runtime/`.
+- **Non-Destructive Upgrade & Legacy Migration (`acm update`)**: Running `npx agent-context-memory update` upgrades `.agents/acm/runtime/` while preserving your tasks, memories, `[KEEP]` files, and customized rules. For projects originally set up on `v0.4.0` or earlier (`scripts/acm/`), `acm update` automatically migrates `package.json` scripts, legacy `scripts/acm/` files, and unmodified rule blocks, and refreshes any already-installed Antigravity plugin.
+- **Auto-Update, Bundle Priority & Hot Reload**: `npm postinstall` automatically upgrades `.agents/acm/runtime/` when a newer package version is installed (preserving legacy `scripts/acm/` paths untouched to respect the `package.json` immutability contract during `postinstall`—run `acm update` explicitly to migrate `package.json`). The `acm` CLI prefers the newer package bundle when it outpaces the host runtime, and long-lived `acm mcp` servers hot-reload `ui-bundle.cjs` without restarting.
+
+</details>
 
 <details>
 <summary><strong>Alternative Installs (<code>npm install</code>, Global CLI, Local Script &amp; Advanced Flags)</strong></summary>
@@ -316,6 +327,7 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Stops immediately on <code>Ctrl+C</code> (no background daemon)<br/>
       &#8226; Host/Origin validation + per-session CSRF token<br/>
       &#8226; Keyboard navigation (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
+      &#8226; Header version badge &amp; Cloud Sync modal (status, push/pull, <code>readOnly</code> guard)<br/>
       &#8226; Task create/edit, Dry-Run Compact modal &amp; JSON/HTML export
     </td>
   </tr>
@@ -443,10 +455,10 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` workspace, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), subagents (`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` skill, and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
-| **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration |
-| **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration |
-| **Codex / Copilot** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, and task-based Git workflow |
+| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
+| **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
+| **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
+| **Codex / Copilot (VS Code)** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
 | **OpenCode** | `AGENTS.md` | Markdown rule contract, lightweight keyword search, and `acm` CLI / MCP workflow |
 
 </details>
@@ -672,6 +684,31 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 </details>
 
+<details>
+<summary><strong>Multi-IDE Sync Options &amp; Target Config Paths (<code>acm mcp --sync-plugin</code>)</strong></summary>
+
+<br/>
+
+Safely merges `agent-context-memory` into existing IDE configs without overwriting unrelated servers. Malformed JSON files are never overwritten (`parse_error`), and `--dedupe-global` saves a timestamped `.acm-backup-*.json` copy before removing duplicates.
+
+| Option / Env Var | Values / Default | Description |
+| :--- | :--- | :--- |
+| `--ide=<targets>` | `antigravity`, `vscode`, `cursor`, `claude`, `windsurf`, `all` (default: `antigravity`) | Comma-separated target IDE(s) |
+| `--scope=<scope>` | `project` \| `global` | Overrides scope (`vscode` &amp; `claude` default `project`; `cursor` defaults `global`; `windsurf` is `global` only) |
+| `--dedupe-global` | Flag (`antigravity` only) | Backs up and removes duplicate `agent-context-memory` from `~/.gemini/config/mcp_config.json` |
+| `--dry-run` / `--json` | Flags | Preview target paths and merged JSON without writing / output structured JSON |
+| `ACM_SKIP_PLUGIN_SYNC=1` | Env var | Skips automatic sync of existing Antigravity plugins during `postinstall` and `acm update` (auto-skipped in CI) |
+
+| IDE | `project` Scope Path | `global` Scope Path | Notes |
+| :--- | :--- | :--- | :--- |
+| **Antigravity IDE** | — | `~/.gemini/config/plugins/agent-context-memory/{plugin.json,mcp_config.json}` | Refreshed automatically on `acm update` / `postinstall` when already installed |
+| **VS Code** | `.vscode/mcp.json` | OS User `Code/User/mcp.json` | Uses `servers` schema with `"type": "stdio"` |
+| **Cursor** | `.cursor/mcp.json` | `~/.cursor/mcp.json` | Default scope: `global` |
+| **Claude Code** | `.mcp.json` | `~/.claude.json` | Default scope: `project` |
+| **Windsurf** | — | `~/.codeium/windsurf/mcp_config.json` | `global` scope only |
+
+</details>
+
 <br/>
 
 ### MCP Tools Reference (14 Tools)
@@ -729,8 +766,9 @@ npx agent-context-memory search "atomic commit" --budget=1500 --json
 # Install templates and initialize
 npx agent-context-memory init [path] [options]
 
-# Non-destructively upgrade host runtime (.agents/acm/runtime/) while keeping user data & [KEEP] files
-# (also triggered automatically by npm postinstall on newer package versions)
+# Non-destructively upgrade host runtime (.agents/acm/runtime/) while keeping user data & [KEEP] files;
+# migrates legacy scripts/acm/ + package.json scripts + unmodified rule blocks and refreshes existing Antigravity plugin
+# (npm postinstall also upgrades runtime automatically while leaving legacy package.json untouched until `acm update` runs)
 npx agent-context-memory update [path] [--force]
 
 # Back up and safely remove ACM files (alias: remove)
@@ -953,6 +991,7 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 | **Commit Hygiene** | `git add .` mixes unrelated files together | Commits only `[Ready]` tasks separately after verifying no leftover conflict markers |
 | **Safe Cleanup** | Manual deletes risk losing active work or custom rules | Task Hygiene guards active states; manifest-tracked `uninstall` backs up and removes only ACM assets |
 | **Non-Git Folders** | Git-only scripts fail with errors | Auto-detects non-Git folders and switches cleanly to Memory Viewer + user-confirmed archive |
+| **Monorepo &amp; Repo Hygiene** | ACM scripts pollute `scripts/` or fail in subpackages under a parent `.git` | Runtime isolates inside `.agents/acm/runtime/` (`.gitignore`); Git commands resolve parent `.git` monorepo roots cleanly |
 | **Multi-PC Sync** | Manual file copies or committing personal AI notes into project Git | Opt-in `acm cloud` syncs across PCs via a private GitHub vault or cloud folder without touching project Git |
 
 <br/>
@@ -979,6 +1018,7 @@ agent-context-memory/
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
+│   ├── ide-plugin-sync.cjs     # Non-destructive MCP config & Antigravity plugin sync (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
