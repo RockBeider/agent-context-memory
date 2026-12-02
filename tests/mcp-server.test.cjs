@@ -1052,6 +1052,174 @@ async function runTests() {
     assert.strictEqual(rootsExit, 0);
     console.log('[PASS] Bidirectional MCP roots/list workspace switching verified.');
 
+    // 3-13b. Plugin cwd isolation: exclude IDE plugin dir even when basename matches project dir
+    console.log('[Stage 4b] Verify IDE plugin cwd exclusion and uninitialized viewer write guard');
+    const pluginCwd = path.join(
+      tempRoot,
+      'fake-home',
+      '.gemini',
+      'config',
+      'plugins',
+      'agent-context-memory'
+    );
+    fs.mkdirSync(pluginCwd, { recursive: true });
+    fs.writeFileSync(path.join(pluginCwd, 'plugin.json'), '{"name":"agent-context-memory"}\n');
+    fs.writeFileSync(path.join(pluginCwd, 'mcp_config.json'), '{"mcpServers":{}}\n');
+
+    const projDir = path.join(tempRoot, 'workspace', 'agent-context-memory');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projDir, 'package.json'),
+      JSON.stringify({ name: 'same-basename-project', version: '1.0.0', scripts: {} }, null, 2)
+    );
+    const initProjRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite', '--lang=en'],
+      { cwd: projDir, encoding: 'utf-8' }
+    );
+    assert.strictEqual(initProjRes.status, 0, `projDir init failed: ${initProjRes.stderr || initProjRes.stdout}`);
+
+    const pluginProc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
+      cwd: pluginCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, ACM_HOME: acmHomeDir },
+    });
+    activeProc = pluginProc;
+    const pluginClient = createMcpClient(pluginProc, (srvReq) => {
+      if (srvReq.method === 'roots/list') {
+        return {
+          roots: [
+            {
+              uri: pathToFileURL(projDir).href,
+              name: path.basename(projDir),
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    await pluginClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'plugin-roots-test', version: '1.0' },
+      },
+      111
+    );
+    pluginClient.sendNotification('notifications/initialized', {});
+
+    const pluginViewer = (
+      await pluginClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 112)
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(pluginViewer.rootDir),
+      path.resolve(projDir),
+      'acm_viewer must select projDir instead of pluginCwd'
+    );
+    assert.strictEqual(pluginViewer.workspaces.length, 1, 'pluginCwd must be excluded from workspaces');
+    assert.strictEqual(path.resolve(pluginViewer.workspaces[0].path), path.resolve(projDir));
+    assert.strictEqual(pluginViewer.overview.initialized, true);
+    assert.strictEqual(pluginViewer.overview.isPluginOrInternalDir, false);
+
+    const pluginWsRes = (
+      await pluginClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'workspaces' } },
+        113
+      )
+    ).result.structuredContent;
+    assert.strictEqual(path.resolve(pluginWsRes.activeRootDir), path.resolve(projDir));
+    assert.strictEqual(pluginWsRes.workspaces.length, 1);
+    assert.strictEqual(
+      pluginWsRes.workspaces.some((w) => path.resolve(w.path) === path.resolve(pluginCwd)),
+      false
+    );
+
+    const pluginWriteBlocked = await pluginClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'task_upsert',
+          rootDir: pluginCwd,
+          payload: { title: 'Should Fail' },
+        },
+      },
+      114
+    );
+    assert.strictEqual(pluginWriteBlocked.result.isError, true, 'task_upsert in pluginCwd must fail');
+    assert.strictEqual(
+      fs.existsSync(path.join(pluginCwd, '.agents')),
+      false,
+      'pluginCwd must never receive .agents directory'
+    );
+
+    const pluginCloudBlocked = await pluginClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'cloud_push',
+          rootDir: pluginCwd,
+          payload: { dryRun: true },
+        },
+      },
+      115
+    );
+    assert.strictEqual(pluginCloudBlocked.result.isError, true, 'cloud_push in pluginCwd must fail');
+
+    const pluginExit = await pluginClient.close();
+    assert.strictEqual(pluginExit, 0);
+
+    const pluginEmptyProc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
+      cwd: pluginCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, ACM_HOME: acmHomeDir },
+    });
+    activeProc = pluginEmptyProc;
+    const pluginEmptyClient = createMcpClient(pluginEmptyProc, (srvReq) => {
+      if (srvReq.method === 'roots/list') {
+        return { roots: [] };
+      }
+      return {};
+    });
+    await pluginEmptyClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'plugin-empty-roots-test', version: '1.0' },
+      },
+      121
+    );
+    pluginEmptyClient.sendNotification('notifications/initialized', {});
+
+    const emptyViewer = (
+      await pluginEmptyClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 122)
+    ).result.structuredContent;
+    assert.strictEqual(emptyViewer.workspaces.length, 0);
+    assert.strictEqual(emptyViewer.overview.initialized, false);
+    assert.strictEqual(emptyViewer.overview.isPluginOrInternalDir, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginCwd, '.agents')), false);
+
+    const emptyWsRes = (
+      await pluginEmptyClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'workspaces' } },
+        123
+      )
+    ).result.structuredContent;
+    assert.strictEqual(emptyWsRes.workspaces.length, 0);
+    assert.strictEqual(emptyWsRes.activeRootDir, '');
+
+    const pluginEmptyExit = await pluginEmptyClient.close();
+    assert.strictEqual(pluginEmptyExit, 0);
+    console.log('[PASS] IDE plugin cwd exclusion and uninitialized write guards verified.');
+
     // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)
     console.log('[Stage 5] Verify multi-IDE MCP config and Antigravity plugin sync (--sync-plugin)');
     const ideHome = path.join(tempRoot, 'ide-home');

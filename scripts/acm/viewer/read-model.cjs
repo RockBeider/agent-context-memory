@@ -159,9 +159,43 @@ function isAcmWorkspace(dirPath) {
       path.join(resolved, '.agents', 'acm', 'ACM_GOVERNANCE.md'),
       path.join(resolved, '.agents', 'acm', 'local', 'memory.db'),
       path.join(resolved, '.agents', 'acm', 'meta.json'),
+      path.join(resolved, '.agents', 'acm', 'task', 'task.md'),
       path.join(resolved, '.agents', 'MEMORY_GOVERNANCE.md'),
+      path.join(resolved, '.agents', 'task', 'task.md'),
     ];
     return markers.some((m) => fs.existsSync(m));
+  } catch (_) {
+    return false;
+  }
+}
+
+const IDE_INTERNAL_PATH_PATTERNS = [
+  /(^|\/)\.gemini\/config\/plugins(\/|$)/,
+  /(^|\/)\.gemini\/antigravity(\/|$)/,
+  /(^|\/)\.codeium\/windsurf(\/|$)/,
+  /(^|\/)\.claude\/plugins(\/|$)/,
+  /(^|\/)\.cursor\/extensions(\/|$)/,
+  /(^|\/)\.vscode\/extensions(\/|$)/,
+];
+
+/**
+ * Checks whether a directory is an IDE plugin/extension or internal config directory.
+ */
+function isIdeInternalOrPluginDir(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  try {
+    const resolved = path.resolve(dirPath.trim());
+    const norm = resolved.replace(/\\/g, '/').toLowerCase();
+    if (IDE_INTERNAL_PATH_PATTERNS.some((re) => re.test(norm))) {
+      return true;
+    }
+    if (
+      fs.existsSync(path.join(resolved, 'plugin.json')) &&
+      fs.existsSync(path.join(resolved, 'mcp_config.json'))
+    ) {
+      return true;
+    }
+    return false;
   } catch (_) {
     return false;
   }
@@ -170,12 +204,27 @@ function isAcmWorkspace(dirPath) {
 /**
  * Normalizes, deduplicates, and summarizes candidate workspaces for the viewer switcher.
  */
-function listViewerWorkspaces(activeRootDir, candidateRoots = []) {
-  const activeResolved = path.resolve(activeRootDir || process.cwd());
-  const activeKey = normalizeWorkspaceKey(activeResolved);
+function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) {
+  const activeResolved =
+    typeof activeRootDir === 'string' && activeRootDir.trim()
+      ? path.resolve(activeRootDir.trim())
+      : null;
+  const activeKey = activeResolved ? normalizeWorkspaceKey(activeResolved) : null;
+  const excludeFallbackKeys = new Set(
+    (options && Array.isArray(options.excludeUninitializedFallbackRoots)
+      ? options.excludeUninitializedFallbackRoots
+      : []
+    )
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map((p) => normalizeWorkspaceKey(p.trim()))
+  );
+
   const seen = new Set();
-  const out = [];
-  const rawList = [activeResolved, ...(Array.isArray(candidateRoots) ? candidateRoots : [])];
+  const entries = [];
+  const rawList = [
+    ...(activeResolved ? [activeResolved] : []),
+    ...(Array.isArray(candidateRoots) ? candidateRoots : []),
+  ];
 
   for (const raw of rawList) {
     if (!raw || typeof raw !== 'string' || !raw.trim()) continue;
@@ -189,15 +238,41 @@ function listViewerWorkspaces(activeRootDir, candidateRoots = []) {
     const key = normalizeWorkspaceKey(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
+    const initialized = isAcmWorkspace(resolved);
+    if (isIdeInternalOrPluginDir(resolved) && !initialized) continue;
+    entries.push({
       path: resolved,
+      key,
       name: path.basename(resolved) || resolved,
-      initialized: isAcmWorkspace(resolved),
-      active: key === activeKey,
+      initialized,
+      active: activeKey !== null && key === activeKey,
     });
   }
 
-  return out;
+  const hasOtherValid = entries.some((it) => !excludeFallbackKeys.has(it.key) || it.initialized);
+  const filtered = hasOtherValid
+    ? entries.filter((it) => !(excludeFallbackKeys.has(it.key) && !it.initialized))
+    : entries;
+
+  const nameCounts = new Map();
+  for (const item of filtered) {
+    nameCounts.set(item.name, (nameCounts.get(item.name) || 0) + 1);
+  }
+
+  return filtered.map((item) => {
+    let label = item.name;
+    if ((nameCounts.get(item.name) || 0) > 1) {
+      const parent = path.basename(path.dirname(item.path));
+      label = parent ? `${parent}/${item.name}` : item.path;
+    }
+    return {
+      path: item.path,
+      name: item.name,
+      label,
+      initialized: item.initialized,
+      active: item.active,
+    };
+  });
 }
 
 /**
@@ -223,6 +298,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
       acmVersion: ACM_MANIFEST.version,
       rootDir: resolvedRoot,
       workspaceName: path.basename(resolvedRoot) || resolvedRoot,
+      initialized: isAcmWorkspace(resolvedRoot),
+      isPluginOrInternalDir: isIdeInternalOrPluginDir(resolvedRoot),
       provider: stats.provider || (config.storage && config.storage.provider) || 'markdown',
       schemaVersion: String(stats.schemaVersion || ''),
       dbSizeBytes: Number(stats.dbSizeBytes) || 0,
@@ -495,12 +572,24 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
 }
 
 /**
+ * Rejects viewer write operations on directories where ACM has not been initialized.
+ */
+function assertInitializedWorkspace(resolvedRoot, tr) {
+  if (!isAcmWorkspace(resolvedRoot)) {
+    const err = new Error(tr('viewer.uninitializedWorkspaceBlocked', { rootDir: resolvedRoot }));
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+/**
  * Safely creates or updates a task from the viewer while blocking direct 'done' transitions and enforcing Ready validation.
  */
 function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -565,6 +654,7 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -615,6 +705,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -660,6 +751,7 @@ function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null }
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   const compactOpts = {
     dryRun: Boolean(options.dryRun),
@@ -706,6 +798,7 @@ module.exports = {
   WRITABLE_TASK_STATUSES,
   normalizeRecordForViewer,
   isAcmWorkspace,
+  isIdeInternalOrPluginDir,
   listViewerWorkspaces,
   getViewerOverview,
   listViewerItems,

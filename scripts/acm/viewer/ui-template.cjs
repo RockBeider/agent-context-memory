@@ -194,6 +194,10 @@ const UI_COPY = {
     versionLabel: 'Version',
     workspace: 'Workspace',
     switchWorkspace: 'Switch Workspace',
+    uninitializedBanner:
+      'ACM is not initialized in this folder. Write actions are disabled (run "npx -y agent-context-memory init").',
+    noWorkspaceHint:
+      'No ACM project workspace detected. Open a project folder to inspect or manage ACM memory.',
     cloudSync: 'Cloud Sync',
     cloudTitle: 'ACM Cloud Sync',
     cloudLoading: 'Checking cloud sync status...',
@@ -330,6 +334,10 @@ const UI_COPY = {
     versionLabel: '버전',
     workspace: '워크스페이스',
     switchWorkspace: '워크스페이스 전환',
+    uninitializedBanner:
+      '이 폴더에는 ACM이 초기화되지 않았습니다. 쓰기 기능이 제한됩니다 ("npx -y agent-context-memory init" 실행 필요).',
+    noWorkspaceHint:
+      '열려 있는 ACM 프로젝트 워크스페이스가 감지되지 않았습니다. 프로젝트 폴더를 열어주세요.',
     cloudSync: '클라우드 동기화',
     cloudTitle: 'ACM 클라우드 동기화',
     cloudLoading: '클라우드 동기화 상태를 확인하는 중...',

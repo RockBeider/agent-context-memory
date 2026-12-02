@@ -33,6 +33,7 @@ const {
   completeViewerTask,
   runViewerCompact,
   isAcmWorkspace,
+  isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -725,18 +726,48 @@ function fileUriToLocalDir(uriOrPath) {
   return null;
 }
 
+function isBlockedInternalWorkspaceDir(dirPath) {
+  return Boolean(dirPath && isIdeInternalOrPluginDir(dirPath) && !isAcmWorkspace(dirPath));
+}
+
 function recordRecentWorkspace(ctx, dirPath) {
   if (!ctx || !dirPath) return;
+  const resolved = path.resolve(dirPath);
+  if (isBlockedInternalWorkspaceDir(resolved)) return;
   if (!Array.isArray(ctx.recentWorkspaces)) {
     ctx.recentWorkspaces = [];
   }
-  const resolved = path.resolve(dirPath);
   const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   const filtered = ctx.recentWorkspaces.filter(
     (p) => (process.platform === 'win32' ? p.toLowerCase() : p) !== key
   );
   filtered.unshift(resolved);
   ctx.recentWorkspaces = filtered.slice(0, 20);
+}
+
+function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots, ctx) {
+  if (hasExplicitRoot) {
+    return effectiveRootDir;
+  }
+  const validClient = (Array.isArray(clientRoots) ? clientRoots : []).filter(
+    (r) => r && !isBlockedInternalWorkspaceDir(r)
+  );
+  const validRecent = (
+    ctx && Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []
+  ).filter((r) => r && !isBlockedInternalWorkspaceDir(r));
+
+  return (
+    validClient.find((r) => isAcmWorkspace(r)) ||
+    (ctx && ctx.rootDir && isAcmWorkspace(ctx.rootDir) && !isBlockedInternalWorkspaceDir(ctx.rootDir)
+      ? ctx.rootDir
+      : null) ||
+    validRecent.find((r) => isAcmWorkspace(r)) ||
+    validClient[0] ||
+    validRecent[0] ||
+    (ctx && ctx.rootDir && !isBlockedInternalWorkspaceDir(ctx.rootDir)
+      ? ctx.rootDir
+      : effectiveRootDir)
+  );
 }
 
 function sanitizeCloudViewerResult(res) {
@@ -791,11 +822,17 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
         lang,
       });
 
-  const workspaces = listViewerWorkspaces(effectiveRootDir, [
-    ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
-    ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-    ctx.rootDir,
-  ]);
+  const workspaces = listViewerWorkspaces(
+    effectiveRootDir,
+    [
+      ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
+      ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+      ctx.rootDir,
+    ],
+    {
+      excludeUninitializedFallbackRoots: [ctx.rootDir],
+    }
+  );
 
   const topLines = (listRes.items || [])
     .slice(0, 5)
@@ -892,19 +929,19 @@ function executeToolCall(name, rawArgs, ctx) {
   }
 
   if (name === 'acm_viewer') {
+    const finishViewer = (roots) => {
+      const chosen = resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, roots, ctx);
+      recordRecentWorkspace(ctx, chosen);
+      const targetLang =
+        chosen === ctx.rootDir
+          ? ctx.lang
+          : resolveLanguage(chosen, ctx.explicitLang || null);
+      return buildViewerToolResponse(chosen, args, ctx, targetLang);
+    };
     if (!hasExplicitRoot && ctx.clientSupportsRoots && typeof ctx.requestClientRoots === 'function') {
-      return ctx.requestClientRoots(false).then((roots) => {
-        const list = Array.isArray(roots) ? roots : [];
-        const chosen = list.find((r) => isAcmWorkspace(r)) || list[0] || effectiveRootDir;
-        recordRecentWorkspace(ctx, chosen);
-        const targetLang =
-          chosen === ctx.rootDir
-            ? ctx.lang
-            : resolveLanguage(chosen, ctx.explicitLang || null);
-        return buildViewerToolResponse(chosen, args, ctx, targetLang);
-      });
+      return ctx.requestClientRoots(false).then(finishViewer);
     }
-    return buildViewerToolResponse(effectiveRootDir, args, ctx, effectiveLang);
+    return finishViewer(ctx.clientRoots);
   }
 
   if (name === 'acm_viewer_data') {
@@ -913,18 +950,24 @@ function executeToolCall(name, rawArgs, ctx) {
     if (action === 'workspaces') {
       const finishWorkspaces = (roots) => {
         const list = Array.isArray(roots) ? roots : [];
-        const activeRoot =
-          hasExplicitRoot
-            ? effectiveRootDir
-            : list.find((r) => isAcmWorkspace(r)) || list[0] || effectiveRootDir;
-        const data = {
-          ok: true,
-          activeRootDir: activeRoot,
-          workspaces: listViewerWorkspaces(activeRoot, [
-            ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
+        const chosenRoot = resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, list, ctx);
+        const workspaces = listViewerWorkspaces(
+          chosenRoot,
+          [
+            ...list,
             ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
             ctx.rootDir,
-          ]),
+          ],
+          {
+            excludeUninitializedFallbackRoots: [ctx.rootDir],
+          }
+        );
+        const activeEntry = workspaces.find((w) => w.active) || workspaces[0] || null;
+        const activeRootDir = activeEntry ? activeEntry.path : '';
+        const data = {
+          ok: true,
+          activeRootDir,
+          workspaces,
         };
         return {
           __mcpStructured: true,
@@ -953,6 +996,11 @@ function executeToolCall(name, rawArgs, ctx) {
       if (payload.readOnly === true) {
         throw new Error(effectiveTr('viewer.readOnlyBlocked'));
       }
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(
+          effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir })
+        );
+      }
       return pushCloudSync(effectiveRootDir, {
         dryRun: Boolean(payload.dryRun),
         force: Boolean(payload.force),
@@ -974,6 +1022,11 @@ function executeToolCall(name, rawArgs, ctx) {
     if (action === 'cloud_pull') {
       if (payload.readOnly === true) {
         throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      }
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(
+          effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir })
+        );
       }
       const strategy = payload.strategy === 'replace' ? 'replace' : 'merge';
       return pullCloudSync(effectiveRootDir, {

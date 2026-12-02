@@ -24,6 +24,7 @@ const {
   deleteViewerTask,
   completeViewerTask,
   runViewerCompact,
+  isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
@@ -1045,6 +1046,92 @@ async function runTests() {
         } catch (_) {}
       }
       console.log('[PASS] Phase 2 overview v0.5.1 meta, workspaces, and HTTP Cloud APIs verified.');
+    }
+
+    // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증
+    {
+      const guardTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-guard-'));
+      try {
+        const geminiPluginDir = path.join(
+          guardTemp,
+          '.gemini',
+          'config',
+          'plugins',
+          'agent-context-memory'
+        );
+        const genericPluginDir = path.join(guardTemp, 'custom-ext', 'my-plugin');
+        const uninitDir = path.join(guardTemp, 'plain-empty-dir');
+        const sameA = path.join(guardTemp, 'parent-a', 'same-app');
+        const sameB = path.join(guardTemp, 'parent-b', 'same-app');
+
+        for (const pDir of [geminiPluginDir, genericPluginDir]) {
+          fs.mkdirSync(pDir, { recursive: true });
+          fs.writeFileSync(path.join(pDir, 'plugin.json'), '{"name":"agent-context-memory"}\n');
+          fs.writeFileSync(path.join(pDir, 'mcp_config.json'), '{"mcpServers":{}}\n');
+        }
+        fs.mkdirSync(uninitDir, { recursive: true });
+        fs.mkdirSync(sameA, { recursive: true });
+        fs.mkdirSync(sameB, { recursive: true });
+        saveConfig(sameA, { storage: { provider: 'markdown' }, language: 'en' });
+        saveConfig(sameB, { storage: { provider: 'markdown' }, language: 'en' });
+
+        assert.strictEqual(isIdeInternalOrPluginDir(geminiPluginDir), true);
+        assert.strictEqual(isIdeInternalOrPluginDir(genericPluginDir), true);
+        assert.strictEqual(isIdeInternalOrPluginDir(uninitDir), false);
+        assert.strictEqual(isIdeInternalOrPluginDir(sqliteDir), false);
+
+        const filtered = listViewerWorkspaces(
+          geminiPluginDir,
+          [sqliteDir, geminiPluginDir, genericPluginDir, uninitDir],
+          { excludeUninitializedFallbackRoots: [uninitDir] }
+        );
+        assert.strictEqual(filtered.length, 1, 'Plugin and fallback uninitialized dirs must be excluded');
+        assert.strictEqual(path.resolve(filtered[0].path), path.resolve(sqliteDir));
+
+        const sameNamed = listViewerWorkspaces(sameA, [sameA, sameB]);
+        assert.strictEqual(sameNamed.length, 2);
+        assert.strictEqual(sameNamed[0].name, 'same-app');
+        assert.strictEqual(sameNamed[1].name, 'same-app');
+        assert.strictEqual(sameNamed[0].label, 'parent-a/same-app');
+        assert.strictEqual(sameNamed[1].label, 'parent-b/same-app');
+
+        const pluginOv = getViewerOverview(geminiPluginDir, { lang: 'en' });
+        assert.strictEqual(pluginOv.initialized, false);
+        assert.strictEqual(pluginOv.isPluginOrInternalDir, true);
+        assert.strictEqual(fs.existsSync(path.join(geminiPluginDir, '.agents')), false);
+
+        for (const blockedDir of [geminiPluginDir, uninitDir]) {
+          assert.throws(
+            () => upsertViewerTask(blockedDir, { title: 'Blocked', status: 'todo' }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => deleteViewerTask(blockedDir, { idOrCode: 'TSK-AAAAAA', confirm: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => completeViewerTask(blockedDir, { idOrCode: 'TSK-AAAAAA', confirm: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => runViewerCompact(blockedDir, { dryRun: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.strictEqual(
+            fs.existsSync(path.join(blockedDir, '.agents')),
+            false,
+            `Write guard must prevent .agents creation in ${blockedDir}`
+          );
+        }
+
+        assert.ok(UI_COPY.en.uninitializedBanner && UI_COPY.ko.uninitializedBanner);
+        assert.ok(UI_COPY.en.noWorkspaceHint && UI_COPY.ko.noWorkspaceHint);
+      } finally {
+        try {
+          fs.rmSync(guardTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] IDE plugin/internal directory filter, duplicate label, and uninitialized write guard verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

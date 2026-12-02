@@ -91,6 +91,16 @@ export function App({ initialConfig }) {
   const configRef = useRef(config);
   configRef.current = config;
 
+  const isUninitializedWorkspace = Boolean(overview && overview.initialized === false);
+  const isPluginOrInternalDir = Boolean(overview && overview.isPluginOrInternalDir);
+  const effectiveReadOnly = Boolean(config.readOnly || isUninitializedWorkspace);
+  const effectiveReadOnlyRef = useRef(effectiveReadOnly);
+  effectiveReadOnlyRef.current = effectiveReadOnly;
+  const effectiveConfig = useMemo(
+    () => ({ ...config, readOnly: effectiveReadOnly }),
+    [config, effectiveReadOnly]
+  );
+
   const mcpBridge = useMemo(() => {
     return createMcpBridge({
       config: initialConfig,
@@ -153,7 +163,7 @@ export function App({ initialConfig }) {
       mcpBridge,
       getRootDir: () => rootDirRef.current,
       getSessionToken: () => configRef.current.sessionToken,
-      getReadOnly: () => Boolean(configRef.current && configRef.current.readOnly),
+      getReadOnly: () => Boolean(effectiveReadOnlyRef.current),
     });
   }, [initialConfig, mcpBridge]);
 
@@ -193,7 +203,6 @@ export function App({ initialConfig }) {
         .connect()
         .then(async () => {
           if (!mcpBridge.hasInitialToolResult()) {
-            await refreshAll();
             const wsRes = await transport.loadWorkspaces().catch(() => null);
             if (wsRes && Array.isArray(wsRes.workspaces)) {
               setWorkspaces(wsRes.workspaces);
@@ -202,6 +211,7 @@ export function App({ initialConfig }) {
                 setRootDir(wsRes.activeRootDir);
               }
             }
+            await refreshAll();
           }
           return undefined;
         })
@@ -337,7 +347,7 @@ export function App({ initialConfig }) {
         if (searchInputRef.current) {
           searchInputRef.current.focus();
         }
-      } else if (e.key === 'n' && !config.readOnly) {
+      } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
         setTaskModal({ open: true, editingTask: null });
       } else if (e.key === 'j' || e.key === 'ArrowDown') {
@@ -367,7 +377,7 @@ export function App({ initialConfig }) {
     moreOpen,
     mobileDetailOpen,
     query,
-    config.readOnly,
+    effectiveReadOnly,
     items,
     selectedUid,
     selectedItem,
@@ -376,7 +386,7 @@ export function App({ initialConfig }) {
   ]);
 
   async function handleSaveTask(payload) {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null });
     setBanner({ msg: '', isErr: false, actionItem: null });
@@ -390,7 +400,7 @@ export function App({ initialConfig }) {
     if (
       !item ||
       item.status === nextStatus ||
-      (configRef.current && configRef.current.readOnly)
+      effectiveReadOnlyRef.current
     ) {
       return;
     }
@@ -419,7 +429,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleRunTask(task, target = 'current') {
-    if (!task || dispatching || (configRef.current && configRef.current.readOnly)) return;
+    if (!task || dispatching || effectiveReadOnlyRef.current) return;
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     try {
@@ -450,7 +460,7 @@ export function App({ initialConfig }) {
   }
 
   function openConfirmModal(mode, task, suggestedCommitSha = '') {
-    if (!task || config.readOnly) return;
+    if (!task || effectiveReadOnlyRef.current) return;
     setConfirmModal({
       open: true,
       mode,
@@ -512,7 +522,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleOpenCompact() {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     setCompactModal({ open: true, loading: true, preview: null, errorMsg: '' });
     try {
       const res = await transport.runCompact({ dryRun: true });
@@ -533,7 +543,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleConfirmCompact() {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     setCompactModal((prev) => ({ ...prev, loading: true }));
     try {
       const res = await transport.runCompact({ dryRun: false });
@@ -581,7 +591,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleCloudSyncAction(kind) {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     const isDryRun = Boolean(cloudModal.dryRun);
     setCloudModal((prev) => ({ ...prev, loading: true, actionMsg: '', errorMsg: '' }));
     try {
@@ -628,10 +638,17 @@ export function App({ initialConfig }) {
     }
   }
 
+  const workspaceNotice =
+    !banner.msg && isUninitializedWorkspace
+      ? isPluginOrInternalDir
+        ? copy.noWorkspaceHint || copy.uninitializedBanner
+        : copy.uninitializedBanner
+      : '';
+
   return (
     <div class={`viewer-shell mode-${config.mode}`}>
       <TopHeader
-        config={config}
+        config={effectiveConfig}
         copy={copy}
         overview={overview}
         rootDir={rootDir}
@@ -674,35 +691,37 @@ export function App({ initialConfig }) {
         onToggleTheme={handleToggleTheme}
       />
 
-      {banner.msg && (
+      {(banner.msg || workspaceNotice) && (
         <div class={`status-banner ${banner.isErr ? 'err' : ''}`} role="status">
-          <span>{banner.msg}</span>
-          <div class="banner-actions">
-            {banner.actionItem && (
+          <span>{banner.msg || workspaceNotice}</span>
+          {banner.msg && (
+            <div class="banner-actions">
+              {banner.actionItem && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onClick={() => {
+                    const target = banner.actionItem;
+                    setBanner({ msg: '', isErr: false, actionItem: null });
+                    setTaskModal({ open: true, editingTask: target });
+                  }}
+                >
+                  {copy.openEditor || copy.editTask}
+                </button>
+              )}
               <button
                 type="button"
-                class="btn btn-sm"
-                onClick={() => {
-                  const target = banner.actionItem;
-                  setBanner({ msg: '', isErr: false, actionItem: null });
-                  setTaskModal({ open: true, editingTask: target });
-                }}
+                class="btn btn-sm btn-ghost"
+                onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
               >
-                {copy.openEditor || copy.editTask}
+                ×
               </button>
-            )}
-            <button
-              type="button"
-              class="btn btn-sm btn-ghost"
-              onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
-            >
-              ×
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
 
-      {cleanupSuggestions.length > 0 && !config.readOnly && (
+      {cleanupSuggestions.length > 0 && !effectiveReadOnly && (
         <div class="cleanup-bar" role="region" aria-label={copy.cleanupCardTitle}>
           <span class="cleanup-bar-title">
             <AlertTriangle size={12} class="icon" />
@@ -741,13 +760,13 @@ export function App({ initialConfig }) {
 
         <DetailPane
           item={selectedItem}
-          config={config}
+          config={effectiveConfig}
           rootDir={rootDir}
           copy={copy}
           statusUpdating={statusUpdating}
           canRunTask={
             config.mode === 'mcp-app' &&
-            !config.readOnly &&
+            !effectiveReadOnly &&
             Boolean(hostCapabilities.message)
           }
           dispatching={dispatching}
@@ -807,7 +826,7 @@ export function App({ initialConfig }) {
         dryRun={cloudModal.dryRun}
         actionMsg={cloudModal.actionMsg}
         errorMsg={cloudModal.errorMsg}
-        readOnly={Boolean(config.readOnly)}
+        readOnly={effectiveReadOnly}
         copy={copy}
         onToggleDryRun={(val) => setCloudModal((prev) => ({ ...prev, dryRun: val }))}
         onRefresh={() => refreshCloudStatus(false)}

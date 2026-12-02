@@ -105,10 +105,13 @@ export function TopHeader({
   const acmVer = (overview && overview.acmVersion) || '0.5.1';
   const wsList = Array.isArray(workspaces) ? workspaces : [];
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
-  const wsName =
-    (overview && overview.workspaceName) ||
-    (wsList.find((w) => w.active) && wsList.find((w) => w.active).name) ||
-    '';
+  const hideInternalWsName =
+    wsList.length === 0 && Boolean(overview && overview.isPluginOrInternalDir);
+  const wsName = hideInternalWsName
+    ? ''
+    : (overview && overview.workspaceName) ||
+      (wsList.find((w) => w.active) && wsList.find((w) => w.active).name) ||
+      '';
   const onlineInfo = (overview && overview.online) || {};
   const cloudSummary = onlineInfo.configured ? onlineInfo.provider : '-';
 
@@ -132,7 +135,7 @@ export function TopHeader({
           >
             {wsList.map((w) => (
               <option key={w.path} value={w.path}>
-                {w.name}{w.initialized ? '' : ' *'}
+                {w.label || w.name}{w.initialized ? '' : ' *'}
               </option>
             ))}
           </select>
