@@ -43,6 +43,7 @@ const requiredFiles = [
   'scripts/acm/smart-pull.cjs',
   'scripts/acm/audit-push.cjs',
   'scripts/acm/check-git.cjs',
+  'scripts/acm/rule-composer.cjs',
   'scripts/acm/sync-agent-rules.cjs',
   'scripts/acm/storage/id-utils.cjs',
   'scripts/acm/storage/config.cjs',
@@ -231,7 +232,8 @@ async function runTests() {
     assert.ok(fs.existsSync(path.join(tempDir, 'AGENTS.md')), 'AGENTS.md missing');
 
     const rootAgentsContent = fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8');
-    assert.ok(rootAgentsContent.includes('[Three Canonical Stores]'), 'Default AGENTS.md is not English');
+    assert.ok(rootAgentsContent.includes('[Activation Guard]'), 'Default AGENTS.md missing Activation Guard');
+    assert.ok(rootAgentsContent.includes('[3-Tier Memory & Immutable IDs]'), 'Default AGENTS.md is not English');
 
     const metaObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.strictEqual(metaObj.schemaVersion, 2, 'meta.json schemaVersion should be 2');
@@ -501,7 +503,7 @@ async function runTests() {
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), 'postinstall missing ACM_GOVERNANCE.md');
     assert.ok(fs.existsSync(path.join(tempDir, 'AGENTS.md')), 'postinstall missing AGENTS.md');
     assert.ok(
-      fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8').includes('[Three Canonical Stores]'),
+      fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8').includes('[Activation Guard]'),
       'Default postinstall should initialize English AGENTS.md'
     );
     const afterPostinstallPkg = fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8');
@@ -882,7 +884,8 @@ async function runTests() {
       assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task.md')), 'Korean default sqlite init should not create task.md');
 
       const koAgents = fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8');
-      assert.ok(koAgents.includes('[3대 정본]'), 'Korean AGENTS.md governance block not injected');
+      assert.ok(koAgents.includes('[활성화 가드]'), 'Korean AGENTS.md Activation Guard missing');
+      assert.ok(koAgents.includes('[3계층 메모리 & 불변 ID]'), 'Korean AGENTS.md governance block not injected');
 
       const koStatusRes = spawnSync(process.execPath, [CLI_PATH, 'status', '--compact'], {
         cwd: koDir,
@@ -949,7 +952,7 @@ async function runTests() {
       );
       assert.strictEqual(koPostRes.status, 0, 'Korean postinstall failed');
       assert.ok(
-        fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8').includes('[3대 정본]'),
+        fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8').includes('[활성화 가드]'),
         'postinstall with ACM_LANG=ko did not install Korean AGENTS.md'
       );
       assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task.md')), 'Korean postinstall should not create task.md by default');
@@ -1352,6 +1355,85 @@ async function runTests() {
       console.log('[PASS] Parent .git monorepo subfolder installation, commit, smart-pull, and audit-push verified.');
     } finally {
       fs.rmSync(parentGitRepo, { recursive: true, force: true });
+    }
+
+    // 4-17. Stage 15: Composable rules matrix, Activation Guard, and multi-agent adapters
+    console.log('[Stage 15] Composable rule matrix, Activation Guard, and multi-agent rule adapters');
+    const { composeGovernanceRule } = require('../scripts/acm/rule-composer.cjs');
+    const { scanPresetRules: scanRulesForAdapters } = require('../scripts/acm/sync-agent-rules.cjs');
+
+    const enSqliteOnly = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: false });
+    assert.ok(enSqliteOnly.includes('0. [Activation Guard]') && enSqliteOnly.includes('.agents/acm/config.json'));
+    assert.ok(enSqliteOnly.includes('never hand-create or hand-edit Markdown memory files'));
+    assert.ok(!enSqliteOnly.includes('patterns-index.md'));
+    assert.ok(!enSqliteOnly.includes('6. [Cloud Sync]'));
+
+    const koSqliteProjCloud = composeGovernanceRule({ lang: 'ko', storageProvider: 'sqlite', markdownProjection: true, hasGit: false, cloudEnabled: true });
+    assert.ok(koSqliteProjCloud.includes('0. [활성화 가드]'));
+    assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
+    assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('npm run acm:commit'));
+    assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
+
+    const enMarkdown = composeGovernanceRule({ lang: 'en', storageProvider: 'markdown', markdownProjection: false, hasGit: true, cloudEnabled: false });
+    assert.ok(enMarkdown.includes('patterns-index.md') && enMarkdown.includes('ADR Index Map'));
+
+    const adapterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-multi-agent-'));
+    try {
+      execSync('git init && git config user.name "Test" && git config user.email "t@e.com"', { cwd: adapterDir, stdio: 'ignore' });
+      fs.mkdirSync(path.join(adapterDir, '.cursor'), { recursive: true });
+      fs.mkdirSync(path.join(adapterDir, '.windsurf'), { recursive: true });
+      fs.mkdirSync(path.join(adapterDir, '.github'), { recursive: true });
+      fs.mkdirSync(path.join(adapterDir, '.agents', 'rules'), { recursive: true });
+      fs.writeFileSync(path.join(adapterDir, '.github', 'copilot-instructions.md'), '# Existing Copilot\n', 'utf-8');
+      fs.writeFileSync(path.join(adapterDir, '.agents', 'rules', 'existing-host.md'), '# Host Rule\n', 'utf-8');
+      fs.writeFileSync(path.join(adapterDir, 'package.json'), JSON.stringify({ name: 'adapter-app', version: '1.0.0' }, null, 2));
+
+      const scannedAdapters = scanRulesForAdapters(adapterDir);
+      assert.ok(scannedAdapters.includes('.cursor/rules/acm-governance.mdc'), 'Failed to detect .cursor/rules/acm-governance.mdc from .cursor/');
+      assert.ok(scannedAdapters.includes('.windsurf/rules/acm-governance.md'), 'Failed to detect .windsurf/rules/acm-governance.md from .windsurf/');
+      assert.ok(scannedAdapters.includes('.github/copilot-instructions.md'), 'Failed to detect .github/copilot-instructions.md');
+      assert.ok(!scannedAdapters.includes('.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md must not be auto-selected solely from .agents/rules/');
+
+      const multiRuleArg = '.cursor/rules/acm-governance.mdc,.windsurf/rules/acm-governance.md,.github/copilot-instructions.md,CLAUDE.local.md,.agents/rules/acm-governance.md';
+      const adapterInitRes = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'init', '--non-interactive', '--no-restore-backup', `--rule-file=${multiRuleArg}`],
+        { cwd: adapterDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(adapterInitRes.status, 0, adapterInitRes.stderr || adapterInitRes.stdout);
+
+      const cursorMdc = fs.readFileSync(path.join(adapterDir, '.cursor', 'rules', 'acm-governance.mdc'), 'utf-8');
+      assert.ok(cursorMdc.startsWith('---') && cursorMdc.includes('alwaysApply: true') && cursorMdc.includes('ACM_GOVERNANCE_START'));
+      const windsurfRule = fs.readFileSync(path.join(adapterDir, '.windsurf', 'rules', 'acm-governance.md'), 'utf-8');
+      assert.ok(windsurfRule.startsWith('---') && windsurfRule.includes('trigger: always_on') && windsurfRule.includes('ACM_GOVERNANCE_START'));
+      const agyLocalRule = fs.readFileSync(path.join(adapterDir, '.agents', 'rules', 'acm-governance.md'), 'utf-8');
+      assert.ok(agyLocalRule.startsWith('---') && agyLocalRule.includes('trigger: always_on'));
+      assert.ok(fs.existsSync(path.join(adapterDir, 'CLAUDE.local.md')));
+
+      const giAdapter = fs.readFileSync(path.join(adapterDir, '.gitignore'), 'utf-8');
+      assert.ok(giAdapter.includes('/CLAUDE.local.md'), 'CLAUDE.local.md not added to .gitignore');
+      assert.ok(giAdapter.includes('/.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md not added to .gitignore');
+
+      const adapterUnRes = spawnSync(
+        process.execPath,
+        [CLI_PATH, 'uninstall', '--force', '--no-backup'],
+        { cwd: adapterDir, encoding: 'utf-8' }
+      );
+      assert.strictEqual(adapterUnRes.status, 0, adapterUnRes.stderr || adapterUnRes.stdout);
+      assert.ok(!fs.existsSync(path.join(adapterDir, '.cursor', 'rules', 'acm-governance.mdc')), '.cursor/rules/acm-governance.mdc not removed on uninstall');
+      assert.ok(!fs.existsSync(path.join(adapterDir, '.windsurf', 'rules', 'acm-governance.md')), '.windsurf/rules/acm-governance.md not removed on uninstall');
+      assert.ok(!fs.existsSync(path.join(adapterDir, 'CLAUDE.local.md')), 'CLAUDE.local.md not removed on uninstall');
+      assert.ok(!fs.existsSync(path.join(adapterDir, '.agents', 'rules', 'acm-governance.md')), '.agents/rules/acm-governance.md not removed on uninstall');
+      const copilotRestored = fs.readFileSync(path.join(adapterDir, '.github', 'copilot-instructions.md'), 'utf-8');
+      assert.ok(copilotRestored.includes('# Existing Copilot') && !copilotRestored.includes('ACM_GOVERNANCE_START'));
+      if (fs.existsSync(path.join(adapterDir, '.gitignore'))) {
+        const giAfterUn = fs.readFileSync(path.join(adapterDir, '.gitignore'), 'utf-8');
+        assert.ok(!giAfterUn.includes('/CLAUDE.local.md'));
+        assert.ok(!giAfterUn.includes('/.agents/rules/acm-governance.md'));
+      }
+      console.log('[PASS] Composable rule matrix, Activation Guard, and multi-agent adapters verified.');
+    } finally {
+      fs.rmSync(adapterDir, { recursive: true, force: true });
     }
 
     console.log('=== All integrity and Git E2E tests passed (0 errors) ===\n');

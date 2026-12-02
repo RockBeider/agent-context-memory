@@ -993,6 +993,36 @@ function initGitRepo(dir) {
   }
 
   console.log('[PASS] 11. Legacy v2 migration (update/postinstall/uninstall) and runtime backup exclusion verified.');
+
+  // ---------------------------------------------------------------------------
+  // 12. Legacy v0.5.1 governance body compatibility & clean acm update upgrade
+  // ---------------------------------------------------------------------------
+  {
+    const { LEGACY_GOVERNANCE_BODIES } = require('../scripts/acm/rule-composer.cjs');
+    const { checkRuleContentDrift } = require('../scripts/acm/sync-agent-rules.cjs');
+    const legRuleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-legacy-rule-'));
+    try {
+      initGitRepo(legRuleDir);
+      assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], legRuleDir).status, 0);
+      const agentsPath = path.join(legRuleDir, 'AGENTS.md');
+      fs.writeFileSync(
+        agentsPath,
+        `<!-- ACM_GOVERNANCE_START -->\n${LEGACY_GOVERNANCE_BODIES[0]}\n<!-- ACM_GOVERNANCE_END -->\n\n---\n\n# Project Execution Rules\n`,
+        'utf-8'
+      );
+      const driftBefore = checkRuleContentDrift(agentsPath);
+      assert.strictEqual(driftBefore.status, 'EXACT_MATCH', 'Legacy v0.5.1 governance body must match as EXACT_MATCH');
+
+      const updRes = runCli(['update', '.'], legRuleDir);
+      assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
+      const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
+      assert.ok(agentsAfter.includes('0. [Activation Guard]'), 'acm update did not upgrade legacy v0.5.1 block to Activation Guard');
+    } finally {
+      fs.rmSync(legRuleDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 12. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
+  }
+
   console.log('=== All Non-Destructive Lifecycle & Collision Protection Tests Passed ===\n');
 })().catch((err) => {
   console.error('[Non-Destructive Lifecycle Test Failed]', err);

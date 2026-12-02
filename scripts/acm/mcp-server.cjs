@@ -11,6 +11,7 @@ const path = require('path');
 const readline = require('readline');
 const { fileURLToPath } = require('url');
 const { ACM_MANIFEST } = require('./acm-manifest.cjs');
+const { composeMcpInstructions } = require('./rule-composer.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { isValidRefName, syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
@@ -1410,6 +1411,7 @@ function handleJsonRpcMessage(msg, ctx) {
             name: 'agent-context-memory',
             version: ACM_MANIFEST.version,
           },
+          instructions: composeMcpInstructions(),
         },
       };
     }

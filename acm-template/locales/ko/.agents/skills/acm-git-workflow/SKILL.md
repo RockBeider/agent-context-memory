@@ -71,7 +71,8 @@ description: 작업 단위(Task-Centric) 자동 분류 커밋, 지능형 3-Way �
    ```bash
    npm run acm:commit
    ```
-   - `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`)은 `[커밋 대기]`/`[Ready]` 상태인 태스크들만 선별하여 **① `git diff --cached --check` 검증 -> ② 태스크별 개별 원자 커밋 (`SHA` 획득) -> ③ SQLite DB 완료 기록 (`markdown` 모드 또는 `markdownProjection: true`일 때는 `.agents/acm/task/task-completed.md` 자동 이관 및 `task.md` 정리)**까지 일괄 완결합니다. (매핑되지 않은 미등록 파일은 오커밋 방지를 위해 워킹 트리에 안전하게 보존됩니다.)
+   - `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`, 모노레포 상위 `.git` 하위 디렉터리 지원)은 `[커밋 대기]`/`[Ready]` 상태인 태스크들만 선별하여 **① `git diff --cached --check` 검증 -> ② 태스크별 개별 원자 커밋 (`SHA` 획득) -> ③ SQLite DB 완료 기록 (`markdown` 모드 또는 `markdownProjection: true`일 때는 `.agents/acm/task/task-completed.md` 자동 이관 및 `task.md` 정리)**까지 일괄 완결합니다. (매핑되지 않은 미등록 파일은 오커밋 방지를 위해 워킹 트리에 안전하게 보존됩니다.)
+   - 비-Git 저장소에서는 `acm status`가 메모리 뷰어로 폴백하며, 검증 보고 및 사용자 명시적 확인 후 `acm task complete` / `acm_task_complete`(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관합니다.
    - **기타 실행 옵션**:
      - 커밋 없이 분류 및 커밋 메시지 미리보기: `npm run acm:status` (`node .agents/acm/runtime/group-status.cjs --dry-run`)
      - 초경량 1줄 요약 조회: `npm run acm:summary` (`node .agents/acm/runtime/group-status.cjs --compact`)
@@ -82,7 +83,7 @@ description: 작업 단위(Task-Centric) 자동 분류 커밋, 지능형 3-Way �
 ---
 
 ### 4단계: 원격 푸시 전 위생 감사 (Audit-Push)
-원격 저장소로 `git push`하기 직전에 실행하여 임시 파일, 디버그 잔재, 미해결 충돌 마커를 최종 차단합니다.
+원격 저장소로 `git push`하기 직전에 실행하여 임시 파일, 디버그 잔재, 미해결 충돌 마커, `.agents/acm/local/*.db*`/WAL/SHM 파일, `.acm-backup-*`, `credentials.json`, `machine.json`의 유출을 최종 차단합니다.
 
 ```bash
 npm run acm:audit-push

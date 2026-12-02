@@ -485,6 +485,45 @@ async function runTests() {
     );
   }
 
+  // -------------------------------------------------------------------------
+  // 7. Config & storage migration auto-resyncs unmodified rules while preserving MODIFIED
+  // -------------------------------------------------------------------------
+  {
+    const ruleSyncDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-cli-rulesync-'));
+    try {
+      assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], ruleSyncDir).status, 0);
+      const agentsPath = path.join(ruleSyncDir, 'AGENTS.md');
+      assert.ok(fs.readFileSync(agentsPath, 'utf-8').includes('markdownProjection: false'));
+
+      assert.strictEqual(runCli(['config', 'set', 'storage.markdownProjection', 'true', '--json'], ruleSyncDir).status, 0);
+      assert.ok(
+        fs.readFileSync(agentsPath, 'utf-8').includes('markdownProjection: true'),
+        'AGENTS.md did not auto-resync on storage.markdownProjection=true'
+      );
+
+      assert.strictEqual(runCli(['migrate', '--to=markdown'], ruleSyncDir).status, 0);
+      const mdAgents = fs.readFileSync(agentsPath, 'utf-8');
+      assert.ok(
+        mdAgents.includes('storage.provider: markdown') && mdAgents.includes('patterns-index.md'),
+        'AGENTS.md did not auto-resync on migrate --to=markdown'
+      );
+
+      fs.writeFileSync(
+        agentsPath,
+        mdAgents.replace('<!-- ACM_GOVERNANCE_END -->', '\n6. [User Custom Rule]\n<!-- ACM_GOVERNANCE_END -->'),
+        'utf-8'
+      );
+      assert.strictEqual(runCli(['migrate', '--to=sqlite'], ruleSyncDir).status, 0);
+      assert.ok(
+        fs.readFileSync(agentsPath, 'utf-8').includes('[User Custom Rule]'),
+        'User-modified governance block was overwritten on migrate --to=sqlite'
+      );
+    } finally {
+      fs.rmSync(ruleSyncDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 7. Config/migration rule auto-resync and MODIFIED protection verified.');
+  }
+
   console.log('=== All Phase 2 DB CLI & Installer Storage UI Tests Passed (0 errors) ===\n');
 }
 

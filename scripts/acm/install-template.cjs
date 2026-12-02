@@ -22,7 +22,9 @@ const {
   applyGovernanceRules,
   checkRuleContentDrift,
   injectRuleToFile,
+  getLocalRuleGitignoreEntries,
 } = require('./sync-agent-rules.cjs');
+const { resolveRuleProfileFromProject } = require('./rule-composer.cjs');
 const { ACM_MANIFEST, getGitignoreEntries, buildGitignoreTemplate } = require('./acm-manifest.cjs');
 const {
   isNodeSqliteAvailable,
@@ -991,8 +993,17 @@ function updateGitIgnore(targetDir, silent = false, lang = DEFAULT_LANGUAGE, opt
   const tr = createTranslator(lang);
   const gitignorePath = path.join(targetDir, '.gitignore');
   const includeHooks = Boolean(options && options.includeHooks);
-  const entries = getGitignoreEntries({ includeHooks });
-  const template = buildGitignoreTemplate({ includeHooks });
+  const baseEntries = getGitignoreEntries({ includeHooks });
+  const extraEntries = Array.isArray(options && options.extraEntries)
+    ? options.extraEntries.filter(Boolean)
+    : [];
+  const entries = Array.from(new Set([...baseEntries, ...extraEntries]));
+  const baseTemplate = buildGitignoreTemplate({ includeHooks });
+  const missingTemplateExtras = extraEntries.filter((e) => !baseEntries.includes(e));
+  const template =
+    missingTemplateExtras.length > 0
+      ? `${baseTemplate}${missingTemplateExtras.join('\n')}\n`
+      : baseTemplate;
 
   if (!fs.existsSync(gitignorePath)) {
     fs.writeFileSync(gitignorePath, template, 'utf-8');
@@ -1098,10 +1109,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
         skipped: stats.skipped,
       })
     );
-    console.log(tr('install.step3Rules'));
   }
-
-  const ruleResult = applyGovernanceRules(targetDir, targetRuleFiles, { silent, lang });
 
   let pkgResult = { addedCount: 0, addedKeys: [], managedKeys: [], skipped: true };
   if (skipPackageJsonUpdate) {
@@ -1125,6 +1133,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     if (!silent) console.log(tr('install.gitignoreGitDetected'));
     gitignoreResult = updateGitIgnore(targetDir, silent, lang, {
       includeHooks: Boolean(hooksResult.createdFile),
+      extraEntries: getLocalRuleGitignoreEntries(targetRuleFiles),
     });
   } else if (!silent) {
     console.log(tr('install.gitignoreNoGit'));
@@ -1171,6 +1180,20 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
       },
     });
   }
+
+  const ruleProfile = resolveRuleProfileFromProject(targetDir, {
+    config: effectiveConfig,
+    lang,
+    hasGit,
+  });
+  if (!silent) {
+    console.log(tr('install.step3Rules'));
+  }
+  const ruleResult = applyGovernanceRules(targetDir, targetRuleFiles, {
+    silent,
+    lang,
+    profile: ruleProfile,
+  });
 
   const effectiveStorage = (effectiveConfig.storage && effectiveConfig.storage.provider) || desiredStorage;
   const effectiveMarkdownProjection = Boolean(
@@ -1875,12 +1898,13 @@ function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     });
 
     const ruleFiles = Array.isArray(prevMeta && prevMeta.ruleFiles) ? prevMeta.ruleFiles : [];
+    const updateProfile = resolveRuleProfileFromProject(resolvedTarget, { lang: effectiveLang });
     for (const relRule of ruleFiles) {
       const fullRulePath = path.resolve(resolvedTarget, relRule);
       if (!fs.existsSync(fullRulePath)) continue;
       const drift = checkRuleContentDrift(fullRulePath);
       if (drift.status === 'EXACT_MATCH') {
-        injectRuleToFile(fullRulePath, { lang: effectiveLang });
+        injectRuleToFile(fullRulePath, { lang: effectiveLang, profile: updateProfile });
       }
     }
   } else if (hasLegacyV2PackageScripts(resolvedTarget)) {

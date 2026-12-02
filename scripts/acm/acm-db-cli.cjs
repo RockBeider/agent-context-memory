@@ -36,7 +36,7 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
-const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
+const { isInteractiveTerminal, syncRulesFromCurrentConfig } = require('./sync-agent-rules.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
@@ -960,6 +960,9 @@ function handleMigrateCommand(rootDir, flags, lang, tr) {
 
     saveConfig(rootDir, nextConfig);
     updateMetaStorageProvider(rootDir, 'sqlite');
+    try {
+      syncRulesFromCurrentConfig(rootDir, { silent: true, config: nextConfig });
+    } catch (_) {}
 
     emitOutput(
       flags,
@@ -1013,6 +1016,9 @@ function handleMigrateCommand(rootDir, flags, lang, tr) {
   };
   saveConfig(rootDir, nextConfig);
   updateMetaStorageProvider(rootDir, 'markdown');
+  try {
+    syncRulesFromCurrentConfig(rootDir, { silent: true, config: nextConfig });
+  } catch (_) {}
 
   emitOutput(
     flags,
@@ -1497,6 +1503,9 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
         }
       }
     }
+    try {
+      syncRulesFromCurrentConfig(rootDir, { silent: true, config: saved });
+    } catch (_) {}
 
     emitOutput(
       flags,

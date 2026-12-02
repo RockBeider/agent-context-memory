@@ -71,7 +71,8 @@ Never run bulk `git add .` across unrelated files. Follow **"Document `[Ready]` 
    ```bash
    npm run acm:commit
    ```
-   - `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`) selects `[Ready]` tasks only, checks `git diff --cached --check`, commits each task atomically (capturing its SHA), and marks the task `done` with its SHA in SQLite (or archives to `.agents/acm/task/task-completed.md` in `markdown` mode / when `markdownProjection: true`). Unmapped files stay untouched in the working tree.
+   - `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`, supporting subdirectories under a parent `.git` monorepo) selects `[Ready]` tasks only, checks `git diff --cached --check`, commits each task atomically (capturing its SHA), and marks the task `done` with its SHA in SQLite (or archives to `.agents/acm/task/task-completed.md` in `markdown` mode / when `markdownProjection: true`). Unmapped files stay untouched in the working tree.
+   - Outside Git repositories, `acm status` falls back to the Memory Viewer; complete verified tasks via `acm task complete` / `acm_task_complete` (or `(Completed: YYYY-MM-DD / Non-Git)` in Markdown mode) after explicit user confirmation.
    - **Additional CLI Options**:
      - Preview groupings & commit messages without committing: `npm run acm:status` (`node .agents/acm/runtime/group-status.cjs --dry-run`)
      - Compact 1-line summary for low-token checks: `npm run acm:summary` (`node .agents/acm/runtime/group-status.cjs --compact`)
@@ -82,7 +83,7 @@ Never run bulk `git add .` across unrelated files. Follow **"Document `[Ready]` 
 ---
 
 ### Step 4: Pre-Push Hygiene Audit (`audit-push`)
-Run immediately before `git push` to catch temporary artifacts, one-off scripts, or conflict markers:
+Run immediately before `git push` to catch temporary artifacts, one-off scripts, conflict markers, `.agents/acm/local/*.db*`/WAL/SHM files, `.acm-backup-*`, `credentials.json`, and `machine.json`:
 
 ```bash
 npm run acm:audit-push

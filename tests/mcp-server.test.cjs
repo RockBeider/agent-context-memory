@@ -263,6 +263,11 @@ async function runTests() {
     assert.strictEqual(initRpc.result.serverInfo.name, 'agent-context-memory');
     assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.tools, 'capabilities.tools missing');
     assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.resources, 'capabilities.resources missing');
+    assert.ok(
+      typeof initRpc.result.instructions === 'string' &&
+        initRpc.result.instructions.includes('.agents/acm/config.json'),
+      'initialize result.instructions missing workspace Activation Guard pointer'
+    );
 
     client.sendNotification('notifications/initialized', {});
     const pingRpc = await client.sendRequest('ping', {}, 2);
