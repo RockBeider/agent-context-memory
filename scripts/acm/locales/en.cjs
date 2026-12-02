@@ -220,6 +220,7 @@ Examples:
     updateDone: '[ACM Update] Runtime upgraded to v{{to}}: {{created}} created / {{overwritten}} updated / {{skipped}} preserved.',
     updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
     updateException: '[Error] Exception during runtime update:',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files.',
   },
 
   uninstall: {
@@ -251,6 +252,7 @@ Examples:
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory Uninstall & Rollback',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself. Running uninstall here is blocked to protect canonical repository files.',
     bannerTarget: '  Target : {{dir}}',
     bannerMode: '  Mode   : {{mode}}',
     modeDryRun: 'Simulation mode (--dry-run)',
@@ -938,6 +940,8 @@ Options:
     doneTransitionBlocked: '[Error] Viewer cannot transition tasks directly to "done". Run an explicit Git commit (npm run acm:commit).',
     doneTaskImmutable: '[Error] Completed task {{code}} is immutable in the viewer.',
     readOnlyBlocked: '[Error] Viewer is running in read-only mode.',
+    uninitializedWorkspaceBlocked:
+      '[Error] Workspace is not initialized for ACM ({{rootDir}}). Run "npx -y agent-context-memory init" in a project folder before writing.',
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',

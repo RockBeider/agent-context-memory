@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { ACM_MANIFEST } = require('./acm-manifest.cjs');
+const { ACM_MANIFEST, isSelfAcmRepository } = require('./acm-manifest.cjs');
 const { resolveMetaPath } = require('./storage/config.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
 const { loadClack } = require('./sync-agent-rules.cjs');
@@ -945,6 +945,19 @@ async function uninstall(targetPath = '.', options = {}) {
   const lang = resolveLanguage(targetDir, options.lang);
   const tr = createTranslator(lang);
 
+  const selfCheck = isSelfAcmRepository(targetDir);
+  if (selfCheck.isSelf) {
+    if (!options.silent) {
+      console.error(tr('uninstall.selfRepoBlocked', { dir: targetDir }));
+    }
+    return {
+      success: false,
+      blocked: true,
+      reason: 'self_repository',
+      selfRepoReason: selfCheck.reason,
+    };
+  }
+
   let backupFormat = DEFAULT_BACKUP_FORMAT;
   if (options.backupFormat !== undefined && options.backupFormat !== null) {
     const normFmt = normalizeBackupFormat(options.backupFormat);
@@ -1257,6 +1270,9 @@ async function main() {
     });
     if (res && res.cancelled) {
       process.exit(0);
+    }
+    if (res && res.reason === 'self_repository') {
+      process.exit(1);
     }
   } catch (err) {
     console.error(t('cli.uninstallException', {}, resolveLanguage(targetArg, parsedLang)), err.message);

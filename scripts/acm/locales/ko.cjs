@@ -220,6 +220,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     updateDone: '[ACM 업데이트] v{{to}} 업그레이드 완료: 신규 {{created}}건 / 갱신 {{overwritten}}건 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
   },
 
   uninstall: {
@@ -251,6 +252,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory 제거(Uninstall) 및 롤백 시작',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다.',
     bannerTarget: '  대상 경로 : {{dir}}',
     bannerMode: '  실행 모드 : {{mode}}',
     modeDryRun: '시뮬레이션 모드 (--dry-run)',
@@ -938,6 +940,8 @@ ACM Stdio MCP 서버
     doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(npm run acm:commit)을 사용하십시오.',
     doneTaskImmutable: '[오류] 이미 완료된 태스크({{code}})는 뷰어에서 수정할 수 없습니다.',
     readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
+    uninitializedWorkspaceBlocked:
+      '[오류] ACM이 초기화되지 않은 디렉터리({{rootDir}})에서는 쓰기 작업을 수행할 수 없습니다. 프로젝트 폴더에서 "npx -y agent-context-memory init"을 먼저 실행하십시오.',
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',

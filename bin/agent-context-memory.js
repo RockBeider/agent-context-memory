@@ -466,6 +466,9 @@ async function main() {
         if (result && result.cancelled) {
           process.exit(0);
         }
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
+        }
       } catch (err) {
         const tr = createTranslator(resolveLanguage(process.cwd(), effectiveLang));
         console.error(tr('cli.installException'), err.message);
@@ -483,6 +486,9 @@ async function main() {
           lang: effectiveLang,
           silent: false,
         });
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
+        }
         if (result && result.reason === 'not_initialized') {
           const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
           console.error(
@@ -538,6 +544,9 @@ async function main() {
         });
         if (result && result.cancelled) {
           process.exit(0);
+        }
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
         }
       } catch (err) {
         const tr = createTranslator(resolveLanguage(process.cwd(), effectiveLang));

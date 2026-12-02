@@ -25,7 +25,12 @@ const {
   getLocalRuleGitignoreEntries,
 } = require('./sync-agent-rules.cjs');
 const { resolveRuleProfileFromProject } = require('./rule-composer.cjs');
-const { ACM_MANIFEST, getGitignoreEntries, buildGitignoreTemplate } = require('./acm-manifest.cjs');
+const {
+  ACM_MANIFEST,
+  getGitignoreEntries,
+  buildGitignoreTemplate,
+  isSelfAcmRepository,
+} = require('./acm-manifest.cjs');
 const {
   isNodeSqliteAvailable,
   normalizeStorageProvider,
@@ -876,6 +881,9 @@ function hasLegacyV2PackageScripts(targetDir) {
  */
 function migrateLegacyV2Runtime(targetDir, options = {}) {
   const resolvedTarget = path.resolve(targetDir);
+  if (isSelfAcmRepository(resolvedTarget).isSelf) {
+    return { removedCount: 0, trackedCount: 0, hadMcpScript: false, skippedSelfRepo: true };
+  }
   const installedSet = options.installedSet instanceof Set ? options.installedSet : new Set();
   const skippedSet = options.skippedSet instanceof Set ? options.skippedSet : new Set();
   const silent = Boolean(options.silent);
@@ -1368,6 +1376,20 @@ async function install(targetPath = '.', options = {}) {
     }
   }
 
+  const selfCheck = isSelfAcmRepository(targetDir);
+  if (selfCheck.isSelf) {
+    const guardLang = normalizeLanguage(options.lang) || resolveLanguage(targetDir);
+    if (!options.silent) {
+      console.error(t('install.selfRepoBlocked', { dir: targetDir }, guardLang));
+    }
+    return {
+      success: false,
+      blocked: true,
+      reason: 'self_repository',
+      selfRepoReason: selfCheck.reason,
+    };
+  }
+
   let explicitStorage = null;
   if (options.storage !== undefined && options.storage !== null && options.storage !== '') {
     explicitStorage = normalizeStorageProvider(options.storage);
@@ -1786,6 +1808,24 @@ function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     targetRoot: resolvedTarget,
   };
 
+  const selfCheck = isSelfAcmRepository(resolvedTarget);
+  if (selfCheck.isSelf) {
+    const guardLang = resolveLanguage(resolvedTarget, normalizeLanguage(options.lang) || null);
+    if (!silent) {
+      console.error(t('install.selfRepoBlocked', { dir: resolvedTarget }, guardLang));
+    }
+    return {
+      upgraded: false,
+      skipped: true,
+      blocked: true,
+      reason: 'self_repository',
+      selfRepoReason: selfCheck.reason,
+      fromVersion: ACM_MANIFEST.version,
+      toVersion: ACM_MANIFEST.version,
+      stats,
+    };
+  }
+
   if (!isV2Initialized) {
     return {
       upgraded: false,
@@ -1999,16 +2039,8 @@ async function runPostInstall(env = process.env) {
     return { skipped: true, reason: 'Self-repository root directory detected' };
   }
 
-  const targetPkgPath = path.join(resolvedInitCwd, 'package.json');
-  if (fs.existsSync(targetPkgPath)) {
-    try {
-      const targetPkg = JSON.parse(fs.readFileSync(targetPkgPath, 'utf-8'));
-      if (targetPkg && targetPkg.name === 'agent-context-memory') {
-        return { skipped: true, reason: 'Target package.json belongs to agent-context-memory' };
-      }
-    } catch (_) {
-      // Ignore malformed host package.json
-    }
+  if (isSelfAcmRepository(resolvedInitCwd).isSelf) {
+    return { skipped: true, reason: 'Target package.json belongs to agent-context-memory' };
   }
 
   if (
@@ -2222,7 +2254,7 @@ async function main() {
   } = parseInstallCliArgs(args);
 
   try {
-    await install(targetArg, {
+    const res = await install(targetArg, {
       force,
       ruleFile,
       storage,
@@ -2234,6 +2266,9 @@ async function main() {
       nonInteractive,
       lang: parsedLang,
     });
+    if (res && res.reason === 'self_repository') {
+      process.exit(1);
+    }
   } catch (err) {
     console.error(t('cli.installException', {}, parsedLang || DEFAULT_LANGUAGE), err.message);
     process.exit(1);
@@ -2255,6 +2290,7 @@ module.exports = {
   compareSemver,
   readInstalledAcmVersion,
   upgradeInstalledRuntime,
+  migrateLegacyV2Runtime,
   install,
   runPostInstall,
   syncHooksJson,

@@ -308,6 +308,38 @@ function getAllGovernanceBodies() {
   return getAllValidGovernanceBodies();
 }
 
+/**
+ * Detects whether targetDir is the agent-context-memory source repository itself
+ * (never false-positives on legacy v2 host projects).
+ *
+ * @param {string} targetDir
+ * @returns {{ isSelf: boolean, reason: 'self_package_name'|'self_source_layout'|null }}
+ */
+function isSelfAcmRepository(targetDir) {
+  if (!targetDir) {
+    return { isSelf: false, reason: null };
+  }
+  const resolvedTarget = path.resolve(targetDir);
+  const pkgPath = path.join(resolvedTarget, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg && pkg.name === 'agent-context-memory') {
+        return { isSelf: true, reason: 'self_package_name' };
+      }
+    } catch (_) {
+      // Ignore malformed target package.json
+    }
+  }
+  if (
+    fs.existsSync(path.join(resolvedTarget, 'acm-template', 'AGENTS.md')) &&
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'install-template.cjs'))
+  ) {
+    return { isSelf: true, reason: 'self_source_layout' };
+  }
+  return { isSelf: false, reason: null };
+}
+
 module.exports = {
   ACM_MANIFEST,
   CMS_MANIFEST: ACM_MANIFEST,
@@ -315,4 +347,5 @@ module.exports = {
   getAllGovernanceBodies,
   getGitignoreEntries,
   buildGitignoreTemplate,
+  isSelfAcmRepository,
 };

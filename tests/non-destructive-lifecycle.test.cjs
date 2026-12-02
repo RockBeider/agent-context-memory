@@ -1023,6 +1023,111 @@ function initGitRepo(dir) {
     console.log('[PASS] 12. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
   }
 
+  // ---------------------------------------------------------------------------
+  // 13. Self-repository protection guard (init / update / migrate / uninstall)
+  // ---------------------------------------------------------------------------
+  {
+    const { isSelfAcmRepository } = require('../scripts/acm/acm-manifest.cjs');
+    const {
+      install,
+      upgradeInstalledRuntime,
+      migrateLegacyV2Runtime,
+    } = require('../scripts/acm/install-template.cjs');
+    const { uninstall } = require('../scripts/acm/uninstall-template.cjs');
+
+    // 13a. Direct API guard against actual ROOT_DIR
+    assert.deepStrictEqual(isSelfAcmRepository(ROOT_DIR), {
+      isSelf: true,
+      reason: 'self_package_name',
+    });
+
+    const selfInstallRes = await install(ROOT_DIR, { nonInteractive: true, silent: true });
+    assert.strictEqual(selfInstallRes.success, false);
+    assert.strictEqual(selfInstallRes.blocked, true);
+    assert.strictEqual(selfInstallRes.reason, 'self_repository');
+
+    const selfUpgradeRes = upgradeInstalledRuntime(ROOT_DIR, { silent: true });
+    assert.strictEqual(selfUpgradeRes.upgraded, false);
+    assert.strictEqual(selfUpgradeRes.skipped, true);
+    assert.strictEqual(selfUpgradeRes.blocked, true);
+    assert.strictEqual(selfUpgradeRes.reason, 'self_repository');
+
+    const selfMigrateRes = migrateLegacyV2Runtime(ROOT_DIR, { silent: true });
+    assert.strictEqual(selfMigrateRes.removedCount, 0);
+    assert.strictEqual(selfMigrateRes.skippedSelfRepo, true);
+
+    const selfUninstallRes = await uninstall(ROOT_DIR, {
+      force: true,
+      noBackup: true,
+      silent: true,
+    });
+    assert.strictEqual(selfUninstallRes.success, false);
+    assert.strictEqual(selfUninstallRes.blocked, true);
+    assert.strictEqual(selfUninstallRes.reason, 'self_repository');
+
+    // 13b. External npx simulation fixture (package.json name === 'agent-context-memory')
+    const selfSimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-self-sim-'));
+    try {
+      const simPkgRaw = JSON.stringify(
+        {
+          name: 'agent-context-memory',
+          version: '0.5.1',
+          scripts: { acm: 'node scripts/acm/acm-db-cli.cjs' },
+        },
+        null,
+        2
+      );
+      fs.writeFileSync(path.join(selfSimDir, 'package.json'), simPkgRaw, 'utf-8');
+      fs.mkdirSync(path.join(selfSimDir, 'scripts', 'acm'), { recursive: true });
+      fs.writeFileSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs'), '// canonical sentinel\n', 'utf-8');
+      fs.mkdirSync(path.join(selfSimDir, '.agents', 'acm'), { recursive: true });
+      fs.writeFileSync(path.join(selfSimDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), '# ACM\n', 'utf-8');
+
+      const simUpdateCli = runCli(['update', '.'], selfSimDir);
+      assert.strictEqual(simUpdateCli.status, 1, 'update must exit 1 on self-repository');
+      assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'update deleted scripts/acm/i18n.cjs');
+      assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'update created .agents/acm/runtime');
+      assert.strictEqual(fs.readFileSync(path.join(selfSimDir, 'package.json'), 'utf-8'), simPkgRaw);
+
+      const simInitCli = runCli(['init', '--non-interactive'], selfSimDir);
+      assert.strictEqual(simInitCli.status, 1, 'init must exit 1 on self-repository');
+      assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'init created .agents/acm/runtime');
+
+      const simUninstallCli = runCli(['uninstall', '--force', '--no-backup'], selfSimDir);
+      assert.strictEqual(simUninstallCli.status, 1, 'uninstall must exit 1 on self-repository');
+      assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'uninstall deleted scripts/acm/i18n.cjs');
+    } finally {
+      fs.rmSync(selfSimDir, { recursive: true, force: true });
+    }
+
+    // 13c. Renamed fork layout simulation (different package name, but canonical source layout)
+    const forkSimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-fork-sim-'));
+    try {
+      fs.writeFileSync(
+        path.join(forkSimDir, 'package.json'),
+        JSON.stringify({ name: 'my-acm-fork', version: '0.5.1' }, null, 2),
+        'utf-8'
+      );
+      fs.mkdirSync(path.join(forkSimDir, 'acm-template'), { recursive: true });
+      fs.writeFileSync(path.join(forkSimDir, 'acm-template', 'AGENTS.md'), '# Template\n', 'utf-8');
+      fs.mkdirSync(path.join(forkSimDir, 'scripts', 'acm'), { recursive: true });
+      fs.writeFileSync(path.join(forkSimDir, 'scripts', 'acm', 'install-template.cjs'), '// installer\n', 'utf-8');
+
+      assert.deepStrictEqual(isSelfAcmRepository(forkSimDir), {
+        isSelf: true,
+        reason: 'self_source_layout',
+      });
+      const forkUpgradeRes = upgradeInstalledRuntime(forkSimDir, { silent: true });
+      assert.strictEqual(forkUpgradeRes.upgraded, false);
+      assert.strictEqual(forkUpgradeRes.reason, 'self_repository');
+      assert.strictEqual(forkUpgradeRes.selfRepoReason, 'self_source_layout');
+    } finally {
+      fs.rmSync(forkSimDir, { recursive: true, force: true });
+    }
+
+    console.log('[PASS] 13. Self-repository protection guard (init/update/migrate/uninstall) verified.');
+  }
+
   console.log('=== All Non-Destructive Lifecycle & Collision Protection Tests Passed ===\n');
 })().catch((err) => {
   console.error('[Non-Destructive Lifecycle Test Failed]', err);
