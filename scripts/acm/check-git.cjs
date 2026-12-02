@@ -8,36 +8,65 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const { createTranslator, resolveLanguage, parseLangFlag } = require('./i18n.cjs');
 
-function checkGitEnvironment(targetDir = process.cwd()) {
-  let available = false;
-  let version = null;
-  let isRepo = false;
+let cachedGitBinary = null; // { pathKey, available, version }
 
-  try {
-    const versionOutput = execSync('git --version', {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    available = true;
-    version = versionOutput.trim();
-  } catch (_) {
-    available = false;
+function detectGitBinary() {
+  const pathKey = process.env.PATH || process.env.Path || '';
+  if (cachedGitBinary && cachedGitBinary.pathKey === pathKey) {
+    return cachedGitBinary;
   }
 
-  if (available) {
+  const res = spawnSync('git', ['--version'], {
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const available = !res.error && res.status === 0;
+  const version = available ? String(res.stdout || '').trim() || null : null;
+  cachedGitBinary = { pathKey, available, version };
+  return cachedGitBinary;
+}
+
+function hasDotGitInAncestors(startDir) {
+  let cur = path.resolve(startDir || process.cwd());
+  while (true) {
+    const candidate = path.join(cur, '.git');
     try {
-      const insideWorkTree = execSync('git rev-parse --is-inside-work-tree', {
+      const stat = fs.statSync(candidate);
+      if (stat.isDirectory()) return true;
+      if (stat.isFile()) {
+        const content = fs.readFileSync(candidate, 'utf-8');
+        if (/^\s*gitdir:\s*\S+/im.test(content)) return true;
+      }
+    } catch (_) {}
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+function checkGitEnvironment(targetDir = process.cwd()) {
+  const { available, version } = detectGitBinary();
+  let isRepo = false;
+
+  if (available) {
+    if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_CEILING_DIRECTORIES) {
+      const res = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
         cwd: targetDir,
         encoding: 'utf-8',
+        shell: false,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
-      isRepo = insideWorkTree.trim() === 'true';
-    } catch (_) {
-      const gitDir = path.join(targetDir, '.git');
-      isRepo = fs.existsSync(gitDir);
+      if (!res.error && res.status === 0) {
+        isRepo = String(res.stdout || '').trim() === 'true';
+      } else {
+        isRepo = hasDotGitInAncestors(targetDir);
+      }
+    } else {
+      isRepo = hasDotGitInAncestors(targetDir);
     }
   }
 

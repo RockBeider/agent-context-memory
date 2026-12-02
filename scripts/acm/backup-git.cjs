@@ -124,6 +124,76 @@ function resolveRef(rootDir, refName) {
   return res.ok && res.stdout ? res.stdout.trim() : null;
 }
 
+function resolveGitDirsFast(startDir) {
+  let cur = path.resolve(startDir || process.cwd());
+  while (true) {
+    const candidate = path.join(cur, '.git');
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isDirectory()) {
+        return { gitDir: candidate, commonDir: candidate };
+      }
+      if (stat.isFile()) {
+        const content = fs.readFileSync(candidate, 'utf-8');
+        const match = content.match(/^\s*gitdir:\s*(.+?)\s*$/im);
+        if (match && match[1]) {
+          const gitDir = path.resolve(cur, match[1].trim());
+          let commonDir = gitDir;
+          const commonDirFile = path.join(gitDir, 'commondir');
+          try {
+            const rawCommon = fs.readFileSync(commonDirFile, 'utf-8').trim();
+            if (rawCommon) {
+              commonDir = path.resolve(gitDir, rawCommon);
+            }
+          } catch (_) {}
+          return { gitDir, commonDir };
+        }
+      }
+    } catch (_) {}
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function hasBackupRefCandidateFast(rootDir, remote, branch) {
+  const dirs = resolveGitDirsFast(rootDir);
+  if (!dirs) return false;
+
+  const baseDirs = Array.from(new Set([dirs.gitDir, dirs.commonDir].filter(Boolean)));
+  const refTargets = [`refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`];
+
+  for (const baseDir of baseDirs) {
+    if (fs.existsSync(path.join(baseDir, 'reftable'))) {
+      return true;
+    }
+    for (const ref of refTargets) {
+      if (fs.existsSync(path.join(baseDir, ref))) {
+        return true;
+      }
+    }
+    const packedRefsPath = path.join(baseDir, 'packed-refs');
+    if (fs.existsSync(packedRefsPath)) {
+      try {
+        const raw = fs.readFileSync(packedRefsPath, 'utf-8');
+        for (const rawLine of raw.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+          for (const ref of refTargets) {
+            if (line.endsWith(` ${ref}`)) {
+              return true;
+            }
+          }
+        }
+      } catch (_) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function hasRemote(rootDir, remoteName) {
   const res = runGitText(['remote', 'get-url', remoteName], {
     cwd: rootDir,
@@ -453,6 +523,12 @@ function discoverGitBackups(targetDir, options = {}) {
   const gitEnv = checkGitEnvironment(resolvedRoot);
   if (!gitEnv.available || !gitEnv.isRepo) {
     return [];
+  }
+
+  if (!fetchRemote && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
+    if (!hasBackupRefCandidateFast(resolvedRoot, remote, branch)) {
+      return [];
+    }
   }
 
   let remoteSha = null;
