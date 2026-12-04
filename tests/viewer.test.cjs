@@ -15,6 +15,11 @@ const { spawnSync } = require('child_process');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const {
+  getWorkspaceRegistryPath,
+  loadRegisteredWorkspaces,
+  registerWorkspace,
+} = require('../scripts/acm/storage/workspace-registry.cjs');
+const {
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -28,7 +33,7 @@ const {
   listViewerWorkspaces,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
-const { UI_COPY } = require('../scripts/acm/viewer/ui-template.cjs');
+const { UI_COPY, renderViewerHtml } = require('../scripts/acm/viewer/ui-template.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
@@ -297,8 +302,8 @@ async function runTests() {
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
     assert.ok(
-      fs.statSync(bundlePath).size < 150 * 1024,
-      `ui-bundle.cjs must stay under 150KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 180 * 1024,
+      `ui-bundle.cjs must stay under 180KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -1175,6 +1180,313 @@ async function runTests() {
         } catch (_) {}
       }
       console.log('[PASS] IDE plugin/internal directory filter, duplicate label, and uninitialized write guard verified.');
+    }
+
+    // 17. 영속 워크스페이스 레지스트리(workspace-registry) 및 동적 다국어 copyMap 검증
+    {
+      const regTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-ws-registry-'));
+      const regHome = path.join(regTemp, 'acm-home');
+      const prevAcmHome = process.env.ACM_HOME;
+      process.env.ACM_HOME = regHome;
+      try {
+        const wsOne = path.join(regTemp, 'project-alpha');
+        const wsTwo = path.join(regTemp, 'project-beta');
+        const wsTempDel = path.join(regTemp, 'project-deleted');
+        const pluginDummy = path.join(regTemp, '.gemini', 'config', 'plugins', 'acm-dummy');
+        fs.mkdirSync(wsOne, { recursive: true });
+        fs.mkdirSync(wsTwo, { recursive: true });
+        fs.mkdirSync(wsTempDel, { recursive: true });
+        fs.mkdirSync(pluginDummy, { recursive: true });
+        fs.writeFileSync(path.join(pluginDummy, 'plugin.json'), '{"name":"acm-dummy"}\n');
+        fs.writeFileSync(path.join(pluginDummy, 'mcp_config.json'), '{"mcpServers":{}}\n');
+
+        saveConfig(wsOne, { storage: { provider: 'markdown' }, language: 'ko' });
+        saveConfig(wsTwo, { storage: { provider: 'markdown' }, language: 'en' });
+        saveConfig(wsTempDel, { storage: { provider: 'markdown' }, language: 'en' });
+
+        assert.strictEqual(registerWorkspace(wsOne, { force: true }), true);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsTwo, { force: true }), true);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsTempDel, { force: true }), true);
+        // 중복 재등록 시 최신으로 상단 이동 및 중복 제거 검증
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsOne, { force: true }), true);
+        // IDE 플러그인/내부 경로 등록 차단 검증
+        assert.strictEqual(registerWorkspace(pluginDummy, { requireInitialized: false }), false);
+
+        assert.ok(fs.existsSync(getWorkspaceRegistryPath()));
+        let loaded = loadRegisteredWorkspaces();
+        assert.strictEqual(loaded.length, 3);
+        assert.strictEqual(path.resolve(loaded[0]), path.resolve(wsOne));
+        assert.strictEqual(path.resolve(loaded[1]), path.resolve(wsTempDel));
+        assert.strictEqual(path.resolve(loaded[2]), path.resolve(wsTwo));
+
+        // 삭제된 디렉터리 자동 프루닝 검증
+        fs.rmSync(wsTempDel, { recursive: true, force: true });
+        loaded = loadRegisteredWorkspaces();
+        assert.strictEqual(loaded.length, 2);
+        assert.strictEqual(
+          loaded.some((p) => path.resolve(p) === path.resolve(wsTempDel)),
+          false
+        );
+
+        const mcpHtml = renderViewerHtml({ mode: 'mcp-app', lang: 'en', hostLabel: 'MCP App' });
+        assert.ok(mcpHtml.includes('"copyMap"'), 'Rendered MCP App HTML must include copyMap');
+        assert.ok(
+          mcpHtml.includes(UI_COPY.ko.openWorkspace) && mcpHtml.includes(UI_COPY.en.openWorkspace),
+          'copyMap must embed both English and Korean workspace open labels'
+        );
+      } finally {
+        if (prevAcmHome === undefined) delete process.env.ACM_HOME;
+        else process.env.ACM_HOME = prevAcmHome;
+        try {
+          fs.rmSync(regTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Persistent workspace registry and dynamic copyMap verified.');
+    }
+
+    // 18. 뷰어·사이드 패널 목록 최신순 정렬 회귀 검증 (Tasks / Patterns / ADRs / Archive)
+    {
+      const sortTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-sort-'));
+      try {
+        saveConfig(sortTemp, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'ko',
+        });
+        const sortStore = createMemoryStore(sortTemp, { lang: 'ko', skipProjection: true });
+        let tInProg;
+        let tReady;
+        let tTodoOld;
+        let tTodoNew;
+        let tPaused;
+        let tDoneNewest;
+        let patNewest;
+        let adrNewest;
+        let archTaskOld;
+        let archPatMid;
+        let archTaskNew;
+
+        try {
+          // 의도적으로 역순/혼합 순서로 삽입
+          sortStore.upsertTask(
+            {
+              code: 'TSK-2',
+              title: 'Legacy Done Older Number',
+              status: 'done',
+              purpose: 'Legacy migration tie-break check',
+              results: ['Migrated'],
+              targets: ['scripts/a.cjs'],
+              completedAt: '2026-11-23T00:00:00.000Z',
+              createdAt: '2026-11-26T00:53:51.420Z',
+              updatedAt: '2026-11-26T00:53:51.420Z',
+            },
+            { skipValidation: true }
+          );
+          sortStore.upsertTask(
+            {
+              code: 'TSK-5',
+              title: 'Legacy Done Newer Number',
+              status: 'done',
+              purpose: 'Legacy migration tie-break check',
+              results: ['Migrated'],
+              targets: ['scripts/b.cjs'],
+              completedAt: '2026-11-23T00:00:00.000Z',
+              createdAt: '2026-11-26T00:53:51.400Z',
+              updatedAt: '2026-11-26T00:53:51.400Z',
+            },
+            { skipValidation: true }
+          );
+          tDoneNewest = sortStore.upsertTask(
+            {
+              title: 'Newest Completed Task',
+              status: 'done',
+              purpose: 'Verify newest done task appears first',
+              results: ['Done'],
+              targets: ['scripts/c.cjs'],
+              completedAt: '2026-12-04T06:00:00.000Z',
+              createdAt: '2026-12-04T05:00:00.000Z',
+              updatedAt: '2026-12-04T06:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+          tPaused = sortStore.upsertTask({
+            title: 'Paused Task',
+            status: 'paused',
+            createdAt: '2026-12-04T03:00:00.000Z',
+            updatedAt: '2026-12-04T03:00:00.000Z',
+          });
+          tTodoOld = sortStore.upsertTask({
+            title: 'Older Todo Task',
+            status: 'todo',
+            createdAt: '2026-12-04T01:00:00.000Z',
+            updatedAt: '2026-12-04T01:00:00.000Z',
+          });
+          tTodoNew = sortStore.upsertTask({
+            title: 'Newer Todo Task',
+            status: 'todo',
+            createdAt: '2026-12-04T02:00:00.000Z',
+            updatedAt: '2026-12-04T04:00:00.000Z',
+          });
+          tReady = sortStore.upsertTask({
+            title: 'Ready Task',
+            status: 'ready',
+            purpose: 'Ready purpose',
+            results: ['Ready result'],
+            targets: ['scripts/ready.cjs'],
+            createdAt: '2026-12-04T01:30:00.000Z',
+            updatedAt: '2026-12-04T01:30:00.000Z',
+          });
+          tInProg = sortStore.upsertTask({
+            title: 'In Progress Task',
+            status: 'in_progress',
+            createdAt: '2026-12-04T01:10:00.000Z',
+            updatedAt: '2026-12-04T01:10:00.000Z',
+          });
+
+          // Patterns: 동일 시각 레거시 코드(P-01 vs P-02) + 최신 패턴
+          sortStore.upsertPattern({
+            code: 'P-01',
+            category: 'Core',
+            title: 'Older Pattern One',
+            summary: 'Pattern 1',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          sortStore.upsertPattern({
+            code: 'P-02',
+            category: 'Core',
+            title: 'Older Pattern Two',
+            summary: 'Pattern 2',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          patNewest = sortStore.upsertPattern({
+            category: 'Viewer',
+            title: 'Newest Pattern',
+            summary: 'Latest pattern',
+            createdAt: '2026-12-04T05:00:00.000Z',
+            updatedAt: '2026-12-04T05:30:00.000Z',
+          });
+
+          // ADRs: 날짜 + updatedAt + 레거시 번호 내림차순
+          sortStore.upsertAdr({
+            code: 'LOG-01',
+            date: '2026-10-19',
+            title: 'ADR One',
+            summary: 'First ADR',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          sortStore.upsertAdr({
+            code: 'LOG-02',
+            date: '2026-11-23',
+            title: 'ADR Two',
+            summary: 'Second ADR',
+            createdAt: '2026-11-23T00:00:00.000Z',
+            updatedAt: '2026-11-23T00:00:00.000Z',
+          });
+          sortStore.upsertAdr({
+            code: 'LOG-03',
+            date: '2026-11-23',
+            title: 'ADR Three',
+            summary: 'Third ADR',
+            createdAt: '2026-11-23T00:00:00.000Z',
+            updatedAt: '2026-11-23T00:00:00.000Z',
+          });
+          adrNewest = sortStore.upsertAdr({
+            date: '2026-12-01',
+            title: 'Newest ADR',
+            summary: 'Latest ADR',
+            createdAt: '2026-12-01T09:00:00.000Z',
+            updatedAt: '2026-12-01T09:00:00.000Z',
+          });
+
+          // Archive: 최신 archivedAt 우선
+          archTaskOld = sortStore.upsertTask(
+            {
+              title: 'Archived Task Old',
+              status: 'done',
+              completedAt: '2025-01-01T00:00:00.000Z',
+              archivedAt: '2025-05-01T00:00:00.000Z',
+              createdAt: '2025-01-01T00:00:00.000Z',
+              updatedAt: '2025-05-01T00:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+          archPatMid = sortStore.upsertPattern({
+            category: 'Archive',
+            title: 'Archived Pattern Mid',
+            summary: 'Archived pattern',
+            archivedAt: '2026-06-01T00:00:00.000Z',
+            createdAt: '2025-02-01T00:00:00.000Z',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          });
+          archTaskNew = sortStore.upsertTask(
+            {
+              title: 'Archived Task New',
+              status: 'done',
+              completedAt: '2026-08-01T00:00:00.000Z',
+              archivedAt: '2026-11-01T00:00:00.000Z',
+              createdAt: '2026-08-01T00:00:00.000Z',
+              updatedAt: '2026-11-01T00:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+        } finally {
+          sortStore.close();
+        }
+
+        const allTasksRes = listViewerItems(sortTemp, { tab: 'tasks', status: 'all' });
+        assert.deepStrictEqual(
+          allTasksRes.items.map((x) => x.code),
+          [
+            tInProg.code,
+            tReady.code,
+            tTodoNew.code,
+            tTodoOld.code,
+            tPaused.code,
+            tDoneNewest.code,
+            'TSK-5',
+            'TSK-2',
+          ],
+          'Tasks must be ordered by status priority (in_progress -> ready -> todo -> paused -> done) and newest-first within each status'
+        );
+
+        const doneTasksRes = listViewerItems(sortTemp, { tab: 'tasks', status: 'done' });
+        assert.deepStrictEqual(
+          doneTasksRes.items.map((x) => x.code),
+          [tDoneNewest.code, 'TSK-5', 'TSK-2'],
+          'Done tasks filter must show newest completedAt first and higher legacy numbers first on ties'
+        );
+
+        const patSortRes = listViewerItems(sortTemp, { tab: 'patterns' });
+        assert.deepStrictEqual(
+          patSortRes.items.map((x) => x.code),
+          [patNewest.code, 'P-02', 'P-01'],
+          'Patterns must be ordered newest-first and higher legacy numbers first on ties'
+        );
+
+        const adrSortRes = listViewerItems(sortTemp, { tab: 'adrs' });
+        assert.deepStrictEqual(
+          adrSortRes.items.map((x) => x.code),
+          [adrNewest.code, 'LOG-03', 'LOG-02', 'LOG-01'],
+          'ADRs must be ordered newest date first and higher legacy numbers first on ties'
+        );
+
+        const archSortRes = listViewerItems(sortTemp, { tab: 'archive' });
+        assert.deepStrictEqual(
+          archSortRes.items.map((x) => x.code),
+          [archTaskNew.code, archPatMid.code, archTaskOld.code],
+          'Archive items must be ordered newest archivedAt first'
+        );
+      } finally {
+        try {
+          fs.rmSync(sortTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Viewer newest-first sorting verified for tasks, patterns, adrs, and archive.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

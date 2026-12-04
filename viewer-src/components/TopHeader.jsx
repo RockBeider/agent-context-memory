@@ -18,6 +18,7 @@ import {
   Plus,
   Ellipsis,
   RefreshCw,
+  FolderOpen,
   Database,
   Cloud,
   Download,
@@ -63,6 +64,7 @@ export function TopHeader({
   onClearQuery,
   onSwitchWorkspace,
   onOpenNewTask,
+  onOpenWorkspaceModal,
   onToggleMore,
   onCloseMore,
   onRefresh,
@@ -319,6 +321,20 @@ export function TopHeader({
                 <Cloud size={14} class="icon" />
                 <span class="menu-item-label">{copy.cloudSync || 'Cloud Sync'}</span>
                 <span class="soon-badge">{cloudSoonLabel}</span>
+              </button>
+            )}
+
+            {config.mode === 'mcp-app' && onOpenWorkspaceModal && (
+              <button
+                type="button"
+                class="menu-item"
+                onClick={() => {
+                  onCloseMore();
+                  onOpenWorkspaceModal();
+                }}
+              >
+                <FolderOpen size={14} class="icon" />
+                <span>{copy.openWorkspace || 'Open Workspace'}</span>
               </button>
             )}
 

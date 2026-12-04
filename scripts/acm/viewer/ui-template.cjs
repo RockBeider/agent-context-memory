@@ -232,6 +232,12 @@ const UI_COPY = {
     storageSqliteBadge: 'SQLite · {size}',
     storageMarkdownBadge: 'Markdown',
     viewTask: 'View',
+    openWorkspace: 'Open Workspace',
+    openWorkspaceBtn: 'Open Folder',
+    openWorkspacePlaceholder: 'Enter absolute project path (e.g. C:\\Work\\my-app)',
+    openWorkspaceSubmit: 'Open',
+    openWorkspaceHint: 'Enter the absolute path of a project folder to inspect its ACM memory.',
+    workspaceOpened: 'Switched workspace to {name}.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -385,6 +391,12 @@ const UI_COPY = {
     storageSqliteBadge: 'SQLite · {size}',
     storageMarkdownBadge: 'Markdown',
     viewTask: '보기',
+    openWorkspace: '워크스페이스 열기',
+    openWorkspaceBtn: '폴더 열기',
+    openWorkspacePlaceholder: '프로젝트 절대 경로 입력 (예: C:\\Work\\my-app)',
+    openWorkspaceSubmit: '열기',
+    openWorkspaceHint: 'ACM 메모리를 조회할 프로젝트 폴더의 절대 경로를 입력하세요.',
+    workspaceOpened: '워크스페이스를 {name}(으)로 전환했습니다.',
   },
 };
 
@@ -414,6 +426,7 @@ function renderViewerHtml({
     hostLabel: String(hostLabel || ''),
     snapshot: mode === 'snapshot' ? snapshot : null,
     copy,
+    copyMap: UI_COPY,
   };
 
   return `<!DOCTYPE html>

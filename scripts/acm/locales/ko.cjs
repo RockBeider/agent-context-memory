@@ -958,6 +958,8 @@ ACM Stdio MCP 서버
     readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
     uninitializedWorkspaceBlocked:
       '[오류] ACM이 초기화되지 않은 디렉터리({{rootDir}})에서는 쓰기 작업을 수행할 수 없습니다. 프로젝트 폴더에서 "npx -y agent-context-memory init"을 먼저 실행하십시오.',
+    pluginWorkspaceBlocked:
+      '[오류] IDE 플러그인 또는 내부 설정 디렉터리({{rootDir}})는 ACM 워크스페이스로 열 수 없습니다.',
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',

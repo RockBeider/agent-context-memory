@@ -373,6 +373,16 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return { ok: true, workspaces: [] };
     },
 
+    async openWorkspace(dirPath) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'open_workspace',
+          payload: { rootDir: String(dirPath || '').trim() },
+        });
+      }
+      throw new Error('Workspace switching is only available in interactive MCP App mode');
+    },
+
     async loadCloudStatus() {
       if (config.mode === 'snapshot') {
         return { ok: true, configured: false, syncState: 'unconfigured' };

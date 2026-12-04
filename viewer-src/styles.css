@@ -643,10 +643,41 @@ button, input, select, textarea {
   border: 1px solid var(--border);
   font-size: 12px;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.status-banner-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-shrink: 0;
+}
+
+.ws-open-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-open-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 12px;
+  outline: none;
+}
+
+.ws-open-input:focus {
+  border-color: var(--primary);
 }
 
 .status-banner.err {

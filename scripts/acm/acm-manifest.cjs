@@ -72,6 +72,7 @@ const RUNTIME_RELATIVE_FILES = [
   'viewer/ui-template.cjs',
   'storage/id-utils.cjs',
   'storage/config.cjs',
+  'storage/workspace-registry.cjs',
   'storage/memory-store.cjs',
   'storage/sqlite-provider.cjs',
   'storage/markdown-bridge.cjs',

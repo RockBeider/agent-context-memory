@@ -958,6 +958,8 @@ Options:
     readOnlyBlocked: '[Error] Viewer is running in read-only mode.',
     uninitializedWorkspaceBlocked:
       '[Error] Workspace is not initialized for ACM ({{rootDir}}). Run "npx -y agent-context-memory init" in a project folder before writing.',
+    pluginWorkspaceBlocked:
+      '[Error] IDE plugin or internal directory cannot be opened as an ACM workspace ({{rootDir}}).',
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',

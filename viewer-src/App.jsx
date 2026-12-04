@@ -43,13 +43,29 @@ function getInitialTheme(mode) {
 
 export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
-  const copy = config.copy || {};
+  const [hostLocale, setHostLocale] = useState('');
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
   const [overview, setOverview] = useState(
     config.snapshot ? config.snapshot.overview : null
   );
+
+  const activeLang =
+    overview && overview.initialized && (overview.language === 'ko' || overview.language === 'en')
+      ? overview.language
+      : hostLocale || config.lang || 'en';
+  const copy = useMemo(
+    () => (config.copyMap && config.copyMap[activeLang]) || config.copy || {},
+    [config.copyMap, config.copy, activeLang]
+  );
+
+  useEffect(() => {
+    document.documentElement.lang = activeLang;
+    if (copy.appTitle) {
+      document.title = copy.appTitle;
+    }
+  }, [activeLang, copy.appTitle]);
   const [tab, setTab] = useState(config.initialTab || 'tasks');
   const [statusFilter, setStatusFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -81,6 +97,12 @@ export function App({ initialConfig }) {
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
   const [dispatching, setDispatching] = useState(false);
+  const [wsPicker, setWsPicker] = useState({
+    open: false,
+    inputPath: '',
+    loading: false,
+    errorMsg: '',
+  });
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
@@ -111,6 +133,9 @@ export function App({ initialConfig }) {
       onHostContext(hostCtx) {
         if (!hostCtx || typeof hostCtx !== 'object') return;
         let synced = false;
+        if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
+          setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
+        }
         if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
           document.documentElement.setAttribute('data-theme', hostCtx.theme);
           setTheme(hostCtx.theme);
@@ -134,7 +159,13 @@ export function App({ initialConfig }) {
       },
       onToolResult(sc) {
         if (!sc || typeof sc !== 'object') return;
-        if (sc.rootDir) {
+        const isBlockedPluginOverview = Boolean(
+          sc.overview && sc.overview.isPluginOrInternalDir && !sc.overview.initialized
+        );
+        if (isBlockedPluginOverview) {
+          rootDirRef.current = '';
+          setRootDir('');
+        } else if (sc.rootDir) {
           rootDirRef.current = String(sc.rootDir);
           setRootDir(String(sc.rootDir));
         }
@@ -193,6 +224,16 @@ export function App({ initialConfig }) {
   const refreshAll = useCallback(async () => {
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
+      if (configRef.current.mode === 'mcp-app') {
+        const wsRes = await transport.loadWorkspaces().catch(() => null);
+        if (wsRes && Array.isArray(wsRes.workspaces)) {
+          setWorkspaces(wsRes.workspaces);
+          if (!rootDirRef.current && wsRes.activeRootDir) {
+            rootDirRef.current = wsRes.activeRootDir;
+            setRootDir(wsRes.activeRootDir);
+          }
+        }
+      }
       const ov = await transport.loadOverview();
       if (ov) setOverview(ov);
       await loadList(tab, statusFilter, query);
@@ -347,6 +388,10 @@ export function App({ initialConfig }) {
           setConfirmModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
           return;
         }
+        if (wsPicker.open && !wsPicker.loading) {
+          setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }));
+          return;
+        }
         if (moreOpen) {
           setMoreOpen(false);
           return;
@@ -374,7 +419,7 @@ export function App({ initialConfig }) {
         return;
       }
 
-      if (isEditable || taskModal.open || compactModal.open || confirmModal.open) return;
+      if (isEditable || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -408,6 +453,8 @@ export function App({ initialConfig }) {
     compactModal.open,
     confirmModal.open,
     confirmModal.loading,
+    wsPicker.open,
+    wsPicker.loading,
     moreOpen,
     mobileDetailOpen,
     query,
@@ -467,7 +514,7 @@ export function App({ initialConfig }) {
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     try {
-      const prompt = buildTaskRunPrompt(task, configRef.current.lang);
+      const prompt = buildTaskRunPrompt(task, activeLang);
       const res = await transport.dispatchTask(prompt, { target });
       const tpl =
         target === 'new'
@@ -608,6 +655,42 @@ export function App({ initialConfig }) {
     await refreshAll();
   }
 
+  async function handleOpenWorkspace(rawPath) {
+    const trimmed = String(rawPath || '').trim();
+    if (!trimmed || wsPicker.loading) return;
+    setWsPicker((prev) => ({ ...prev, loading: true, errorMsg: '' }));
+    try {
+      const res = await transport.openWorkspace(trimmed);
+      if (res && res.activeRootDir) {
+        rootDirRef.current = res.activeRootDir;
+        setRootDir(res.activeRootDir);
+      }
+      if (res && Array.isArray(res.workspaces)) {
+        setWorkspaces(res.workspaces);
+      }
+      if (res && res.overview) {
+        setOverview(res.overview);
+      }
+      setSelectedUid(null);
+      setMobileDetailOpen(false);
+      setWsPicker({ open: false, inputPath: '', loading: false, errorMsg: '' });
+      await loadList(tab, statusFilter, query);
+      const wsTitle =
+        (res && res.overview && res.overview.workspaceName) ||
+        (res && res.activeRootDir) ||
+        trimmed;
+      setBanner({
+        msg: fmt(copy.workspaceOpened || 'Switched workspace to {name}.', { name: wsTitle }),
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : String(err);
+      setWsPicker((prev) => ({ ...prev, loading: false, errorMsg: errMsg }));
+      setBanner({ msg: errMsg, isErr: true, actionItem: null });
+    }
+  }
+
   function handleExportJson() {
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=json';
@@ -669,6 +752,14 @@ export function App({ initialConfig }) {
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
         onOpenNewTask={() => setTaskModal({ open: true, editingTask: null })}
+        onOpenWorkspaceModal={() =>
+          setWsPicker({
+            open: true,
+            inputPath: rootDirRef.current || '',
+            loading: false,
+            errorMsg: '',
+          })
+        }
         onToggleMore={() => setMoreOpen((v) => !v)}
         onCloseMore={() => setMoreOpen(false)}
         onRefresh={refreshAll}
@@ -679,32 +770,77 @@ export function App({ initialConfig }) {
       />
 
       {(banner.msg || workspaceNotice) && (
-        <div class={`status-banner ${banner.isErr ? 'err' : ''}`} role="status">
-          <span>{banner.msg || workspaceNotice}</span>
-          {banner.msg && (
-            <div class="banner-actions">
-              {banner.actionItem && (
+        <div
+          class={`status-banner ${banner.isErr ? 'err' : ''} ${
+            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && config.mode === 'mcp-app'
+              ? 'has-ws-form'
+              : ''
+          }`}
+          role="status"
+        >
+          <div class="status-banner-row">
+            <span>{banner.msg || workspaceNotice}</span>
+            {banner.msg && (
+              <div class="banner-actions">
+                {banner.actionItem && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      const target = banner.actionItem;
+                      setBanner({ msg: '', isErr: false, actionItem: null });
+                      setTaskModal({ open: true, editingTask: target });
+                    }}
+                  >
+                    {copy.openEditor || copy.editTask}
+                  </button>
+                )}
                 <button
                   type="button"
-                  class="btn btn-sm"
-                  onClick={() => {
-                    const target = banner.actionItem;
-                    setBanner({ msg: '', isErr: false, actionItem: null });
-                    setTaskModal({ open: true, editingTask: target });
-                  }}
+                  class="btn btn-sm btn-ghost"
+                  onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
                 >
-                  {copy.openEditor || copy.editTask}
+                  ×
                 </button>
-              )}
-              <button
-                type="button"
-                class="btn btn-sm btn-ghost"
-                onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
+              </div>
+            )}
+          </div>
+          {!banner.msg &&
+            isPluginOrInternalDir &&
+            isUninitializedWorkspace &&
+            config.mode === 'mcp-app' && (
+              <form
+                class="ws-open-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleOpenWorkspace(wsPicker.inputPath);
+                }}
               >
-                ×
-              </button>
-            </div>
-          )}
+                <input
+                  type="text"
+                  class="ws-open-input"
+                  value={wsPicker.inputPath}
+                  placeholder={
+                    copy.openWorkspacePlaceholder || 'Enter absolute project path...'
+                  }
+                  disabled={wsPicker.loading}
+                  onInput={(e) =>
+                    setWsPicker((prev) => ({
+                      ...prev,
+                      inputPath: e.target.value,
+                      errorMsg: '',
+                    }))
+                  }
+                />
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-primary"
+                  disabled={wsPicker.loading || !wsPicker.inputPath.trim()}
+                >
+                  {copy.openWorkspaceSubmit || 'Open'}
+                </button>
+              </form>
+            )}
         </div>
       )}
 
@@ -849,6 +985,83 @@ export function App({ initialConfig }) {
         }
         onConfirm={handleConfirmAction}
       />
+
+      {wsPicker.open && (
+        <div
+          class="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !wsPicker.loading) {
+              setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }));
+            }
+          }}
+        >
+          <form
+            class="modal-card"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleOpenWorkspace(wsPicker.inputPath);
+            }}
+          >
+            <div class="modal-head">
+              <h3>{copy.openWorkspace || 'Open Workspace'}</h3>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                disabled={wsPicker.loading}
+                onClick={() => setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }))}
+              >
+                ×
+              </button>
+            </div>
+            <div class="modal-body">
+              <div class="field">
+                <label for="wsPathInput">{copy.workspace || 'Workspace'}</label>
+                <input
+                  id="wsPathInput"
+                  type="text"
+                  value={wsPicker.inputPath}
+                  placeholder={copy.openWorkspacePlaceholder || 'Enter absolute project path...'}
+                  disabled={wsPicker.loading}
+                  autoFocus
+                  onInput={(e) =>
+                    setWsPicker((prev) => ({
+                      ...prev,
+                      inputPath: e.target.value,
+                      errorMsg: '',
+                    }))
+                  }
+                />
+              </div>
+              <div class="modal-hint">
+                {copy.openWorkspaceHint ||
+                  'Enter the absolute path of a project folder to inspect its ACM memory.'}
+              </div>
+              {wsPicker.errorMsg && (
+                <div class="status-banner err" style={{ margin: 0 }}>
+                  <span>{wsPicker.errorMsg}</span>
+                </div>
+              )}
+            </div>
+            <div class="modal-foot">
+              <button
+                type="button"
+                class="btn"
+                disabled={wsPicker.loading}
+                onClick={() => setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }))}
+              >
+                {copy.cancel}
+              </button>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={wsPicker.loading || !wsPicker.inputPath.trim()}
+              >
+                {copy.openWorkspaceSubmit || 'Open'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

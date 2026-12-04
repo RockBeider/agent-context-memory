@@ -1065,11 +1065,13 @@ async function runTests() {
     );
     assert.strictEqual(initProjRes.status, 0, `projDir init failed: ${initProjRes.stderr || initProjRes.stdout}`);
 
+    const pluginAcmHomeDir = path.join(tempRoot, 'plugin-acm-home');
+    fs.mkdirSync(pluginAcmHomeDir, { recursive: true });
     const pluginProc = spawn(process.execPath, [MCP_SERVER_PATH], {
       cwd: pluginCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: pluginAcmHomeDir },
     });
     activeProc = pluginProc;
     const pluginClient = createMcpClient(pluginProc, (srvReq) => {
@@ -1160,11 +1162,13 @@ async function runTests() {
     const pluginExit = await pluginClient.close();
     assert.strictEqual(pluginExit, 0);
 
+    const emptyAcmHomeDir = path.join(tempRoot, 'empty-acm-home');
+    fs.mkdirSync(emptyAcmHomeDir, { recursive: true });
     const pluginEmptyProc = spawn(process.execPath, [MCP_SERVER_PATH], {
       cwd: pluginCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: emptyAcmHomeDir },
     });
     activeProc = pluginEmptyProc;
     const pluginEmptyClient = createMcpClient(pluginEmptyProc, (srvReq) => {
@@ -1202,8 +1206,134 @@ async function runTests() {
     assert.strictEqual(emptyWsRes.workspaces.length, 0);
     assert.strictEqual(emptyWsRes.activeRootDir, '');
 
+    const openBlockedRes = await pluginEmptyClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'open_workspace',
+          payload: { rootDir: pluginCwd },
+        },
+      },
+      124
+    );
+    assert.strictEqual(openBlockedRes.result.isError, true, 'open_workspace on pluginCwd must fail');
+
+    const openRepoBRes = (
+      await pluginEmptyClient.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: {
+            action: 'open_workspace',
+            payload: { rootDir: repoB },
+          },
+        },
+        125
+      )
+    ).result.structuredContent;
+    assert.strictEqual(path.resolve(openRepoBRes.activeRootDir), path.resolve(repoB));
+    assert.strictEqual(openRepoBRes.overview.initialized, true);
+    assert.strictEqual(openRepoBRes.workspaces.length, 1);
+
     const pluginEmptyExit = await pluginEmptyClient.close();
     assert.strictEqual(pluginEmptyExit, 0);
+
+    // 3-13c. Antigravity condition: no roots/list capability + plugin cwd + restart recovers persisted workspace
+    console.log('[Stage 4c] Verify persisted workspace auto-recovery without roots/list from plugin cwd');
+    const koProjDir = path.join(tempRoot, 'workspace', 'ko-project');
+    fs.mkdirSync(koProjDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(koProjDir, 'package.json'),
+      JSON.stringify({ name: 'ko-project', version: '1.0.0', scripts: {} }, null, 2)
+    );
+    const koInitRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
+      koProjDir
+    );
+    assert.strictEqual(koInitRes.status, 0, `koProjDir init failed: ${koInitRes.stderr || koInitRes.stdout}`);
+
+    const persistedHomeDir = path.join(tempRoot, 'persisted-acm-home');
+    fs.mkdirSync(persistedHomeDir, { recursive: true });
+    const seedProc = spawn(process.execPath, [MCP_SERVER_PATH], {
+      cwd: pluginCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: persistedHomeDir },
+    });
+    activeProc = seedProc;
+    const seedClient = createMcpClient(seedProc);
+    await seedClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'seed-no-roots-client', version: '1.0' },
+      },
+      131
+    );
+    seedClient.sendNotification('notifications/initialized', {});
+    await seedClient.sendRequest(
+      'tools/call',
+      { name: 'acm_status', arguments: { rootDir: koProjDir } },
+      132
+    );
+    assert.strictEqual(await seedClient.close(), 0);
+
+    const restartProc = spawn(process.execPath, [MCP_SERVER_PATH], {
+      cwd: pluginCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: persistedHomeDir },
+    });
+    activeProc = restartProc;
+    const restartClient = createMcpClient(restartProc);
+    await restartClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'restart-no-roots-client', version: '1.0' },
+      },
+      141
+    );
+    restartClient.sendNotification('notifications/initialized', {});
+
+    const recoveredViewer = (
+      await restartClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 142)
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(recoveredViewer.rootDir),
+      path.resolve(koProjDir),
+      'Restarted MCP server from plugin cwd must auto-recover koProjDir from ~/.acm/workspaces.json'
+    );
+    assert.strictEqual(recoveredViewer.overview.initialized, true);
+    assert.strictEqual(recoveredViewer.overview.isPluginOrInternalDir, false);
+    assert.strictEqual(recoveredViewer.overview.language, 'ko');
+
+    const recoveredOverview = (
+      await restartClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'overview' } },
+        143
+      )
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(recoveredOverview.rootDir),
+      path.resolve(koProjDir),
+      'acm_viewer_data overview without rootDir must resolve persisted workspace instead of pluginCwd'
+    );
+
+    const recoveredHtmlRes = await restartClient.sendRequest(
+      'resources/read',
+      { uri: 'ui://acm/viewer.html' },
+      144
+    );
+    const recoveredHtml = recoveredHtmlRes.result.contents[0].text;
+    assert.ok(recoveredHtml.includes('"lang":"ko"'), 'resources/read should use recovered Korean workspace lang');
+    assert.ok(recoveredHtml.includes('"copyMap"'), 'resources/read should embed copyMap');
+
+    assert.strictEqual(await restartClient.close(), 0);
     console.log('[PASS] IDE plugin cwd exclusion and uninitialized write guards verified.');
 
     // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)

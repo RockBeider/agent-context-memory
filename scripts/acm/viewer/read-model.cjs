@@ -9,7 +9,7 @@ const path = require('path');
 const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
 const { loadConfig, normalizeRetentionConfig, validateRetentionValue } = require('../storage/config.cjs');
-const { normalizeTaskStatus, toDisplayStatus } = require('../storage/id-utils.cjs');
+const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment } = require('../check-git.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
@@ -17,11 +17,101 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('../storage/task-hygiene.cjs');
+const {
+  normalizeWorkspaceKey,
+  isAcmWorkspace,
+  isIdeInternalOrPluginDir,
+} = require('../storage/workspace-registry.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'];
 const WRITABLE_TASK_STATUSES = ['todo', 'in_progress', 'paused', 'ready'];
+const TASK_STATUS_SORT_ORDER = { in_progress: 0, ready: 1, todo: 2, paused: 3, done: 4 };
+
+function parseTimestampMs(raw) {
+  if (!raw) return 0;
+  const ms = Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function compareViewerTieBreakDesc(a, b, prefix = '') {
+  if (prefix) {
+    const na = parseCodeNumber(a && a.code, prefix);
+    const nb = parseCodeNumber(b && b.code, prefix);
+    if (na !== null && nb !== null && na !== nb) {
+      return nb - na;
+    }
+  }
+  const ua = parseTimestampMs(a && a.updatedAt);
+  const ub = parseTimestampMs(b && b.updatedAt);
+  if (ub !== ua) return ub - ua;
+
+  const ca = parseTimestampMs(a && a.createdAt);
+  const cb = parseTimestampMs(b && b.createdAt);
+  if (cb !== ca) return cb - ca;
+
+  const ida = String((a && (a.uid || a.code)) || '');
+  const idb = String((b && (b.uid || b.code)) || '');
+  return idb.localeCompare(ida);
+}
+
+/**
+ * Sorts viewer tasks by status priority (matching TASK_GROUP_ORDER) and newest-first timestamps.
+ */
+function compareViewerTasks(a, b) {
+  const sa = normalizeTaskStatus(a && a.status);
+  const sb = normalizeTaskStatus(b && b.status);
+  const oa = Object.prototype.hasOwnProperty.call(TASK_STATUS_SORT_ORDER, sa)
+    ? TASK_STATUS_SORT_ORDER[sa]
+    : 99;
+  const ob = Object.prototype.hasOwnProperty.call(TASK_STATUS_SORT_ORDER, sb)
+    ? TASK_STATUS_SORT_ORDER[sb]
+    : 99;
+  if (oa !== ob) return oa - ob;
+
+  // For done tasks, prioritize completedAt so batch-migrated historical tasks retain completion order.
+  const ta =
+    sa === 'done'
+      ? parseTimestampMs((a && (a.completedAt || a.updatedAt || a.createdAt)) || '')
+      : parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb =
+    sb === 'done'
+      ? parseTimestampMs((b && (b.completedAt || b.updatedAt || b.createdAt)) || '')
+      : parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'TSK');
+}
+
+function compareViewerPatterns(a, b) {
+  const ta = parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'P');
+}
+
+function compareViewerAdrs(a, b) {
+  const da = String((a && a.date) || '');
+  const db = String((b && b.date) || '');
+  if (da !== db) return db.localeCompare(da);
+
+  const ta = parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'LOG');
+}
+
+function compareViewerArchive(a, b) {
+  const ta = parseTimestampMs((a && (a.archivedAt || a.completedAt || a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.archivedAt || b.completedAt || b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  const prefix = a && b && a.kind === b.kind ? (a.kind === 'pattern' ? 'P' : 'TSK') : '';
+  return compareViewerTieBreakDesc(a, b, prefix);
+}
 
 const RAW_STATUS_ALIASES = {
   todo: 'todo',
@@ -139,66 +229,6 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
   }
 
   return null;
-}
-
-function normalizeWorkspaceKey(dirPath) {
-  const resolved = path.resolve(dirPath);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-/**
- * Checks whether a directory contains ACM initialization markers.
- */
-function isAcmWorkspace(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') return false;
-  try {
-    const resolved = path.resolve(dirPath);
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return false;
-    const markers = [
-      path.join(resolved, '.agents', 'acm', 'config.json'),
-      path.join(resolved, '.agents', 'acm', 'ACM_GOVERNANCE.md'),
-      path.join(resolved, '.agents', 'acm', 'local', 'memory.db'),
-      path.join(resolved, '.agents', 'acm', 'meta.json'),
-      path.join(resolved, '.agents', 'acm', 'task', 'task.md'),
-      path.join(resolved, '.agents', 'MEMORY_GOVERNANCE.md'),
-      path.join(resolved, '.agents', 'task', 'task.md'),
-    ];
-    return markers.some((m) => fs.existsSync(m));
-  } catch (_) {
-    return false;
-  }
-}
-
-const IDE_INTERNAL_PATH_PATTERNS = [
-  /(^|\/)\.gemini\/config\/plugins(\/|$)/,
-  /(^|\/)\.gemini\/antigravity(\/|$)/,
-  /(^|\/)\.codeium\/windsurf(\/|$)/,
-  /(^|\/)\.claude\/plugins(\/|$)/,
-  /(^|\/)\.cursor\/extensions(\/|$)/,
-  /(^|\/)\.vscode\/extensions(\/|$)/,
-];
-
-/**
- * Checks whether a directory is an IDE plugin/extension or internal config directory.
- */
-function isIdeInternalOrPluginDir(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string' || !dirPath.trim()) return false;
-  try {
-    const resolved = path.resolve(dirPath.trim());
-    const norm = resolved.replace(/\\/g, '/').toLowerCase();
-    if (IDE_INTERNAL_PATH_PATTERNS.some((re) => re.test(norm))) {
-      return true;
-    }
-    if (
-      fs.existsSync(path.join(resolved, 'plugin.json')) &&
-      fs.existsSync(path.join(resolved, 'mcp_config.json'))
-    ) {
-      return true;
-    }
-    return false;
-  } catch (_) {
-    return false;
-  }
 }
 
 /**
@@ -377,15 +407,17 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
       } else if (normStatus !== 'all') {
         raw = raw.filter((item) => normalizeTaskStatus(item.status) === normStatus);
       }
-      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang));
+      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang)).sort(compareViewerTasks);
     } else if (normTab === 'patterns') {
       const raw = store
         .listPatterns({ includeSuperseded: true, includeArchived: false })
         .filter((item) => item && !item.archivedAt && !item.deletedAt);
-      items = raw.map((item) => normalizeRecordForViewer('pattern', item, effLang));
+      items = raw
+        .map((item) => normalizeRecordForViewer('pattern', item, effLang))
+        .sort(compareViewerPatterns);
     } else if (normTab === 'adrs') {
       const raw = store.listAdrs({}).filter((item) => item && !item.deletedAt);
-      items = raw.map((item) => normalizeRecordForViewer('adr', item, effLang));
+      items = raw.map((item) => normalizeRecordForViewer('adr', item, effLang)).sort(compareViewerAdrs);
     } else if (normTab === 'archive') {
       const archivedTasks = store
         .listTasks({ includeDone: true, includeArchived: true })
@@ -395,9 +427,7 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
         .listPatterns({ includeSuperseded: true, includeArchived: true })
         .filter((item) => item && Boolean(item.archivedAt) && !item.deletedAt)
         .map((item) => normalizeRecordForViewer('pattern', item, effLang));
-      items = [...archivedTasks, ...archivedPatterns].sort((a, b) =>
-        String(b.archivedAt || b.updatedAt || '').localeCompare(String(a.archivedAt || a.updatedAt || ''))
-      );
+      items = [...archivedTasks, ...archivedPatterns].sort(compareViewerArchive);
     }
 
     const total = items.length;

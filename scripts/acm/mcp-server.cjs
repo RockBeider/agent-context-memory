@@ -13,6 +13,10 @@ const { fileURLToPath } = require('url');
 const { ACM_MANIFEST } = require('./acm-manifest.cjs');
 const { composeMcpInstructions } = require('./rule-composer.cjs');
 const { loadConfig } = require('./storage/config.cjs');
+const {
+  loadRegisteredWorkspaces,
+  registerWorkspace,
+} = require('./storage/workspace-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { isValidRefName, syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
@@ -481,7 +485,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact, workspaces, cloud_status, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -497,6 +501,7 @@ const TOOLS = [
             'task_complete',
             'compact',
             'workspaces',
+            'open_workspace',
             'cloud_status',
             'cloud_push',
             'cloud_pull',
@@ -730,7 +735,11 @@ function isBlockedInternalWorkspaceDir(dirPath) {
   return Boolean(dirPath && isIdeInternalOrPluginDir(dirPath) && !isAcmWorkspace(dirPath));
 }
 
-function recordRecentWorkspace(ctx, dirPath) {
+function getPersistedWorkspaces() {
+  return loadRegisteredWorkspaces().filter((r) => r && !isBlockedInternalWorkspaceDir(r));
+}
+
+function recordRecentWorkspace(ctx, dirPath, options = {}) {
   if (!ctx || !dirPath) return;
   const resolved = path.resolve(dirPath);
   if (isBlockedInternalWorkspaceDir(resolved)) return;
@@ -743,6 +752,13 @@ function recordRecentWorkspace(ctx, dirPath) {
   );
   filtered.unshift(resolved);
   ctx.recentWorkspaces = filtered.slice(0, 20);
+  if (options.persist !== false && (options.allowUninitialized || isAcmWorkspace(resolved))) {
+    registerWorkspace(resolved, {
+      requireInitialized: !options.allowUninitialized,
+      allowTemp: Boolean(options.allowTemp),
+      force: Boolean(options.force),
+    });
+  }
 }
 
 function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots, ctx) {
@@ -755,6 +771,7 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
   const validRecent = (
     ctx && Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []
   ).filter((r) => r && !isBlockedInternalWorkspaceDir(r));
+  const validPersisted = getPersistedWorkspaces();
 
   return (
     validClient.find((r) => isAcmWorkspace(r)) ||
@@ -762,8 +779,10 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
       ? ctx.rootDir
       : null) ||
     validRecent.find((r) => isAcmWorkspace(r)) ||
+    validPersisted.find((r) => isAcmWorkspace(r)) ||
     validClient[0] ||
     validRecent[0] ||
+    validPersisted[0] ||
     (ctx && ctx.rootDir && !isBlockedInternalWorkspaceDir(ctx.rootDir)
       ? ctx.rootDir
       : effectiveRootDir)
@@ -827,6 +846,7 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
     [
       ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
       ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+      ...getPersistedWorkspaces(),
       ctx.rootDir,
     ],
     {
@@ -956,6 +976,7 @@ function executeToolCall(name, rawArgs, ctx) {
           [
             ...list,
             ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+            ...getPersistedWorkspaces(),
             ctx.rootDir,
           ],
           {
@@ -981,8 +1002,61 @@ function executeToolCall(name, rawArgs, ctx) {
       return finishWorkspaces(ctx.clientRoots);
     }
 
+    if (action === 'open_workspace') {
+      const rawPath =
+        (payload && typeof payload.rootDir === 'string' ? payload.rootDir : '') ||
+        (typeof args.rootDir === 'string' ? args.rootDir : '');
+      if (!String(rawPath || '').trim()) {
+        throw new Error('Workspace path is required.');
+      }
+      const targetDir = resolveEffectiveRootDir(rawPath, '');
+      if (isBlockedInternalWorkspaceDir(targetDir)) {
+        throw new Error(effectiveTr('viewer.pluginWorkspaceBlocked', { rootDir: targetDir }));
+      }
+      recordRecentWorkspace(ctx, targetDir, {
+        persist: true,
+        allowUninitialized: true,
+        allowTemp: true,
+        force: true,
+      });
+      const targetLang = resolveLanguage(targetDir, ctx.explicitLang || null);
+      const overview = getViewerOverview(targetDir, { lang: targetLang });
+      const workspaces = listViewerWorkspaces(
+        targetDir,
+        [
+          ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
+          ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+          ...getPersistedWorkspaces(),
+          ctx.rootDir,
+        ],
+        {
+          excludeUninitializedFallbackRoots: [ctx.rootDir],
+        }
+      );
+      const data = {
+        ok: true,
+        activeRootDir: targetDir,
+        workspaces,
+        overview,
+      };
+      return {
+        __mcpStructured: true,
+        text: JSON.stringify(data, null, 2),
+        structuredContent: data,
+      };
+    }
+
+    const viewerReadRoot =
+      !hasExplicitRoot && isBlockedInternalWorkspaceDir(effectiveRootDir)
+        ? resolveViewerActiveRoot(false, effectiveRootDir, ctx.clientRoots, ctx)
+        : effectiveRootDir;
+    const viewerReadLang =
+      viewerReadRoot === effectiveRootDir
+        ? effectiveLang
+        : resolveLanguage(viewerReadRoot, ctx.explicitLang || null);
+
     if (action === 'cloud_status') {
-      return getCloudStatus(effectiveRootDir, { lang: effectiveLang }).then((res) => {
+      return getCloudStatus(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
         const data = sanitizeCloudViewerResult(res);
         return {
           __mcpStructured: true,
@@ -1047,31 +1121,31 @@ function executeToolCall(name, rawArgs, ctx) {
     let data;
     switch (action) {
       case 'overview':
-        data = getViewerOverview(effectiveRootDir, { lang: effectiveLang });
+        data = getViewerOverview(viewerReadRoot, { lang: viewerReadLang });
         break;
       case 'items':
-        data = listViewerItems(effectiveRootDir, {
+        data = listViewerItems(viewerReadRoot, {
           tab: args.tab || 'tasks',
           status: args.status || 'all',
           limit: args.limit !== undefined ? Number(args.limit) : 200,
-          lang: effectiveLang,
+          lang: viewerReadLang,
         });
         break;
       case 'search':
-        data = searchViewerItems(effectiveRootDir, {
+        data = searchViewerItems(viewerReadRoot, {
           query: args.query || '',
           kind: args.kind || 'all',
           limit: args.limit !== undefined ? Number(args.limit) : 50,
-          lang: effectiveLang,
+          lang: viewerReadLang,
         });
         break;
       case 'detail':
         data = {
           ok: true,
-          item: getViewerItemDetail(effectiveRootDir, {
+          item: getViewerItemDetail(viewerReadRoot, {
             kind: args.kind || '',
             idOrCode: args.idOrCode || '',
-            lang: effectiveLang,
+            lang: viewerReadLang,
           }),
         };
         break;
@@ -1509,9 +1583,11 @@ function handleJsonRpcMessage(msg, ctx) {
           },
         };
       }
+      const initialRoot = resolveViewerActiveRoot(false, ctx.rootDir, ctx.clientRoots, ctx);
+      const initialLang = resolveLanguage(initialRoot, ctx.explicitLang || null);
       const html = renderViewerHtml({
         mode: 'mcp-app',
-        lang: ctx.lang,
+        lang: initialLang,
         readOnly: false,
         hostLabel: 'MCP App',
       });

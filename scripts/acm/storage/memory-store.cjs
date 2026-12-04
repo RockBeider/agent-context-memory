@@ -7,6 +7,7 @@
 
 const path = require('path');
 const { loadConfig } = require('./config.cjs');
+const { isAcmWorkspace, registerWorkspace } = require('./workspace-registry.cjs');
 const { t } = require('../i18n.cjs');
 const { SqliteProvider } = require('./sqlite-provider.cjs');
 const { MarkdownProvider } = require('./markdown-provider.cjs');
@@ -104,6 +105,10 @@ function createMemoryStore(rootDir = process.cwd(), options = {}) {
   const provider = factory(resolvedRoot, { ...options, config });
   if (typeof provider.open === 'function') {
     provider.open();
+  }
+
+  if (!options.skipWorkspaceRegistry && isAcmWorkspace(resolvedRoot)) {
+    registerWorkspace(resolvedRoot, { requireInitialized: true });
   }
 
   const shouldProject =
