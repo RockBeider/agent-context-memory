@@ -640,6 +640,19 @@ async function runTests() {
       'runningTask',
       'taskDispatchedCurrent',
       'taskDispatchedNew',
+      'appTitleCompact',
+      'cloudShort',
+      'cloudComingSoon',
+      'cloudComingSoonShort',
+      'newShort',
+      'targetsCount',
+      'targetCountSingle',
+      'notStartedMeta',
+      'commitRequiresHint',
+      'ideThemeSynced',
+      'storageSqliteBadge',
+      'storageMarkdownBadge',
+      'viewTask',
     ];
     assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
     for (const k of runCopyKeys) {
@@ -656,8 +669,26 @@ async function runTests() {
       'Bundle missing com.google.antigravity/message'
     );
     assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloudComingSoon'), 'Bundle missing cloudComingSoon disabled guard');
+    assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
+    assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
+    assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('tone-ready'), 'CSS missing tone-ready');
 
-    const { buildTaskRunPrompt } = loadEsmViewerModule('viewer-src/utils.js').exports;
+    const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
+    const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
+    const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
+    assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
+    assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
+    assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
+
+    const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
+    assert.strictEqual(getStatusTone('ready'), 'ready');
+    assert.strictEqual(getStatusTone('in_progress'), 'info');
+    assert.strictEqual(getStatusTone('done'), 'success');
+    assert.strictEqual(getStatusTone('todo'), 'neutral');
     const koTodoPrompt = buildTaskRunPrompt(
       {
         code: 'TSK-ABC123',
@@ -694,6 +725,20 @@ async function runTests() {
       'en'
     );
     assert.ok(enPausedPrompt.includes('Resume paused ACM task TSK-ENG222'));
+
+    const koInProgPrompt = buildTaskRunPrompt(
+      { code: 'TSK-RUN111', title: 'InProgress KO', status: 'in_progress' },
+      'ko'
+    );
+    assert.ok(koInProgPrompt.includes('진행 중인 ACM 태스크 TSK-RUN111'));
+    assert.ok(koInProgPrompt.includes('이어서 재개해줘'));
+
+    const enInProgPrompt = buildTaskRunPrompt(
+      { code: 'TSK-RUN222', title: 'InProgress EN', status: 'in_progress' },
+      'en'
+    );
+    assert.ok(enInProgPrompt.includes('Resume in-progress ACM task TSK-RUN222'));
+    assert.ok(enInProgPrompt.includes('keep its status as in_progress'));
 
     // Bridge with hostCapabilities.message enabled
     const bridgeHarness = loadEsmViewerModule('viewer-src/transport.js');

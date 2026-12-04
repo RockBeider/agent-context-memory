@@ -16,145 +16,163 @@
   <rect x="160" y="18" width="296" height="20" rx="6" fill="#09090B" stroke="#27272A" stroke-width="1"/>
   <text x="308" y="31.5" fill="#A1A1AA" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="10.5" text-anchor="middle">http://127.0.0.1:43821  &#183;  acm ui</text>
 
-  <!-- Viewer Top Header -->
-  <g transform="translate(24, 54)">
-    <!-- Mini ACM Mark -->
-    <rect x="0" y="2" width="22" height="22" rx="6" fill="#1E293B" stroke="#334155" stroke-width="1"/>
-    <rect x="4" y="6" width="9" height="3" rx="1.5" fill="#60A5FA"/>
-    <rect x="4" y="11.5" width="9" height="3" rx="1.5" fill="#3B82F6"/>
-    <rect x="4" y="17" width="9" height="3" rx="1.5" fill="#2563EB"/>
-    <circle cx="16.5" cy="13" r="2.2" fill="#10B981"/>
+  <!-- Row 1: Brand + Version + Storage + Workspace (Left) | Actions (Right) -->
+  <g transform="translate(24, 52)">
+    <rect x="0" y="1" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <rect x="3.2" y="4.5" width="7.2" height="2.4" rx="1.2" fill="#60A5FA"/>
+    <rect x="3.2" y="8.7" width="7.2" height="2.4" rx="1.2" fill="#3B82F6"/>
+    <rect x="3.2" y="12.9" width="7.2" height="2.4" rx="1.2" fill="#2563EB"/>
+    <circle cx="13.5" cy="9.9" r="1.8" fill="#10B981"/>
 
-    <text x="30" y="17" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="13.5" font-weight="700">ACM Local Viewer</text>
-    <rect x="156" y="4" width="44" height="18" rx="9" fill="#172554" stroke="#1E40AF" stroke-width="1"/>
-    <text x="178" y="16" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
-    <rect x="206" y="4" width="90" height="18" rx="9" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="251" y="16" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">SQLite &#183; 384 KB</text>
+    <text x="23" y="14" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5" font-weight="700">ACM Local Viewer</text>
+    <text x="120" y="14" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5" font-weight="600">v0.5.1</text>
+    <text x="157" y="14" fill="#3F3F46" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5">/</text>
+    <text x="166" y="14" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5" font-weight="500">SQLite &#183; 384 KB</text>
+    <text x="249" y="14" fill="#3F3F46" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5">/</text>
+    <text x="258" y="14" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="10.5" font-weight="500">my-app</text>
 
-    <!-- Header Action Buttons -->
-    <rect x="320" y="2" width="52" height="22" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="346" y="16.5" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Cloud</text>
+    <!-- Actions on Row 1 Right -->
+    <rect x="308" y="0" width="64" height="21" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1" stroke-dasharray="3 2" opacity="0.72"/>
+    <text x="325" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">Cloud</text>
+    <rect x="342" y="4" width="26" height="13" rx="6.5" fill="#111114" stroke="#27272A" stroke-width="1"/>
+    <text x="355" y="13" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="7.5" font-weight="700" text-anchor="middle">Soon</text>
 
-    <rect x="378" y="2" width="60" height="22" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="408" y="16.5" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Compact</text>
+    <rect x="376" y="0" width="49" height="21" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <text x="400.5" y="13.5" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">Compact</text>
 
-    <rect x="444" y="2" width="52" height="22" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="470" y="16.5" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Theme</text>
+    <rect x="429" y="0" width="42" height="21" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <text x="450" y="13.5" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">Theme</text>
 
-    <rect x="502" y="2" width="70" height="22" rx="6" fill="#2563EB"/>
-    <text x="537" y="16.5" fill="#FFFFFF" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">+ New Task</text>
+    <rect x="475" y="0" width="71" height="21" rx="5.5" fill="#3B82F6"/>
+    <text x="510.5" y="13.5" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">+ New Task</text>
+
+    <rect x="550" y="0" width="22" height="21" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <circle cx="557" cy="10.5" r="1.1" fill="#A1A1AA"/>
+    <circle cx="561" cy="10.5" r="1.1" fill="#A1A1AA"/>
+    <circle cx="565" cy="10.5" r="1.1" fill="#A1A1AA"/>
   </g>
 
-  <!-- Search Bar + Tab Bar -->
-  <g transform="translate(24, 88)">
-    <rect x="0" y="0" width="572" height="28" rx="7" fill="#09090B" stroke="#27272A" stroke-width="1"/>
-    <circle cx="15" cy="14" r="4.5" stroke="#71717A" stroke-width="1.3"/>
-    <path d="M18.5 17.5 L21.5 20.5" stroke="#71717A" stroke-width="1.3" stroke-linecap="round"/>
-    <text x="29" y="17.5" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11">Search code, title, keyword...</text>
-    <rect x="546" y="6" width="18" height="16" rx="4" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="555" y="17.5" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10" text-anchor="middle">/</text>
+  <!-- Row 2: Underline Tabs (Left) | Search Input (Right) -->
+  <g transform="translate(24, 82)">
+    <text x="4" y="17" fill="#60A5FA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="700">Tasks</text>
+    <rect x="40" y="6" width="18" height="14" rx="7" fill="#1E3A8A"/>
+    <text x="49" y="16" fill="#93C5FD" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">4</text>
+    <rect x="0" y="27" width="64" height="2" rx="1" fill="#3B82F6"/>
 
-    <!-- Tabs -->
-    <g transform="translate(0, 36)">
-      <text x="8" y="15" fill="#60A5FA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="700">Tasks</text>
-      <rect x="44" y="4" width="18" height="14" rx="7" fill="#1E3A8A"/>
-      <text x="53" y="14" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">4</text>
-      <rect x="2" y="22" width="66" height="2" rx="1" fill="#3B82F6"/>
+    <text x="80" y="17" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="500">Patterns</text>
+    <text x="131" y="17" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10.5">6</text>
 
-      <text x="86" y="15" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="500">Patterns</text>
-      <text x="138" y="15" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">6</text>
+    <text x="158" y="17" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="500">ADRs</text>
+    <text x="192" y="17" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10.5">3</text>
 
-      <text x="166" y="15" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="500">ADRs</text>
-      <text x="200" y="15" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">3</text>
+    <text x="218" y="17" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="500">Archive</text>
+    <text x="264" y="17" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10.5">12</text>
 
-      <text x="226" y="15" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="500">Archive</text>
-      <text x="272" y="15" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">12</text>
-
-      <line x1="0" y1="24" x2="572" y2="24" stroke="#27272A" stroke-width="1"/>
-    </g>
+    <!-- Search Input on Row 2 Right -->
+    <rect x="308" y="0" width="264" height="24" rx="6" fill="#09090B" stroke="#3F3F46" stroke-width="1"/>
+    <circle cx="320" cy="12" r="3.8" stroke="#71717A" stroke-width="1.2"/>
+    <path d="M322.8 14.8 L325.4 17.4" stroke="#71717A" stroke-width="1.2" stroke-linecap="round"/>
+    <text x="331" y="15.5" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">Search code, title, keyword...</text>
+    <rect x="550" y="4" width="16" height="16" rx="4" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <text x="558" y="15" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="9.5" text-anchor="middle">/</text>
   </g>
+  <line x1="12" y1="111" x2="608" y2="111" stroke="#27272A" stroke-width="1"/>
 
   <!-- 2-Pane Split Divider -->
-  <line x1="252" y1="148" x2="252" y2="448" stroke="#27272A" stroke-width="1"/>
+  <line x1="252" y1="111" x2="252" y2="448" stroke="#27272A" stroke-width="1"/>
 
   <!-- LEFT LIST PANE (x=24..242) -->
-  <g transform="translate(24, 158)">
+  <g transform="translate(24, 122)">
     <!-- Filter Chips -->
-    <rect x="0" y="0" width="34" height="20" rx="10" fill="#2563EB"/>
-    <text x="17" y="13.5" fill="#FFFFFF" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">All</text>
+    <rect x="0" y="0" width="34" height="20" rx="10" fill="#3B82F6"/>
+    <text x="17" y="13.5" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">All</text>
     <rect x="40" y="0" width="46" height="20" rx="10" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="63" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" text-anchor="middle">Active</text>
+    <text x="63" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Active</text>
     <rect x="92" y="0" width="46" height="20" rx="10" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="115" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" text-anchor="middle">Ready</text>
+    <text x="115" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Ready</text>
     <rect x="144" y="0" width="44" height="20" rx="10" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="166" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" text-anchor="middle">Done</text>
+    <text x="166" y="13.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Done</text>
 
     <!-- Selected Card 1 -->
-    <rect x="0" y="30" width="216" height="72" rx="9" fill="#18181B" stroke="#3B82F6" stroke-width="1.4"/>
-    <text x="10" y="48" fill="#60A5FA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-K7M29A</text>
-    <rect x="150" y="36" width="56" height="16" rx="8" fill="#14532D" fill-opacity="0.7"/>
-    <circle cx="159" cy="44" r="2.5" fill="#22C55E"/>
-    <text x="182" y="47.5" fill="#4ADE80" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Ready</text>
-    <text x="10" y="67" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="600">Add OAuth2 PKCE login flow</text>
-    <text x="10" y="86" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">auth  &#183;  2 targets  &#183;  agent-1</text>
+    <rect x="0" y="28" width="216" height="68" rx="9" fill="#18181B" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="10" y="45" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-K7M29A</text>
+    <rect x="150" y="34" width="56" height="16" rx="8" fill="#14532D" fill-opacity="0.75"/>
+    <circle cx="159" cy="42" r="2.5" fill="#4ADE80"/>
+    <text x="182" y="45.5" fill="#86EFAC" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Ready</text>
+    <text x="10" y="64" fill="#F4F4F5" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="600">Add OAuth2 PKCE login flow</text>
+    <text x="10" y="82" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10">auth  &#183;  2 targets  &#183;  agent-1</text>
 
     <!-- Card 2 -->
-    <rect x="0" y="110" width="216" height="72" rx="9" fill="#18181B" fill-opacity="0.55" stroke="#27272A" stroke-width="1"/>
-    <text x="10" y="128" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="600">TSK-M4P91B</text>
-    <rect x="134" y="116" width="72" height="16" rx="8" fill="#1E3A8A" fill-opacity="0.65"/>
-    <circle cx="143" cy="124" r="2.5" fill="#60A5FA"/>
-    <text x="174" y="127.5" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">In Progress</text>
-    <text x="10" y="147" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="500">Refactor token refresh retry</text>
-    <text x="10" y="166" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">api-client  &#183;  1 target</text>
+    <rect x="0" y="104" width="216" height="68" rx="9" fill="#18181B" fill-opacity="0.55" stroke="#27272A" stroke-width="1"/>
+    <text x="10" y="121" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-M4P91B</text>
+    <rect x="134" y="110" width="72" height="16" rx="8" fill="#1E3A8A" fill-opacity="0.7"/>
+    <circle cx="143" cy="118" r="2.5" fill="#60A5FA"/>
+    <text x="174" y="121.5" fill="#93C5FD" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">In Progress</text>
+    <text x="10" y="140" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="600">Refactor token refresh retry</text>
+    <text x="10" y="158" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10">api-client  &#183;  1 target</text>
 
     <!-- Card 3 -->
-    <rect x="0" y="190" width="216" height="72" rx="9" fill="#18181B" fill-opacity="0.55" stroke="#27272A" stroke-width="1"/>
-    <text x="10" y="208" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="600">TSK-R8N20C</text>
-    <rect x="158" y="196" width="48" height="16" rx="8" fill="#27272A"/>
-    <circle cx="167" cy="204" r="2.5" fill="#A1A1AA"/>
-    <text x="186" y="207.5" fill="#D4D4D8" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">Todo</text>
-    <text x="10" y="227" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5" font-weight="500">Document webhook errors</text>
-    <text x="10" y="246" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">docs  &#183;  not started</text>
-
-    <text x="0" y="280" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">3 shown  &#183;  / search &#183; j/k move &#183; Esc</text>
+    <rect x="0" y="180" width="216" height="68" rx="9" fill="#18181B" fill-opacity="0.55" stroke="#27272A" stroke-width="1"/>
+    <text x="10" y="197" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-R8N20C</text>
+    <rect x="158" y="186" width="48" height="16" rx="8" fill="#27272A"/>
+    <circle cx="167" cy="194" r="2.5" fill="#A1A1AA"/>
+    <text x="186" y="197.5" fill="#D4D4D8" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Todo</text>
+    <text x="10" y="216" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="11.5" font-weight="600">Document webhook errors</text>
+    <text x="10" y="234" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10">docs  &#183;  not started</text>
   </g>
 
+  <!-- List Bottom Footer -->
+  <line x1="12" y1="422" x2="252" y2="422" stroke="#27272A" stroke-width="1"/>
+  <text x="24" y="438" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">3 shown &#183; / search &#183; j/k move &#183; Esc back</text>
+
   <!-- RIGHT DETAIL PANE (x=264..596) -->
-  <g transform="translate(264, 158)">
-    <text x="0" y="15" fill="#60A5FA" font-family='ui-monospace, monospace' font-size="11" font-weight="700">TSK-K7M29A</text>
-    <rect x="86" y="2" width="56" height="18" rx="9" fill="#14532D" fill-opacity="0.75"/>
-    <circle cx="96" cy="11" r="2.5" fill="#22C55E"/>
-    <text x="118" y="14" fill="#4ADE80" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="700" text-anchor="middle">Ready</text>
+  <g transform="translate(264, 122)">
+    <text x="0" y="15" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="11" font-weight="700">TSK-K7M29A</text>
+    <rect x="84" y="2" width="56" height="18" rx="9" fill="#14532D" fill-opacity="0.75"/>
+    <circle cx="94" cy="11" r="2.5" fill="#4ADE80"/>
+    <text x="116" y="14" fill="#86EFAC" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Ready</text>
 
-    <rect x="210" y="0" width="64" height="22" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="242" y="14.5" fill="#E4E4E7" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">Edit Task</text>
-    <rect x="280" y="0" width="52" height="22" rx="6" fill="#450A0A" stroke="#7F1D1D" stroke-width="1"/>
-    <text x="306" y="14.5" fill="#FCA5A5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="600" text-anchor="middle">Delete</text>
+    <text x="150" y="14" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="500">Copy ID</text>
 
-    <text x="0" y="42" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="15" font-weight="700">Add OAuth2 PKCE login flow</text>
-    <line x1="0" y1="54" x2="332" y2="54" stroke="#27272A" stroke-width="1"/>
+    <!-- Governance guard: Ready task shows Edit Task only (no Delete) -->
+    <rect x="266" y="0" width="66" height="22" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <text x="299" y="14.5" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Edit Task</text>
+
+    <text x="0" y="40" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="14.5" font-weight="700">Add OAuth2 PKCE login flow</text>
+    <line x1="0" y1="50" x2="332" y2="50" stroke="#27272A" stroke-width="1"/>
 
     <!-- Purpose -->
-    <text x="0" y="74" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="700" letter-spacing="0.8">PURPOSE</text>
-    <text x="0" y="92" fill="#D4D4D8" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5">Replace legacy password grant with PKCE login and</text>
-    <text x="0" y="108" fill="#D4D4D8" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5">state nonce verification before production release.</text>
+    <text x="0" y="66" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.8">PURPOSE</text>
+    <text x="0" y="81" fill="#D4D4D8" font-family='ui-sans-serif, sans-serif' font-size="11">Replace legacy password grant with PKCE login and</text>
+    <text x="0" y="96" fill="#D4D4D8" font-family='ui-sans-serif, sans-serif' font-size="11">state nonce verification before production release.</text>
 
     <!-- Results -->
-    <text x="0" y="136" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="700" letter-spacing="0.8">RESULTS</text>
-    <text x="0" y="154" fill="#D4D4D8" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5">&#8226; Added S256 challenge verifier and callback guard</text>
-    <text x="0" y="171" fill="#D4D4D8" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11.5">&#8226; Verified 14 unit and integration tests passing</text>
+    <text x="0" y="118" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.8">RESULTS</text>
+    <text x="0" y="133" fill="#D4D4D8" font-family='ui-sans-serif, sans-serif' font-size="11">&#8226; Added S256 challenge verifier and callback guard</text>
+    <text x="0" y="148" fill="#D4D4D8" font-family='ui-sans-serif, sans-serif' font-size="11">&#8226; Verified 14 unit and integration tests passing</text>
 
-    <!-- Targets -->
-    <text x="0" y="200" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" font-weight="700" letter-spacing="0.8">TARGETS</text>
-    <rect x="0" y="210" width="332" height="24" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="10" y="225.5" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10.5">src/auth/oauth-pkce.js</text>
-    <text x="318" y="225.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" text-anchor="end">Copy  &#183;  Open</text>
+    <!-- Targets (Browser mode: Copy only) -->
+    <text x="0" y="170" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.8">TARGETS</text>
+    <rect x="0" y="178" width="332" height="22" rx="6" fill="#09090B" stroke="#27272A" stroke-width="1"/>
+    <text x="10" y="192.5" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10">src/auth/oauth-pkce.js</text>
+    <text x="320" y="192.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="end">Copy</text>
 
-    <rect x="0" y="240" width="332" height="24" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="10" y="255.5" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10.5">tests/auth-pkce.test.js</text>
-    <text x="318" y="255.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10" text-anchor="end">Copy  &#183;  Open</text>
+    <rect x="0" y="204" width="332" height="22" rx="6" fill="#09090B" stroke="#27272A" stroke-width="1"/>
+    <text x="10" y="218.5" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10">tests/auth-pkce.test.js</text>
+    <text x="320" y="218.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="end">Copy</text>
 
-    <text x="0" y="280" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">Commit requires: npm run acm:commit</text>
+    <!-- One-Click Status Pills -->
+    <text x="0" y="244" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.8">STATUS</text>
+    <rect x="0" y="250" width="48" height="20" rx="10" fill="#18181B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="24" y="263.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">Todo</text>
+    <rect x="54" y="250" width="76" height="20" rx="10" fill="#18181B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="92" y="263.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">In Progress</text>
+    <rect x="136" y="250" width="56" height="20" rx="10" fill="#18181B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="164" y="263.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">Paused</text>
+    <rect x="198" y="250" width="56" height="20" rx="10" fill="#3B82F6"/>
+    <text x="226" y="263.5" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Ready</text>
+
+    <text x="0" y="288" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">Commit requires: npm run acm:commit</text>
   </g>
 
   <!-- =================================================================== -->
@@ -167,72 +185,94 @@
   <line x1="620" y1="44" x2="908" y2="44" stroke="#27272A" stroke-width="1"/>
   <text x="634" y="32" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="10" font-weight="700" letter-spacing="0.6">IDE SIDE PANE  &#183;  ui://acm/viewer.html</text>
 
-  <!-- Compact Header -->
-  <g transform="translate(632, 54)">
-    <text x="0" y="16" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="13" font-weight="700">ACM Memory</text>
-    <rect x="90" y="4" width="40" height="17" rx="8.5" fill="#172554" stroke="#1E40AF" stroke-width="1"/>
-    <text x="110" y="15.5" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="9.5" font-weight="700" text-anchor="middle">v0.5.1</text>
-    <rect x="158" y="2" width="48" height="21" rx="6" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-    <text x="182" y="16" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">Cloud</text>
-    <rect x="212" y="2" width="52" height="21" rx="6" fill="#2563EB"/>
-    <text x="238" y="16" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600" text-anchor="middle">+ New</text>
+  <!-- Compact Header Row 1 -->
+  <g transform="translate(632, 52)">
+    <rect x="0" y="2" width="18" height="18" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <rect x="3.2" y="5.5" width="7.2" height="2.4" rx="1.2" fill="#60A5FA"/>
+    <rect x="3.2" y="9.7" width="7.2" height="2.4" rx="1.2" fill="#3B82F6"/>
+    <rect x="3.2" y="13.9" width="7.2" height="2.4" rx="1.2" fill="#2563EB"/>
+    <circle cx="13.5" cy="11" r="1.8" fill="#10B981"/>
 
-    <!-- Compact Tabs -->
-    <g transform="translate(0, 30)">
-      <text x="4" y="13" fill="#60A5FA" font-family='ui-sans-serif, sans-serif' font-size="11" font-weight="700">Tasks</text>
-      <rect x="0" y="18" width="38" height="2" rx="1" fill="#3B82F6"/>
-      <text x="52" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11">Patterns</text>
-      <text x="114" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11">ADRs</text>
-      <text x="158" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="11">Archive</text>
-      <rect x="202" y="0" width="62" height="16" rx="5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
-      <text x="233" y="11.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">my-app &#9662;</text>
-      <line x1="0" y1="20" x2="264" y2="20" stroke="#27272A" stroke-width="1"/>
+    <text x="23" y="14.5" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="11" font-weight="700">ACM Memory</text>
+    <text x="95" y="14.5" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", Inter, sans-serif' font-size="11" font-weight="600">v0.5.1</text>
+
+    <rect x="140" y="1" width="52" height="20" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1" stroke-dasharray="3 2" opacity="0.72"/>
+    <text x="166" y="14" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">Cloud</text>
+    <rect x="196" y="1" width="44" height="20" rx="5.5" fill="#3B82F6"/>
+    <text x="218" y="14" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">+ New</text>
+    <rect x="244" y="1" width="20" height="20" rx="5.5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <circle cx="250" cy="11" r="1" fill="#A1A1AA"/>
+    <circle cx="254" cy="11" r="1" fill="#A1A1AA"/>
+    <circle cx="258" cy="11" r="1" fill="#A1A1AA"/>
+
+    <!-- Compact Row 2: Search -->
+    <g transform="translate(0, 27)">
+      <rect x="0" y="0" width="264" height="23" rx="6" fill="#09090B" stroke="#3F3F46" stroke-width="1"/>
+      <circle cx="11" cy="11.5" r="3.5" stroke="#71717A" stroke-width="1.2"/>
+      <path d="M13.8 14.3 L16.2 16.7" stroke="#71717A" stroke-width="1.2" stroke-linecap="round"/>
+      <text x="22" y="15" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10">Search code, title, keyword...</text>
+      <rect x="243" y="4" width="15" height="15" rx="3.5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+      <text x="250.5" y="14.5" fill="#A1A1AA" font-family='ui-monospace, monospace' font-size="9" text-anchor="middle">/</text>
+    </g>
+
+    <!-- Compact Row 3: Tabs + Workspace -->
+    <g transform="translate(0, 58)">
+      <text x="3" y="13" fill="#60A5FA" font-family='ui-sans-serif, sans-serif' font-size="10.5" font-weight="700">Tasks</text>
+      <rect x="0" y="18" width="34" height="2" rx="1" fill="#3B82F6"/>
+      <text x="44" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10.5">Patterns</text>
+      <text x="98" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10.5">ADRs</text>
+      <text x="136" y="13" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="10.5">Archive</text>
+      <rect x="204" y="0" width="60" height="16" rx="5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+      <text x="234" y="11" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9" font-weight="600" text-anchor="middle">my-app &#9662;</text>
     </g>
   </g>
+  <line x1="620" y1="130" x2="908" y2="130" stroke="#27272A" stroke-width="1"/>
 
-  <!-- Task Hygiene Cleanup Suggestion Banner -->
-  <g transform="translate(632, 114)">
-    <rect x="0" y="0" width="264" height="82" rx="9" fill="#451A03" fill-opacity="0.45" stroke="#B45309" stroke-width="1.1"/>
-    <circle cx="14" cy="17" r="4" fill="#F59E0B"/>
-    <text x="24" y="20.5" fill="#FCD34D" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11" font-weight="700">Cleanup Suggestion (1)</text>
-    <text x="12" y="38" fill="#FDE68A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">TSK-P2Q11D appears superseded by</text>
-    <text x="12" y="52" fill="#FDE68A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">completed task TSK-88F10A.</text>
-    <rect x="12" y="58" width="76" height="18" rx="5" fill="#15803D"/>
-    <text x="50" y="70" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Mark Done</text>
-    <rect x="94" y="58" width="58" height="18" rx="5" fill="#450A0A" stroke="#991B1B" stroke-width="1"/>
-    <text x="123" y="70" fill="#FCA5A5" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Delete</text>
+  <!-- Task Hygiene Cleanup Suggestion Banner (Governance: Delete / Pause First + View, no Mark Done) -->
+  <g transform="translate(632, 139)">
+    <rect x="0" y="0" width="264" height="76" rx="9" fill="#451A03" fill-opacity="0.45" stroke="#B45309" stroke-width="1.1"/>
+    <circle cx="14" cy="16" r="4" fill="#F59E0B"/>
+    <text x="24" y="19.5" fill="#FCD34D" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="11" font-weight="700">Cleanup Suggestion (1)</text>
+    <text x="12" y="36" fill="#FDE68A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">TSK-P2Q11D appears superseded by</text>
+    <text x="12" y="49" fill="#FDE68A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">completed task TSK-88F10A.</text>
+    <rect x="12" y="54" width="56" height="17" rx="5" fill="#450A0A" stroke="#991B1B" stroke-width="1"/>
+    <text x="40" y="65.5" fill="#FCA5A5" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">Delete</text>
+    <rect x="74" y="54" width="46" height="17" rx="5" fill="#18181B" stroke="#27272A" stroke-width="1"/>
+    <text x="97" y="65.5" fill="#E4E4E7" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">View</text>
   </g>
 
   <!-- Compact Selected Task Card + IDE Execution Dispatch -->
-  <g transform="translate(632, 208)">
-    <rect x="0" y="0" width="264" height="196" rx="10" fill="#18181B" stroke="#27272A" stroke-width="1.1"/>
-    <text x="12" y="20" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600">&#8592; Back to List</text>
-    <text x="12" y="42" fill="#60A5FA" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-M4P91B</text>
-    <rect x="178" y="30" width="74" height="16" rx="8" fill="#1E3A8A" fill-opacity="0.7"/>
-    <circle cx="187" cy="38" r="2.5" fill="#60A5FA"/>
-    <text x="219" y="41.5" fill="#93C5FD" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="600" text-anchor="middle">In Progress</text>
+  <g transform="translate(632, 223)">
+    <rect x="0" y="0" width="264" height="193" rx="10" fill="#18181B" stroke="#27272A" stroke-width="1.1"/>
+    <text x="12" y="19" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="10" font-weight="600">&#8592; List</text>
+    <text x="12" y="39" fill="#93C5FD" font-family='ui-monospace, monospace' font-size="10.5" font-weight="700">TSK-M4P91B</text>
+    <rect x="178" y="27" width="74" height="16" rx="8" fill="#1E3A8A" fill-opacity="0.75"/>
+    <circle cx="187" cy="35" r="2.5" fill="#60A5FA"/>
+    <text x="219" y="38.5" fill="#93C5FD" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">In Progress</text>
 
-    <text x="12" y="64" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="12.5" font-weight="700">Refactor token refresh retry</text>
-    <text x="12" y="83" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">Add exponential backoff on 401 refresh</text>
-    <text x="12" y="98" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5">and avoid concurrent token races.</text>
+    <text x="12" y="60" fill="#F4F4F5" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="12.5" font-weight="700">Refactor token refresh retry</text>
+    <text x="12" y="78" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">Add exponential backoff on 401 refresh</text>
+    <text x="12" y="92" fill="#A1A1AA" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10">and avoid concurrent token races.</text>
 
     <!-- Status Pills -->
-    <text x="12" y="122" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.6">STATUS</text>
-    <rect x="12" y="128" width="46" height="18" rx="9" fill="#09090B" stroke="#27272A" stroke-width="1"/>
-    <text x="35" y="140.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Todo</text>
-    <rect x="62" y="128" width="74" height="18" rx="9" fill="#1D4ED8"/>
-    <text x="99" y="140.5" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">In Progress</text>
-    <rect x="140" y="128" width="54" height="18" rx="9" fill="#09090B" stroke="#27272A" stroke-width="1"/>
-    <text x="167" y="140.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Paused</text>
-    <rect x="198" y="128" width="54" height="18" rx="9" fill="#09090B" stroke="#27272A" stroke-width="1"/>
-    <text x="225" y="140.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Ready</text>
+    <text x="12" y="114" fill="#71717A" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" letter-spacing="0.6">STATUS</text>
+    <rect x="12" y="121" width="46" height="18" rx="9" fill="#09090B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="35" y="133.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Todo</text>
+    <rect x="62" y="121" width="74" height="18" rx="9" fill="#3B82F6"/>
+    <text x="99" y="133.5" fill="#FFFFFF" font-family='ui-sans-serif, sans-serif' font-size="9.5" font-weight="700" text-anchor="middle">In Progress</text>
+    <rect x="140" y="121" width="54" height="18" rx="9" fill="#09090B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="167" y="133.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Paused</text>
+    <rect x="198" y="121" width="54" height="18" rx="9" fill="#09090B" stroke="#3F3F46" stroke-width="1"/>
+    <text x="225" y="133.5" fill="#A1A1AA" font-family='ui-sans-serif, sans-serif' font-size="9.5" text-anchor="middle">Ready</text>
 
     <!-- ui/message Dispatch Buttons -->
-    <rect x="12" y="158" width="106" height="26" rx="7" fill="#2563EB"/>
-    <text x="65" y="174.5" fill="#FFFFFF" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="700" text-anchor="middle">Resume Task</text>
-    <rect x="124" y="158" width="128" height="26" rx="7" fill="#09090B" stroke="#3B82F6" stroke-width="1"/>
-    <text x="188" y="174.5" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Run in New Chat</text>
+    <rect x="12" y="152" width="114" height="27" rx="7" fill="#3B82F6"/>
+    <text x="69" y="169" fill="#FFFFFF" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="700" text-anchor="middle">Resume Task</text>
+    <rect x="132" y="152" width="120" height="27" rx="7" fill="#09090B" stroke="#3B82F6" stroke-width="1"/>
+    <text x="192" y="169" fill="#93C5FD" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10.5" font-weight="600" text-anchor="middle">Run in New Chat</text>
   </g>
 
-  <text x="764" y="428" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" text-anchor="middle">Synced with IDE theme &amp; CSS variables</text>
+  <line x1="620" y1="423" x2="908" y2="423" stroke="#27272A" stroke-width="1"/>
+  <circle cx="662" cy="436" r="2.5" fill="#4ADE80"/>
+  <text x="768" y="439" fill="#71717A" font-family='ui-sans-serif, -apple-system, "Segoe UI", sans-serif' font-size="10" text-anchor="middle">Synced with IDE theme &amp; CSS variables</text>
 </svg>

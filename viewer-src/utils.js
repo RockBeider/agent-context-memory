@@ -50,7 +50,7 @@ export async function copyToClipboard(text) {
 export function getStatusTone(status) {
   const s = String(status || 'todo').toLowerCase();
   if (s === 'in_progress') return 'info';
-  if (s === 'ready') return 'warn';
+  if (s === 'ready') return 'ready';
   if (s === 'done' || s === 'active' || s === 'accepted') return 'success';
   return 'neutral';
 }
@@ -107,7 +107,9 @@ export function groupTasksByStatus(items, copy) {
  */
 export function buildTaskRunPrompt(task, lang = 'en') {
   const isKo = lang === 'ko';
-  const isPaused = String((task && task.status) || '').toLowerCase() === 'paused';
+  const status = String((task && task.status) || '').toLowerCase();
+  const isPaused = status === 'paused';
+  const isInProgress = status === 'in_progress';
   const code = String((task && task.code) || '').trim();
   const title = String((task && task.title) || '').trim();
   const purpose = String((task && task.purpose) || '').trim();
@@ -116,30 +118,36 @@ export function buildTaskRunPrompt(task, lang = 'en') {
     : [];
 
   if (isKo) {
-    const lines = [
-      isPaused
+    const headline = isInProgress
+      ? `진행 중인 ACM 태스크 ${code} ("${title}") 작업을 이어서 재개해줘.`
+      : isPaused
         ? `보류 중인 ACM 태스크 ${code} ("${title}") 작업을 재개해줘.`
-        : `ACM 태스크 ${code} ("${title}") 작업을 진행해줘.`,
-    ];
+        : `ACM 태스크 ${code} ("${title}") 작업을 진행해줘.`;
+    const lines = [headline];
     if (purpose) lines.push(`- 목적: ${purpose}`);
     if (targets.length > 0) lines.push(`- 대상 영역: ${targets.join(', ')}`);
     lines.push(
       '',
-      '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
+      isInProgress
+        ? '먼저 태스크 상세와 현재 진행 내역을 확인한 뒤 in_progress 상태를 유지하며 이어서 구현·검증을 완료해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하고 아직 계획 승인이 없다면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
+        : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
     );
     return lines.join('\n');
   }
 
-  const lines = [
-    isPaused
+  const headline = isInProgress
+    ? `Resume in-progress ACM task ${code} ("${title}").`
+    : isPaused
       ? `Resume paused ACM task ${code} ("${title}").`
-      : `Proceed with ACM task ${code} ("${title}").`,
-  ];
+      : `Proceed with ACM task ${code} ("${title}").`;
+  const lines = [headline];
   if (purpose) lines.push(`- Purpose: ${purpose}`);
   if (targets.length > 0) lines.push(`- Targets: ${targets.join(', ')}`);
   lines.push(
     '',
-    'Inspect the task details first, transition its status to in_progress when starting, and present an implementation plan before editing code if the work involves new features, shared interface changes, or multi-file structural refactoring.'
+    isInProgress
+      ? 'Inspect the task details and current state first, keep its status as in_progress while continuing implementation and verification, and present an implementation plan before editing code if the work involves unapproved new features, shared interface changes, or multi-file structural refactoring.'
+      : 'Inspect the task details first, transition its status to in_progress when starting, and present an implementation plan before editing code if the work involves new features, shared interface changes, or multi-file structural refactoring.'
   );
   return lines.join('\n');
 }

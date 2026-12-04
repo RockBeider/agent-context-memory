@@ -12,28 +12,33 @@ import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
-import { CloudModal } from './components/CloudModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
 import { buildTaskRunPrompt, fmt, fmtBytes } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 
 function getInitialTheme(mode) {
+  let initial = '';
   if (mode !== 'mcp-app') {
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === 'dark' || saved === 'light') {
-        document.documentElement.setAttribute('data-theme', saved);
-        return saved;
+        initial = saved;
       }
     } catch (_) {}
   }
-  const attr = document.documentElement.getAttribute('data-theme');
-  if (attr === 'dark' || attr === 'light') return attr;
-  const prefersDark =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return prefersDark ? 'dark' : 'light';
+  if (!initial) {
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'dark' || attr === 'light') initial = attr;
+  }
+  if (!initial) {
+    const prefersDark =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    initial = prefersDark ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', initial);
+  return initial;
 }
 
 export function App({ initialConfig }) {
@@ -63,14 +68,6 @@ export function App({ initialConfig }) {
     preview: null,
     errorMsg: '',
   });
-  const [cloudModal, setCloudModal] = useState({
-    open: false,
-    loading: false,
-    status: null,
-    dryRun: false,
-    actionMsg: '',
-    errorMsg: '',
-  });
   const [confirmModal, setConfirmModal] = useState({
     open: false,
     mode: 'delete',
@@ -81,6 +78,8 @@ export function App({ initialConfig }) {
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [ideThemeSynced, setIdeThemeSynced] = useState(false);
+  const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
   const [dispatching, setDispatching] = useState(false);
 
   const searchInputRef = useRef(null);
@@ -111,9 +110,11 @@ export function App({ initialConfig }) {
       },
       onHostContext(hostCtx) {
         if (!hostCtx || typeof hostCtx !== 'object') return;
+        let synced = false;
         if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
           document.documentElement.setAttribute('data-theme', hostCtx.theme);
           setTheme(hostCtx.theme);
+          synced = true;
         }
         if (
           hostCtx.styles &&
@@ -123,8 +124,12 @@ export function App({ initialConfig }) {
           for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
             if (k && v !== undefined && v !== null) {
               document.documentElement.style.setProperty(String(k), String(v));
+              synced = true;
             }
           }
+        }
+        if (synced) {
+          setIdeThemeSynced(true);
         }
       },
       onToolResult(sc) {
@@ -259,6 +264,35 @@ export function App({ initialConfig }) {
       ) || null
     );
   }, [cleanupSuggestions, selectedItem]);
+
+  const activeSuggestion = useMemo(() => {
+    if (cleanupSuggestions.length === 0) return null;
+    return (
+      cleanupSuggestions.find((s) => s.code === activeSuggestionCode) ||
+      cleanupSuggestions[0]
+    );
+  }, [cleanupSuggestions, activeSuggestionCode]);
+
+  const activeSuggestionTask = useMemo(() => {
+    if (!activeSuggestion) return null;
+    const fromList = items.find(
+      (x) => x.code === activeSuggestion.code || x.uid === activeSuggestion.uid
+    );
+    if (fromList) return fromList;
+    const statusMap = {
+      todo: copy.statusTodo || 'Todo',
+      in_progress: copy.statusInProgress || 'In Progress',
+      paused: copy.statusPaused || 'Paused',
+      ready: copy.statusReady || 'Ready',
+    };
+    return {
+      uid: activeSuggestion.uid,
+      code: activeSuggestion.code,
+      title: activeSuggestion.title,
+      status: activeSuggestion.status,
+      statusLabel: statusMap[activeSuggestion.status] || activeSuggestion.status,
+    };
+  }, [activeSuggestion, items, copy]);
 
   const handleSelectRecord = useCallback((uid) => {
     if (listScrollRef.current) {
@@ -574,46 +608,6 @@ export function App({ initialConfig }) {
     await refreshAll();
   }
 
-  async function refreshCloudStatus(keepActionMsg = false) {
-    setCloudModal((prev) => ({
-      ...prev,
-      open: true,
-      loading: true,
-      errorMsg: '',
-      actionMsg: keepActionMsg ? prev.actionMsg : '',
-    }));
-    try {
-      const st = await transport.loadCloudStatus();
-      setCloudModal((prev) => ({ ...prev, loading: false, status: st, errorMsg: '' }));
-    } catch (err) {
-      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
-    }
-  }
-
-  async function handleCloudSyncAction(kind) {
-    if (effectiveReadOnlyRef.current) return;
-    const isDryRun = Boolean(cloudModal.dryRun);
-    setCloudModal((prev) => ({ ...prev, loading: true, actionMsg: '', errorMsg: '' }));
-    try {
-      const res =
-        kind === 'push'
-          ? await transport.runCloudPush({ dryRun: isDryRun })
-          : await transport.runCloudPull({ dryRun: isDryRun, strategy: 'merge' });
-      const msg = isDryRun
-        ? fmt(copy.cloudDryRunDone, { rev: res.revision || res.remoteRevision || 0 })
-        : kind === 'push'
-          ? fmt(copy.cloudPushDone, { rev: res.revision || 0 })
-          : fmt(copy.cloudPullDone, { count: (res.mergeSummary && res.mergeSummary.applied) || 0 });
-      setCloudModal((prev) => ({ ...prev, loading: false, actionMsg: msg, errorMsg: '' }));
-      await refreshCloudStatus(true);
-      if (!isDryRun && kind === 'pull') {
-        await refreshAll();
-      }
-    } catch (err) {
-      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
-    }
-  }
-
   function handleExportJson() {
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=json';
@@ -654,18 +648,12 @@ export function App({ initialConfig }) {
         rootDir={rootDir}
         workspaces={workspaces}
         tab={tab}
-        statusFilter={statusFilter}
         query={query}
         theme={theme}
         moreOpen={moreOpen}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
           setTab(nextTab);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
-        }}
-        onSelectFilter={(nextFilter) => {
-          setStatusFilter(nextFilter);
           setSelectedUid(null);
           setMobileDetailOpen(false);
         }}
@@ -685,7 +673,6 @@ export function App({ initialConfig }) {
         onCloseMore={() => setMoreOpen(false)}
         onRefresh={refreshAll}
         onOpenCompact={handleOpenCompact}
-        onOpenCloud={() => refreshCloudStatus(false)}
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
@@ -721,28 +708,62 @@ export function App({ initialConfig }) {
         </div>
       )}
 
-      {cleanupSuggestions.length > 0 && !effectiveReadOnly && (
-        <div class="cleanup-bar" role="region" aria-label={copy.cleanupCardTitle}>
-          <span class="cleanup-bar-title">
-            <AlertTriangle size={12} class="icon" />
-            <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
-          </span>
-          {cleanupSuggestions.slice(0, 6).map((sug) => (
+      {activeSuggestion && activeSuggestionTask && !effectiveReadOnly && (
+        <div class="cleanup-banner-card" role="region" aria-label={copy.cleanupCardTitle}>
+          <div class="cleanup-banner-head">
+            <span class="cleanup-bar-title">
+              <AlertTriangle size={13} class="icon" />
+              <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
+            </span>
+            {cleanupSuggestions.length > 1 && (
+              <div class="cleanup-banner-chips">
+                {cleanupSuggestions.slice(0, 6).map((sug) => (
+                  <button
+                    type="button"
+                    key={sug.uid || sug.code}
+                    class={`cleanup-chip ${sug.code === activeSuggestion.code ? 'active' : ''}`}
+                    title={sug.reason}
+                    onClick={() => setActiveSuggestionCode(sug.code)}
+                  >
+                    {sug.code}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <p class="cleanup-banner-reason">{activeSuggestion.reason}</p>
+          <div class="cleanup-banner-actions">
+            {activeSuggestion.deletable ? (
+              <button
+                type="button"
+                class="btn btn-sm btn-danger-outline"
+                onClick={() => openConfirmModal('delete', activeSuggestionTask)}
+              >
+                {copy.deleteTask}
+              </button>
+            ) : (
+              <button
+                type="button"
+                class="btn btn-sm btn-warn"
+                disabled={statusUpdating}
+                onClick={() => handleQuickStatusChange(activeSuggestionTask, 'paused')}
+              >
+                {copy.pauseFirstToDelete}
+              </button>
+            )}
             <button
               type="button"
-              key={sug.uid || sug.code}
-              class="cleanup-chip"
-              title={sug.reason}
+              class="btn btn-sm"
               onClick={() => {
                 setTab('tasks');
                 setStatusFilter('all');
                 setQuery('');
-                handleSelectRecord(sug.uid);
+                handleSelectRecord(activeSuggestion.uid);
               }}
             >
-              {sug.code}
+              {copy.viewTask || 'View'}
             </button>
-          ))}
+          </div>
         </div>
       )}
 
@@ -756,6 +777,11 @@ export function App({ initialConfig }) {
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
+          onSelectFilter={(nextFilter) => {
+            setStatusFilter(nextFilter);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
         />
 
         <DetailPane
@@ -776,12 +802,17 @@ export function App({ initialConfig }) {
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
-          onRequestComplete={(t, sha) => openConfirmModal('complete', t, sha)}
           onOpenWorkspaceFile={(filePath) => {
             if (mcpBridge) mcpBridge.openWorkspaceFile(rootDir, filePath);
           }}
         />
       </main>
+
+      {config.mode === 'mcp-app' && (
+        <footer class={`ide-sync-footer ${ideThemeSynced ? 'is-synced' : ''}`}>
+          <span>{copy.ideThemeSynced}</span>
+        </footer>
+      )}
 
       <TaskModal
         open={taskModal.open}
@@ -817,24 +848,6 @@ export function App({ initialConfig }) {
           )
         }
         onConfirm={handleConfirmAction}
-      />
-
-      <CloudModal
-        open={cloudModal.open}
-        loading={cloudModal.loading}
-        status={cloudModal.status}
-        dryRun={cloudModal.dryRun}
-        actionMsg={cloudModal.actionMsg}
-        errorMsg={cloudModal.errorMsg}
-        readOnly={effectiveReadOnly}
-        copy={copy}
-        onToggleDryRun={(val) => setCloudModal((prev) => ({ ...prev, dryRun: val }))}
-        onRefresh={() => refreshCloudStatus(false)}
-        onPush={() => handleCloudSyncAction('push')}
-        onPull={() => handleCloudSyncAction('pull')}
-        onClose={() =>
-          setCloudModal((prev) => (prev.loading ? prev : { ...prev, open: false, errorMsg: '' }))
-        }
       />
     </div>
   );
