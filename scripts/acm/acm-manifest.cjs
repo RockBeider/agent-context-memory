@@ -10,6 +10,7 @@ const path = require('path');
 const { normalizeLanguage, DEFAULT_LANGUAGE } = require('./i18n.cjs');
 const {
   DEFAULT_RULE_PROFILE,
+  composeGovernancePointer,
   composeGovernanceRule,
   getAllValidGovernanceBodies,
 } = require('./rule-composer.cjs');
@@ -43,6 +44,9 @@ const EXPECTED_GOVERNANCE_KO = composeGovernanceRule({
   lang: 'ko',
 });
 
+const EXPECTED_POINTER_EN = composeGovernancePointer('en');
+const EXPECTED_POINTER_KO = composeGovernancePointer('ko');
+
 const RUNTIME_RELATIVE_FILES = [
   'i18n.cjs',
   'locales/en.cjs',
@@ -52,6 +56,7 @@ const RUNTIME_RELATIVE_FILES = [
   'group-status.cjs',
   'smart-pull.cjs',
   'rule-composer.cjs',
+  'agent-profiles.cjs',
   'sync-agent-rules.cjs',
   'acm-manifest.cjs',
   'backup-archive.cjs',
@@ -125,42 +130,33 @@ const ACM_MANIFEST = {
     parentDirCleanup: true,
   })),
 
-  // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories
-  ideFiles: [
-    '.agents/rules/acm-task-memory-adr.md',
-    '.agents/agents/acm-context-compactor.md',
-    '.agents/agents/acm-git-release-sentinel.md',
-    '.agents/skills/acm-git-workflow/SKILL.md',
-  ],
+  // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories (empty: isolated inside .agents/acm/)
+  ideFiles: [],
 
-  // 2c. Shared IDE hooks file and ACM-owned hook key(s)
+  // 2c. Shared IDE hooks file and ACM-owned hook key(s) (legacyKeys retained for clean uninstall)
   hooks: {
     file: '.agents/hooks.json',
-    keys: ['acm-token-monitor'],
-    legacyKeys: ['context-monitor'],
+    keys: [],
+    legacyKeys: ['acm-token-monitor', 'context-monitor'],
   },
 
   // 3. .gitignore managed entries (selective isolation under .agents/)
   gitignore: {
     headerComment: '# Agent Context Memory Ignored Entries',
-    entries: [
-      '/.agents/acm/',
+    entries: ['/.agents/acm/', '/.acm-backup-*'],
+    hooksEntry: '/.agents/hooks.json',
+    legacyEntries: [
+      '/.agents/',
+      '/.agent/',
+      '/.agents_backup_*/',
+      '/.acm-backup-*/',
       '/.agents/rules/acm-task-memory-adr.md',
       '/.agents/agents/acm-context-compactor.md',
       '/.agents/agents/acm-git-release-sentinel.md',
       '/.agents/skills/acm-git-workflow/',
-      '/.acm-backup-*',
+      '/.agents/hooks.json',
     ],
-    hooksEntry: '/.agents/hooks.json',
-    legacyEntries: ['/.agents/', '/.agent/', '/.agents_backup_*/', '/.acm-backup-*/'],
-    template:
-      '# Agent Context Memory Ignored Entries\n' +
-      '/.agents/acm/\n' +
-      '/.agents/rules/acm-task-memory-adr.md\n' +
-      '/.agents/agents/acm-context-compactor.md\n' +
-      '/.agents/agents/acm-git-release-sentinel.md\n' +
-      '/.agents/skills/acm-git-workflow/\n' +
-      '/.acm-backup-*\n',
+    template: '# Agent Context Memory Ignored Entries\n/.agents/acm/\n/.acm-backup-*\n',
   },
 
   // 4. AI agent rule file injection and drift detection spec
@@ -172,6 +168,10 @@ const ACM_MANIFEST = {
     expectedBodies: {
       en: EXPECTED_GOVERNANCE_EN,
       ko: EXPECTED_GOVERNANCE_KO,
+    },
+    expectedPointerBodies: {
+      en: EXPECTED_POINTER_EN,
+      ko: EXPECTED_POINTER_KO,
     },
   },
 
@@ -192,9 +192,16 @@ const ACM_MANIFEST = {
     },
   },
 
-  // 6. Legacy v1 and legacy v2 (scripts/acm/) installation paths for non-destructive migration & rollback
+  // 6. Legacy v1, v2 (scripts/acm/), and pre-v0.5.2 IDE discovery assets for non-destructive migration & rollback
   legacy: {
     directories: ['.agents/task', '.agents/memory', '.agents/local'],
+    ideFiles: [
+      '.agents/rules/acm-task-memory-adr.md',
+      '.agents/agents/acm-context-compactor.md',
+      '.agents/agents/acm-git-release-sentinel.md',
+      '.agents/skills/acm-git-workflow/SKILL.md',
+      '.agents/acm/scripts/acm-token-monitor.cjs',
+    ],
     files: [
       '.agents/MEMORY_GOVERNANCE.md',
       '.agents/config.json',
@@ -276,6 +283,19 @@ function buildGitignoreTemplate({ includeHooks = false } = {}) {
 }
 
 /**
+ * Returns the marker-wrapped lightweight entry pointer snippet for the requested language.
+ *
+ * @param {string} [lang='en']
+ * @returns {string}
+ */
+function getGovernancePointerSnippet(lang = DEFAULT_LANGUAGE) {
+  const { startMarker, endMarker } = ACM_MANIFEST.governanceRules;
+  const norm = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  const body = composeGovernancePointer(norm);
+  return `${startMarker}\n${body}\n${endMarker}`;
+}
+
+/**
  * Returns the full marker-wrapped governance snippet for the requested language and optional profile.
  *
  * @param {string|object} [langOrProfile='en']
@@ -343,6 +363,7 @@ function isSelfAcmRepository(targetDir) {
 module.exports = {
   ACM_MANIFEST,
   CMS_MANIFEST: ACM_MANIFEST,
+  getGovernancePointerSnippet,
   getFullGovernanceSnippet,
   getAllGovernanceBodies,
   getGitignoreEntries,

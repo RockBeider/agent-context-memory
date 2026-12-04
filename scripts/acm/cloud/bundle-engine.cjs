@@ -39,9 +39,12 @@ const ROOT_RULES_META_ENTRY = '__acm_meta__/root-rules-meta.json';
 const EXECUTION_RULES_HEADING_RE = /^#\s+Project Execution Rules\s*$/m;
 
 const BUILTIN_IDE_FILE_SET = new Set(
-  (Array.isArray(ACM_MANIFEST.ideFiles) ? ACM_MANIFEST.ideFiles : []).map((p) =>
-    String(p).replace(/\\/g, '/')
-  )
+  [
+    ...(Array.isArray(ACM_MANIFEST.ideFiles) ? ACM_MANIFEST.ideFiles : []),
+    ...(ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.ideFiles)
+      ? ACM_MANIFEST.legacy.ideFiles
+      : []),
+  ].map((p) => String(p).replace(/\\/g, '/'))
 );
 
 const TEXT_EXTENSIONS = new Set([

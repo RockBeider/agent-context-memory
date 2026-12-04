@@ -18,12 +18,15 @@ const {
   isInteractiveTerminal,
   loadClack,
   scanPresetRules,
+  resolveInstallTargets,
   resolveTargetRuleFiles,
+  syncComposedGovernanceDoc,
   applyGovernanceRules,
   checkRuleContentDrift,
   injectRuleToFile,
   getLocalRuleGitignoreEntries,
 } = require('./sync-agent-rules.cjs');
+const { parseAgentFlag, inferAgentsFromRuleFiles } = require('./agent-profiles.cjs');
 const { resolveRuleProfileFromProject } = require('./rule-composer.cjs');
 const {
   ACM_MANIFEST,
@@ -1102,13 +1105,16 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   if (!silent) console.log(tr('install.step2Copy'));
   copyTemplateForLocale(TEMPLATE_DIR, targetDir, lang, force, stats, silent, { skipMarkdownScaffold });
   copyRuntimeScriptsFromManifest(targetDir, lang, force, stats, silent);
-  const hooksResult = syncHooksJson(targetDir, {
-    force,
-    silent,
-    lang,
-    stats,
-    prevHooksMeta: prevMeta && prevMeta.hooks,
-  });
+  const prevHooksMeta =
+    prevMeta && prevMeta.hooks && Array.isArray(prevMeta.hooks.keys) && prevMeta.hooks.keys.length > 0
+      ? prevMeta.hooks
+      : null;
+  const hooksResult = {
+    status: 'DISABLED',
+    file: (ACM_MANIFEST.hooks && ACM_MANIFEST.hooks.file) || '.agents/hooks.json',
+    keys: prevHooksMeta ? [...prevHooksMeta.keys] : [],
+    createdFile: prevHooksMeta ? Boolean(prevHooksMeta.createdFile) : false,
+  };
   if (!silent) {
     console.log(
       tr('install.step2Stats', {
@@ -1140,7 +1146,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   if (hasGit) {
     if (!silent) console.log(tr('install.gitignoreGitDetected'));
     gitignoreResult = updateGitIgnore(targetDir, silent, lang, {
-      includeHooks: Boolean(hooksResult.createdFile),
+      includeHooks: false,
       extraEntries: getLocalRuleGitignoreEntries(targetRuleFiles),
     });
   } else if (!silent) {
@@ -1197,10 +1203,17 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   if (!silent) {
     console.log(tr('install.step3Rules'));
   }
+  const govProtected = !force && stats.skippedFiles.includes('.agents/acm/ACM_GOVERNANCE.md');
+  const govSyncResult = syncComposedGovernanceDoc(targetDir, {
+    profile: ruleProfile,
+    force,
+    skipIfProtected: govProtected,
+  });
   const ruleResult = applyGovernanceRules(targetDir, targetRuleFiles, {
     silent,
     lang,
     profile: ruleProfile,
+    mode: 'pointer',
   });
 
   const effectiveStorage = (effectiveConfig.storage && effectiveConfig.storage.provider) || desiredStorage;
@@ -1232,10 +1245,16 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
 
   if (fs.existsSync(agentsDir)) {
     const existingRuleFiles = Array.isArray(prevMeta && prevMeta.ruleFiles) ? prevMeta.ruleFiles : [];
+    const existingAgents = Array.isArray(prevMeta && prevMeta.agents) ? prevMeta.agents : [];
     const existingCreatedGitignore =
       prevMeta && typeof prevMeta.createdGitignore === 'boolean' ? prevMeta.createdGitignore : null;
 
     const mergedRuleFiles = Array.from(new Set([...existingRuleFiles, ...targetRuleFiles]));
+    const resolvedAgents =
+      Array.isArray(options.agents) && options.agents.length > 0
+        ? options.agents
+        : inferAgentsFromRuleFiles(targetRuleFiles);
+    const mergedAgents = Array.from(new Set([...existingAgents, ...resolvedAgents]));
     const createdGitignore =
       existingCreatedGitignore !== null ? existingCreatedGitignore : Boolean(gitignoreResult.created);
 
@@ -1295,6 +1314,8 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
           runtimeRoot: ACM_MANIFEST.runtime.targetDir,
           language: lang,
           storageProvider: effectiveStorage,
+          agents: mergedAgents,
+          ruleMode: 'pointer',
           ruleFiles: mergedRuleFiles,
           createdGitignore,
           installedFiles: Array.from(installedSet),
@@ -1327,6 +1348,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   return {
     stats,
     hooksResult,
+    govSyncResult,
     ruleResult,
     pkgResult,
     gitignoreResult,
@@ -1373,6 +1395,20 @@ async function install(targetPath = '.', options = {}) {
     const normExplicit = normalizeLanguage(options.lang);
     if (!normExplicit) {
       throw new Error(t('cli.unsupportedLang', { lang: options.lang }, resolveLanguage(targetDir)));
+    }
+  }
+
+  if (options.agent !== undefined && options.agent !== null && !options.ruleFile) {
+    const parsedAgent = parseAgentFlag(options.agent);
+    if (!parsedAgent.ok) {
+      const errLang = normalizeLanguage(options.lang) || resolveLanguage(targetDir);
+      throw new Error(
+        t(
+          'cli.unsupportedAgent',
+          { agent: parsedAgent.invalid, supported: parsedAgent.supported.join(', ') },
+          errLang
+        )
+      );
     }
   }
 
@@ -1554,20 +1590,29 @@ async function install(targetPath = '.', options = {}) {
       clack.log.warn(tr('install.gitMissing'), ioOpts);
     }
 
-    const scannedBefore = !options.ruleFile ? scanPresetRules(targetDir) : [];
-    const targetRuleFiles = await resolveTargetRuleFiles(targetDir, { ...options, lang, silent: true });
-    if (targetRuleFiles === null) {
+    const resolvedTargets = await resolveInstallTargets(targetDir, { ...options, lang, silent: true });
+    if (resolvedTargets === null) {
       clack.cancel(tr('install.cancelled'), ioOpts);
       return { success: false, cancelled: true };
     }
+    const targetRuleFiles = resolvedTargets.ruleFiles;
+    const resolvedAgents = resolvedTargets.agents;
 
-    if (options.ruleFile) {
+    if (resolvedTargets.source === 'rule-file') {
       clack.log.info(tr('install.specifiedRuleFiles', { files: targetRuleFiles.join(', ') }), ioOpts);
-    } else if (scannedBefore.length > 0) {
+    } else if (resolvedTargets.source === 'agent-flag') {
+      clack.log.info(
+        tr('install.specifiedAgents', {
+          agents: resolvedAgents.join(', '),
+          files: targetRuleFiles.join(', '),
+        }),
+        ioOpts
+      );
+    } else if (resolvedTargets.source === 'detected-single') {
       clack.log.success(
-        tr('install.detectedRuleFiles', {
-          count: scannedBefore.length,
-          files: scannedBefore.join(', '),
+        tr('install.detectedSingleAgent', {
+          agents: resolvedAgents.join(', '),
+          files: targetRuleFiles.join(', '),
         }),
         ioOpts
       );
@@ -1585,6 +1630,7 @@ async function install(targetPath = '.', options = {}) {
     } = executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, true, {
       ...options,
       lang,
+      agents: resolvedAgents,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
       restorePlan,
@@ -1635,6 +1681,7 @@ async function install(targetPath = '.', options = {}) {
       storageProvider: finalStorage,
       stats,
       gitAvailable: hasGit,
+      agents: resolvedAgents,
       ruleFiles: targetRuleFiles,
       restoredFromBackup: restorePlan ? restorePlan.descriptor : null,
     };
@@ -1723,6 +1770,9 @@ async function install(targetPath = '.', options = {}) {
   console.log(tr('install.bannerLang', { lang }));
   console.log(tr('install.bannerStorage', { storage: storageProvider }));
   console.log(tr('install.bannerMode', { mode: force ? tr('install.modeForce') : tr('install.modeSafe') }));
+  if (options.agent) {
+    console.log(tr('install.bannerAgent', { agent: options.agent }));
+  }
   if (options.ruleFile) {
     console.log(tr('install.bannerRule', { ruleFile: options.ruleFile }));
   }
@@ -1743,11 +1793,13 @@ async function install(targetPath = '.', options = {}) {
   const hasGit = printGitNotice(gitStatus, lang);
 
   console.log(tr('install.step1Scan'));
-  const targetRuleFiles = await resolveTargetRuleFiles(targetDir, { ...options, lang });
-  if (targetRuleFiles === null) {
+  const resolvedTargets = await resolveInstallTargets(targetDir, { ...options, lang });
+  if (resolvedTargets === null) {
     console.log(tr('install.cancelledCli'));
     return { success: false, cancelled: true };
   }
+  const targetRuleFiles = resolvedTargets.ruleFiles;
+  const resolvedAgents = resolvedTargets.agents;
 
   const { stats, storageProvider: finalStorage, markdownProjection: finalProjection } = executeInstallSteps(
     targetDir,
@@ -1758,6 +1810,7 @@ async function install(targetPath = '.', options = {}) {
     {
       ...options,
       lang,
+      agents: resolvedAgents,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
       restorePlan,
@@ -1779,6 +1832,7 @@ async function install(targetPath = '.', options = {}) {
     storageProvider: finalStorage,
     stats,
     gitAvailable: hasGit,
+    agents: resolvedAgents,
     ruleFiles: targetRuleFiles,
     restoredFromBackup: restorePlan ? restorePlan.descriptor : null,
   };
@@ -1939,12 +1993,21 @@ function upgradeInstalledRuntime(targetDir = '.', options = {}) {
 
     const ruleFiles = Array.isArray(prevMeta && prevMeta.ruleFiles) ? prevMeta.ruleFiles : [];
     const updateProfile = resolveRuleProfileFromProject(resolvedTarget, { lang: effectiveLang });
+    syncComposedGovernanceDoc(resolvedTarget, {
+      profile: updateProfile,
+      force,
+      skipIfProtected: skippedSet.has('.agents/acm/ACM_GOVERNANCE.md') && !force,
+    });
     for (const relRule of ruleFiles) {
       const fullRulePath = path.resolve(resolvedTarget, relRule);
       if (!fs.existsSync(fullRulePath)) continue;
       const drift = checkRuleContentDrift(fullRulePath);
       if (drift.status === 'EXACT_MATCH') {
-        injectRuleToFile(fullRulePath, { lang: effectiveLang, profile: updateProfile });
+        injectRuleToFile(fullRulePath, {
+          lang: effectiveLang,
+          profile: updateProfile,
+          mode: 'pointer',
+        });
       }
     }
   } else if (hasLegacyV2PackageScripts(resolvedTarget)) {
@@ -1966,6 +2029,11 @@ function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     version: toVersion,
     runtimeRoot: ACM_MANIFEST.runtime.targetDir,
     language: (prevMeta && prevMeta.language) || effectiveLang,
+    agents:
+      (prevMeta && Array.isArray(prevMeta.agents) && prevMeta.agents.length > 0
+        ? prevMeta.agents
+        : inferAgentsFromRuleFiles((prevMeta && prevMeta.ruleFiles) || [])),
+    ruleMode: 'pointer',
     installedFiles: Array.from(installedSet),
     skippedExistingFiles: Array.from(skippedSet),
     packageScripts: mergedPackageScripts,
@@ -2122,6 +2190,7 @@ function parseInstallCliArgs(args = []) {
   let force = false;
   let nonInteractive = false;
   let ruleFile = null;
+  let agent = null;
   let storage = null;
   let markdownProjection;
   let restoreBackup = null;
@@ -2187,6 +2256,15 @@ function parseInstallCliArgs(args = []) {
         ruleFile = String(args[i + 1]);
         i += 1;
       }
+    } else if (arg.startsWith('--agent=')) {
+      agent = arg.slice('--agent='.length);
+    } else if (arg === '--agent' || arg === '-a') {
+      if (args[i + 1] && !String(args[i + 1]).startsWith('-')) {
+        agent = String(args[i + 1]);
+        i += 1;
+      } else {
+        agent = '';
+      }
     } else if (arg.startsWith('--storage=')) {
       storage = arg.slice('--storage='.length);
     } else if (arg === '--storage') {
@@ -2211,6 +2289,7 @@ function parseInstallCliArgs(args = []) {
     force,
     nonInteractive,
     ruleFile,
+    agent,
     storage,
     markdownProjection,
     restoreBackup,
@@ -2244,6 +2323,7 @@ async function main() {
     force,
     nonInteractive,
     ruleFile,
+    agent,
     storage,
     markdownProjection,
     restoreBackup,
@@ -2257,6 +2337,7 @@ async function main() {
     const res = await install(targetArg, {
       force,
       ruleFile,
+      agent,
       storage,
       markdownProjection,
       restoreBackup,

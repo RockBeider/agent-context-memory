@@ -919,8 +919,6 @@ async function runTests() {
     assert.ok(bundleContent.includes('0.5.1'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
-      'acm-template/.agents/agents/acm-context-compactor.md',
-      'acm-template/locales/ko/.agents/agents/acm-context-compactor.md',
     ]) {
       const md = fs.readFileSync(path.join(ROOT_DIR, relCompactor), 'utf-8');
       assert.ok(md.includes('## 4.'), `${relCompactor} missing ## 4.`);

@@ -15,6 +15,7 @@ module.exports = {
     installException: '[Error] Exception during installation:',
     uninstallException: '[Error] Exception during uninstallation:',
     unknownCommand: '[Error] Unknown command: "{{command}}"\n',
+    unsupportedAgent: '[Error] Unsupported agent: "{{agent}}". Supported values: {{supported}}',
     unsupportedStorage: '[Error] Unsupported storage provider: "{{storage}}". Supported providers: sqlite, markdown',
     unsupportedBackupFormat: '[Error] Unsupported backup format: "{{format}}". Supported formats: zip, tar.gz, dir',
     unsupportedBackupTarget: '[Error] Unsupported backup target: "{{target}}". Supported targets: local, git, both',
@@ -74,6 +75,8 @@ Options:
   --no-restore-backup         (init only) Skip backup discovery/restore prompts
   --rule-file=<files>         Explicitly specify rule file(s) (comma-separated)
   -r <files>                  Shorthand for --rule-file
+  --agent=<ids>               Explicitly specify AI agent profile(s): standard, claude, gemini, cline (comma-separated)
+  -a <ids>                    Shorthand for --agent
 
 Examples:
   npx agent-context-memory
@@ -113,6 +116,8 @@ Options:
   --backup-remote=<name>      : Override Git remote for backup branch (default: origin)
   --rule-file=<files>         : Explicitly specify target rule file(s) (comma-separated)
   -r <files>                  : Shorthand for --rule-file
+  --agent=<ids>               : Explicitly specify AI agent profile(s): standard, claude, gemini, cline
+  -a <ids>                    : Shorthand for --agent
 
 Examples:
   node scripts/acm/install-template.cjs .
@@ -162,7 +167,11 @@ Examples:
     cancelled: 'Installation cancelled by user.',
     cancelledCli: '\n[Cancelled] Installation cancelled by user.\n',
     specifiedRuleFiles: 'Specified rule file(s): {{files}}',
+    specifiedAgents: 'Specified agent profile(s): {{agents}} -> {{files}}',
     detectedRuleFiles: 'Auto-detected {{count}} existing AI agent rule file(s): {{files}}',
+    detectedSingleAgent: 'Detected project AI agent ({{agents}}) -> applying pointer to {{files}}',
+    detectedMultipleAgents: 'Multiple AI agent environments detected ({{files}}); select target(s) below.',
+    detectionUnreadable: 'Unable to scan project directory for agent files; please select target(s) manually.',
     spinnerStart: 'Copying template files and syncing governance rules...',
     spinnerStop: 'Template assets and governance sync complete',
     summary:
@@ -178,6 +187,7 @@ Examples:
     bannerLang: '  Language : {{lang}}',
     bannerStorage: '  Storage  : {{storage}}',
     bannerMode: '  Mode     : {{mode}}',
+    bannerAgent: '  Agents   : {{agent}} (explicit)',
     bannerRule: '  Rules    : {{ruleFile}} (explicit)',
     bannerComplete: '  Agent Context Memory installation complete.',
     nextStepsHeading: 'Next Steps:',
@@ -332,17 +342,17 @@ Examples:
   },
 
   rules: {
-    optAgentsHint: 'Standard guardrail single source of truth (Recommended)',
-    optClaudeHint: 'Claude Code',
+    optAgentsHint: 'Standard entry rule (Antigravity, Codex, Cursor, Windsurf, Copilot, or shared)',
+    optClaudeHint: 'Claude Code dedicated entry',
     optClaudeLocalHint: 'Claude Code local-only (gitignored)',
-    optGeminiHint: 'Gemini CLI',
+    optGeminiHint: 'Gemini CLI dedicated entry',
     optAntigravityLocalHint: 'Antigravity local-only rule (gitignored, always_on)',
-    optCursorMdcHint: 'Cursor IDE modern rule (.mdc frontmatter)',
-    optCursorHint: 'Cursor IDE',
-    optWindsurfRulesHint: 'Windsurf modern rule (.windsurf/rules/)',
-    optWindsurfHint: 'Windsurf',
-    optCopilotHint: 'GitHub Copilot / VS Code',
-    optClineHint: 'Cline / Roo Code',
+    optCursorMdcHint: 'Cursor IDE dedicated rule (.mdc frontmatter)',
+    optCursorHint: 'Cursor IDE legacy',
+    optWindsurfRulesHint: 'Windsurf dedicated rule (.windsurf/rules/)',
+    optWindsurfHint: 'Windsurf legacy',
+    optCopilotHint: 'GitHub Copilot dedicated entry',
+    optClineHint: 'Cline / Roo Code dedicated entry',
     optCustomLabel: 'Custom input (other rule file path)',
     optCustomHint: 'e.g. .github/copilot-instructions.md',
     detailNotExists: 'File does not exist',
@@ -356,14 +366,20 @@ Examples:
     detailRemovedEmpty: 'File removed because no non-governance content remained',
     detailCleaned: 'Governance block stripped and user content preserved',
     fallbackNoRules: '\n  [Notice] No existing AI agent rule files were detected in the target project.',
-    fallbackExamples: '  Examples: Claude (CLAUDE.md), Gemini (GEMINI.md), Cursor (.cursorrules), Standard (AGENTS.md)',
+    fallbackMultiple: '\n  [Notice] Multiple AI agent environments detected ({{files}}). Confirm target rule file(s):',
+    fallbackUnreadable: '\n  [Notice] Could not inspect project directory ({{error}}). Select target rule file(s):',
+    fallbackExamples: '  Examples: Claude (CLAUDE.md), Gemini (GEMINI.md), Cline (.clinerules), Standard (AGENTS.md)',
     fallbackPrompt: '  -> Enter rule file name(s) (default: AGENTS.md, comma-separated): ',
     clackNoRules: 'No existing AI agent rule files were detected in the target project.',
+    clackMultipleDetected: 'Multiple AI agent environments detected ({{files}}). Confirm which rule file(s) should point to .agents/acm/ACM_GOVERNANCE.md:',
+    clackUnreadable: 'Could not inspect project files automatically ({{error}}). Select which rule file(s) should point to .agents/acm/ACM_GOVERNANCE.md:',
     clackSelectPrompt: 'Select AI agent rule file(s) (Up/Down to move, Space to toggle, Enter to confirm):',
     clackCustomPrompt: 'Enter custom rule file path(s) (comma-separated):',
     clackCustomRequired: 'Please enter at least one file path.',
-    autoScanDetected: '  [Auto-Scan] Detected {{count}} existing AI agent rule file(s): {{files}}',
-    autoFallbackDefault: '  [Auto-Fallback] No rule files detected; defaulting to AGENTS.md.',
+    autoScanDetected: '  [Auto-Scan] Detected {{count}} target rule file(s): {{files}}',
+    autoFallbackDefault: '  [Auto-Fallback] No agent profile detected; defaulting pointer to AGENTS.md.',
+    autoFallbackMultiple: '  [Auto-Fallback] Multiple agent environments detected ({{files}}) in non-interactive mode; defaulting pointer to AGENTS.md (pass --agent or --rule-file to override).',
+    autoFallbackUnreadable: '  [Auto-Fallback] Project directory unreadable in non-interactive mode; defaulting pointer to AGENTS.md.',
     ruleCreated: '  [CREATE RULE] {{file}} (injected Agent Context Memory governance)',
     ruleSynced: '  [SYNC RULE] {{file}} (preserved existing content and updated governance)',
   },
