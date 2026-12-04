@@ -10,7 +10,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
-const { checkGitEnvironment } = require('./check-git.cjs');
+const checkGitMod = require('./check-git.cjs');
+const { checkGitEnvironment } = checkGitMod;
 const { computeSha256, normalizeBackupFormat } = require('./backup-archive.cjs');
 
 const DEFAULT_BACKUP_BRANCH = 'acm-backups';
@@ -117,6 +118,10 @@ function runGitBinary(args, options = {}) {
 }
 
 function resolveRef(rootDir, refName) {
+  if (typeof checkGitMod.resolveGitRefFast === 'function') {
+    const fast = checkGitMod.resolveGitRefFast(rootDir, refName);
+    if (fast !== undefined) return fast;
+  }
   const res = runGitText(['rev-parse', '--verify', '--quiet', refName], {
     cwd: rootDir,
     ignoreError: true,
@@ -125,6 +130,9 @@ function resolveRef(rootDir, refName) {
 }
 
 function resolveGitDirsFast(startDir) {
+  if (typeof checkGitMod.resolveGitDirsFast === 'function') {
+    return checkGitMod.resolveGitDirsFast(startDir);
+  }
   let cur = path.resolve(startDir || process.cwd());
   while (true) {
     const candidate = path.join(cur, '.git');
@@ -195,6 +203,10 @@ function hasBackupRefCandidateFast(rootDir, remote, branch) {
 }
 
 function hasRemote(rootDir, remoteName) {
+  if (typeof checkGitMod.readGitRemoteUrlFast === 'function') {
+    const fast = checkGitMod.readGitRemoteUrlFast(rootDir, remoteName);
+    if (fast !== undefined) return Boolean(fast);
+  }
   const res = runGitText(['remote', 'get-url', remoteName], {
     cwd: rootDir,
     ignoreError: true,
@@ -278,13 +290,6 @@ function readIndexFromCommit(rootDir, commitSha) {
 function readArchiveTreeMap(rootDir, commitSha) {
   const map = new Map();
   if (!commitSha) return map;
-  const res = runGitText(['ls-tree', commitSha, 'archives'], {
-    cwd: rootDir,
-    ignoreError: true,
-  });
-  if (!res.ok || !res.stdout) return map;
-
-  // git ls-tree may list just 'archives' tree; recurse into archives/
   const treeRes = runGitText(['ls-tree', '-r', commitSha, 'archives'], {
     cwd: rootDir,
     ignoreError: true,
@@ -302,6 +307,7 @@ function readArchiveTreeMap(rootDir, commitSha) {
 
 function selectNonAncestorParents(rootDir, candidates = []) {
   const uniqueParents = Array.from(new Set(candidates.filter(Boolean)));
+  if (uniqueParents.length <= 1) return uniqueParents;
   const effective = [];
   for (const candidate of uniqueParents) {
     const isAncestorOfOther = uniqueParents.some(
@@ -319,50 +325,79 @@ function selectNonAncestorParents(rootDir, candidates = []) {
   return effective;
 }
 
-function writeBackupOrphanCommit(rootDir, { branch, parentShas = [], entriesByPath, message }) {
-  const tempIndexPath = path.join(
-    os.tmpdir(),
-    `acm-backup-idx-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+function quoteFastImportPath(relPath) {
+  const s = String(relPath || '');
+  if (!/[\s"\\\x00-\x1f\x7f]/.test(s)) {
+    return s;
+  }
+  return (
+    '"' +
+    s
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t') +
+    '"'
   );
+}
 
-  try {
-    const tempEnv = { GIT_INDEX_FILE: tempIndexPath };
-    const sortedPaths = Object.keys(entriesByPath).sort();
+function writeBackupOrphanCommit(rootDir, { branch, parentShas = [], entriesByPath, message }) {
+  const effectiveParents = selectNonAncestorParents(rootDir, parentShas);
+  const msgBuf = Buffer.from(String(message || 'acm-backup: store backup archive'), 'utf-8');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const chunks = [];
 
-    for (const relPath of sortedPaths) {
-      const item = entriesByPath[relPath];
-      const blobSha =
-        typeof item === 'string'
-          ? item
-          : hashBufferObject(rootDir, Buffer.isBuffer(item) ? item : Buffer.from(String(item || ''), 'utf-8'));
-
-      runGitText(['update-index', '--add', '--cacheinfo', `100644,${blobSha},${relPath}`], {
-        cwd: rootDir,
-        env: tempEnv,
-      });
-    }
-
-    const treeSha = runGitText(['write-tree'], { cwd: rootDir, env: tempEnv }).stdout.trim();
-    const effectiveParents = selectNonAncestorParents(rootDir, parentShas);
-    const commitArgs = ['commit-tree', treeSha];
-    for (const pSha of effectiveParents) {
-      commitArgs.push('-p', pSha);
-    }
-
-    const commitSha = runGitText(commitArgs, {
-      cwd: rootDir,
-      input: message || 'acm-backup: store backup archive',
-    }).stdout.trim();
-
-    runGitText(['update-ref', `refs/heads/${branch}`, commitSha], { cwd: rootDir });
-    return commitSha;
-  } finally {
-    if (fs.existsSync(tempIndexPath)) {
-      try {
-        fs.unlinkSync(tempIndexPath);
-      } catch (_) {}
+  if (effectiveParents.length === 0) {
+    chunks.push(Buffer.from(`reset refs/heads/${branch}\n`, 'utf-8'));
+  }
+  chunks.push(
+    Buffer.from(
+      `commit refs/heads/${branch}\ncommitter ACM Backup <acm@local> ${nowSec} +0000\ndata ${msgBuf.length}\n`,
+      'utf-8'
+    ),
+    msgBuf,
+    Buffer.from('\n', 'utf-8')
+  );
+  if (effectiveParents.length >= 1) {
+    chunks.push(Buffer.from(`from ${effectiveParents[0]}\n`, 'utf-8'));
+    for (let i = 1; i < effectiveParents.length; i++) {
+      chunks.push(Buffer.from(`merge ${effectiveParents[i]}\n`, 'utf-8'));
     }
   }
+  chunks.push(Buffer.from('deleteall\n', 'utf-8'));
+
+  const sortedPaths = Object.keys(entriesByPath).sort();
+  for (const relPath of sortedPaths) {
+    const item = entriesByPath[relPath];
+    const safePath = quoteFastImportPath(relPath);
+    if (typeof item === 'string' && /^[0-9a-f]{40}$/i.test(item)) {
+      chunks.push(Buffer.from(`M 100644 ${item.toLowerCase()} ${safePath}\n`, 'utf-8'));
+    } else {
+      const buf = Buffer.isBuffer(item) ? item : Buffer.from(String(item || ''), 'utf-8');
+      chunks.push(
+        Buffer.from(`M 100644 inline ${safePath}\ndata ${buf.length}\n`, 'utf-8'),
+        buf,
+        Buffer.from('\n', 'utf-8')
+      );
+    }
+  }
+
+  const res = spawnSync('git', ['fast-import', '--force', '--quiet'], {
+    cwd: rootDir,
+    input: Buffer.concat(chunks),
+    shell: false,
+    maxBuffer: 128 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
+  });
+  if (res.error || res.status !== 0) {
+    const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
+    const detail = res.error ? res.error.message : stderr || `exit ${res.status}`;
+    throw new Error(`git fast-import failed (${res.status}): ${detail}`);
+  }
+
+  return resolveRef(rootDir, `refs/heads/${branch}`);
 }
 
 /**
@@ -396,7 +431,7 @@ function pushBackupToGit(targetDir, options = {}) {
     throw new Error('Backup filename is required for Git backup');
   }
 
-  const gitEnv = checkGitEnvironment(resolvedRoot);
+  const gitEnv = checkGitEnvironment(resolvedRoot, { requireVersion: false });
   if (!gitEnv.available || !gitEnv.isRepo) {
     throw new Error('Git repository is required for Git backup');
   }
@@ -520,15 +555,15 @@ function discoverGitBackups(targetDir, options = {}) {
     return [];
   }
 
-  const gitEnv = checkGitEnvironment(resolvedRoot);
-  if (!gitEnv.available || !gitEnv.isRepo) {
-    return [];
-  }
-
   if (!fetchRemote && !process.env.GIT_DIR && !process.env.GIT_COMMON_DIR) {
     if (!hasBackupRefCandidateFast(resolvedRoot, remote, branch)) {
       return [];
     }
+  }
+
+  const gitEnv = checkGitEnvironment(resolvedRoot, { requireVersion: false });
+  if (!gitEnv.available || !gitEnv.isRepo) {
+    return [];
   }
 
   let remoteSha = null;

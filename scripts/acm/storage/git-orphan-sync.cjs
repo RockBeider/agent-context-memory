@@ -10,7 +10,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
-const { checkGitEnvironment } = require('../check-git.cjs');
+const checkGitMod = require('../check-git.cjs');
+const { checkGitEnvironment } = checkGitMod;
 const { loadConfig } = require('./config.cjs');
 const { createMemoryStore } = require('./memory-store.cjs');
 const { projectTasksToMarkdown } = require('./markdown-bridge.cjs');
@@ -79,6 +80,10 @@ function runGit(args, options = {}) {
 }
 
 function resolveRef(rootDir, refName) {
+  if (typeof checkGitMod.resolveGitRefFast === 'function') {
+    const fast = checkGitMod.resolveGitRefFast(rootDir, refName);
+    if (fast !== undefined) return fast;
+  }
   const res = runGit(['rev-parse', '--verify', '--quiet', refName], {
     cwd: rootDir,
     ignoreError: true,
@@ -87,6 +92,10 @@ function resolveRef(rootDir, refName) {
 }
 
 function hasRemote(rootDir, remoteName) {
+  if (typeof checkGitMod.readGitRemoteUrlFast === 'function') {
+    const fast = checkGitMod.readGitRemoteUrlFast(rootDir, remoteName);
+    if (fast !== undefined) return Boolean(fast);
+  }
   const res = runGit(['remote', 'get-url', remoteName], {
     cwd: rootDir,
     ignoreError: true,
@@ -166,10 +175,45 @@ function readSnapshotFromRef(rootDir, commitSha) {
   if (!commitSha) {
     return { patterns: [], adrs: [], tasks: [], manifest: null };
   }
-  const patternsRaw = readFileFromCommit(rootDir, commitSha, 'patterns.jsonl');
-  const adrsRaw = readFileFromCommit(rootDir, commitSha, 'adrs.jsonl');
-  const tasksRaw = readFileFromCommit(rootDir, commitSha, 'tasks-archived.jsonl');
-  const manifestRaw = readFileFromCommit(rootDir, commitSha, 'manifest.json');
+  const relPaths = ['patterns.jsonl', 'adrs.jsonl', 'tasks-archived.jsonl', 'manifest.json'];
+  const batchRes = spawnSync('git', ['cat-file', '--batch'], {
+    cwd: rootDir,
+    input: Buffer.from(relPaths.map((p) => `${commitSha}:${p}`).join('\n') + '\n', 'utf-8'),
+    shell: false,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
+  });
+
+  const contents = [null, null, null, null];
+  if (!batchRes.error && batchRes.status === 0 && Buffer.isBuffer(batchRes.stdout)) {
+    const buf = batchRes.stdout;
+    let offset = 0;
+    for (let i = 0; i < relPaths.length; i++) {
+      if (offset >= buf.length) break;
+      const nl = buf.indexOf(0x0a, offset);
+      if (nl === -1) break;
+      const header = buf.subarray(offset, nl).toString('utf-8').replace(/\r$/, '');
+      offset = nl + 1;
+      if (header.endsWith(' missing')) {
+        contents[i] = null;
+        continue;
+      }
+      const spaceIdx = header.lastIndexOf(' ');
+      const size = spaceIdx !== -1 ? Number(header.slice(spaceIdx + 1)) : NaN;
+      if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
+        break;
+      }
+      contents[i] = buf.subarray(offset, offset + size).toString('utf-8');
+      offset += size + 1;
+    }
+  } else {
+    for (let i = 0; i < relPaths.length; i++) {
+      contents[i] = readFileFromCommit(rootDir, commitSha, relPaths[i]);
+    }
+  }
+
+  const [patternsRaw, adrsRaw, tasksRaw, manifestRaw] = contents;
 
   let manifest = null;
   if (manifestRaw) {
@@ -188,38 +232,32 @@ function readSnapshotFromRef(rootDir, commitSha) {
   };
 }
 
+function quoteFastImportPath(relPath) {
+  const s = String(relPath || '');
+  if (!/[\s"\\\x00-\x1f\x7f]/.test(s)) {
+    return s;
+  }
+  return (
+    '"' +
+    s
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t') +
+    '"'
+  );
+}
+
 /**
- * Writes a commit directly onto refs/heads/<branch> using an isolated temporary GIT_INDEX_FILE.
+ * Writes a commit directly onto refs/heads/<branch> via a single git fast-import stream.
  * Never checks out or modifies the main working tree or .git/index.
  */
 function writeOrphanCommit(rootDir, { branch, parentShas = [], filesMap, message }) {
-  const tempIndexPath = path.join(
-    os.tmpdir(),
-    `acm-orphan-idx-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
-  );
-
-  try {
-    const tempEnv = { GIT_INDEX_FILE: tempIndexPath };
-    const sortedPaths = Object.keys(filesMap).sort();
-
-    for (const relPath of sortedPaths) {
-      const content = String(filesMap[relPath] !== undefined ? filesMap[relPath] : '');
-      const hashRes = runGit(['hash-object', '-w', '--stdin'], {
-        cwd: rootDir,
-        input: content,
-      });
-      const blobSha = hashRes.stdout.trim();
-      runGit(['update-index', '--add', '--cacheinfo', `100644,${blobSha},${relPath}`], {
-        cwd: rootDir,
-        env: tempEnv,
-      });
-    }
-
-    const treeRes = runGit(['write-tree'], { cwd: rootDir, env: tempEnv });
-    const treeSha = treeRes.stdout.trim();
-
-    const uniqueParents = Array.from(new Set(parentShas.filter(Boolean)));
-    const effectiveParents = [];
+  const uniqueParents = Array.from(new Set(parentShas.filter(Boolean)));
+  let effectiveParents = uniqueParents;
+  if (uniqueParents.length > 1) {
+    effectiveParents = [];
     for (const candidate of uniqueParents) {
       const isAncestorOfOther = uniqueParents.some(
         (other) =>
@@ -233,27 +271,61 @@ function writeOrphanCommit(rootDir, { branch, parentShas = [], filesMap, message
         effectiveParents.push(candidate);
       }
     }
+  }
 
-    const commitArgs = ['commit-tree', treeSha];
-    for (const pSha of effectiveParents) {
-      commitArgs.push('-p', pSha);
-    }
-
-    const commitRes = runGit(commitArgs, {
-      cwd: rootDir,
-      input: message || 'acm-sync: update shared memory',
-    });
-    const commitSha = commitRes.stdout.trim();
-
-    runGit(['update-ref', `refs/heads/${branch}`, commitSha], { cwd: rootDir });
-    return commitSha;
-  } finally {
-    if (fs.existsSync(tempIndexPath)) {
-      try {
-        fs.unlinkSync(tempIndexPath);
-      } catch (_) {}
+  const msgBuf = Buffer.from(String(message || 'acm-sync: update shared memory'), 'utf-8');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const chunks = [];
+  if (effectiveParents.length === 0) {
+    chunks.push(Buffer.from(`reset refs/heads/${branch}\n`, 'utf-8'));
+  }
+  chunks.push(
+    Buffer.from(
+      `commit refs/heads/${branch}\ncommitter ACM Sync <acm@local> ${nowSec} +0000\ndata ${msgBuf.length}\n`,
+      'utf-8'
+    ),
+    msgBuf,
+    Buffer.from('\n', 'utf-8')
+  );
+  if (effectiveParents.length >= 1) {
+    chunks.push(Buffer.from(`from ${effectiveParents[0]}\n`, 'utf-8'));
+    for (let i = 1; i < effectiveParents.length; i++) {
+      chunks.push(Buffer.from(`merge ${effectiveParents[i]}\n`, 'utf-8'));
     }
   }
+  chunks.push(Buffer.from('deleteall\n', 'utf-8'));
+
+  const sortedPaths = Object.keys(filesMap).sort();
+  for (const relPath of sortedPaths) {
+    const contentBuf = Buffer.from(
+      String(filesMap[relPath] !== undefined ? filesMap[relPath] : ''),
+      'utf-8'
+    );
+    chunks.push(
+      Buffer.from(
+        `M 100644 inline ${quoteFastImportPath(relPath)}\ndata ${contentBuf.length}\n`,
+        'utf-8'
+      ),
+      contentBuf,
+      Buffer.from('\n', 'utf-8')
+    );
+  }
+
+  const res = spawnSync('git', ['fast-import', '--force', '--quiet'], {
+    cwd: rootDir,
+    input: Buffer.concat(chunks),
+    shell: false,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
+  });
+  if (res.error || res.status !== 0) {
+    const stderr = res.stderr ? res.stderr.toString('utf-8').trim() : '';
+    const detail = res.error ? res.error.message : stderr || `exit ${res.status}`;
+    throw new Error(`git fast-import failed (${res.status}): ${detail}`);
+  }
+
+  return resolveRef(rootDir, `refs/heads/${branch}`);
 }
 
 function compareTimestamp(a, b) {
@@ -479,7 +551,7 @@ function syncWithGitOrphan(rootDir = process.cwd(), options = {}) {
     throw new Error(t('dbCli.syncInvalidRef', { ref: remote }, lang));
   }
 
-  const gitEnv = checkGitEnvironment(resolvedRoot);
+  const gitEnv = checkGitEnvironment(resolvedRoot, { requireVersion: false });
   if (!gitEnv.available || !gitEnv.isRepo) {
     return {
       ok: true,
@@ -655,7 +727,10 @@ function syncWithGitOrphan(rootDir = process.cwd(), options = {}) {
       'tasks-archived.jsonl': tasksJsonl,
     };
 
-    const localSnapRef = readSnapshotFromRef(resolvedRoot, localBranchSha);
+    const localSnapRef =
+      localBranchSha && localBranchSha === baselineSha
+        ? remoteSnap
+        : readSnapshotFromRef(resolvedRoot, localBranchSha);
     const needsCommit = !localBranchSha || hasSnapshotDiff(localSnapRef, nextFilesMap);
     const pushedCount = outboundPatterns.length + outboundAdrs.length + outboundTasks.length;
 

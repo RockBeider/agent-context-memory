@@ -9,7 +9,13 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { execSync, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
+const {
+  ROOT_DIR,
+  FAST_GIT_ENV,
+  initGitRepoFast,
+  runGitFast,
+} = require('./helpers/test-env.cjs');
 
 const {
   generateUlid,
@@ -50,8 +56,6 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('../scripts/acm/storage/task-hygiene.cjs');
-
-const ROOT_DIR = path.resolve(__dirname, '..');
 
 console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration Tests ===');
 
@@ -634,13 +638,12 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
   let verifyStore = null;
 
   try {
-    execSync('git init', { cwd: gitDir, stdio: 'ignore' });
-    execSync('git config user.name "Test Runner"', { cwd: gitDir, stdio: 'ignore' });
-    execSync('git config user.email "test@example.com"', { cwd: gitDir, stdio: 'ignore' });
+    initGitRepoFast(gitDir);
 
     fs.writeFileSync(path.join(gitDir, '.gitignore'), '/.agents/\n', 'utf-8');
     fs.writeFileSync(path.join(gitDir, 'README.md'), '# SQLite E2E\n', 'utf-8');
-    execSync('git add . && git commit -m "chore: baseline"', { cwd: gitDir, stdio: 'ignore' });
+    runGitFast(gitDir, ['add', '.']);
+    runGitFast(gitDir, ['commit', '-q', '-m', 'chore: baseline']);
 
     saveConfig(gitDir, {
       storage: { provider: 'sqlite', dbPath: '.agents/acm/local/memory.db', markdownProjection: true },
@@ -668,7 +671,7 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     const groupStatusPath = path.join(ROOT_DIR, 'scripts', 'acm', 'group-status.cjs');
     const compactRes = spawnSync(process.execPath, [groupStatusPath, '--compact'], {
       cwd: gitDir,
-      env: { ...process.env, ACM_ROOT_DIR: gitDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: gitDir },
       encoding: 'utf-8',
     });
     assert.strictEqual(compactRes.status, 0, `group-status --compact failed: ${compactRes.stderr || compactRes.stdout}`);
@@ -676,14 +679,14 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
 
     const commitRes = spawnSync(process.execPath, [groupStatusPath, '--all'], {
       cwd: gitDir,
-      env: { ...process.env, ACM_ROOT_DIR: gitDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: gitDir },
       encoding: 'utf-8',
     });
     assert.strictEqual(commitRes.status, 0, `group-status --all failed: ${commitRes.stderr || commitRes.stdout}`);
 
-    const cleanStatus = execSync('git status --porcelain', { cwd: gitDir, encoding: 'utf-8' });
-    assert.strictEqual(cleanStatus.trim(), '', `Working tree not clean after commit: ${cleanStatus}`);
-    const headSha = execSync('git rev-parse --short HEAD', { cwd: gitDir, encoding: 'utf-8' }).trim();
+    const cleanStatus = runGitFast(gitDir, ['status', '--porcelain']);
+    assert.strictEqual(cleanStatus, '', `Working tree not clean after commit: ${cleanStatus}`);
+    const headSha = runGitFast(gitDir, ['rev-parse', '--short', 'HEAD']);
 
     verifyStore = createMemoryStore(gitDir, { skipProjection: true });
     const doneTask = verifyStore.getTask(gitTaskCode);

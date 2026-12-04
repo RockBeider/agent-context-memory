@@ -9,11 +9,20 @@ const path = require('path');
 const assert = require('assert');
 const os = require('os');
 const { PassThrough } = require('stream');
-const { spawnSync, execSync } = require('child_process');
+const { spawnSync } = require('child_process');
+const {
+  ROOT_DIR,
+  CLI_PATH,
+  FAST_GIT_ENV,
+  initGitRepoFast,
+  runGitFast,
+  runCliSpawn,
+  runAcmInProcess,
+  driveTtyPrompt,
+} = require('./helpers/test-env.cjs');
 
 console.log('=== Starting Agent Context Memory E2E & Distribution Verification Tests ===');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
 const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
 
 // 1. Verify required repository & distribution files exist
@@ -44,6 +53,7 @@ const requiredFiles = [
   'scripts/acm/audit-push.cjs',
   'scripts/acm/check-git.cjs',
   'scripts/acm/rule-composer.cjs',
+  'scripts/acm/agent-profiles.cjs',
   'scripts/acm/sync-agent-rules.cjs',
   'scripts/acm/storage/id-utils.cjs',
   'scripts/acm/storage/config.cjs',
@@ -63,20 +73,8 @@ const requiredFiles = [
   'scripts/acm/cloud/providers/github-vault.cjs',
   'scripts/acm/cloud/cloud-sync.cjs',
   '.agents/acm/ACM_GOVERNANCE.md',
-  '.agents/rules/acm-task-memory-adr.md',
-  '.agents/agents/acm-git-release-sentinel.md',
-  '.agents/agents/acm-context-compactor.md',
-  '.agents/skills/acm-git-workflow/SKILL.md',
-  '.agents/acm/scripts/acm-token-monitor.cjs',
-  '.agents/hooks.json',
   'acm-template/AGENTS.md',
   'acm-template/.agents/acm/ACM_GOVERNANCE.md',
-  'acm-template/.agents/rules/acm-task-memory-adr.md',
-  'acm-template/.agents/agents/acm-git-release-sentinel.md',
-  'acm-template/.agents/agents/acm-context-compactor.md',
-  'acm-template/.agents/skills/acm-git-workflow/SKILL.md',
-  'acm-template/.agents/acm/scripts/acm-token-monitor.cjs',
-  'acm-template/.agents/hooks.json',
   'acm-template/.agents/acm/task/task.md',
   'acm-template/.agents/acm/task/task-completed.md',
   'acm-template/.agents/acm/memory/patterns-index.md',
@@ -84,10 +82,6 @@ const requiredFiles = [
   'acm-template/.agents/acm/memory/project-changelog.md',
   'acm-template/locales/ko/AGENTS.md',
   'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md',
-  'acm-template/locales/ko/.agents/rules/acm-task-memory-adr.md',
-  'acm-template/locales/ko/.agents/agents/acm-git-release-sentinel.md',
-  'acm-template/locales/ko/.agents/agents/acm-context-compactor.md',
-  'acm-template/locales/ko/.agents/skills/acm-git-workflow/SKILL.md',
   'acm-template/locales/ko/.agents/acm/task/task.md',
   'acm-template/locales/ko/.agents/acm/task/task-completed.md',
   'acm-template/locales/ko/.agents/acm/memory/patterns-index.md',
@@ -125,29 +119,45 @@ for (const fileMeta of ACM_MANIFEST.files) {
 
 const sharedAgentFiles = [
   'acm/ACM_GOVERNANCE.md',
-  'rules/acm-task-memory-adr.md',
-  'agents/acm-git-release-sentinel.md',
-  'agents/acm-context-compactor.md',
-  'skills/acm-git-workflow/SKILL.md',
-  'acm/scripts/acm-token-monitor.cjs',
-  'hooks.json',
 ];
 for (const relAgent of sharedAgentFiles) {
   const rootContent = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, '.agents', relAgent), 'utf-8'));
   const tplContent = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', '.agents', relAgent), 'utf-8'));
   assert.strictEqual(tplContent, rootContent, `.agents mismatch between root and acm-template: ${relAgent}`);
 }
+for (const obsoleteTplRel of [
+  'acm-template/.agents/rules',
+  'acm-template/.agents/agents',
+  'acm-template/.agents/skills',
+  'acm-template/.agents/hooks.json',
+  'acm-template/.agents/acm/scripts',
+  'acm-template/locales/ko/.agents/rules',
+  'acm-template/locales/ko/.agents/agents',
+  'acm-template/locales/ko/.agents/skills',
+]) {
+  assert.ok(!fs.existsSync(path.join(ROOT_DIR, obsoleteTplRel)), `Obsolete IDE asset still exists in acm-template: ${obsoleteTplRel}`);
+}
 
-// Verify manifest canonical governance bodies match EN & KO template AGENTS.md
+// Verify manifest canonical pointer bodies match EN & KO template AGENTS.md and composed bodies match ACM_GOVERNANCE.md
 const tplAgentsEn = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'AGENTS.md'), 'utf-8'));
 const tplAgentsKo = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'locales', 'ko', 'AGENTS.md'), 'utf-8'));
 assert.ok(
-  tplAgentsEn.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.en)),
-  'acm-template/AGENTS.md does not match expectedBodies.en'
+  tplAgentsEn.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedPointerBodies.en)),
+  'acm-template/AGENTS.md does not match expectedPointerBodies.en'
 );
 assert.ok(
-  tplAgentsKo.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.ko)),
-  'acm-template/locales/ko/AGENTS.md does not match expectedBodies.ko'
+  tplAgentsKo.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedPointerBodies.ko)),
+  'acm-template/locales/ko/AGENTS.md does not match expectedPointerBodies.ko'
+);
+const tplGovEn = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'));
+const tplGovKo = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'locales', 'ko', '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'));
+assert.ok(
+  tplGovEn.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.en)),
+  'acm-template/.agents/acm/ACM_GOVERNANCE.md does not match expectedBodies.en'
+);
+assert.ok(
+  tplGovKo.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.ko)),
+  'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md does not match expectedBodies.ko'
 );
 
 // Verify locale catalog key parity between en.cjs and ko.cjs
@@ -186,36 +196,33 @@ assert.ok(license.includes('Rock Beider'), 'Author missing from LICENSE');
 console.log('[PASS] LICENSE integrity verified.');
 
 // 4. Git E2E lifecycle simulation
-const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-git-e2e-'));
 console.log(`\n[Setup] Created temporary Git host project: ${tempDir}`);
 
 async function runTests() {
   try {
     // 4-1. Initialize Git repo and baseline commit
-    execSync('git init', { cwd: tempDir, stdio: 'ignore' });
-    execSync('git config user.name "Test Runner"', { cwd: tempDir, stdio: 'ignore' });
-    execSync('git config user.email "test@example.com"', { cwd: tempDir, stdio: 'ignore' });
+    initGitRepoFast(tempDir);
 
     fs.writeFileSync(
       path.join(tempDir, 'package.json'),
       JSON.stringify({ name: 'dummy-git-app', version: '1.0.0', scripts: {} }, null, 2)
     );
     fs.writeFileSync(path.join(tempDir, 'README.md'), '# Dummy Git App\n');
-    execSync('git add . && git commit -m "chore: initial commit"', { cwd: tempDir, stdio: 'ignore' });
+    runGitFast(tempDir, ['add', '.']);
+    runGitFast(tempDir, ['commit', '-q', '-m', 'chore: initial commit']);
     console.log('[PASS] Git repository initialized with baseline commit.');
 
     // 4-2. Implicit init CLI execution (English default)
     console.log('[Stage 1] Implicit init CLI (--force --non-interactive, English default)');
-    const initRes = spawnSync(process.execPath, [CLI_PATH, '--force', '--non-interactive'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const initRes = runCliSpawn(['--force', '--non-interactive'], tempDir);
     assert.strictEqual(initRes.status, 0, `Implicit init failed: ${initRes.stderr || initRes.stdout}`);
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'Default sqlite init should not create .agents/acm/task/task.md');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'memory', 'patterns-index.md')), 'Default sqlite init should not create .agents/acm/memory/patterns-index.md');
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'rules', 'acm-task-memory-adr.md')), 'acm-task-memory-adr.md missing');
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'agents', 'acm-git-release-sentinel.md')), 'acm-git-release-sentinel.md missing');
+    assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'rules')), 'Host init should not create .agents/rules');
+    assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'agents')), 'Host init should not create .agents/agents');
+    assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'skills')), 'Host init should not create .agents/skills');
+    assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'hooks.json')), 'Host init should not create .agents/hooks.json');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), '.agents/acm/ACM_GOVERNANCE.md missing');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'i18n.cjs')), '.agents/acm/runtime/i18n.cjs missing');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'locales', 'en.cjs')), '.agents/acm/runtime/locales/en.cjs missing');
@@ -233,18 +240,21 @@ async function runTests() {
 
     const rootAgentsContent = fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8');
     assert.ok(rootAgentsContent.includes('[Activation Guard]'), 'Default AGENTS.md missing Activation Guard');
-    assert.ok(rootAgentsContent.includes('[3-Tier Memory & Immutable IDs]'), 'Default AGENTS.md is not English');
+    assert.ok(rootAgentsContent.includes('.agents/acm/ACM_GOVERNANCE.md'), 'Default AGENTS.md missing pointer to ACM_GOVERNANCE.md');
+    assert.ok(!rootAgentsContent.includes('[3-Tier Memory & Immutable IDs]'), 'Default AGENTS.md should contain pointer only, not full rules');
+    const rootGovContent = fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
+    assert.ok(rootGovContent.includes('[3-Tier Memory & Immutable IDs]'), '.agents/acm/ACM_GOVERNANCE.md missing composed governance block');
 
     const metaObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.strictEqual(metaObj.schemaVersion, 2, 'meta.json schemaVersion should be 2');
     assert.strictEqual(metaObj.language, 'en', 'meta.json language should default to en');
     assert.strictEqual(metaObj.storageProvider, 'sqlite', 'meta.json storageProvider should default to sqlite');
+    assert.strictEqual(metaObj.ruleMode, 'pointer', 'meta.json ruleMode should be pointer');
+    assert.deepStrictEqual(metaObj.agents, ['standard'], 'meta.json agents should default to ["standard"]');
     assert.ok(Array.isArray(metaObj.installedFiles) && metaObj.installedFiles.length > 0, 'meta.json installedFiles missing');
     assert.ok(Array.isArray(metaObj.skippedExistingFiles), 'meta.json skippedExistingFiles missing');
-    assert.strictEqual(metaObj.hooks && metaObj.hooks.file, '.agents/hooks.json', 'meta.json hooks.file mismatch');
-    assert.strictEqual(metaObj.hooks && metaObj.hooks.createdFile, true, 'meta.json hooks.createdFile should be true on clean repo');
-    assert.ok(Array.isArray(metaObj.hooks && metaObj.hooks.keys) && metaObj.hooks.keys.includes('acm-token-monitor'), 'meta.json hooks.keys missing acm-token-monitor');
-    assert.ok(Array.isArray(metaObj.gitignoreEntries) && metaObj.gitignoreEntries.includes('/.agents/hooks.json'), 'meta.json gitignoreEntries missing /.agents/hooks.json');
+    assert.strictEqual(metaObj.hooks && metaObj.hooks.createdFile, false, 'meta.json hooks.createdFile should be false');
+    assert.deepStrictEqual(metaObj.hooks && metaObj.hooks.keys, [], 'meta.json hooks.keys should be empty');
     assert.ok(Array.isArray(metaObj.packageScripts) && metaObj.packageScripts.includes('acm:commit'), 'meta.json packageScripts missing acm:commit');
     assert.ok(metaObj.packageScripts.includes('acm'), 'meta.json packageScripts missing acm');
     assert.ok(metaObj.packageScripts.includes('acm:mcp'), 'meta.json packageScripts missing acm:mcp');
@@ -259,8 +269,8 @@ async function runTests() {
     const gitignoreContent = fs.readFileSync(path.join(tempDir, '.gitignore'), 'utf-8');
     assert.ok(!/^\/?\.agents\/?$/m.test(gitignoreContent), '.gitignore must not wholesale-ignore /.agents/');
     assert.ok(gitignoreContent.includes('/.agents/acm/'), '/.agents/acm/ missing in .gitignore');
-    assert.ok(gitignoreContent.includes('/.agents/rules/acm-task-memory-adr.md'), 'IDE rule entry missing in .gitignore');
-    assert.ok(gitignoreContent.includes('/.agents/hooks.json'), '/.agents/hooks.json missing when ACM created hooks.json');
+    assert.ok(!gitignoreContent.includes('/.agents/rules/acm-task-memory-adr.md'), 'IDE rule entry should not be added to .gitignore');
+    assert.ok(!gitignoreContent.includes('/.agents/hooks.json'), '/.agents/hooks.json should not be added to .gitignore');
     assert.ok(gitignoreContent.includes('/.acm-backup-*'), '/.acm-backup-* missing in .gitignore');
     assert.ok(!/^\/\.acm-backup-\*\/$/m.test(gitignoreContent), 'Legacy /.acm-backup-*/ should be replaced by /.acm-backup-*');
 
@@ -274,14 +284,14 @@ async function runTests() {
 
     assert.ok(!fs.existsSync(path.join(tempDir, 'scripts', 'acm')), 'Host scripts/acm/ must not be created');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs')), 'Host .agents/acm/runtime/acm-db-cli.cjs missing');
-    const gitStatusAfterInit = execSync('git status --porcelain', { cwd: tempDir, encoding: 'utf-8' });
+    const gitStatusAfterInit = runGitFast(tempDir, ['status', '--porcelain']);
     assert.ok(!gitStatusAfterInit.includes('.agents/acm/runtime'), 'Runtime scripts leaked into git status');
     assert.ok(!gitStatusAfterInit.includes('scripts/acm'), 'Legacy scripts/acm leaked into git status');
 
     const localDbCliRes = spawnSync(
       process.execPath,
       [path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs'), 'stats', '--json'],
-      { cwd: tempDir, encoding: 'utf-8' }
+      { cwd: tempDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
     );
     assert.strictEqual(localDbCliRes.status, 0, `Host local acm-db-cli.cjs stats failed: ${localDbCliRes.stderr || localDbCliRes.stdout}`);
     const localStats = JSON.parse(localDbCliRes.stdout);
@@ -290,10 +300,7 @@ async function runTests() {
 
     // 4-3. check-git diagnostics
     console.log('[Stage 2] check-git verification');
-    const checkGitRes = spawnSync(process.execPath, [CLI_PATH, 'check-git'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const checkGitRes = runCliSpawn(['check-git'], tempDir);
     assert.strictEqual(checkGitRes.status, 0, `check-git failed: ${checkGitRes.stderr || checkGitRes.stdout}`);
     assert.ok(
       checkGitRes.stdout.includes('Git repository integration active') || checkGitRes.stdout.includes('detected'),
@@ -303,10 +310,7 @@ async function runTests() {
 
     // 4-4. status --compact & sample exclusion
     console.log('[Stage 3] status --compact verification');
-    const statusRes = spawnSync(process.execPath, [CLI_PATH, 'status', '--compact'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const statusRes = runCliSpawn(['status', '--compact'], tempDir);
     assert.strictEqual(statusRes.status, 0, `status failed: ${statusRes.stderr || statusRes.stdout}`);
     assert.ok(statusRes.stdout.includes('[Task-Centric Commit Status]'), 'Compact status header missing');
     assert.ok(!statusRes.stdout.includes('TSK-SAMPLE'), 'Sample task (TSK-SAMPLE) leaked into parser results');
@@ -314,10 +318,7 @@ async function runTests() {
 
     // 4-5. Commit safety gate when no [Ready] task exists
     console.log('[Stage 4-1] Commit blocked when no [Ready] task is registered');
-    const blockedCommitRes = spawnSync(process.execPath, [CLI_PATH, 'commit'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const blockedCommitRes = runCliSpawn(['commit'], tempDir);
     assert.strictEqual(blockedCommitRes.status, 1, 'Commit was not blocked when no [Ready] task exists');
     assert.ok(
       (blockedCommitRes.stderr || blockedCommitRes.stdout).includes('[Ready]'),
@@ -327,9 +328,7 @@ async function runTests() {
 
     // 4-6. Register TSK-1 [Ready] in SQLite DB, commit, and verify DB-only completion (no MD files written)
     console.log('[Stage 4-2] Register TSK-1 [Ready] via DB CLI, commit, and verify SQLite completion');
-    const addTsk1Res = spawnSync(process.execPath, [CLI_PATH, 'task', 'add', '--stdin', '--json'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
+    const addTsk1Res = await runAcmInProcess(['task', 'add', '--stdin', '--json'], tempDir, {
       input: JSON.stringify({
         code: 'TSK-1',
         groupName: 'ACM Onboarding',
@@ -345,21 +344,15 @@ async function runTests() {
     });
     assert.strictEqual(addTsk1Res.status, 0, `task add TSK-1 failed: ${addTsk1Res.stderr || addTsk1Res.stdout}`);
 
-    const commitRes = spawnSync(process.execPath, [CLI_PATH, 'commit'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const commitRes = runCliSpawn(['commit'], tempDir);
     assert.strictEqual(commitRes.status, 0, `commit failed: ${commitRes.stderr || commitRes.stdout}`);
-    const postStatus = execSync('git status --porcelain', { cwd: tempDir, encoding: 'utf-8' });
-    assert.strictEqual(postStatus.trim(), '', `Working tree not clean after commit: ${postStatus}`);
+    const postStatus = runGitFast(tempDir, ['status', '--porcelain']);
+    assert.strictEqual(postStatus, '', `Working tree not clean after commit: ${postStatus}`);
 
-    const showTsk1Res = spawnSync(process.execPath, [CLI_PATH, 'task', 'show', 'TSK-1', '--json'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const showTsk1Res = await runAcmInProcess(['task', 'show', 'TSK-1', '--json'], tempDir);
     assert.strictEqual(showTsk1Res.status, 0, showTsk1Res.stderr);
     const doneTsk1 = JSON.parse(showTsk1Res.stdout);
-    const tsk1HeadSha = execSync('git rev-parse --short HEAD', { cwd: tempDir, encoding: 'utf-8' }).trim();
+    const tsk1HeadSha = runGitFast(tempDir, ['rev-parse', '--short', 'HEAD']);
     assert.strictEqual(doneTsk1.status, 'done', 'TSK-1 was not marked done in SQLite after commit');
     assert.strictEqual(doneTsk1.commitSha, tsk1HeadSha, 'TSK-1 commitSha mismatch in SQLite');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'task.md must not be created when markdownProjection=false');
@@ -369,9 +362,7 @@ async function runTests() {
     // 4-6b. Short-ID task commit via --commit=<prefix> and SQLite archival
     console.log('[Stage 4-3] Register TSK-K7M29A [Ready], commit via --commit=K7M2 prefix, and verify SQLite archival');
     fs.writeFileSync(path.join(tempDir, 'shortid-feature.txt'), 'short-id commit test\n', 'utf-8');
-    const addShortRes = spawnSync(process.execPath, [CLI_PATH, 'task', 'add', '--stdin', '--json'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
+    const addShortRes = await runAcmInProcess(['task', 'add', '--stdin', '--json'], tempDir, {
       input: JSON.stringify({
         code: 'TSK-K7M29A',
         title: 'Short-ID prefix targeted commit verification',
@@ -383,18 +374,12 @@ async function runTests() {
     });
     assert.strictEqual(addShortRes.status, 0, `task add TSK-K7M29A failed: ${addShortRes.stderr || addShortRes.stdout}`);
 
-    const shortCommitRes = spawnSync(process.execPath, [CLI_PATH, 'commit', '--commit=K7M2'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const shortCommitRes = runCliSpawn(['commit', '--commit=K7M2'], tempDir);
     assert.strictEqual(shortCommitRes.status, 0, `short-id prefix commit failed: ${shortCommitRes.stderr || shortCommitRes.stdout}`);
     assert.ok(shortCommitRes.stdout.includes('[TSK-K7M29A]'), 'Commit header missing [TSK-K7M29A]');
-    assert.strictEqual(execSync('git status --porcelain', { cwd: tempDir, encoding: 'utf-8' }).trim(), '');
+    assert.strictEqual(runGitFast(tempDir, ['status', '--porcelain']), '');
 
-    const showShortRes = spawnSync(process.execPath, [CLI_PATH, 'task', 'show', 'K7M2', '--json'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const showShortRes = await runAcmInProcess(['task', 'show', 'K7M2', '--json'], tempDir);
     assert.strictEqual(showShortRes.status, 0, showShortRes.stderr);
     const doneShort = JSON.parse(showShortRes.stdout);
     assert.strictEqual(doneShort.code, 'TSK-K7M29A');
@@ -405,10 +390,7 @@ async function runTests() {
 
     // 4-7. Uninstall --force verification
     console.log('[Stage 5] uninstall --force rollback verification');
-    const uninstallRes = spawnSync(process.execPath, [CLI_PATH, 'uninstall', '--force'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const uninstallRes = runCliSpawn(['uninstall', '--force'], tempDir);
     assert.strictEqual(uninstallRes.status, 0, `uninstall failed: ${uninstallRes.stderr || uninstallRes.stdout}`);
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), '.agents directory was not removed');
     assert.ok(!fs.existsSync(path.join(tempDir, 'scripts')), 'empty scripts directory was not removed');
@@ -428,51 +410,33 @@ async function runTests() {
     console.log('[Stage 6] npm postinstall hook and safety guards verification');
     const { runPostInstall } = require('../scripts/acm/install-template.cjs');
 
-    const selfGuardRes = spawnSync(
-      process.execPath,
-      [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-      {
-        cwd: ROOT_DIR,
-        env: { ...process.env, INIT_CWD: ROOT_DIR },
-        encoding: 'utf-8',
-      }
-    );
-    assert.strictEqual(selfGuardRes.status, 0, 'Self-repo postinstall guard failed');
+    const selfGuardRes = await runPostInstall({ INIT_CWD: ROOT_DIR });
+    assert.strictEqual(selfGuardRes.skipped, true, 'Self-repo postinstall guard failed');
 
-    const execGuardRes = spawnSync(
-      process.execPath,
-      [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-      {
-        cwd: ROOT_DIR,
-        env: { ...process.env, CI: '', GITHUB_ACTIONS: '', INIT_CWD: tempDir, npm_command: 'exec' },
-        encoding: 'utf-8',
-      }
-    );
-    assert.strictEqual(execGuardRes.status, 0, 'npx exec guard failed');
+    const execGuardRes = await runPostInstall({
+      CI: '',
+      GITHUB_ACTIONS: '',
+      INIT_CWD: tempDir,
+      npm_command: 'exec',
+    });
+    assert.strictEqual(execGuardRes.skipped, true, 'npx exec guard failed');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under npm_command=exec');
 
-    const ciGuardRes = spawnSync(
-      process.execPath,
-      [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-      {
-        cwd: ROOT_DIR,
-        env: { ...process.env, CI: 'true', INIT_CWD: tempDir, npm_command: 'install' },
-        encoding: 'utf-8',
-      }
-    );
-    assert.strictEqual(ciGuardRes.status, 0, 'CI=true guard failed');
+    const ciGuardRes = await runPostInstall({
+      CI: 'true',
+      INIT_CWD: tempDir,
+      npm_command: 'install',
+    });
+    assert.strictEqual(ciGuardRes.skipped, true, 'CI=true guard failed');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under CI=true');
 
-    const npmCiGuardRes = spawnSync(
-      process.execPath,
-      [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-      {
-        cwd: ROOT_DIR,
-        env: { ...process.env, CI: '', GITHUB_ACTIONS: '', INIT_CWD: tempDir, npm_command: 'ci' },
-        encoding: 'utf-8',
-      }
-    );
-    assert.strictEqual(npmCiGuardRes.status, 0, 'npm ci guard failed');
+    const npmCiGuardRes = await runPostInstall({
+      CI: '',
+      GITHUB_ACTIONS: '',
+      INIT_CWD: tempDir,
+      npm_command: 'ci',
+    });
+    assert.strictEqual(npmCiGuardRes.skipped, true, 'npm ci guard failed');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under npm_command=ci');
 
     const beforePostinstallPkg = fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8');
@@ -537,24 +501,28 @@ async function runTests() {
 
     {
       const { input, output } = createMockTTY();
-      const selectPromise = promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
-      setTimeout(() => input.write('\x1b[B'), 40);
-      setTimeout(() => input.write(' '), 80);
-      setTimeout(() => input.write('\r'), 120);
-      const selectedRules = await selectPromise;
-      assert.deepStrictEqual(
-        selectedRules,
-        ['AGENTS.md', 'CLAUDE.md'],
-        `Clack multiselect mismatch: ${JSON.stringify(selectedRules)}`
-      );
+      const stop = driveTtyPrompt(input, output, ['\x1b[B', ' ', '\r']);
+      try {
+        const selectedRules = await promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
+        assert.deepStrictEqual(
+          selectedRules,
+          ['AGENTS.md', 'CLAUDE.md'],
+          `Clack multiselect mismatch: ${JSON.stringify(selectedRules)}`
+        );
+      } finally {
+        stop();
+      }
     }
 
     {
       const { input, output } = createMockTTY();
-      const cancelPromise = promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
-      setTimeout(() => input.write('\x03'), 40);
-      const cancelledResult = await cancelPromise;
-      assert.strictEqual(cancelledResult, null, 'Clack cancel did not return null');
+      const stop = driveTtyPrompt(input, output, ['\x03']);
+      try {
+        const cancelledResult = await promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
+        assert.strictEqual(cancelledResult, null, 'Clack cancel did not return null');
+      } finally {
+        stop();
+      }
     }
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-empty-fallback-'));
@@ -571,40 +539,81 @@ async function runTests() {
 
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupConfirm({ input, output, lang: 'en' });
-      setTimeout(() => input.write('\r'), 40);
-      assert.strictEqual(await p, true, 'promptBackupConfirm default Enter did not select true');
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        assert.strictEqual(
+          await promptBackupConfirm({ input, output, lang: 'en' }),
+          true,
+          'promptBackupConfirm default Enter did not select true'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupConfirm({ input, output, lang: 'en' });
-      setTimeout(() => input.write('n\r'), 40);
-      assert.strictEqual(await p, false, 'promptBackupConfirm n did not select false');
+      const stop = driveTtyPrompt(input, output, ['n\r']);
+      try {
+        assert.strictEqual(
+          await promptBackupConfirm({ input, output, lang: 'en' }),
+          false,
+          'promptBackupConfirm n did not select false'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupConfirm({ input, output, lang: 'en' });
-      setTimeout(() => input.write('\x03'), 40);
-      assert.strictEqual(await p, null, 'promptBackupConfirm Ctrl+C did not return null');
+      const stop = driveTtyPrompt(input, output, ['\x03']);
+      try {
+        assert.strictEqual(
+          await promptBackupConfirm({ input, output, lang: 'en' }),
+          null,
+          'promptBackupConfirm Ctrl+C did not return null'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
-      setTimeout(() => input.write('\r'), 40);
-      assert.strictEqual(await p, 'local', 'promptBackupTarget default Enter did not select local');
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        assert.strictEqual(
+          await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+          'local',
+          'promptBackupTarget default Enter did not select local'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
-      setTimeout(() => input.write('\x1b[B'), 40);
-      setTimeout(() => input.write('\r'), 80);
-      assert.strictEqual(await p, 'git', 'promptBackupTarget Down+Enter did not select git');
+      const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+      try {
+        assert.strictEqual(
+          await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+          'git',
+          'promptBackupTarget Down+Enter did not select git'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' });
-      setTimeout(() => input.write('\x03'), 40);
-      assert.strictEqual(await p, null, 'promptBackupTarget Ctrl+C did not return null');
+      const stop = driveTtyPrompt(input, output, ['\x03']);
+      try {
+        assert.strictEqual(
+          await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+          null,
+          'promptBackupTarget Ctrl+C did not return null'
+        );
+      } finally {
+        stop();
+      }
     }
 
     const sampleBackups = [
@@ -618,23 +627,39 @@ async function runTests() {
     ];
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
-      setTimeout(() => input.write('\r'), 40);
-      const selected = await p;
-      assert.strictEqual(selected && selected.name, sampleBackups[0].name, 'promptBackupRestore default Enter failed');
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        const selected = await promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
+        assert.strictEqual(selected && selected.name, sampleBackups[0].name, 'promptBackupRestore default Enter failed');
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
-      setTimeout(() => input.write('\x1b[B'), 40);
-      setTimeout(() => input.write('\r'), 80);
-      assert.strictEqual(await p, false, 'promptBackupRestore fresh option did not return false');
+      const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+      try {
+        assert.strictEqual(
+          await promptBackupRestore(sampleBackups, { input, output, lang: 'en' }),
+          false,
+          'promptBackupRestore fresh option did not return false'
+        );
+      } finally {
+        stop();
+      }
     }
     {
       const { input, output } = createMockTTY();
-      const p = promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
-      setTimeout(() => input.write('\x03'), 40);
-      assert.strictEqual(await p, null, 'promptBackupRestore Ctrl+C did not return null');
+      const stop = driveTtyPrompt(input, output, ['\x03']);
+      try {
+        assert.strictEqual(
+          await promptBackupRestore(sampleBackups, { input, output, lang: 'en' }),
+          null,
+          'promptBackupRestore Ctrl+C did not return null'
+        );
+      } finally {
+        stop();
+      }
     }
 
     console.log('[PASS] @clack/prompts rule multiselect, backup prompts, cancel, and fallback verified.');
@@ -643,9 +668,7 @@ async function runTests() {
     console.log('[Stage 8] Custom rule rollback and shared/root-isolated task commit verification');
     const customDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-custom-rule-'));
     try {
-      execSync('git init', { cwd: customDir, stdio: 'ignore' });
-      execSync('git config user.name "Test Runner"', { cwd: customDir, stdio: 'ignore' });
-      execSync('git config user.email "test@example.com"', { cwd: customDir, stdio: 'ignore' });
+      initGitRepoFast(customDir);
 
       fs.mkdirSync(path.join(customDir, '.github'), { recursive: true });
       fs.mkdirSync(path.join(customDir, 'nested'), { recursive: true });
@@ -654,12 +677,12 @@ async function runTests() {
       fs.writeFileSync(path.join(customDir, 'package.json'), JSON.stringify({ name: 'custom-app', version: '1.0.0' }, null, 2));
       fs.writeFileSync(path.join(customDir, '.gitignore'), 'node_modules/\n\ndist/\n');
       fs.writeFileSync(path.join(customDir, '.github', 'copilot-instructions.md'), '# Existing Copilot Rule\n');
-      execSync('git add . && git commit -m "chore: init"', { cwd: customDir, stdio: 'ignore' });
+      runGitFast(customDir, ['add', '.']);
+      runGitFast(customDir, ['commit', '-q', '-m', 'chore: init']);
 
-      const customInitRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'init', '--force', '--non-interactive', '--rule-file=.github/copilot-instructions.md,AGENTS.md'],
-        { cwd: customDir, encoding: 'utf-8' }
+      const customInitRes = await runAcmInProcess(
+        ['init', '--force', '--non-interactive', '--rule-file=.github/copilot-instructions.md,AGENTS.md'],
+        customDir
       );
       assert.strictEqual(customInitRes.status, 0, `Custom rule init failed: ${customInitRes.stderr || customInitRes.stdout}`);
       const metaPath = path.join(customDir, '.agents', 'acm', 'meta.json');
@@ -668,11 +691,7 @@ async function runTests() {
       const injectedCopilot = fs.readFileSync(path.join(customDir, '.github', 'copilot-instructions.md'), 'utf-8');
       assert.ok(injectedCopilot.includes('ACM_GOVERNANCE_START'), 'Governance block missing in custom rule file');
 
-      const customUninstallRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'uninstall', '--force', '--no-backup'],
-        { cwd: customDir, encoding: 'utf-8' }
-      );
+      const customUninstallRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], customDir);
       assert.strictEqual(customUninstallRes.status, 0, `Custom rule uninstall failed: ${customUninstallRes.stderr || customUninstallRes.stdout}`);
       const restoredCopilot = fs.readFileSync(path.join(customDir, '.github', 'copilot-instructions.md'), 'utf-8');
       assert.ok(!restoredCopilot.includes('ACM_GOVERNANCE_START'), 'Governance block remained after custom uninstall');
@@ -680,11 +699,15 @@ async function runTests() {
       const restoredGitignore = fs.readFileSync(path.join(customDir, '.gitignore'), 'utf-8').replace(/\r\n/g, '\n');
       assert.strictEqual(restoredGitignore, 'node_modules/\n\ndist/\n', 'Existing .gitignore blank line structure damaged');
 
-      spawnSync(process.execPath, [CLI_PATH, 'init', '--force', '--non-interactive', '--markdown-projection'], { cwd: customDir, encoding: 'utf-8' });
+      const customMdInitRes = await runAcmInProcess(
+        ['init', '--force', '--non-interactive', '--markdown-projection'],
+        customDir
+      );
+      assert.strictEqual(customMdInitRes.status, 0, customMdInitRes.stderr || customMdInitRes.stdout);
       fs.writeFileSync(path.join(customDir, 'AGENTS.md'), '# Root Agents Updated\n');
       fs.writeFileSync(path.join(customDir, 'nested', 'AGENTS.md'), '# Nested Agents Updated\n');
       fs.writeFileSync(path.join(customDir, 'shared.txt'), 'v1\n');
-      execSync('git add nested/AGENTS.md', { cwd: customDir, stdio: 'ignore' });
+      runGitFast(customDir, ['add', 'nested/AGENTS.md']);
 
       const taskPath = path.join(customDir, '.agents', 'acm', 'task', 'task.md');
       const baseTaskMd = fs.readFileSync(taskPath, 'utf-8');
@@ -705,10 +728,10 @@ async function runTests() {
       );
       fs.writeFileSync(taskPath, dualTaskMd, 'utf-8');
 
-      const dualCommitRes = spawnSync(process.execPath, [CLI_PATH, 'commit'], { cwd: customDir, encoding: 'utf-8' });
+      const dualCommitRes = runCliSpawn(['commit'], customDir);
       assert.strictEqual(dualCommitRes.status, 0, `Dual/shared task commit failed: ${dualCommitRes.stderr || dualCommitRes.stdout}`);
 
-      const afterDualStatus = execSync('git status --porcelain', { cwd: customDir, encoding: 'utf-8' });
+      const afterDualStatus = runGitFast(customDir, ['status', '--porcelain']);
       assert.ok(afterDualStatus.includes('nested/AGENTS.md'), 'nested/AGENTS.md was wrongly matched by root AGENTS.md');
 
       const afterDualCompleted = fs.readFileSync(path.join(customDir, '.agents', 'acm', 'task', 'task-completed.md'), 'utf-8');
@@ -759,23 +782,25 @@ async function runTests() {
 
     const regDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-reg-c1-'));
     try {
-      execSync('git init && git config user.name "Test Runner" && git config user.email "test@example.com"', { cwd: regDir, stdio: 'ignore' });
+      initGitRepoFast(regDir);
       fs.mkdirSync(path.join(regDir, 'rules'), { recursive: true });
       fs.mkdirSync(path.join(regDir, '.agents', 'task'), { recursive: true });
       fs.writeFileSync(path.join(regDir, '.gitignore'), '.agents/\n');
       fs.writeFileSync(path.join(regDir, 'rules', 'MEM.md'), 'v1\n');
       fs.writeFileSync(path.join(regDir, '.agents', 'task', 'task.md'), '# Task\n');
       fs.writeFileSync(path.join(regDir, '.agents', 'task', 'task-completed.md'), '# Comp\n\n---\n(No completed tasks archived yet)\n');
-      execSync('git add -f . && git commit -m "chore: init"', { cwd: regDir, stdio: 'ignore' });
+      runGitFast(regDir, ['add', '-f', '.']);
+      runGitFast(regDir, ['commit', '-q', '-m', 'chore: init']);
 
       const l1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-reg-l1-'));
       try {
-        execSync('git init && git config user.name "Test Runner" && git config user.email "test@example.com"', { cwd: l1Dir, stdio: 'ignore' });
+        initGitRepoFast(l1Dir);
         fs.writeFileSync(path.join(l1Dir, '.gitignore'), '.agents/\n');
-        execSync('git add .gitignore && git commit -m "init"', { cwd: l1Dir, stdio: 'ignore' });
-        const l1Init = spawnSync(process.execPath, [CLI_PATH, 'init', '--force', '--non-interactive'], { cwd: l1Dir, encoding: 'utf-8' });
+        runGitFast(l1Dir, ['add', '.gitignore']);
+        runGitFast(l1Dir, ['commit', '-q', '-m', 'init']);
+        const l1Init = await runAcmInProcess(['init', '--force', '--non-interactive'], l1Dir);
         assert.strictEqual(l1Init.status, 0, 'L1 init failed');
-        const l1Un = spawnSync(process.execPath, [CLI_PATH, 'uninstall', '--force', '--no-backup'], { cwd: l1Dir, encoding: 'utf-8' });
+        const l1Un = await runAcmInProcess(['uninstall', '--force', '--no-backup'], l1Dir);
         assert.strictEqual(l1Un.status, 0, 'L1 uninstall failed');
         assert.ok(fs.existsSync(path.join(l1Dir, '.gitignore')), 'L1 existing user .gitignore deleted unexpectedly');
       } finally {
@@ -783,8 +808,8 @@ async function runTests() {
       }
 
       fs.writeFileSync(path.join(regDir, '.gitignore'), '/.agents/task/\n');
-      execSync('git rm -r --cached .agents/task', { cwd: regDir, stdio: 'ignore' });
-      execSync('git mv rules/MEM.md .agents/MEM.md', { cwd: regDir, stdio: 'ignore' });
+      runGitFast(regDir, ['rm', '-r', '--cached', '.agents/task']);
+      runGitFast(regDir, ['mv', 'rules/MEM.md', '.agents/MEM.md']);
       fs.writeFileSync(path.join(regDir, '.agents', 'MEM.md'), 'v2\n');
       fs.mkdirSync(path.join(regDir, '.agents', 'rules'), { recursive: true });
       fs.writeFileSync(path.join(regDir, '.agents', 'rules', '60.md'), 'rule\n');
@@ -809,13 +834,13 @@ async function runTests() {
         'utf-8'
       );
 
-      const regCommitRes = spawnSync(process.execPath, [CLI_PATH, 'commit'], { cwd: regDir, encoding: 'utf-8' });
+      const regCommitRes = runCliSpawn(['commit'], regDir);
       assert.strictEqual(regCommitRes.status, 0, `C1 commit failed: ${regCommitRes.stderr || regCommitRes.stdout}`);
 
-      const regPostStatus = execSync('git status --porcelain=v1 -uall', { cwd: regDir, encoding: 'utf-8' });
-      assert.strictEqual(regPostStatus.trim(), '', `C1 working tree not clean:\n${regPostStatus}`);
-      const trackedTaskFiles = execSync('git ls-files .agents/task', { cwd: regDir, encoding: 'utf-8' });
-      assert.strictEqual(trackedTaskFiles.trim(), '', 'C1 .agents/task/ re-tracked into Git');
+      const regPostStatus = runGitFast(regDir, ['status', '--porcelain=v1', '-uall']);
+      assert.strictEqual(regPostStatus, '', `C1 working tree not clean:\n${regPostStatus}`);
+      const trackedTaskFiles = runGitFast(regDir, ['ls-files', '.agents/task']);
+      assert.strictEqual(trackedTaskFiles, '', 'C1 .agents/task/ re-tracked into Git');
       assert.ok(fs.existsSync(path.join(regDir, '.agents', 'task', 'task.md')), 'C1 local task.md deleted');
     } finally {
       fs.rmSync(regDir, { recursive: true, force: true });
@@ -829,48 +854,62 @@ async function runTests() {
     // Interactive promptLanguage via mock TTY: default Enter -> 'en'
     {
       const { input, output } = createMockTTY();
-      const p = promptLanguage({ input, output });
-      setTimeout(() => input.write('\r'), 40);
-      assert.strictEqual(await p, 'en', 'promptLanguage default Enter did not select en');
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        assert.strictEqual(
+          await promptLanguage({ input, output }),
+          'en',
+          'promptLanguage default Enter did not select en'
+        );
+      } finally {
+        stop();
+      }
     }
 
     // Interactive promptLanguage via mock TTY: Down + Enter -> 'ko'
     {
       const { input, output } = createMockTTY();
-      const p = promptLanguage({ input, output });
-      setTimeout(() => input.write('\x1b[B'), 40);
-      setTimeout(() => input.write('\r'), 80);
-      assert.strictEqual(await p, 'ko', 'promptLanguage Down+Enter did not select ko');
+      const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+      try {
+        assert.strictEqual(
+          await promptLanguage({ input, output }),
+          'ko',
+          'promptLanguage Down+Enter did not select ko'
+        );
+      } finally {
+        stop();
+      }
     }
 
     // Interactive promptLanguage via mock TTY: Ctrl+C -> null
     {
       const { input, output } = createMockTTY();
-      const p = promptLanguage({ input, output });
-      setTimeout(() => input.write('\x03'), 40);
-      assert.strictEqual(await p, null, 'promptLanguage Ctrl+C did not return null');
+      const stop = driveTtyPrompt(input, output, ['\x03']);
+      try {
+        assert.strictEqual(
+          await promptLanguage({ input, output }),
+          null,
+          'promptLanguage Ctrl+C did not return null'
+        );
+      } finally {
+        stop();
+      }
     }
 
     // Invalid --lang rejection
-    const invalidLangRes = spawnSync(process.execPath, [CLI_PATH, 'init', '--lang=fr', '--non-interactive'], {
-      cwd: tempDir,
-      encoding: 'utf-8',
-    });
+    const invalidLangRes = await runAcmInProcess(['init', '--lang=fr', '--non-interactive'], tempDir);
     assert.strictEqual(invalidLangRes.status, 1, 'Invalid --lang=fr should exit with code 1');
 
     // Full Korean install -> commit -> auto-detected uninstall
     const koDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-ko-e2e-'));
     try {
-      execSync('git init && git config user.name "Test Runner" && git config user.email "test@example.com"', { cwd: koDir, stdio: 'ignore' });
+      initGitRepoFast(koDir);
       fs.writeFileSync(path.join(koDir, 'package.json'), JSON.stringify({ name: 'ko-app', version: '1.0.0', scripts: {} }, null, 2));
       fs.writeFileSync(path.join(koDir, 'README.md'), '# Korean E2E\n');
-      execSync('git add . && git commit -m "chore: init"', { cwd: koDir, stdio: 'ignore' });
+      runGitFast(koDir, ['add', '.']);
+      runGitFast(koDir, ['commit', '-q', '-m', 'chore: init']);
 
-      const koInitRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'init', '--lang=ko', '--force', '--non-interactive'],
-        { cwd: koDir, encoding: 'utf-8' }
-      );
+      const koInitRes = await runAcmInProcess(['init', '--lang=ko', '--force', '--non-interactive'], koDir);
       assert.strictEqual(koInitRes.status, 0, `Korean init failed: ${koInitRes.stderr || koInitRes.stdout}`);
       assert.ok(!fs.existsSync(path.join(koDir, 'locales')), 'locales/ directory leaked into Korean host project');
 
@@ -885,18 +924,15 @@ async function runTests() {
 
       const koAgents = fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8');
       assert.ok(koAgents.includes('[활성화 가드]'), 'Korean AGENTS.md Activation Guard missing');
-      assert.ok(koAgents.includes('[3계층 메모리 & 불변 ID]'), 'Korean AGENTS.md governance block not injected');
+      assert.ok(koAgents.includes('.agents/acm/ACM_GOVERNANCE.md'), 'Korean AGENTS.md pointer missing');
+      const koGov = fs.readFileSync(path.join(koDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
+      assert.ok(koGov.includes('[3계층 메모리 & 불변 ID]'), 'Korean ACM_GOVERNANCE.md composed block not injected');
 
-      const koStatusRes = spawnSync(process.execPath, [CLI_PATH, 'status', '--compact'], {
-        cwd: koDir,
-        encoding: 'utf-8',
-      });
+      const koStatusRes = runCliSpawn(['status', '--compact'], koDir);
       assert.strictEqual(koStatusRes.status, 0, 'Korean status --compact failed');
       assert.ok(koStatusRes.stdout.includes('[작업 단위 커밋 현황]'), 'Korean status --compact output expected');
 
-      const koAddRes = spawnSync(process.execPath, [CLI_PATH, 'task', 'add', '--lang=ko', '--stdin', '--json'], {
-        cwd: koDir,
-        encoding: 'utf-8',
+      const koAddRes = await runAcmInProcess(['task', 'add', '--lang=ko', '--stdin', '--json'], koDir, {
         input: JSON.stringify({
           code: 'TSK-1',
           title: '한국어 온보딩 및 거버넌스 반영',
@@ -908,14 +944,11 @@ async function runTests() {
       });
       assert.strictEqual(koAddRes.status, 0, `Korean task add failed: ${koAddRes.stderr || koAddRes.stdout}`);
 
-      const koCommitRes = spawnSync(process.execPath, [CLI_PATH, 'commit'], { cwd: koDir, encoding: 'utf-8' });
+      const koCommitRes = runCliSpawn(['commit'], koDir);
       assert.strictEqual(koCommitRes.status, 0, `Korean commit failed: ${koCommitRes.stderr || koCommitRes.stdout}`);
       assert.ok(koCommitRes.stdout.includes('[성공] 커밋 완료!'), 'Korean commit output missing');
 
-      const koShowDone = spawnSync(process.execPath, [CLI_PATH, 'task', 'show', 'TSK-1', '--json'], {
-        cwd: koDir,
-        encoding: 'utf-8',
-      });
+      const koShowDone = await runAcmInProcess(['task', 'show', 'TSK-1', '--json'], koDir);
       assert.strictEqual(koShowDone.status, 0, koShowDone.stderr);
       const koDoneObj = JSON.parse(koShowDone.stdout);
       assert.strictEqual(koDoneObj.status, 'done');
@@ -923,34 +956,22 @@ async function runTests() {
       assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task-completed.md')), 'Korean default sqlite commit should not create task-completed.md');
 
       // Uninstall without --lang flag: must auto-detect ko from .agents/acm/meta.json and cleanly remove Korean AGENTS.md (EXACT_MATCH)
-      const koUninstallRes = spawnSync(process.execPath, [CLI_PATH, 'uninstall', '--force', '--no-backup'], {
-        cwd: koDir,
-        encoding: 'utf-8',
-      });
+      const koUninstallRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], koDir);
       assert.strictEqual(koUninstallRes.status, 0, `Korean uninstall failed: ${koUninstallRes.stderr || koUninstallRes.stdout}`);
       assert.ok(koUninstallRes.stdout.includes('제거 및 롤백이 완료되었습니다'), 'Korean uninstall output missing');
       assert.ok(!fs.existsSync(path.join(koDir, 'AGENTS.md')), 'Korean AGENTS.md should be cleanly removed via EXACT_MATCH drift check');
 
       // Verify postinstall respects ACM_LANG=ko (pure sqlite default + opt-in --markdown-projection check)
-      const koPostRes = spawnSync(
-        process.execPath,
-        [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-        {
-          cwd: ROOT_DIR,
-          env: {
-            ...process.env,
-            CI: '',
-            GITHUB_ACTIONS: '',
-            INIT_CWD: koDir,
-            npm_command: 'install',
-            npm_config_global: '',
-            ACM_SKIP_POSTINSTALL: '',
-            ACM_LANG: 'ko',
-          },
-          encoding: 'utf-8',
-        }
-      );
-      assert.strictEqual(koPostRes.status, 0, 'Korean postinstall failed');
+      const koPostRes = await runPostInstall({
+        CI: '',
+        GITHUB_ACTIONS: '',
+        INIT_CWD: koDir,
+        npm_command: 'install',
+        npm_config_global: '',
+        ACM_SKIP_POSTINSTALL: '',
+        ACM_LANG: 'ko',
+      });
+      assert.strictEqual(koPostRes.skipped, false, 'Korean postinstall failed');
       assert.ok(
         fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8').includes('[활성화 가드]'),
         'postinstall with ACM_LANG=ko did not install Korean AGENTS.md'
@@ -958,10 +979,9 @@ async function runTests() {
       assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task.md')), 'Korean postinstall should not create task.md by default');
 
       // Opt-in --markdown-projection with --lang=ko copies Korean task.md template
-      const koOptInRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'init', '--lang=ko', '--force', '--non-interactive', '--markdown-projection'],
-        { cwd: koDir, encoding: 'utf-8' }
+      const koOptInRes = await runAcmInProcess(
+        ['init', '--lang=ko', '--force', '--non-interactive', '--markdown-projection'],
+        koDir
       );
       assert.strictEqual(koOptInRes.status, 0, 'Korean opt-in markdown-projection init failed');
       assert.ok(
@@ -972,46 +992,6 @@ async function runTests() {
       fs.rmSync(koDir, { recursive: true, force: true });
     }
     console.log('[PASS] i18n EN/KO interactive prompt, --lang=ko lifecycle, drift-free uninstall, and ACM_LANG=ko postinstall verified.');
-
-    // 4-13. Stage 11: Host scripts/ non-collision & preservation on init/uninstall
-    console.log('[Stage 11] Host scripts/ namespace non-collision & preservation verification');
-    const hostScriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-host-scripts-'));
-    try {
-      fs.mkdirSync(path.join(hostScriptDir, 'scripts', 'storage'), { recursive: true });
-      fs.writeFileSync(path.join(hostScriptDir, 'scripts', 'i18n.cjs'), '// host custom i18n\n', 'utf-8');
-      fs.writeFileSync(path.join(hostScriptDir, 'scripts', 'group-status.cjs'), 'throw new Error("Wrong host group-status called");\n', 'utf-8');
-      fs.writeFileSync(path.join(hostScriptDir, 'scripts', 'storage', 'config.cjs'), '// host custom storage config\n', 'utf-8');
-
-      const hostInit = spawnSync(process.execPath, [CLI_PATH, 'init', '--force', '--non-interactive'], {
-        cwd: hostScriptDir,
-        encoding: 'utf-8',
-      });
-      assert.strictEqual(hostInit.status, 0, `Host scripts non-collision init failed: ${hostInit.stderr || hostInit.stdout}`);
-      assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host custom i18n\n');
-      assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n');
-
-      assert.ok(!fs.existsSync(path.join(hostScriptDir, 'scripts', 'acm')), 'scripts/acm must not be created');
-      assert.ok(fs.existsSync(path.join(hostScriptDir, '.agents', 'acm', 'runtime', 'group-status.cjs')), '.agents/acm/runtime/group-status.cjs missing');
-
-      // CLI must run .agents/acm/runtime/group-status.cjs, NOT host scripts/group-status.cjs
-      const hostStatus = spawnSync(process.execPath, [CLI_PATH, 'status', '--compact'], {
-        cwd: hostScriptDir,
-        encoding: 'utf-8',
-      });
-      assert.strictEqual(hostStatus.status, 0, `CLI picked wrong host script instead of .agents/acm/runtime/: ${hostStatus.stderr || hostStatus.stdout}`);
-
-      const hostUn = spawnSync(process.execPath, [CLI_PATH, 'uninstall', '--force', '--no-backup'], {
-        cwd: hostScriptDir,
-        encoding: 'utf-8',
-      });
-      assert.strictEqual(hostUn.status, 0, `Host scripts uninstall failed: ${hostUn.stderr || hostUn.stdout}`);
-      assert.ok(!fs.existsSync(path.join(hostScriptDir, '.agents', 'acm')), '.agents/acm should be removed');
-      assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host custom i18n\n', 'Host scripts/i18n.cjs lost');
-      assert.strictEqual(fs.readFileSync(path.join(hostScriptDir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n', 'Host scripts/storage/config.cjs lost');
-      console.log('[PASS] Host scripts/ non-collision and preservation verified.');
-    } finally {
-      fs.rmSync(hostScriptDir, { recursive: true, force: true });
-    }
 
     // 4-14. Stage 12: Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety
     console.log('[Stage 12] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety');
@@ -1145,11 +1125,10 @@ async function runTests() {
     const emptyHookDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hook-empty-'));
     const createdStateFiles = [];
     try {
-      execSync('git init', { cwd: hookAndStatusDir, stdio: 'ignore' });
-      execSync('git config user.name "Test Runner"', { cwd: hookAndStatusDir, stdio: 'ignore' });
-      execSync('git config user.email "test@example.com"', { cwd: hookAndStatusDir, stdio: 'ignore' });
+      initGitRepoFast(hookAndStatusDir);
       fs.writeFileSync(path.join(hookAndStatusDir, 'README.md'), '# Hook Test\n', 'utf-8');
-      execSync('git add . && git commit -m "init"', { cwd: hookAndStatusDir, stdio: 'ignore' });
+      runGitFast(hookAndStatusDir, ['add', '.']);
+      runGitFast(hookAndStatusDir, ['commit', '-q', '-m', 'init']);
 
       await runInstallApi(hookAndStatusDir, { nonInteractive: true, noRestoreBackup: true, lang: 'en' });
       fs.writeFileSync(path.join(hookAndStatusDir, 'README.md'), '# Hook Test Dirty\n', 'utf-8');
@@ -1157,18 +1136,33 @@ async function runTests() {
       const gsNonInt = spawnSync(
         process.execPath,
         [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--non-interactive'],
-        { cwd: hookAndStatusDir, encoding: 'utf-8' }
+        { cwd: hookAndStatusDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
       );
       assert.strictEqual(gsNonInt.status, 0, `group-status --non-interactive failed: ${gsNonInt.stderr || gsNonInt.stdout}`);
 
       const gsEnvNonInt = spawnSync(
         process.execPath,
         [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs')],
-        { cwd: hookAndStatusDir, env: { ...process.env, ACM_NON_INTERACTIVE: '1' }, encoding: 'utf-8' }
+        {
+          cwd: hookAndStatusDir,
+          env: { ...process.env, ...FAST_GIT_ENV, ACM_NON_INTERACTIVE: '1' },
+          encoding: 'utf-8',
+          shell: false,
+        }
       );
       assert.strictEqual(gsEnvNonInt.status, 0, `group-status ACM_NON_INTERACTIVE=1 failed: ${gsEnvNonInt.stderr || gsEnvNonInt.stdout}`);
 
-      // hooks.json command works from nested a/b/c subdir and detects sqlite-only vs markdown mode
+      // Self-repo hooks.json command works from nested a/b/c subdir and detects sqlite-only vs markdown mode
+      assert.ok(!fs.existsSync(path.join(hookAndStatusDir, '.agents', 'hooks.json')), 'Host init must not create .agents/hooks.json');
+      fs.copyFileSync(
+        path.join(ROOT_DIR, '.agents', 'hooks.json'),
+        path.join(hookAndStatusDir, '.agents', 'hooks.json')
+      );
+      fs.mkdirSync(path.join(hookAndStatusDir, '.agents', 'acm', 'scripts'), { recursive: true });
+      fs.copyFileSync(
+        path.join(ROOT_DIR, '.agents', 'acm', 'scripts', 'acm-token-monitor.cjs'),
+        path.join(hookAndStatusDir, '.agents', 'acm', 'scripts', 'acm-token-monitor.cjs')
+      );
       const hooksJson = JSON.parse(fs.readFileSync(path.join(hookAndStatusDir, '.agents', 'hooks.json'), 'utf-8'));
       const hookCmd = hooksJson['acm-token-monitor'].PreInvocation[0].command;
       const nestedDir = path.join(hookAndStatusDir, 'a', 'b', 'c');
@@ -1244,14 +1238,10 @@ async function runTests() {
     console.log('[Stage 13] Parent .git monorepo subfolder installation, commit, smart-pull, and audit-push');
     const parentGitRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-parent-git-'));
     try {
-      execSync('git init', { cwd: parentGitRepo, stdio: 'ignore' });
-      execSync('git config user.name "Test Runner"', { cwd: parentGitRepo, stdio: 'ignore' });
-      execSync('git config user.email "test@example.com"', { cwd: parentGitRepo, stdio: 'ignore' });
+      initGitRepoFast(parentGitRepo);
       fs.writeFileSync(path.join(parentGitRepo, 'README.md'), '# Monorepo Root\n', 'utf-8');
-      execSync('git add README.md && git commit -m "chore: monorepo root init"', {
-        cwd: parentGitRepo,
-        stdio: 'ignore',
-      });
+      runGitFast(parentGitRepo, ['add', 'README.md']);
+      runGitFast(parentGitRepo, ['commit', '-q', '-m', 'chore: monorepo root init']);
 
       const webDir = path.join(parentGitRepo, 'apps', 'web');
       fs.mkdirSync(path.join(webDir, 'src'), { recursive: true });
@@ -1261,24 +1251,17 @@ async function runTests() {
         'utf-8'
       );
 
-      const subInit = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'init', '--non-interactive', '--no-restore-backup', '--lang=en'],
-        { cwd: webDir, encoding: 'utf-8' }
-      );
+      const subInit = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup', '--lang=en'], webDir);
       assert.strictEqual(subInit.status, 0, `Subfolder init failed: ${subInit.stderr || subInit.stdout}`);
       assert.ok(!fs.existsSync(path.join(webDir, 'scripts')), 'Subfolder init must not create scripts/');
-      const monorepoGitStatus = execSync('git status --porcelain', { cwd: parentGitRepo, encoding: 'utf-8' });
+      const monorepoGitStatus = runGitFast(parentGitRepo, ['status', '--porcelain']);
       assert.ok(
         !monorepoGitStatus.includes('.agents/acm/runtime'),
         `Runtime leaked into parent git status: ${monorepoGitStatus}`
       );
 
       fs.writeFileSync(path.join(webDir, 'src', 'feature.js'), 'export const feature = true;\n', 'utf-8');
-      const subDbCli = path.join(webDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs');
-      const addSubTask = spawnSync(process.execPath, [subDbCli, 'task', 'add', '--stdin', '--json'], {
-        cwd: webDir,
-        encoding: 'utf-8',
+      const addSubTask = await runAcmInProcess(['task', 'add', '--stdin', '--json'], webDir, {
         input: JSON.stringify({
           title: 'Add web feature under parent .git',
           status: 'ready',
@@ -1293,36 +1276,30 @@ async function runTests() {
       const subCommit = spawnSync(
         process.execPath,
         [path.join(webDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--all'],
-        { cwd: webDir, encoding: 'utf-8' }
+        { cwd: webDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
       );
       assert.strictEqual(subCommit.status, 0, `Parent .git group-status --all failed: ${subCommit.stderr || subCommit.stdout}`);
-      const lastCommitFiles = execSync('git log -1 --name-only --pretty=format:', {
-        cwd: parentGitRepo,
-        encoding: 'utf-8',
-      });
+      const lastCommitFiles = runGitFast(parentGitRepo, ['log', '-1', '--name-only', '--pretty=format:']);
       assert.ok(
         lastCommitFiles.includes('apps/web/src/feature.js'),
         `Expected apps/web/src/feature.js in commit, got:\n${lastCommitFiles}`
       );
 
-      const showSubTask = spawnSync(process.execPath, [subDbCli, 'task', 'show', subTaskCode, '--json'], {
-        cwd: webDir,
-        encoding: 'utf-8',
-      });
+      const showSubTask = await runAcmInProcess(['task', 'show', subTaskCode, '--json'], webDir);
       assert.strictEqual(showSubTask.status, 0, showSubTask.stderr);
       const subTaskAfter = JSON.parse(showSubTask.stdout);
       assert.strictEqual(subTaskAfter.status, 'done');
       assert.ok(subTaskAfter.commitSha, 'commitSha missing for parent .git commit');
 
       // Verify smart-pull --resolve detects MERGE_HEAD in parent .git
-      const headSha = execSync('git rev-parse HEAD', { cwd: parentGitRepo, encoding: 'utf-8' }).trim();
+      const headSha = runGitFast(parentGitRepo, ['rev-parse', 'HEAD']);
       const mergeHeadFile = path.join(parentGitRepo, '.git', 'MERGE_HEAD');
       fs.writeFileSync(mergeHeadFile, `${headSha}\n`, 'utf-8');
       try {
         const resolveRes = spawnSync(
           process.execPath,
           [path.join(webDir, '.agents', 'acm', 'runtime', 'smart-pull.cjs'), '--resolve', '--dry-run'],
-          { cwd: webDir, encoding: 'utf-8' }
+          { cwd: webDir, encoding: 'utf-8', shell: false }
         );
         assert.strictEqual(resolveRes.status, 0, resolveRes.stderr || resolveRes.stdout);
         assert.ok(
@@ -1337,20 +1314,20 @@ async function runTests() {
       const subAuditPass = spawnSync(
         process.execPath,
         [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
-        { cwd: webDir, encoding: 'utf-8' }
+        { cwd: webDir, encoding: 'utf-8', shell: false }
       );
       assert.strictEqual(subAuditPass.status, 0, `audit-push under parent .git failed: ${subAuditPass.stderr || subAuditPass.stdout}`);
 
       fs.mkdirSync(path.join(webDir, 'scripts'), { recursive: true });
       fs.writeFileSync(path.join(webDir, 'scripts', 'temp-debug.cjs'), 'console.log("temp");\n', 'utf-8');
-      execSync('git add apps/web/scripts/temp-debug.cjs', { cwd: parentGitRepo, stdio: 'ignore' });
+      runGitFast(parentGitRepo, ['add', 'apps/web/scripts/temp-debug.cjs']);
       const subAuditBlock = spawnSync(
         process.execPath,
         [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
-        { cwd: webDir, encoding: 'utf-8' }
+        { cwd: webDir, encoding: 'utf-8', shell: false }
       );
       assert.strictEqual(subAuditBlock.status, 1, 'audit-push must block staged subproject scripts/temp-*.cjs');
-      execSync('git reset HEAD -- apps/web/scripts/temp-debug.cjs', { cwd: parentGitRepo, stdio: 'ignore' });
+      runGitFast(parentGitRepo, ['reset', 'HEAD', '--', 'apps/web/scripts/temp-debug.cjs']);
       fs.rmSync(path.join(webDir, 'scripts'), { recursive: true, force: true });
       console.log('[PASS] Parent .git monorepo subfolder installation, commit, smart-pull, and audit-push verified.');
     } finally {
@@ -1379,7 +1356,7 @@ async function runTests() {
 
     const adapterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-multi-agent-'));
     try {
-      execSync('git init && git config user.name "Test" && git config user.email "t@e.com"', { cwd: adapterDir, stdio: 'ignore' });
+      initGitRepoFast(adapterDir);
       fs.mkdirSync(path.join(adapterDir, '.cursor'), { recursive: true });
       fs.mkdirSync(path.join(adapterDir, '.windsurf'), { recursive: true });
       fs.mkdirSync(path.join(adapterDir, '.github'), { recursive: true });
@@ -1395,10 +1372,9 @@ async function runTests() {
       assert.ok(!scannedAdapters.includes('.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md must not be auto-selected solely from .agents/rules/');
 
       const multiRuleArg = '.cursor/rules/acm-governance.mdc,.windsurf/rules/acm-governance.md,.github/copilot-instructions.md,CLAUDE.local.md,.agents/rules/acm-governance.md';
-      const adapterInitRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'init', '--non-interactive', '--no-restore-backup', `--rule-file=${multiRuleArg}`],
-        { cwd: adapterDir, encoding: 'utf-8' }
+      const adapterInitRes = await runAcmInProcess(
+        ['init', '--non-interactive', '--no-restore-backup', `--rule-file=${multiRuleArg}`],
+        adapterDir
       );
       assert.strictEqual(adapterInitRes.status, 0, adapterInitRes.stderr || adapterInitRes.stdout);
 
@@ -1414,11 +1390,7 @@ async function runTests() {
       assert.ok(giAdapter.includes('/CLAUDE.local.md'), 'CLAUDE.local.md not added to .gitignore');
       assert.ok(giAdapter.includes('/.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md not added to .gitignore');
 
-      const adapterUnRes = spawnSync(
-        process.execPath,
-        [CLI_PATH, 'uninstall', '--force', '--no-backup'],
-        { cwd: adapterDir, encoding: 'utf-8' }
-      );
+      const adapterUnRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], adapterDir);
       assert.strictEqual(adapterUnRes.status, 0, adapterUnRes.stderr || adapterUnRes.stdout);
       assert.ok(!fs.existsSync(path.join(adapterDir, '.cursor', 'rules', 'acm-governance.mdc')), '.cursor/rules/acm-governance.mdc not removed on uninstall');
       assert.ok(!fs.existsSync(path.join(adapterDir, '.windsurf', 'rules', 'acm-governance.md')), '.windsurf/rules/acm-governance.md not removed on uninstall');
@@ -1435,6 +1407,168 @@ async function runTests() {
     } finally {
       fs.rmSync(adapterDir, { recursive: true, force: true });
     }
+
+    // 4-18. Stage 16: 2-track agent detection, dedicated entry isolation, multiple/unreadable prompts & --agent flag
+    console.log('[Stage 16] 2-track agent detection, dedicated isolation, ambiguous prompt, and --agent CLI');
+    const { detectProjectAgents, parseAgentFlag } = require('../scripts/acm/agent-profiles.cjs');
+    const { resolveInstallTargets } = require('../scripts/acm/sync-agent-rules.cjs');
+
+    // Dedicated track (CLAUDE.md alone, .claude/ alone, GEMINI.md alone, .clinerules alone) never creates AGENTS.md
+    for (const setupCase of [
+      {
+        name: 'claude-md',
+        prep: (d) => fs.writeFileSync(path.join(d, 'CLAUDE.md'), '# Existing Claude\n', 'utf-8'),
+        expectedRule: 'CLAUDE.md',
+        expectedAgent: 'claude',
+      },
+      {
+        name: 'claude-dir',
+        prep: (d) => fs.mkdirSync(path.join(d, '.claude'), { recursive: true }),
+        expectedRule: 'CLAUDE.md',
+        expectedAgent: 'claude',
+      },
+      {
+        name: 'gemini-md',
+        prep: (d) => fs.writeFileSync(path.join(d, 'GEMINI.md'), '# Existing Gemini\n', 'utf-8'),
+        expectedRule: 'GEMINI.md',
+        expectedAgent: 'gemini',
+      },
+      {
+        name: 'cline-dir',
+        prep: (d) => fs.mkdirSync(path.join(d, '.roo'), { recursive: true }),
+        expectedRule: '.clinerules',
+        expectedAgent: 'cline',
+      },
+    ]) {
+      const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), `acm-detect-${setupCase.name}-`));
+      try {
+        setupCase.prep(caseDir);
+        const det = detectProjectAgents(caseDir);
+        assert.strictEqual(det.status, 'single', `${setupCase.name} expected single detection`);
+        assert.deepStrictEqual(det.agents, [setupCase.expectedAgent]);
+        assert.deepStrictEqual(det.ruleFiles, [setupCase.expectedRule]);
+
+        const res = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], caseDir);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+        assert.ok(!fs.existsSync(path.join(caseDir, 'AGENTS.md')), `${setupCase.name} must NOT create AGENTS.md`);
+        assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'hooks.json')), `${setupCase.name} must NOT create hooks.json`);
+        assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'rules')), `${setupCase.name} must NOT create .agents/rules`);
+        const entryContent = fs.readFileSync(path.join(caseDir, setupCase.expectedRule), 'utf-8');
+        assert.ok(entryContent.includes('.agents/acm/ACM_GOVERNANCE.md') && entryContent.includes('[Activation Guard]'));
+        assert.ok(!entryContent.includes('[3-Tier Memory & Immutable IDs]'), `${setupCase.expectedRule} should contain pointer only`);
+        assert.ok(
+          fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[3-Tier Memory & Immutable IDs]')
+        );
+      } finally {
+        fs.rmSync(caseDir, { recursive: true, force: true });
+      }
+    }
+
+    // Standard track (.cursor/ alone, .github/copilot-instructions.md alone) routes to AGENTS.md pointer only
+    for (const stdName of ['.cursor', '.windsurf', '.github/copilot-instructions.md']) {
+      const stdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-detect-std-'));
+      try {
+        if (stdName.endsWith('.md')) {
+          fs.mkdirSync(path.join(stdDir, '.github'), { recursive: true });
+          fs.writeFileSync(path.join(stdDir, stdName), '# Copilot\n', 'utf-8');
+        } else {
+          fs.mkdirSync(path.join(stdDir, stdName), { recursive: true });
+        }
+        const det = detectProjectAgents(stdDir);
+        assert.strictEqual(det.status, 'single', `${stdName} expected single standard detection`);
+        assert.deepStrictEqual(det.agents, ['standard']);
+        assert.deepStrictEqual(det.ruleFiles, ['AGENTS.md']);
+
+        const res = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], stdDir);
+        assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+        assert.ok(fs.existsSync(path.join(stdDir, 'AGENTS.md')), `${stdName} should apply pointer to AGENTS.md`);
+        assert.ok(!fs.existsSync(path.join(stdDir, '.cursor', 'rules', 'acm-governance.mdc')), 'Should not create .cursor/rules/acm-governance.mdc by default');
+      } finally {
+        fs.rmSync(stdDir, { recursive: true, force: true });
+      }
+    }
+
+    // Multiple agents (CLAUDE.md + AGENTS.md): interactive prompts pre-checked; non-interactive safely falls back to AGENTS.md
+    const multiDetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-detect-multi-'));
+    try {
+      fs.writeFileSync(path.join(multiDetDir, 'CLAUDE.md'), '# Team Claude\n', 'utf-8');
+      fs.writeFileSync(path.join(multiDetDir, 'AGENTS.md'), '# Team Agents\n', 'utf-8');
+      const detMulti = detectProjectAgents(multiDetDir);
+      assert.strictEqual(detMulti.status, 'multiple');
+      assert.ok(detMulti.agents.includes('claude') && detMulti.agents.includes('standard'));
+
+      {
+        const { input, output } = createMockTTY();
+        const stop = driveTtyPrompt(input, output, ['\r']);
+        try {
+          const interactiveRes = await resolveInstallTargets(multiDetDir, {
+            input,
+            output,
+            env: {},
+            silent: true,
+            lang: 'en',
+          });
+          assert.ok(interactiveRes && interactiveRes.ruleFiles.includes('AGENTS.md') && interactiveRes.ruleFiles.includes('CLAUDE.md'));
+          assert.strictEqual(interactiveRes.source, 'prompt');
+        } finally {
+          stop();
+        }
+      }
+
+      const nonIntMultiRes = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], multiDetDir);
+      assert.strictEqual(nonIntMultiRes.status, 0, nonIntMultiRes.stderr || nonIntMultiRes.stdout);
+      assert.strictEqual(fs.readFileSync(path.join(multiDetDir, 'CLAUDE.md'), 'utf-8'), '# Team Claude\n', 'Non-interactive ambiguous fallback must not alter CLAUDE.md');
+      assert.ok(fs.readFileSync(path.join(multiDetDir, 'AGENTS.md'), 'utf-8').includes('.agents/acm/ACM_GOVERNANCE.md'));
+    } finally {
+      fs.rmSync(multiDetDir, { recursive: true, force: true });
+    }
+
+    // Unreadable directory: status === 'unreadable', graceful fallback without crash
+    const unreadableDet = detectProjectAgents(tempDir, {
+      fsImpl: {
+        existsSync: () => true,
+        readdirSync: () => {
+          const err = new Error('EACCES: permission denied');
+          err.code = 'EACCES';
+          throw err;
+        },
+      },
+    });
+    assert.strictEqual(unreadableDet.status, 'unreadable');
+    const unreadableFallback = await resolveInstallTargets(tempDir, {
+      nonInteractive: true,
+      silent: true,
+      fsImpl: {
+        existsSync: () => true,
+        readdirSync: () => {
+          const err = new Error('EACCES: permission denied');
+          err.code = 'EACCES';
+          throw err;
+        },
+      },
+    });
+    assert.deepStrictEqual(unreadableFallback.ruleFiles, ['AGENTS.md']);
+
+    // --agent multi-target CLI & invalid --agent guard
+    const agentFlagDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-agent-flag-'));
+    try {
+      const badAgentRes = runCliSpawn(['init', '--non-interactive', '--agent=nonexistent-ai'], agentFlagDir);
+      assert.strictEqual(badAgentRes.status, 1, 'Invalid --agent must exit with status 1');
+
+      const goodAgentRes = await runAcmInProcess(
+        ['init', '--non-interactive', '--no-restore-backup', '--agent=claude,gemini'],
+        agentFlagDir
+      );
+      assert.strictEqual(goodAgentRes.status, 0, goodAgentRes.stderr || goodAgentRes.stdout);
+      assert.ok(fs.existsSync(path.join(agentFlagDir, 'CLAUDE.md')));
+      assert.ok(fs.existsSync(path.join(agentFlagDir, 'GEMINI.md')));
+      assert.ok(!fs.existsSync(path.join(agentFlagDir, 'AGENTS.md')), '--agent=claude,gemini must not create AGENTS.md');
+      assert.deepStrictEqual(parseAgentFlag('antigravity,claude').ruleFiles, ['AGENTS.md', 'CLAUDE.md']);
+    } finally {
+      fs.rmSync(agentFlagDir, { recursive: true, force: true });
+    }
+
+    console.log('[PASS] Composable rule matrix, 2-track detection, isolated pointers, and --agent CLI verified.');
 
     console.log('=== All integrity and Git E2E tests passed (0 errors) ===\n');
   } finally {

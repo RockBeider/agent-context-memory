@@ -542,7 +542,11 @@ function rollbackHooksJson(targetDir, options, stats, tr, context) {
   const hooksPath = path.resolve(targetDir, hooksRel);
 
   if (!fs.existsSync(hooksPath)) {
-    console.log(tr('uninstall.hooksMissing', { file: hooksRel }));
+    const noAcmHooks =
+      meta && meta.hooks && Array.isArray(meta.hooks.keys) && meta.hooks.keys.length === 0;
+    if (!noAcmHooks) {
+      console.log(tr('uninstall.hooksMissing', { file: hooksRel }));
+    }
     return;
   }
 
@@ -651,6 +655,10 @@ function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
     );
   } else {
     const ideFiles = (ACM_MANIFEST.ideFiles || []).map(normPosix);
+    const legacyIdeFiles =
+      ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.ideFiles)
+        ? ACM_MANIFEST.legacy.ideFiles.map(normPosix)
+        : [];
     const runtimeFiles = (ACM_MANIFEST.files || []).map((f) => normPosix(f.path));
     const legacyFiles = isLegacyInstall ? Array.from(legacyAgentFileSet) : [];
     const legacyScriptFiles =
@@ -660,6 +668,7 @@ function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
     targetFiles = Array.from(
       new Set([
         ...ideFiles,
+        ...legacyIdeFiles,
         ...runtimeFiles,
         ...legacyV2ScriptFiles,
         ...legacyFiles,
@@ -990,7 +999,7 @@ async function uninstall(targetPath = '.', options = {}) {
     throw new Error(tr('uninstall.invalidBackupRef', { ref: backupRemote }));
   }
 
-  const gitStatus = checkGitEnvironment(targetDir);
+  const gitStatus = checkGitEnvironment(targetDir, { requireVersion: false });
   const hasGit = Boolean(gitStatus.available && gitStatus.isRepo);
 
   if (

@@ -1123,7 +1123,7 @@ function executeToolCall(name, rawArgs, ctx) {
         }));
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
-        const gitEnv = checkGitEnvironment(effectiveRootDir);
+        const gitEnv = checkGitEnvironment(effectiveRootDir, { requireVersion: false });
         const payload = {
           provider: stats.provider,
           rootDir: effectiveRootDir,

@@ -5,7 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 10 suites in parallel
+ *   node tests/run-tests.cjs                     # Run all 11 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (7 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -19,28 +20,15 @@ const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const { detectGitBinary } = require('../scripts/acm/check-git.cjs');
 
+// LPT(Longest Processing Time) 기준 내림차순 정렬: 긴 E2E 스위트를 워커에 먼저 배정해 tail 지연 최소화
 const SUITES = [
   {
-    file: 'tests/non-destructive-lifecycle.test.cjs',
-    matches: [
-      'bin/',
-      'acm-template/',
-      '.agents/',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/uninstall-template.cjs',
-      'scripts/acm/ide-plugin-sync.cjs',
-      'scripts/acm/rule-composer.cjs',
-      'scripts/acm/sync-agent-rules.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/backup-archive.cjs',
-      'scripts/acm/backup-git.cjs',
-      'scripts/acm/locales/',
-    ],
-  },
-  {
     file: 'tests/e2e-install.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
       'bin/',
       'acm-template/',
       '.agents/',
@@ -62,8 +50,26 @@ const SUITES = [
     ],
   },
   {
-    file: 'tests/git-orphan-sync.test.cjs',
+    file: 'tests/backup-restore.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
+      'bin/',
+      'acm-template/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/backup-archive.cjs',
+      'scripts/acm/backup-git.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
+    file: 'tests/git-orphan-sync.test.cjs',
+    tier: 'e2e',
+    matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/audit-push.cjs',
@@ -75,21 +81,10 @@ const SUITES = [
     ],
   },
   {
-    file: 'tests/viewer.test.cjs',
-    matches: [
-      'bin/',
-      'scripts/acm/viewer/',
-      'scripts/acm/cli-viewer.cjs',
-      'scripts/acm/ui-viewer.cjs',
-      'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/storage/',
-      'scripts/acm/locales/',
-    ],
-  },
-  {
     file: 'tests/mcp-server.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/mcp-server.cjs',
       'scripts/acm/ide-plugin-sync.cjs',
@@ -100,19 +95,31 @@ const SUITES = [
     ],
   },
   {
-    file: 'tests/cli-db-commands.test.cjs',
+    file: 'tests/non-destructive-lifecycle.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
       'bin/',
-      'scripts/acm/acm-db-cli.cjs',
+      'acm-template/',
+      '.agents/',
       'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
       'scripts/acm/rule-composer.cjs',
-      'scripts/acm/storage/',
+      'scripts/acm/sync-agent-rules.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/backup-archive.cjs',
+      'scripts/acm/backup-git.cjs',
       'scripts/acm/locales/',
     ],
   },
   {
     file: 'tests/cloud-sync.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/cloud/',
       'scripts/acm/cloud-cli.cjs',
@@ -127,8 +134,35 @@ const SUITES = [
     ],
   },
   {
-    file: 'tests/non-git-compatibility.test.cjs',
+    file: 'tests/sqlite-storage.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
+      'scripts/acm/storage/',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
+    file: 'tests/viewer.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/viewer/',
+      'scripts/acm/cli-viewer.cjs',
+      'scripts/acm/ui-viewer.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/storage/',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
+    file: 'tests/non-git-compatibility.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/check-git.cjs',
       'scripts/acm/group-status.cjs',
@@ -142,24 +176,32 @@ const SUITES = [
     ],
   },
   {
-    file: 'tests/compact-retention.test.cjs',
+    file: 'tests/cli-db-commands.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/storage/',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
+    file: 'tests/compact-retention.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/storage/',
     ],
   },
-  {
-    file: 'tests/sqlite-storage.test.cjs',
-    matches: [
-      'scripts/acm/storage/',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/locales/',
-    ],
-  },
 ];
 
 function parseCliArgs(argv = []) {
+  let fast = false;
   let serial = false;
   let changed = false;
   let dryRun = false;
@@ -170,7 +212,9 @@ function parseCliArgs(argv = []) {
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '').trim();
     if (!arg) continue;
-    if (arg === '--serial') {
+    if (arg === '--fast') {
+      fast = true;
+    } else if (arg === '--serial') {
       serial = true;
     } else if (arg === '--changed') {
       changed = true;
@@ -192,10 +236,14 @@ function parseCliArgs(argv = []) {
     }
   }
 
-  return { serial, changed, dryRun, help, concurrency, filters };
+  return { fast, serial, changed, dryRun, help, concurrency, filters };
 }
 
 function getChangedFiles(cwd = ROOT_DIR) {
+  const gitCheck = detectGitBinary();
+  if (!gitCheck || !gitCheck.available) {
+    return null;
+  }
   const res = spawnSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'status', '--porcelain'], {
     cwd,
     encoding: 'utf-8',
@@ -228,6 +276,10 @@ function suiteMatchesPath(suite, relPath) {
 
 function selectSuites(opts) {
   let selected = [...SUITES];
+
+  if (opts.fast) {
+    selected = selected.filter((suite) => suite.tier === 'fast');
+  }
 
   if (opts.changed) {
     const changedFiles = getChangedFiles(ROOT_DIR);
@@ -322,6 +374,7 @@ async function main() {
         'Usage: node tests/run-tests.cjs [options] [suite-filters...]',
         '',
         'Options:',
+        '  --fast               Run fast tier suites only (7 core logic/DB/non-Git/UI suites)',
         '  --changed            Run only suites affected by current git working tree changes',
         '  --serial             Run suites sequentially (concurrency=1)',
         '  --concurrency=<N>    Max parallel suites (default: min(4, max(2, CPUs)))',
@@ -332,6 +385,9 @@ async function main() {
     process.exit(0);
   }
 
+  // 워커 자식 프로세스들이 ACM_GIT_BIN_CACHE 환경 변수를 상속받도록 runner 시작 시 1회 예열
+  detectGitBinary();
+
   const selected = selectSuites(opts);
   if (selected.length === 0) {
     console.log('[Test Runner] No test suites matched current criteria; skipping.');
@@ -339,7 +395,8 @@ async function main() {
   }
 
   const concurrency = resolveConcurrency(opts, selected.length);
-  console.log(`[Test Runner] Selected ${selected.length}/${SUITES.length} suite(s) (concurrency=${concurrency}):`);
+  const tierLabel = opts.fast ? ', tier=fast' : '';
+  console.log(`[Test Runner] Selected ${selected.length}/${SUITES.length} suite(s) (concurrency=${concurrency}${tierLabel}):`);
   for (const suite of selected) {
     console.log(`  - ${suite.file}`);
   }

@@ -22,7 +22,11 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { PassThrough } = require('stream');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
+const {
+  ROOT_DIR,
+  runGitFast,
+  initGitRepoFast,
+} = require('./helpers/test-env.cjs');
 const BIN_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
 
 const { loadConfig, saveConfig } = require('../scripts/acm/storage/config.cjs');
@@ -54,26 +58,11 @@ function makeTempDir(prefix) {
 }
 
 function runGit(cwd, args) {
-  const res = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf-8',
-    shell: false,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
-  });
-  if (res.error || res.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
-  }
-  return (res.stdout || '').trim();
+  return runGitFast(cwd, args);
 }
 
 function initGitRepo(dir, remoteUrl = null) {
-  runGit(dir, ['init']);
-  runGit(dir, ['config', 'user.email', 'test@example.com']);
-  runGit(dir, ['config', 'user.name', 'Test User']);
-  if (remoteUrl) {
-    runGit(dir, ['remote', 'add', 'origin', remoteUrl]);
-  }
+  initGitRepoFast(dir, { remoteUrl });
 }
 
 function setupSqliteProject(dir, opts = {}) {

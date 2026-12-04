@@ -11,19 +11,25 @@ const os = require('os');
 const readline = require('readline');
 const vm = require('vm');
 const { pathToFileURL } = require('url');
-const { spawn, spawnSync, execSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 console.log('=== Starting Agent Context Memory Stdio MCP Server E2E Tests ===');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
-const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
+const {
+  ROOT_DIR,
+  CLI_PATH,
+  FAST_GIT_ENV,
+  runGitFast,
+  runCliSpawn,
+  runAcmInProcess,
+} = require('./helpers/test-env.cjs');
+const { buildMcpConfigSnippets } = require('../scripts/acm/mcp-server.cjs');
+const { syncIdePlugins, syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
+
+const MCP_SERVER_PATH = path.join(ROOT_DIR, 'scripts', 'acm', 'mcp-server.cjs');
 
 function runGit(args, cwd) {
-  const res = spawnSync('git', args, { cwd, encoding: 'utf-8', shell: false });
-  if (res.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
-  }
-  return res.stdout.trim();
+  return runGitFast(cwd, args);
 }
 
 function createMcpClient(proc, onServerRequest = null) {
@@ -144,17 +150,11 @@ async function runTests() {
   try {
     // 1. CLI --help & --print-config checks
     console.log('[Stage 1] Verify acm mcp --help and --print-config');
-    const helpRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--help'], {
-      cwd: ROOT_DIR,
-      encoding: 'utf-8',
-    });
+    const helpRes = runCliSpawn(['mcp', '--help'], ROOT_DIR);
     assert.strictEqual(helpRes.status, 0, `mcp --help failed: ${helpRes.stderr || helpRes.stdout}`);
     assert.ok(helpRes.stdout.includes('--print-config'), 'mcp --help missing --print-config');
 
-    const printCfgRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config', '--json'], {
-      cwd: ROOT_DIR,
-      encoding: 'utf-8',
-    });
+    const printCfgRes = runCliSpawn(['mcp', '--print-config', '--json'], ROOT_DIR);
     assert.strictEqual(printCfgRes.status, 0, `mcp --print-config --json failed: ${printCfgRes.stderr || printCfgRes.stdout}`);
     const snippets = JSON.parse(printCfgRes.stdout);
     assert.ok(
@@ -173,13 +173,7 @@ async function runTests() {
       'Invalid localNodeScript config snippet in source repo (expected scripts/acm/mcp-server.cjs fallback)'
     );
 
-    const hostSnippetsRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--print-config', '--json', `--root=${tempRoot}`],
-      { cwd: tempRoot, encoding: 'utf-8' }
-    );
-    assert.strictEqual(hostSnippetsRes.status, 0, `host mcp --print-config --json failed: ${hostSnippetsRes.stderr || hostSnippetsRes.stdout}`);
-    const hostSnippets = JSON.parse(hostSnippetsRes.stdout);
+    const hostSnippets = buildMcpConfigSnippets(tempRoot);
     assert.ok(
       hostSnippets.localNodeScript &&
         hostSnippets.localNodeScript.mcpServers &&
@@ -205,9 +199,10 @@ async function runTests() {
       'Invalid vscodeProject config snippet (expected servers[].type=stdio)'
     );
 
-    const printHumanRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config'], {
+    const printHumanRes = spawnSync(process.execPath, [MCP_SERVER_PATH, '--print-config'], {
       cwd: ROOT_DIR,
       encoding: 'utf-8',
+      shell: false,
     });
     assert.strictEqual(printHumanRes.status, 0, 'mcp --print-config failed');
     assert.ok(printHumanRes.stdout.includes('mcpServers'), 'mcp --print-config output missing mcpServers');
@@ -218,21 +213,18 @@ async function runTests() {
     fs.mkdirSync(remoteDir, { recursive: true });
     runGit(['init', '--bare'], remoteDir);
     runGit(['clone', remoteDir, repoDir], tempRoot);
-    runGit(['config', 'user.name', 'MCP Test'], repoDir);
-    runGit(['config', 'user.email', 'mcp@example.com'], repoDir);
     fs.writeFileSync(
       path.join(repoDir, 'package.json'),
       JSON.stringify({ name: 'mcp-host-app', version: '1.0.0', scripts: {} }, null, 2)
     );
     fs.writeFileSync(path.join(repoDir, 'README.md'), '# MCP Host App\n');
     runGit(['add', '.'], repoDir);
-    runGit(['commit', '-m', 'chore: initial commit'], repoDir);
+    runGit(['commit', '-q', '-m', 'chore: initial commit'], repoDir);
     runGit(['push', '-u', 'origin', 'HEAD'], repoDir);
 
-    const initRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite'],
-      { cwd: repoDir, encoding: 'utf-8' }
+    const initRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite'],
+      repoDir
     );
     assert.strictEqual(initRes.status, 0, `init failed: ${initRes.stderr || initRes.stdout}`);
     assert.ok(fs.existsSync(path.join(repoDir, '.agents', 'acm', 'local', 'memory.db')), 'SQLite DB missing after init');
@@ -247,7 +239,7 @@ async function runTests() {
       cwd: repoDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
     });
     activeProc = proc;
     const client = createMcpClient(proc);
@@ -480,10 +472,7 @@ async function runTests() {
     assert.ok(syncPushPayload.commitSha, 'Expected commitSha from acm_sync push');
     assert.ok(syncPushPayload.pushed >= 3, 'Expected patterns + adr + done task pushed');
 
-    const remoteBranchCheck = execSync('git ls-remote --heads origin acm-memory', {
-      cwd: repoDir,
-      encoding: 'utf-8',
-    });
+    const remoteBranchCheck = runGit(['ls-remote', '--heads', 'origin', 'acm-memory'], repoDir);
     assert.ok(remoteBranchCheck.includes('refs/heads/acm-memory'), 'acm-memory branch was not pushed to bare remote');
 
     // 3-11b. acm_compact (default dryRun=true, then dryRun=false)
@@ -507,10 +496,9 @@ async function runTests() {
     assert.strictEqual(compactExecPayload.vacuumed, true);
 
     // 3-11c. Opt-in markdownProjection via config set -> subsequent acm_task_upsert projects task.md
-    const enableProj = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'config', 'set', 'storage.markdownProjection', 'true'],
-      { cwd: repoDir, encoding: 'utf-8' }
+    const enableProj = await runAcmInProcess(
+      ['config', 'set', 'storage.markdownProjection', 'true'],
+      repoDir
     );
     assert.strictEqual(enableProj.status, 0, enableProj.stderr || enableProj.stdout);
     const optInPayload = parseToolPayload(
@@ -540,10 +528,9 @@ async function runTests() {
       path.join(repoB, 'package.json'),
       JSON.stringify({ name: 'mcp-host-app-b', version: '1.0.0', scripts: {} }, null, 2)
     );
-    const initBRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
-      { cwd: repoB, encoding: 'utf-8' }
+    const initBRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
+      repoB
     );
     assert.strictEqual(initBRes.status, 0, `repoB init failed: ${initBRes.stderr || initBRes.stdout}`);
 
@@ -988,11 +975,11 @@ async function runTests() {
     // 3-13. Phase 2: Bidirectional MCP roots/list workspace auto-selection & list_changed
     console.log('[Stage 4] Verify bidirectional MCP roots/list auto-workspace selection and list_changed');
     let advertisedRoots = [repoB];
-    const rootsProc = spawn(process.execPath, [CLI_PATH, 'mcp', `--root=${repoDir}`], {
+    const rootsProc = spawn(process.execPath, [MCP_SERVER_PATH, `--root=${repoDir}`], {
       cwd: repoDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
     });
     activeProc = rootsProc;
     const rootsClient = createMcpClient(rootsProc, (srvReq) => {
@@ -1072,18 +1059,17 @@ async function runTests() {
       path.join(projDir, 'package.json'),
       JSON.stringify({ name: 'same-basename-project', version: '1.0.0', scripts: {} }, null, 2)
     );
-    const initProjRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite', '--lang=en'],
-      { cwd: projDir, encoding: 'utf-8' }
+    const initProjRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=en'],
+      projDir
     );
     assert.strictEqual(initProjRes.status, 0, `projDir init failed: ${initProjRes.stderr || initProjRes.stdout}`);
 
-    const pluginProc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
+    const pluginProc = spawn(process.execPath, [MCP_SERVER_PATH], {
       cwd: pluginCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
     });
     activeProc = pluginProc;
     const pluginClient = createMcpClient(pluginProc, (srvReq) => {
@@ -1174,11 +1160,11 @@ async function runTests() {
     const pluginExit = await pluginClient.close();
     assert.strictEqual(pluginExit, 0);
 
-    const pluginEmptyProc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
+    const pluginEmptyProc = spawn(process.execPath, [MCP_SERVER_PATH], {
       cwd: pluginCwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
     });
     activeProc = pluginEmptyProc;
     const pluginEmptyClient = createMcpClient(pluginEmptyProc, (srvReq) => {
@@ -1229,7 +1215,6 @@ async function runTests() {
     fs.mkdirSync(path.join(ideProj, '.vscode'), { recursive: true });
     fs.mkdirSync(emptyIdeHome, { recursive: true });
 
-    const { syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
     const notInstalledRes = syncExistingIdePlugins({
       homeDir: emptyIdeHome,
       rootDir: ideProj,
@@ -1257,10 +1242,10 @@ async function runTests() {
       'utf-8'
     );
 
-    const syncAgyRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    const syncAgyRes = runCliSpawn(
+      ['mcp', '--sync-plugin', '--ide=antigravity', '--json', `--root=${ideProj}`],
+      ROOT_DIR,
+      { env: { ACM_IDE_HOME: ideHome } }
     );
     assert.strictEqual(syncAgyRes.status, 0, syncAgyRes.stderr || syncAgyRes.stdout);
     const syncAgyJson = JSON.parse(syncAgyRes.stdout);
@@ -1277,25 +1262,28 @@ async function runTests() {
     assert.strictEqual(pluginJson.version, '0.5.1');
 
     // Dry-run dedupe must leave global mcp_config.json unchanged
-    const dryDedupeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--dry-run', '--json'],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(dryDedupeRes.status, 0);
+    const dryDedupeJson = syncIdePlugins({
+      rootDir: ROOT_DIR,
+      homeDir: ideHome,
+      ide: 'antigravity',
+      dedupeGlobal: true,
+      dryRun: true,
+    });
+    assert.strictEqual(dryDedupeJson.ok, true);
     assert.ok(
       JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8')).mcpServers['agent-context-memory'],
       '--dry-run must not mutate global mcp_config.json'
     );
 
     // Real dedupe creates backup, removes agent-context-memory, and preserves figma
-    const realDedupeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--json'],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(realDedupeRes.status, 0);
-    const dedupeJson = JSON.parse(realDedupeRes.stdout);
+    const dedupeJson = syncIdePlugins({
+      rootDir: ROOT_DIR,
+      homeDir: ideHome,
+      ide: 'antigravity',
+      dedupeGlobal: true,
+      dryRun: false,
+    });
+    assert.strictEqual(dedupeJson.ok, true);
     assert.strictEqual(dedupeJson.results[0].globalDedupeStatus, 'deduped');
     assert.ok(fs.existsSync(dedupeJson.results[0].globalBackupPath), 'Global backup missing after dedupe');
     const afterGlobal = JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8'));
@@ -1341,12 +1329,12 @@ async function runTests() {
       ),
       'utf-8'
     );
-    const multiIdeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode,cursor,claude,windsurf', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(multiIdeRes.status, 0, multiIdeRes.stderr || multiIdeRes.stdout);
+    const multiIdeJson = syncIdePlugins({
+      rootDir: ideProj,
+      homeDir: ideHome,
+      ide: 'vscode,cursor,claude,windsurf',
+    });
+    assert.strictEqual(multiIdeJson.ok, true);
     const vscodeObj = JSON.parse(fs.readFileSync(vscodePath, 'utf-8'));
     assert.strictEqual(vscodeObj.servers['agent-context-memory'].type, 'stdio');
     assert.ok(vscodeObj.servers.other && Array.isArray(vscodeObj.inputs), 'VS Code existing keys lost');
@@ -1363,13 +1351,13 @@ async function runTests() {
     // Malformed JSONC/JSON must not be overwritten
     const badJson = '{ invalid json // comment\n';
     fs.writeFileSync(vscodePath, badJson, 'utf-8');
-    const badRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(badRes.status, 0);
-    assert.strictEqual(JSON.parse(badRes.stdout).results[0].status, 'parse_error');
+    const badSyncJson = syncIdePlugins({
+      rootDir: ideProj,
+      homeDir: ideHome,
+      ide: 'vscode',
+    });
+    assert.strictEqual(badSyncJson.ok, true);
+    assert.strictEqual(badSyncJson.results[0].status, 'parse_error');
     assert.strictEqual(fs.readFileSync(vscodePath, 'utf-8'), badJson, 'Malformed .vscode/mcp.json was overwritten');
 
     console.log('[PASS] Multi-IDE MCP & Antigravity plugin sync, dedupe backup, and parse protection verified.');

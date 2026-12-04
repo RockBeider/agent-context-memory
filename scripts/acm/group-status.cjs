@@ -18,8 +18,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const readline = require('readline');
+const checkGitMod = require('./check-git.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
@@ -68,19 +69,29 @@ function resolveProjectRoot() {
 }
 
 function resolveGitToplevel(rootDir) {
-  try {
-    const raw = execSync('git rev-parse --show-toplevel', {
-      cwd: rootDir,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (raw) {
-      return path.resolve(raw);
-    }
-  } catch (_) {
-    // Non-Git directory or git unavailable
+  if (typeof checkGitMod.resolveGitToplevelFast === 'function') {
+    return checkGitMod.resolveGitToplevelFast(rootDir);
+  }
+  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    cwd: rootDir,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (!res.error && res.status === 0 && res.stdout && res.stdout.trim()) {
+    return path.resolve(res.stdout.trim());
   }
   return path.resolve(rootDir);
+}
+
+function getShortHeadSha() {
+  const res = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    cwd: GIT_TOPLEVEL,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return !res.error && res.status === 0 ? String(res.stdout || '').trim() : '';
 }
 
 function resolveGitSubdirPrefix(gitToplevel, rootDir) {
@@ -111,13 +122,26 @@ const {
  * 1. Parses Git working tree changes. Returns null when outside a Git repo or Git is unavailable.
  */
 function getGitStatus() {
+  if (
+    !process.env.GIT_DIR &&
+    !process.env.GIT_WORK_TREE &&
+    typeof checkGitMod.hasDotGitInAncestors === 'function' &&
+    !checkGitMod.hasDotGitInAncestors(ROOT_DIR)
+  ) {
+    return null;
+  }
   try {
-    const raw = execSync('git --no-pager status --porcelain=v1 -uall', {
+    const res = spawnSync('git', ['--no-pager', 'status', '--porcelain=v1', '-uall'], {
       cwd: GIT_TOPLEVEL,
       encoding: 'utf-8',
+      shell: false,
       env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
+    if (res.error || res.status !== 0) {
+      return null;
+    }
+    const raw = res.stdout || '';
     if (!raw.trim()) return [];
 
     const list = [];
@@ -1203,10 +1227,7 @@ function executeCommitGroup(group) {
     const remainingDirty = sharedList.filter((item) => dirtySet.has(item.file));
 
     if (remainingDirty.length === 0) {
-      let sha = '';
-      try {
-        sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
-      } catch (_) {}
+      const sha = getShortHeadSha();
       if (!sha) {
         console.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
         return false;
@@ -1241,7 +1262,23 @@ function executeCommitGroup(group) {
 
   const uniqueFilesToAdd = Array.from(new Set(filesToAdd));
   const uniqueFilesToRemove = Array.from(new Set(filesToRemove));
-  const hasHead = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0;
+  let headFullSha =
+    typeof checkGitMod.resolveGitRefFast === 'function'
+      ? checkGitMod.resolveGitRefFast(GIT_TOPLEVEL, 'HEAD')
+      : undefined;
+  let hasHead;
+  if (headFullSha !== undefined) {
+    hasHead = Boolean(headFullSha);
+  } else {
+    const headRes = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+      cwd: GIT_TOPLEVEL,
+      encoding: 'utf-8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    hasHead = headRes.status === 0;
+    headFullSha = hasHead ? String(headRes.stdout || '').trim() : '';
+  }
   const hasCachedOnlyRemoval = uniqueFilesToRemove.some((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p)));
 
   let sha = '';
@@ -1250,17 +1287,37 @@ function executeCommitGroup(group) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
     let tempIndexPath = '';
     try {
-      const gitDirRaw = execSync('git rev-parse --git-dir', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
-      tempIndexPath = path.resolve(GIT_TOPLEVEL, gitDirRaw, 'temp-acm-commit-index');
+      const fastDirs =
+        !process.env.GIT_DIR && typeof checkGitMod.resolveGitDirsFast === 'function'
+          ? checkGitMod.resolveGitDirsFast(GIT_TOPLEVEL)
+          : null;
+      let gitDirResolved = fastDirs ? fastDirs.gitDir : '';
+      if (!gitDirResolved) {
+        const gitDirRes = spawnSync('git', ['rev-parse', '--git-dir'], {
+          cwd: GIT_TOPLEVEL,
+          encoding: 'utf-8',
+          shell: false,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        gitDirResolved = path.resolve(GIT_TOPLEVEL, String(gitDirRes.stdout || '').trim());
+      }
+      tempIndexPath = path.resolve(gitDirResolved, 'temp-acm-commit-index');
       if (fs.existsSync(tempIndexPath)) {
         fs.unlinkSync(tempIndexPath);
       }
 
       const tempEnv = { ...process.env, GIT_INDEX_FILE: tempIndexPath, GIT_PAGER: 'cat', PAGER: 'cat' };
-      let headFullSha = '';
 
       if (hasHead) {
-        headFullSha = execSync('git rev-parse HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
+        if (!headFullSha) {
+          const revRes = spawnSync('git', ['rev-parse', 'HEAD'], {
+            cwd: GIT_TOPLEVEL,
+            encoding: 'utf-8',
+            shell: false,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          });
+          headFullSha = String(revRes.stdout || '').trim();
+        }
         const readTreeRes = spawnSync('git', ['read-tree', 'HEAD'], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
@@ -1363,7 +1420,7 @@ function executeCommitGroup(group) {
         });
       }
 
-      sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
+      sha = getShortHeadSha();
     } finally {
       if (tempIndexPath && fs.existsSync(tempIndexPath)) {
         try {
@@ -1428,9 +1485,7 @@ function executeCommitGroup(group) {
       return false;
     }
 
-    try {
-      sha = execSync('git rev-parse --short HEAD', { cwd: GIT_TOPLEVEL, encoding: 'utf-8' }).trim();
-    } catch (_) {}
+    sha = getShortHeadSha();
   }
 
   console.log(tr('groupStatus.commitSuccess', { sha }));

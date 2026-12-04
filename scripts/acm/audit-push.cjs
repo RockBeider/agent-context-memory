@@ -6,13 +6,18 @@
  * 2. One-off test/scratch scripts and temporary/log artifacts
  */
 
+const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const checkGitMod = require('./check-git.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
 const ROOT_DIR = process.env.ACM_ROOT_DIR ? path.resolve(process.env.ACM_ROOT_DIR) : process.cwd();
 
 function resolveGitToplevel(rootDir) {
+  if (typeof checkGitMod.resolveGitToplevelFast === 'function') {
+    return checkGitMod.resolveGitToplevelFast(rootDir);
+  }
   const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
     cwd: rootDir,
     encoding: 'utf-8',
@@ -26,6 +31,54 @@ function resolveGitToplevel(rootDir) {
 }
 
 const GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
+
+function hasAnyRemoteTrackingRefFast(dirs) {
+  if (!dirs) return false;
+  if (
+    fs.existsSync(path.join(dirs.commonDir, 'reftable')) ||
+    fs.existsSync(path.join(dirs.gitDir, 'reftable'))
+  ) {
+    return true;
+  }
+  const remotesDir = path.join(dirs.commonDir, 'refs', 'remotes');
+  if (fs.existsSync(remotesDir)) {
+    try {
+      const entries = fs.readdirSync(remotesDir);
+      for (const entry of entries) {
+        const sub = path.join(remotesDir, entry);
+        try {
+          if (fs.statSync(sub).isDirectory() && fs.readdirSync(sub).length > 0) {
+            return true;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {
+      return true;
+    }
+  }
+  const packedRefsPath = path.join(dirs.commonDir, 'packed-refs');
+  if (fs.existsSync(packedRefsPath)) {
+    try {
+      if (fs.readFileSync(packedRefsPath, 'utf-8').includes(' refs/remotes/')) {
+        return true;
+      }
+    } catch (_) {
+      return true;
+    }
+  }
+  // 로컬 추적 브랜치(remote = .) 설정 여부 확인
+  const cfgPath = path.join(dirs.commonDir, 'config');
+  if (fs.existsSync(cfgPath)) {
+    try {
+      if (/^\s*remote\s*=\s*\./im.test(fs.readFileSync(cfgPath, 'utf-8'))) {
+        return true;
+      }
+    } catch (_) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Synchronous Git command wrapper using argument arrays (shell: false) with pager deadlock protection.
@@ -52,6 +105,13 @@ function runGit(args, ignoreError = false, cwd = GIT_TOPLEVEL) {
 
 // Dynamically locate target upstream tracking branch
 function getTargetRemoteBranch(cwd = GIT_TOPLEVEL) {
+  if (!process.env.GIT_DIR && typeof checkGitMod.resolveGitDirsFast === 'function') {
+    const dirs = checkGitMod.resolveGitDirsFast(cwd);
+    if (!dirs || !hasAnyRemoteTrackingRefFast(dirs)) {
+      return null;
+    }
+  }
+
   try {
     const upstream = runGit(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], true, cwd);
     if (upstream && !upstream.includes('fatal')) return upstream;
@@ -59,6 +119,11 @@ function getTargetRemoteBranch(cwd = GIT_TOPLEVEL) {
 
   const candidates = ['origin/main', 'origin/master', 'origin/develop'];
   for (const b of candidates) {
+    if (!process.env.GIT_DIR && typeof checkGitMod.resolveGitRefFast === 'function') {
+      const fastSha = checkGitMod.resolveGitRefFast(cwd, `refs/remotes/${b}`);
+      if (fastSha) return b;
+      if (fastSha === null) continue;
+    }
     try {
       const res = runGit(['rev-parse', '--verify', b], true, cwd);
       if (res && !res.includes('fatal')) return b;

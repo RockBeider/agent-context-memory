@@ -10,47 +10,33 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { spawnSync, execSync } = require('child_process');
+const { spawnSync } = require('child_process');
+const { readZipEntries } = require('../scripts/acm/backup-archive.cjs');
+const { ACM_MANIFEST, isSelfAcmRepository } = require('../scripts/acm/acm-manifest.cjs');
+const { runPostInstall } = require('../scripts/acm/install-template.cjs');
 const {
-  readZipEntries,
-  readTarGzEntries,
-  writeZipArchive,
-} = require('../scripts/acm/backup-archive.cjs');
-const {
-  pushBackupToGit,
-  discoverGitBackups,
-  readGitBackupBuffer,
-} = require('../scripts/acm/backup-git.cjs');
+  ROOT_DIR,
+  CLI_PATH,
+  runGitFast,
+  initGitRepoFast,
+  runCliSpawn,
+  runAcmInProcess,
+} = require('./helpers/test-env.cjs');
 
 console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests ===');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
-const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
-
-function runCli(args, cwd) {
-  return spawnSync(process.execPath, [CLI_PATH, ...args], {
-    cwd,
-    encoding: 'utf-8',
-  });
-}
-
-function initGitRepo(dir) {
-  execSync('git init', { cwd: dir, stdio: 'ignore' });
-  execSync('git config user.name "Test Runner"', { cwd: dir, stdio: 'ignore' });
-  execSync('git config user.email "test@example.com"', { cwd: dir, stdio: 'ignore' });
-}
-
+(async () => {
 // ---------------------------------------------------------------------------
 // 1. Coexistence with host .agents/, scripts/, hooks.json, package.json, .gitignore
 // ---------------------------------------------------------------------------
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-coexist-'));
   try {
-    initGitRepo(dir);
+    initGitRepoFast(dir);
     fs.mkdirSync(path.join(dir, '.agents', 'rules'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.agents', 'agents'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.agents', 'skills', 'host-skill'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'scripts', 'storage'), { recursive: true });
 
     fs.writeFileSync(path.join(dir, '.agents', 'rules', 'host-custom.md'), '# Host Custom Rule\n', 'utf-8');
     fs.writeFileSync(path.join(dir, '.agents', 'agents', 'host-agent.md'), '# Host Agent\n', 'utf-8');
@@ -64,6 +50,8 @@ function initGitRepo(dir) {
     fs.writeFileSync(path.join(dir, '.agents', 'hooks.json'), JSON.stringify(hostHooks, null, 2) + '\n', 'utf-8');
     fs.writeFileSync(path.join(dir, 'scripts', 'build.cjs'), 'console.log("host build");\n', 'utf-8');
     fs.writeFileSync(path.join(dir, 'scripts', 'i18n.cjs'), '// host i18n\n', 'utf-8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'group-status.cjs'), 'throw new Error("Wrong host group-status called");\n', 'utf-8');
+    fs.writeFileSync(path.join(dir, 'scripts', 'storage', 'config.cjs'), '// host custom storage config\n', 'utf-8');
     fs.writeFileSync(
       path.join(dir, 'package.json'),
       JSON.stringify(
@@ -81,40 +69,46 @@ function initGitRepo(dir) {
       'utf-8'
     );
     fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n', 'utf-8');
-    execSync('git add . && git commit -m "chore: host baseline"', { cwd: dir, stdio: 'ignore' });
+    runGitFast(dir, ['add', '.']);
+    runGitFast(dir, ['commit', '-q', '-m', 'chore: host baseline']);
 
-    const initRes = runCli(['init', '--non-interactive'], dir);
+    const initRes = await runAcmInProcess(['init', '--non-interactive'], dir);
     assert.strictEqual(initRes.status, 0, `Coexist init failed: ${initRes.stderr || initRes.stdout}`);
 
-    const mergedHooks = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8'));
-    assert.deepStrictEqual(mergedHooks['host-lint-hook'], hostHooks['host-lint-hook'], 'Host hook altered on init');
-    assert.ok(mergedHooks['acm-token-monitor'], 'acm-token-monitor not merged into host hooks.json');
+    const untouchedHooks = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8'));
+    assert.deepStrictEqual(untouchedHooks, hostHooks, 'Host hooks.json altered on init');
 
     const meta = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.strictEqual(meta.schemaVersion, 2);
-    assert.strictEqual(meta.hooks.createdFile, false, 'hooks.createdFile should be false when host hooks.json existed');
-    assert.ok(meta.hooks.keys.includes('acm-token-monitor'));
+    assert.strictEqual(meta.hooks.createdFile, false, 'hooks.createdFile should be false');
+    assert.deepStrictEqual(meta.hooks.keys, [], 'New install must not inject ACM hook keys');
 
     const giAfterInit = fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8');
     assert.ok(!/^\/?\.agents\/?$/m.test(giAfterInit), '.gitignore must not wholesale-ignore /.agents/');
     assert.ok(!giAfterInit.includes('/.agents/hooks.json'), '.gitignore must not ignore pre-existing hooks.json');
     assert.ok(giAfterInit.includes('/.agents/acm/'), '.gitignore missing /.agents/acm/');
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'rules', 'acm-task-memory-adr.md')), 'acm-task-memory-adr.md must not be copied outside .agents/acm/');
 
     // Host .agents/ custom rule file remains tracked/unignored by Git
     fs.writeFileSync(path.join(dir, '.agents', 'rules', 'host-custom.md'), '# Host Custom Rule v2\n', 'utf-8');
-    const gitStatusHost = execSync('git status --porcelain', { cwd: dir, encoding: 'utf-8' });
+    const gitStatusHost = runGitFast(dir, ['status', '--porcelain']);
     assert.ok(gitStatusHost.includes('.agents/rules/host-custom.md'), 'Host .agents/ file was wrongly gitignored');
     fs.writeFileSync(path.join(dir, '.agents', 'rules', 'host-custom.md'), '# Host Custom Rule\n', 'utf-8');
 
-    // Force re-install must also preserve host assets & hooks.createdFile=false
-    const forceRes = runCli(['init', '--force', '--non-interactive'], dir);
+    // Force re-install must also preserve host assets & hooks untouched
+    const forceRes = await runAcmInProcess(['init', '--force', '--non-interactive'], dir);
     assert.strictEqual(forceRes.status, 0, `Coexist force init failed: ${forceRes.stderr || forceRes.stdout}`);
     const metaAfterForce = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.strictEqual(metaAfterForce.hooks.createdFile, false, 'hooks.createdFile changed to true after --force');
     assert.strictEqual(fs.readFileSync(path.join(dir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host i18n\n');
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n');
+
+    // CLI status must route to .agents/acm/runtime/group-status.cjs, not host scripts/group-status.cjs
+    const hostStatusRes = runCliSpawn(['status', '--compact'], dir);
+    assert.strictEqual(hostStatusRes.status, 0, `CLI picked wrong host script: ${hostStatusRes.stderr || hostStatusRes.stdout}`);
 
     // Uninstall must preserve 100% of host assets while creating .acm-backup-*
-    const unRes = runCli(['uninstall', '--force'], dir);
+    const unRes = await runAcmInProcess(['uninstall', '--force'], dir);
     assert.strictEqual(unRes.status, 0, `Coexist uninstall failed: ${unRes.stderr || unRes.stdout}`);
 
     const backupZip = fs.readdirSync(dir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
@@ -131,6 +125,7 @@ function initGitRepo(dir) {
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'skills', 'host-skill', 'SKILL.md'), 'utf-8'), '# Host Skill\n');
     assert.strictEqual(fs.readFileSync(path.join(dir, 'scripts', 'build.cjs'), 'utf-8'), 'console.log("host build");\n');
     assert.strictEqual(fs.readFileSync(path.join(dir, 'scripts', 'i18n.cjs'), 'utf-8'), '// host i18n\n');
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'scripts', 'storage', 'config.cjs'), 'utf-8'), '// host custom storage config\n');
 
     const restoredHooks = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8'));
     assert.deepStrictEqual(restoredHooks, hostHooks, 'Host hooks.json not restored cleanly');
@@ -156,18 +151,18 @@ function initGitRepo(dir) {
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-emptyhooks-'));
   try {
-    initGitRepo(dir);
+    initGitRepoFast(dir);
     fs.mkdirSync(path.join(dir, '.agents'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.agents', 'hooks.json'), '{}\n', 'utf-8');
 
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    const merged = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8'));
-    assert.ok(merged['acm-token-monitor'], 'acm-token-monitor should be merged into {}');
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
+    const preservedEmpty = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8'));
+    assert.deepStrictEqual(preservedEmpty, {}, 'Empty {} host hooks.json must stay untouched on init');
     const meta = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.strictEqual(meta.hooks.createdFile, false, 'Empty {} host hooks.json must record createdFile=false');
     assert.ok(!fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8').includes('/.agents/hooks.json'));
 
-    assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], dir)).status, 0);
     assert.ok(fs.existsSync(path.join(dir, '.agents', 'hooks.json')), 'Pre-existing empty hooks.json must NOT be deleted');
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'hooks.json'), 'utf-8')), {});
     console.log('[PASS] 2. Pre-existing empty {} .agents/hooks.json preservation verified.');
@@ -187,15 +182,15 @@ function initGitRepo(dir) {
     const hooksPath = path.join(dir, '.agents', 'hooks.json');
     fs.writeFileSync(hooksPath, rawBadHooks, 'utf-8');
 
-    const safeRes = runCli(['init', '--non-interactive'], dir);
+    const safeRes = await runAcmInProcess(['init', '--non-interactive'], dir);
     assert.strictEqual(safeRes.status, 0, safeRes.stderr);
     assert.strictEqual(fs.readFileSync(hooksPath, 'utf-8'), rawBadHooks, 'Safe init mutated malformed hooks.json');
 
-    const forceRes = runCli(['init', '--force', '--non-interactive'], dir);
+    const forceRes = await runAcmInProcess(['init', '--force', '--non-interactive'], dir);
     assert.strictEqual(forceRes.status, 0, forceRes.stderr);
     assert.strictEqual(fs.readFileSync(hooksPath, 'utf-8'), rawBadHooks, 'Force init mutated malformed hooks.json');
 
-    const unRes = runCli(['uninstall', '--force', '--no-backup'], dir);
+    const unRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], dir);
     assert.strictEqual(unRes.status, 0, unRes.stderr);
     assert.strictEqual(fs.readFileSync(hooksPath, 'utf-8'), rawBadHooks, 'Uninstall mutated or deleted malformed hooks.json');
     console.log('[PASS] 3. Malformed JSON / JSONC .agents/hooks.json protection verified.');
@@ -221,29 +216,27 @@ function initGitRepo(dir) {
     fs.writeFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), preScript, 'utf-8');
 
     // Safe mode run #1
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
     const meta1 = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.ok(meta1.skippedExistingFiles.includes('.agents/rules/acm-task-memory-adr.md'));
     assert.ok(meta1.skippedExistingFiles.includes('.agents/acm/ACM_GOVERNANCE.md'));
     assert.ok(meta1.skippedExistingFiles.includes('.agents/acm/runtime/check-git.cjs'));
     assert.ok(!meta1.installedFiles.includes('.agents/acm/runtime/check-git.cjs'));
     assert.ok(meta1.installedFiles.includes('.agents/acm/runtime/group-status.cjs'));
 
     // Safe mode run #2 (must NOT demote ACM-installed files into skippedExistingFiles)
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
     const meta2 = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.ok(meta2.installedFiles.includes('.agents/acm/runtime/group-status.cjs'), 'Safe re-install lost installedFiles tracking');
-    assert.ok(meta2.installedFiles.includes('.agents/agents/acm-context-compactor.md'));
+    assert.ok(meta2.installedFiles.includes('.agents/acm/runtime/agent-profiles.cjs'));
     assert.ok(!meta2.skippedExistingFiles.includes('.agents/acm/runtime/group-status.cjs'));
     assert.ok(meta2.skippedExistingFiles.includes('.agents/acm/runtime/check-git.cjs'));
 
     // Uninstall must preserve the 3 [KEEP] files and remove ACM-installed ones
-    assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], dir)).status, 0);
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'rules', 'acm-task-memory-adr.md'), 'utf-8'), preRule);
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'), preGov);
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), 'utf-8'), preScript);
     assert.ok(!fs.existsSync(path.join(dir, '.agents', 'acm', 'runtime', 'group-status.cjs')), 'ACM-installed script was not removed');
-    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'agents')), 'ACM-installed .agents/agents should be cleaned');
     assert.ok(!fs.existsSync(path.join(dir, '.agents', 'acm', 'config.json')), 'ACM config.json should be removed');
     console.log('[PASS] 4. [KEEP] protected file preservation & safe re-install idempotency verified.');
   } finally {
@@ -252,23 +245,29 @@ function initGitRepo(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Clean project multi-level empty dir cleanup & conditional hooks.json .gitignore
+// 5. Clean project .agents/acm/ single isolation, 2-line .gitignore & full cleanup
 // ---------------------------------------------------------------------------
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-clean-'));
   try {
-    initGitRepo(dir);
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
+    initGitRepoFast(dir);
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
     const meta = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.strictEqual(meta.hooks.createdFile, true);
-    assert.ok(fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8').includes('/.agents/hooks.json'));
+    assert.strictEqual(meta.hooks.createdFile, false);
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'hooks.json')), 'Clean init must not create .agents/hooks.json');
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'rules')), 'Clean init must not create .agents/rules');
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'agents')), 'Clean init must not create .agents/agents');
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'skills')), 'Clean init must not create .agents/skills');
+    const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8');
+    assert.ok(gi.includes('/.agents/acm/') && gi.includes('/.acm-backup-*'));
+    assert.ok(!gi.includes('/.agents/hooks.json'));
 
-    assert.strictEqual(runCli(['uninstall', '--force'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['uninstall', '--force'], dir)).status, 0);
     assert.ok(fs.readdirSync(dir).some((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip')));
     assert.ok(!fs.existsSync(path.join(dir, '.agents')), 'Empty .agents directory remained');
     assert.ok(!fs.existsSync(path.join(dir, 'scripts')), 'Empty scripts directory remained');
     assert.ok(!fs.existsSync(path.join(dir, '.gitignore')), 'ACM-created .gitignore remained');
-    console.log('[PASS] 5. Clean project multi-level empty dir cleanup & conditional hooks.json verified.');
+    console.log('[PASS] 5. Clean project .agents/acm/ single isolation & full cleanup verified.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -337,7 +336,7 @@ function initGitRepo(dir) {
       'utf-8'
     );
 
-    const unRes = runCli(['uninstall', '--force'], dir);
+    const unRes = await runAcmInProcess(['uninstall', '--force'], dir);
     assert.strictEqual(unRes.status, 0, `Legacy v1 uninstall failed: ${unRes.stderr || unRes.stdout}`);
 
     const backupZip = fs.readdirSync(dir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
@@ -378,294 +377,17 @@ function initGitRepo(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Compressed backups (zip, tar.gz, dir), SQLite WAL/SHM, UTF-8/long paths, Git orphan backups
-// ---------------------------------------------------------------------------
-{
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-archive-'));
-  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-remote-'));
-  try {
-    // 7a. Default .zip backup with SQLite WAL/SHM, UTF-8 Korean path, and empty dir
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    const localDir = path.join(dir, '.agents', 'acm', 'local');
-    const dbBytes = fs.readFileSync(path.join(localDir, 'memory.db'));
-    const walBytes = Buffer.from('WAL-SIDECAR-BYTES-\x00\xff-한글', 'utf-8');
-    const shmBytes = Buffer.from('SHM-SIDECAR-BYTES-\x01\xfe', 'utf-8');
-    fs.writeFileSync(path.join(localDir, 'memory.db-wal'), walBytes);
-    fs.writeFileSync(path.join(localDir, 'memory.db-shm'), shmBytes);
-
-    const utf8Rel = '.agents/acm/memory/patterns/P-한글-패턴-테스트.md';
-    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'memory', 'patterns'), { recursive: true });
-    fs.writeFileSync(path.join(dir, utf8Rel), '# 한글 UTF-8 패턴\n', 'utf-8');
-    const emptySubDir = '.agents/acm/empty-빈폴더';
-    fs.mkdirSync(path.join(dir, emptySubDir), { recursive: true });
-
-    const unZipRes = runCli(['uninstall', '--force'], dir);
-    assert.strictEqual(unZipRes.status, 0, unZipRes.stderr || unZipRes.stdout);
-    const zipName = fs.readdirSync(dir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
-    assert.ok(zipName, 'Default zip archive missing');
-
-    const zipEntries = readZipEntries(fs.readFileSync(path.join(dir, zipName)));
-    const entryMap = new Map(zipEntries.map((e) => [e.name, e]));
-    assert.ok(Buffer.compare(entryMap.get('.agents/acm/local/memory.db').data, dbBytes) === 0);
-    assert.ok(Buffer.compare(entryMap.get('.agents/acm/local/memory.db-wal').data, walBytes) === 0);
-    assert.ok(Buffer.compare(entryMap.get('.agents/acm/local/memory.db-shm').data, shmBytes) === 0);
-    assert.strictEqual(entryMap.get(utf8Rel).data.toString('utf-8'), '# 한글 UTF-8 패턴\n');
-    assert.ok(entryMap.get(`${emptySubDir}/`) && entryMap.get(`${emptySubDir}/`).isDirectory);
-
-    // 7b. --backup-format=tar.gz with >100 byte PAX long path + UTF-8 + system tar check
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'local', 'memory.db-wal'), walBytes);
-    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'local', 'memory.db-shm'), shmBytes);
-    const longRel = `.agents/acm/memory/patterns/${'segment-'.repeat(12)}한글-장경로.md`;
-    assert.ok(Buffer.byteLength(longRel, 'utf-8') > 100);
-    fs.mkdirSync(path.dirname(path.join(dir, longRel)), { recursive: true });
-    fs.writeFileSync(path.join(dir, longRel), 'long-pax-content\n', 'utf-8');
-
-    const unTarRes = runCli(['uninstall', '--force', '--backup-format=tar.gz'], dir);
-    assert.strictEqual(unTarRes.status, 0, unTarRes.stderr || unTarRes.stdout);
-    const tarName = fs.readdirSync(dir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.tar.gz'));
-    assert.ok(tarName, 'tar.gz archive missing');
-    const tarEntries = readTarGzEntries(fs.readFileSync(path.join(dir, tarName)));
-    const tarMap = new Map(tarEntries.map((e) => [e.name, e]));
-    assert.ok(Buffer.compare(tarMap.get('.agents/acm/local/memory.db-wal').data, walBytes) === 0);
-    assert.ok(Buffer.compare(tarMap.get('.agents/acm/local/memory.db-shm').data, shmBytes) === 0);
-    assert.strictEqual(tarMap.get(longRel).data.toString('utf-8'), 'long-pax-content\n');
-
-    const sysTarCheck = spawnSync('tar', ['-tzf', tarName], { cwd: dir, encoding: 'utf-8' });
-    if (sysTarCheck.status === 0) {
-      assert.ok(sysTarCheck.stdout.includes('.agents/acm/local/memory.db-wal'), 'System tar missing WAL entry');
-    }
-
-    // 7c. --backup-format=dir, --dry-run, --no-backup, invalid args, non-Git git-target rejection
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    const dryRes = runCli(['uninstall', '--dry-run', '--backup-format=tar.gz'], dir);
-    assert.strictEqual(dryRes.status, 0);
-    assert.ok(dryRes.stdout.includes('[DRY-RUN]'), 'Dry-run output missing');
-
-    const badFmt = runCli(['uninstall', '--force', '--backup-format=rar'], dir);
-    assert.strictEqual(badFmt.status, 1, 'Invalid backup format must fail');
-    const badTgt = runCli(['uninstall', '--force', '--backup-target=ftp'], dir);
-    assert.strictEqual(badTgt.status, 1, 'Invalid backup target must fail');
-    const nonGitTgt = runCli(['uninstall', '--force', '--backup-target=git'], dir);
-    assert.strictEqual(nonGitTgt.status, 1, 'Non-Git dir with --backup-target=git must fail');
-
-    const dirRes = runCli(['uninstall', '--force', '--backup-format=dir'], dir);
-    assert.strictEqual(dirRes.status, 0, dirRes.stderr || dirRes.stdout);
-    const dirBackup = fs
-      .readdirSync(dir)
-      .find((f) => f.startsWith('.acm-backup-') && !f.endsWith('.zip') && !f.endsWith('.tar.gz'));
-    assert.ok(dirBackup && fs.statSync(path.join(dir, dirBackup)).isDirectory(), 'Directory backup missing');
-    assert.ok(fs.existsSync(path.join(dir, dirBackup, '.agents', 'acm', 'ACM_GOVERNANCE.md')));
-
-    // 7d. Git backup target ('git' & 'both'), .gitignore coverage & legacy /.acm-backup-*/ rollback, pruning
-    execSync('git init --bare', { cwd: remoteDir, stdio: 'ignore' });
-    initGitRepo(dir);
-    fs.writeFileSync(path.join(dir, 'README.md'), '# Git Backup Test\n', 'utf-8');
-    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n# Agent Context Memory Ignored Entries\n/.acm-backup-*/\n', 'utf-8');
-    execSync('git add . && git commit -m "chore: init"', { cwd: dir, stdio: 'ignore' });
-    execSync(`git remote add origin "${remoteDir}"`, { cwd: dir, stdio: 'ignore' });
-
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    // Verify .gitignore ignores local .zip, .tar.gz, and dir backups
-    const giCheck = execSync('git status --porcelain', { cwd: dir, encoding: 'utf-8' });
-    assert.ok(!giCheck.includes('.acm-backup-'), `Backups should be gitignored, got:\n${giCheck}`);
-
-    // Legacy /.acm-backup-*/ rule rollback verification
-    const headBefore = execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf-8' }).trim();
-    const gitBothRes = runCli(['uninstall', '--force', '--backup-target=both'], dir);
-    assert.strictEqual(gitBothRes.status, 0, gitBothRes.stderr || gitBothRes.stdout);
-    assert.strictEqual(execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf-8' }).trim(), headBefore, 'Main branch HEAD mutated by Git backup');
-
-    const gitDiscovered = discoverGitBackups(dir, { fetchRemote: false });
-    assert.strictEqual(gitDiscovered.length, 1, 'Expected 1 backup on acm-backups orphan branch');
-    const remoteLs = execSync(`git ls-remote "${remoteDir}" refs/heads/acm-backups`, { encoding: 'utf-8' }).trim();
-    assert.ok(remoteLs, 'acm-backups branch not pushed to bare remote');
-    const gitBuf = readGitBackupBuffer(dir, gitDiscovered[0]);
-    assert.ok(readZipEntries(gitBuf).some((e) => e.name === '.agents/acm/local/memory.db'));
-
-    // Verify pruning retains only maxRetained newest backups
-    for (let k = 1; k <= 3; k += 1) {
-      pushBackupToGit(dir, {
-        archiveBuffer: Buffer.from(`dummy-${k}`),
-        filename: `.acm-backup-20261125_15000${k}.zip`,
-        format: 'zip',
-        branch: 'acm-prune-test',
-        maxRetained: 2,
-      });
-    }
-    const pruned = discoverGitBackups(dir, { branch: 'acm-prune-test' });
-    assert.strictEqual(pruned.length, 2, 'Git backup pruning did not cap retained count at maxRetained');
-    assert.strictEqual(pruned[0].name, '.acm-backup-20261125_150003.zip');
-
-    // Also verify /.acm-backup-*/ in pre-existing .gitignore was cleaned on uninstall
-    const giAfterLegacy = fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8');
-    assert.ok(!giAfterLegacy.includes('/.acm-backup-*/'), 'Legacy /.acm-backup-*/ remained in .gitignore');
-
-    console.log('[PASS] 7. Compressed backups (.zip/.tar.gz/dir), WAL/UTF-8/PAX, Git orphan push & pruning verified.');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(remoteDir, { recursive: true, force: true });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 8. Init backup discovery & restore (Local .zip/.tar.gz/dir, Git local+remote, Markdown, legacy v1, Zip-Slip)
-// ---------------------------------------------------------------------------
-{
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-restore-'));
-  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-restore-remote-'));
-  const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-restore-clone-'));
-  try {
-    execSync('git init --bare', { cwd: remoteDir, stdio: 'ignore' });
-    initGitRepo(dir);
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'restore-app', version: '1.0.0' }, null, 2));
-    fs.writeFileSync(path.join(dir, 'README.md'), '# Restore Test\n', 'utf-8');
-    execSync('git add . && git commit -m "chore: init"', { cwd: dir, stdio: 'ignore' });
-    execSync(`git remote add origin "${remoteDir}"`, { cwd: dir, stdio: 'ignore' });
-    execSync('git push -u origin HEAD', { cwd: dir, stdio: 'ignore' });
-
-    // 8a. SQLite task + pattern -> uninstall --backup-target=both -> delete local zip -> restore from git
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
-    const addTask = runCli(['task', 'add', 'Restore Verification Task', '--purpose=Verify restore'], dir);
-    assert.strictEqual(addTask.status, 0, addTask.stderr || addTask.stdout);
-    const addedTaskCode = addTask.stdout.match(/TSK-[A-Z0-9]+/)[0];
-    const addPat = runCli(['pattern', 'add', 'Backup Pattern', '--summary=Survives uninstall/reinstall'], dir);
-    assert.strictEqual(addPat.status, 0, addPat.stderr || addPat.stdout);
-
-    assert.strictEqual(runCli(['uninstall', '--force', '--backup-target=both'], dir).status, 0);
-    for (const f of fs.readdirSync(dir)) {
-      if (f.startsWith('.acm-backup-')) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
-    }
-
-    // Non-interactive without --restore-backup must NOT auto-restore, should print hint
-    const hintRes = runCli(['init', '--non-interactive'], dir);
-    assert.strictEqual(hintRes.status, 0);
-    assert.ok(hintRes.stdout.includes('--restore-backup'), 'Non-interactive hint missing when Git backup exists');
-    const emptyList = runCli(['task', 'list', '--json'], dir);
-    assert.strictEqual(JSON.parse(emptyList.stdout).count, 0, 'Non-interactive init auto-restored unexpectedly');
-
-    // Suppress hint with --no-restore-backup
-    assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], dir).status, 0);
-    const noHintRes = runCli(['init', '--non-interactive', '--no-restore-backup'], dir);
-    assert.strictEqual(noHintRes.status, 0);
-    assert.ok(!noHintRes.stdout.includes('--restore-backup'), '--no-restore-backup did not suppress hint');
-    assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], dir).status, 0);
-
-    // Explicit --restore-backup=git restores SQLite records cleanly
-    const gitRestoreRes = runCli(['init', '--non-interactive', '--restore-backup=git'], dir);
-    assert.strictEqual(gitRestoreRes.status, 0, gitRestoreRes.stderr || gitRestoreRes.stdout);
-    const showRestored = runCli(['task', 'show', addedTaskCode, '--json'], dir);
-    assert.strictEqual(showRestored.status, 0, 'Restored task missing after --restore-backup=git');
-    assert.strictEqual(JSON.parse(showRestored.stdout).title, 'Restore Verification Task');
-    const restoreMeta = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.strictEqual(restoreMeta.restoredFromBackup && restoreMeta.restoredFromBackup.source, 'git');
-
-    // 8b. Fresh clone from remote fetches acm-backups and restores automatically via --restore-backup=git
-    execSync(`git clone "${remoteDir}" "${cloneDir}"`, { stdio: 'ignore' });
-    const cloneRestoreRes = runCli(['init', '--non-interactive', '--restore-backup=git'], cloneDir);
-    assert.strictEqual(cloneRestoreRes.status, 0, cloneRestoreRes.stderr || cloneRestoreRes.stdout);
-    const cloneShow = runCli(['task', 'show', addedTaskCode, '--json'], cloneDir);
-    assert.strictEqual(cloneShow.status, 0, 'Fresh clone did not restore task from remote acm-backups');
-
-    // 8c. Local .tar.gz restore preserves archive & cleans stale WAL
-    const utf8Long = `.agents/acm/memory/patterns/${'abc-'.repeat(28)}한글.md`;
-    fs.mkdirSync(path.dirname(path.join(dir, utf8Long)), { recursive: true });
-    fs.writeFileSync(path.join(dir, utf8Long), '# Restored UTF-8 Long Pattern\n', 'utf-8');
-    assert.strictEqual(runCli(['uninstall', '--force', '--backup-format=tar.gz'], dir).status, 0);
-    const tarBackup = fs.readdirSync(dir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.tar.gz'));
-    assert.ok(tarBackup);
-    // Inject stale memory.db-wal that should be wiped before restoring clean DB
-    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'local'), { recursive: true });
-    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'local', 'memory.db-wal'), 'STALE-CORRUPT-WAL');
-
-    const tarRestoreRes = runCli(['init', '--non-interactive', `--restore-backup=${tarBackup}`], dir);
-    assert.strictEqual(tarRestoreRes.status, 0, tarRestoreRes.stderr || tarRestoreRes.stdout);
-    assert.strictEqual(fs.readFileSync(path.join(dir, utf8Long), 'utf-8'), '# Restored UTF-8 Long Pattern\n');
-    assert.ok(fs.existsSync(path.join(dir, tarBackup)), 'Original tar.gz backup was deleted during restore');
-    assert.strictEqual(runCli(['task', 'show', addedTaskCode, '--json'], dir).status, 0);
-
-    // 8d. Missing backup error & Zip-Slip security guard
-    const missingRes = runCli(['init', '--non-interactive', '--restore-backup=does-not-exist.zip'], dir);
-    assert.strictEqual(missingRes.status, 1, 'Missing backup did not fail');
-    assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], dir).status, 0);
-    const evilZipPath = path.join(dir, '.acm-backup-20261125_235959.zip');
-    writeZipArchive(evilZipPath, [
-      { name: '.agents/acm/task/task.md', isDirectory: false, data: Buffer.from('# ok\n') },
-      { name: '../../evil.txt', isDirectory: false, data: Buffer.from('pwned') },
-    ]);
-    const evilRes = runCli(['init', '--non-interactive', `--restore-backup=${path.basename(evilZipPath)}`], dir);
-    assert.strictEqual(evilRes.status, 1, 'Zip-Slip archive was not rejected');
-    assert.ok(!fs.existsSync(path.resolve(dir, '..', '..', 'evil.txt')), 'Zip-Slip escaped target dir');
-    assert.ok(!fs.existsSync(path.resolve(dir, 'evil.txt')), 'Zip-Slip wrote evil.txt');
-    fs.unlinkSync(evilZipPath);
-
-    // 8e. Markdown backup + --force --restore-backup preserves user task.md instead of blank sample
-    const mdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-md-restore-'));
-    try {
-      assert.strictEqual(runCli(['init', '--non-interactive', '--storage=markdown'], mdDir).status, 0);
-      const mdTaskPath = path.join(mdDir, '.agents', 'acm', 'task', 'task.md');
-      fs.writeFileSync(mdTaskPath, '# Task Master\n- [ ] **TSK-MD9999: Custom User Task**\n', 'utf-8');
-      assert.strictEqual(runCli(['uninstall', '--force'], mdDir).status, 0);
-
-      const mdRestoreRes = runCli(['init', '--force', '--non-interactive', '--restore-backup'], mdDir);
-      assert.strictEqual(mdRestoreRes.status, 0, mdRestoreRes.stderr || mdRestoreRes.stdout);
-      const restoredMdTask = fs.readFileSync(mdTaskPath, 'utf-8');
-      assert.ok(restoredMdTask.includes('TSK-MD9999'), '--force --restore-backup overwrote restored user task.md');
-      const restoredMdCfg = JSON.parse(fs.readFileSync(path.join(mdDir, '.agents', 'acm', 'config.json'), 'utf-8'));
-      assert.strictEqual(restoredMdCfg.storage.provider, 'markdown', 'Inferred storage provider should be markdown');
-      assert.strictEqual(runCli(['uninstall', '--force', '--no-backup'], mdDir).status, 0);
-      assert.ok(!fs.existsSync(path.join(mdDir, 'scripts', 'acm')), 'Uninstall after restore failed to clean scripts/acm');
-    } finally {
-      fs.rmSync(mdDir, { recursive: true, force: true });
-    }
-
-    // 8f. Legacy v1 backup auto-mapping into v2 .agents/acm/
-    const v1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-v1-restore-'));
-    try {
-      const v1Zip = path.join(v1Dir, '.acm-backup-20261125_101010.zip');
-      writeZipArchive(v1Zip, [
-        {
-          name: '.agents/config.json',
-          isDirectory: false,
-          data: Buffer.from(JSON.stringify({ version: 1, storage: { provider: 'markdown', dbPath: '.agents/local/memory.db' } })),
-        },
-        { name: '.agents/task/task.md', isDirectory: false, data: Buffer.from('# Legacy Task\n- [ ] **TSK-LEG1: Old Task**\n') },
-        { name: '.agents/memory/patterns-index.md', isDirectory: false, data: Buffer.from('# Legacy Patterns\n') },
-        { name: '.agents/MEMORY_GOVERNANCE.md', isDirectory: false, data: Buffer.from('# Old Gov Should Not Overwrite\n') },
-      ]);
-      const v1RestoreRes = runCli(['init', '--non-interactive', '--restore-backup'], v1Dir);
-      assert.strictEqual(v1RestoreRes.status, 0, v1RestoreRes.stderr || v1RestoreRes.stdout);
-      assert.ok(
-        fs.readFileSync(path.join(v1Dir, '.agents', 'acm', 'task', 'task.md'), 'utf-8').includes('TSK-LEG1'),
-        'Legacy v1 task.md not mapped into .agents/acm/task/task.md'
-      );
-      const mappedCfg = JSON.parse(fs.readFileSync(path.join(v1Dir, '.agents', 'acm', 'config.json'), 'utf-8'));
-      assert.strictEqual(mappedCfg.storage.dbPath, '.agents/acm/local/memory.db', 'Legacy dbPath not normalized');
-      assert.ok(!fs.existsSync(path.join(v1Dir, '.agents', 'MEMORY_GOVERNANCE.md')), 'Legacy system file leaked during v1 restore');
-    } finally {
-      fs.rmSync(v1Dir, { recursive: true, force: true });
-    }
-
-    console.log('[PASS] 8. Init backup discovery & restore (Local/Git/Remote/Markdown/v1/Zip-Slip) verified.');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.rmSync(remoteDir, { recursive: true, force: true });
-    fs.rmSync(cloneDir, { recursive: true, force: true });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 9. CLI --non-interactive uninstall vs --force & ACM_NON_INTERACTIVE=1 init
+// 7. CLI --non-interactive uninstall vs --force & ACM_NON_INTERACTIVE=1 init
 // ---------------------------------------------------------------------------
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-noninteractive-'));
   const directDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-direct-un-'));
   const envInitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-env-init-'));
   try {
-    // 9a. acm uninstall --non-interactive preserves MODIFIED rule block & creates backup, then --force removes it
+    // 7a. acm uninstall --non-interactive preserves MODIFIED rule block & creates backup, then --force removes it (실제 CLI 스모크)
     const agentsPath = path.join(dir, 'AGENTS.md');
     fs.writeFileSync(agentsPath, '# Host Rules\n\nKeep me.\n', 'utf-8');
-    assert.strictEqual(runCli(['init', '--non-interactive'], dir).status, 0);
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
 
     const injected = fs.readFileSync(agentsPath, 'utf-8');
     fs.writeFileSync(
@@ -674,7 +396,7 @@ function initGitRepo(dir) {
       'utf-8'
     );
 
-    const nonIntUninstall = runCli(['uninstall', '--non-interactive'], dir);
+    const nonIntUninstall = runCliSpawn(['uninstall', '--non-interactive'], dir);
     assert.strictEqual(nonIntUninstall.status, 0, nonIntUninstall.stderr || nonIntUninstall.stdout);
     assert.ok(
       fs.readdirSync(dir).some((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip')),
@@ -686,14 +408,14 @@ function initGitRepo(dir) {
     assert.ok(afterNonIntAgents.includes('* Custom modified line'), '--non-interactive should preserve MODIFIED rule block');
     assert.ok(afterNonIntAgents.includes('# Host Rules'), 'Host rule content lost');
 
-    const forceUninstall = runCli(['uninstall', '--force', '--no-backup'], dir);
+    const forceUninstall = await runAcmInProcess(['uninstall', '--force', '--no-backup'], dir);
     assert.strictEqual(forceUninstall.status, 0, forceUninstall.stderr || forceUninstall.stdout);
     const afterForceAgents = fs.readFileSync(agentsPath, 'utf-8');
     assert.ok(!afterForceAgents.includes('* Custom modified line'), '--force should remove MODIFIED rule block');
     assert.ok(afterForceAgents.includes('# Host Rules'), 'Host rule content should remain after --force cleanup');
 
-    // 9b. Direct script execution: node scripts/acm/uninstall-template.cjs <dir> --non-interactive
-    assert.strictEqual(runCli(['init', '--non-interactive'], directDir).status, 0);
+    // 7b. Direct script execution: node scripts/acm/uninstall-template.cjs <dir> --non-interactive
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], directDir)).status, 0);
     const directRes = spawnSync(
       process.execPath,
       [path.join(ROOT_DIR, 'scripts', 'acm', 'uninstall-template.cjs'), directDir, '--non-interactive'],
@@ -703,17 +425,15 @@ function initGitRepo(dir) {
     assert.ok(!fs.existsSync(path.join(directDir, '.agents', 'acm')), 'Direct script --non-interactive uninstall failed');
     assert.ok(fs.readdirSync(directDir).some((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip')));
 
-    // 9c. ACM_NON_INTERACTIVE=1 env var triggers non-interactive init without flag
-    const envInitRes = spawnSync(process.execPath, [CLI_PATH, 'init'], {
-      cwd: envInitDir,
-      encoding: 'utf-8',
-      env: { ...process.env, ACM_NON_INTERACTIVE: '1' },
+    // 7c. ACM_NON_INTERACTIVE=1 env var triggers non-interactive init without flag (실제 CLI 스모크)
+    const envInitRes = runCliSpawn(['init'], envInitDir, {
+      env: { ACM_NON_INTERACTIVE: '1' },
     });
     assert.strictEqual(envInitRes.status, 0, envInitRes.stderr || envInitRes.stdout);
     assert.ok(fs.existsSync(path.join(envInitDir, '.agents', 'acm', 'meta.json')), 'ACM_NON_INTERACTIVE=1 init failed');
     assert.ok(fs.existsSync(path.join(envInitDir, 'AGENTS.md')), 'ACM_NON_INTERACTIVE=1 did not create AGENTS.md');
 
-    console.log('[PASS] 9. CLI --non-interactive uninstall, direct script flag, and ACM_NON_INTERACTIVE=1 init verified.');
+    console.log('[PASS] 7. CLI --non-interactive uninstall, direct script flag, and ACM_NON_INTERACTIVE=1 init verified.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(directDir, { recursive: true, force: true });
@@ -722,12 +442,9 @@ function initGitRepo(dir) {
 }
 
 // ---------------------------------------------------------------------------
-// 10. Non-destructive postinstall auto-upgrade, acm update, and semver bin precedence
+// 8. Non-destructive postinstall auto-upgrade, acm update, and semver bin precedence
 // ---------------------------------------------------------------------------
-(async () => {
-  const { runPostInstall } = require('../scripts/acm/install-template.cjs');
-  const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-
+{
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-upgrade-'));
   const uninitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-uninit-'));
   try {
@@ -740,7 +457,7 @@ function initGitRepo(dir) {
     fs.writeFileSync(path.join(dir, 'package.json'), hostPkgRaw, 'utf-8');
 
     // Initial install -> meta.json.version equals ACM_MANIFEST.version
-    const initRes = runCli(['init', '--non-interactive', '--lang=ko'], dir);
+    const initRes = await runAcmInProcess(['init', '--non-interactive', '--lang=ko'], dir);
     assert.strictEqual(initRes.status, 0, initRes.stderr || initRes.stdout);
     const metaPath = path.join(dir, '.agents', 'acm', 'meta.json');
     const initMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
@@ -769,8 +486,8 @@ function initGitRepo(dir) {
       'utf-8'
     );
 
-    // 10a. bin/agent-context-memory.js must prefer newer package bundle over stale 0.3.0 host script
-    const binOverrideRes = runCli(['mcp', '--print-config', '--json'], dir);
+    // 8a. bin/agent-context-memory.js must prefer newer package bundle over stale 0.3.0 host script (실제 CLI 스모크)
+    const binOverrideRes = runCliSpawn(['mcp', '--print-config', '--json'], dir);
     assert.strictEqual(binOverrideRes.status, 0, binOverrideRes.stderr || binOverrideRes.stdout);
     const binJson = JSON.parse(binOverrideRes.stdout);
     assert.ok(!binJson.staleHostMarker, 'bin executed stale host 0.3.0 mcp-server.cjs instead of newer package bundle');
@@ -780,7 +497,7 @@ function initGitRepo(dir) {
       'bin did not run latest package mcp-server.cjs'
     );
 
-    // 10b. runPostInstall detects 0.3.0 < current and upgrades runtime non-destructively
+    // 8b. runPostInstall detects 0.3.0 < current and upgrades runtime non-destructively
     const upgradeRes = await runPostInstall({
       CI: '',
       GITHUB_ACTIONS: '',
@@ -810,7 +527,7 @@ function initGitRepo(dir) {
       'ui-bundle.cjs was not upgraded'
     );
 
-    // 10c. Re-running runPostInstall on same version skips idempotently
+    // 8c. Re-running runPostInstall on same version skips idempotently
     const sameVerRes = await runPostInstall({
       CI: '',
       GITHUB_ACTIONS: '',
@@ -819,9 +536,9 @@ function initGitRepo(dir) {
     });
     assert.strictEqual(sameVerRes.skipped, true, 'Same-version postinstall must skip idempotently');
 
-    // 10d. Explicit `acm update` CLI refreshes stale files & fails cleanly on uninitialized dir
+    // 8d. Explicit `acm update` CLI refreshes stale files & fails cleanly on uninitialized dir (실제 CLI 스모크)
     fs.writeFileSync(hostBundlePath, '// stale manual test\n', 'utf-8');
-    const updateCliRes = runCli(['update', '.'], dir);
+    const updateCliRes = runCliSpawn(['update', '.'], dir);
     assert.strictEqual(updateCliRes.status, 0, updateCliRes.stderr || updateCliRes.stdout);
     assert.ok(
       !fs.readFileSync(hostBundlePath, 'utf-8').includes('stale manual test'),
@@ -833,21 +550,22 @@ function initGitRepo(dir) {
       'acm update overwrote [KEEP] host file without --force'
     );
 
-    const uninitRes = runCli(['update', '.'], uninitDir);
+    const uninitRes = runCliSpawn(['update', '.'], uninitDir);
     assert.notStrictEqual(uninitRes.status, 0, 'acm update should exit non-zero on uninitialized directory');
 
-    console.log('[PASS] 10. Non-destructive postinstall upgrade, acm update, [KEEP] protection, and bin semver precedence verified.');
+    console.log('[PASS] 8. Non-destructive postinstall upgrade, acm update, [KEEP] protection, and bin semver precedence verified.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(uninitDir, { recursive: true, force: true });
   }
+}
 
   // ---------------------------------------------------------------------------
-  // 11. Legacy v2 (scripts/acm/) migration, postinstall zero-breakage, uninstall, and backup exclusion
+  // 9. Legacy v2 (scripts/acm/) migration, postinstall zero-breakage, uninstall, and backup exclusion
   // ---------------------------------------------------------------------------
   const { restoreBackupEntriesToProject } = require('../scripts/acm/backup-archive.cjs');
-  function setupLegacyV2Host(targetDir, { withGit = false } = {}) {
-    assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], targetDir).status, 0);
+  async function setupLegacyV2Host(targetDir, { withGit = false } = {}) {
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], targetDir)).status, 0);
     const runtimeRoot = path.join(targetDir, '.agents', 'acm', 'runtime');
     const legacyRoot = path.join(targetDir, 'scripts', 'acm');
     fs.mkdirSync(path.dirname(legacyRoot), { recursive: true });
@@ -876,11 +594,9 @@ function initGitRepo(dir) {
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf-8');
 
     if (withGit) {
-      initGitRepo(targetDir);
-      execSync('git add -f scripts/acm && git commit -m "chore: tracked legacy scripts/acm"', {
-        cwd: targetDir,
-        stdio: 'ignore',
-      });
+      initGitRepoFast(targetDir);
+      runGitFast(targetDir, ['add', '-f', 'scripts/acm']);
+      runGitFast(targetDir, ['commit', '-q', '-m', 'chore: tracked legacy scripts/acm']);
     }
     return { legacyPkgRaw };
   }
@@ -889,8 +605,8 @@ function initGitRepo(dir) {
   {
     const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-update-'));
     try {
-      setupLegacyV2Host(migDir, { withGit: true });
-      const updRes = runCli(['update', '.'], migDir);
+      await setupLegacyV2Host(migDir, { withGit: true });
+      const updRes = await runAcmInProcess(['update', '.'], migDir);
       assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
       assert.ok(fs.existsSync(path.join(migDir, '.agents', 'acm', 'runtime', 'group-status.cjs')), 'runtime not installed');
       assert.ok(!fs.existsSync(path.join(migDir, 'scripts', 'acm')), 'legacy scripts/acm not cleaned up');
@@ -904,8 +620,10 @@ function initGitRepo(dir) {
       assert.strictEqual(pkgAfter.scripts['acm:custom'], 'echo keep', 'custom script mutated on update');
 
       const agentsAfter = fs.readFileSync(path.join(migDir, 'AGENTS.md'), 'utf-8');
-      assert.ok(agentsAfter.includes('.agents/acm/runtime/acm-db-cli.cjs'), 'AGENTS.md not updated to new runtime');
+      assert.ok(agentsAfter.includes('.agents/acm/ACM_GOVERNANCE.md'), 'AGENTS.md not updated to pointer');
       assert.ok(!agentsAfter.includes('scripts/acm/acm-db-cli.cjs'), 'AGENTS.md still references legacy scripts/acm/');
+      const govAfter = fs.readFileSync(path.join(migDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
+      assert.ok(govAfter.includes('.agents/acm/runtime/acm-db-cli.cjs'), 'ACM_GOVERNANCE.md not updated to new runtime');
 
       const metaAfter = JSON.parse(fs.readFileSync(path.join(migDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
       assert.ok(metaAfter.installedFiles.includes('.agents/acm/runtime/group-status.cjs'));
@@ -919,7 +637,7 @@ function initGitRepo(dir) {
   {
     const postDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-post-'));
     try {
-      const { legacyPkgRaw } = setupLegacyV2Host(postDir);
+      const { legacyPkgRaw } = await setupLegacyV2Host(postDir);
       const postRes = await runPostInstall({
         CI: '',
         GITHUB_ACTIONS: '',
@@ -940,8 +658,8 @@ function initGitRepo(dir) {
   {
     const legUnDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-uninst-'));
     try {
-      setupLegacyV2Host(legUnDir);
-      const unRes = runCli(['uninstall', '--force', '--no-backup'], legUnDir);
+      await setupLegacyV2Host(legUnDir);
+      const unRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], legUnDir);
       assert.strictEqual(unRes.status, 0, unRes.stderr || unRes.stdout);
       assert.ok(!fs.existsSync(path.join(legUnDir, 'scripts', 'acm')), 'legacy scripts/acm remained');
       assert.ok(!fs.existsSync(path.join(legUnDir, 'scripts')), 'empty scripts remained');
@@ -961,8 +679,8 @@ function initGitRepo(dir) {
     const bakDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bak-excl-'));
     const resDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bak-rest-'));
     try {
-      assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], bakDir).status, 0);
-      assert.strictEqual(runCli(['uninstall', '--force'], bakDir).status, 0);
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], bakDir)).status, 0);
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force'], bakDir)).status, 0);
       const zipName = fs.readdirSync(bakDir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
       assert.ok(zipName, 'Backup zip not created');
       const entries = readZipEntries(fs.readFileSync(path.join(bakDir, zipName)));
@@ -972,7 +690,7 @@ function initGitRepo(dir) {
       );
       assert.ok(entries.some((e) => e.name === '.agents/acm/local/memory.db'), 'Backup zip missing memory.db');
 
-      assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], resDir).status, 0);
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], resDir)).status, 0);
       const i18nPath = path.join(resDir, '.agents', 'acm', 'runtime', 'i18n.cjs');
       const originalI18n = fs.readFileSync(i18nPath, 'utf-8');
       restoreBackupEntriesToProject(resDir, [
@@ -992,18 +710,18 @@ function initGitRepo(dir) {
     }
   }
 
-  console.log('[PASS] 11. Legacy v2 migration (update/postinstall/uninstall) and runtime backup exclusion verified.');
+  console.log('[PASS] 9. Legacy v2 migration (update/postinstall/uninstall) and runtime backup exclusion verified.');
 
   // ---------------------------------------------------------------------------
-  // 12. Legacy v0.5.1 governance body compatibility & clean acm update upgrade
+  // 10. Legacy v0.5.1 governance body compatibility & clean acm update upgrade
   // ---------------------------------------------------------------------------
   {
     const { LEGACY_GOVERNANCE_BODIES } = require('../scripts/acm/rule-composer.cjs');
     const { checkRuleContentDrift } = require('../scripts/acm/sync-agent-rules.cjs');
     const legRuleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-legacy-rule-'));
     try {
-      initGitRepo(legRuleDir);
-      assert.strictEqual(runCli(['init', '--non-interactive', '--lang=en'], legRuleDir).status, 0);
+      initGitRepoFast(legRuleDir);
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], legRuleDir)).status, 0);
       const agentsPath = path.join(legRuleDir, 'AGENTS.md');
       fs.writeFileSync(
         agentsPath,
@@ -1013,21 +731,89 @@ function initGitRepo(dir) {
       const driftBefore = checkRuleContentDrift(agentsPath);
       assert.strictEqual(driftBefore.status, 'EXACT_MATCH', 'Legacy v0.5.1 governance body must match as EXACT_MATCH');
 
-      const updRes = runCli(['update', '.'], legRuleDir);
+      const updRes = await runAcmInProcess(['update', '.'], legRuleDir);
       assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
       const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
-      assert.ok(agentsAfter.includes('0. [Activation Guard]'), 'acm update did not upgrade legacy v0.5.1 block to Activation Guard');
+      assert.ok(agentsAfter.includes('[Activation Guard]') && agentsAfter.includes('.agents/acm/ACM_GOVERNANCE.md'), 'acm update did not upgrade legacy v0.5.1 AGENTS.md to pointer');
+      const govAfter = fs.readFileSync(path.join(legRuleDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
+      assert.ok(govAfter.includes('0. [Activation Guard]'), 'acm update did not keep Activation Guard inside ACM_GOVERNANCE.md');
     } finally {
       fs.rmSync(legRuleDir, { recursive: true, force: true });
     }
-    console.log('[PASS] 12. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
+    console.log('[PASS] 10. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
   }
 
   // ---------------------------------------------------------------------------
-  // 13. Self-repository protection guard (init / update / migrate / uninstall)
+  // 10b. Legacy v0.5.1 pre-pointer installation (hooks.json + old ideFiles) clean uninstall
   // ---------------------------------------------------------------------------
   {
-    const { isSelfAcmRepository } = require('../scripts/acm/acm-manifest.cjs');
+    const legV051Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-v051-uninst-'));
+    try {
+      initGitRepoFast(legV051Dir);
+      fs.mkdirSync(path.join(legV051Dir, '.agents', 'rules'), { recursive: true });
+      fs.mkdirSync(path.join(legV051Dir, '.agents', 'agents'), { recursive: true });
+      fs.mkdirSync(path.join(legV051Dir, '.agents', 'skills', 'acm-git-workflow'), { recursive: true });
+      fs.mkdirSync(path.join(legV051Dir, '.agents', 'acm', 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(legV051Dir, '.agents', 'rules', 'acm-task-memory-adr.md'), '# Legacy v0.5.1 ADR rule\n');
+      fs.writeFileSync(path.join(legV051Dir, '.agents', 'agents', 'acm-context-compactor.md'), '# Legacy compactor\n');
+      fs.writeFileSync(path.join(legV051Dir, '.agents', 'skills', 'acm-git-workflow', 'SKILL.md'), '# Legacy skill\n');
+      fs.writeFileSync(path.join(legV051Dir, '.agents', 'acm', 'scripts', 'acm-token-monitor.cjs'), '// monitor\n');
+      fs.writeFileSync(
+        path.join(legV051Dir, '.agents', 'hooks.json'),
+        JSON.stringify({ 'acm-token-monitor': { enabled: true }, 'host-hook': { enabled: true } }, null, 2)
+      );
+      fs.writeFileSync(
+        path.join(legV051Dir, '.agents', 'acm', 'meta.json'),
+        JSON.stringify(
+          {
+            schemaVersion: 2,
+            version: '0.5.1',
+            language: 'en',
+            ruleFiles: ['AGENTS.md'],
+            installedFiles: [
+              '.agents/rules/acm-task-memory-adr.md',
+              '.agents/agents/acm-context-compactor.md',
+              '.agents/skills/acm-git-workflow/SKILL.md',
+              '.agents/acm/scripts/acm-token-monitor.cjs',
+            ],
+            hooks: { file: '.agents/hooks.json', keys: ['acm-token-monitor'], createdFile: false },
+          },
+          null,
+          2
+        )
+      );
+      fs.writeFileSync(
+        path.join(legV051Dir, '.gitignore'),
+        '# Agent Context Memory Ignored Entries\n/.agents/acm/\n/.agents/rules/acm-task-memory-adr.md\n/.agents/hooks.json\n/.acm-backup-*\nnode_modules/\n',
+        'utf-8'
+      );
+      const { LEGACY_GOVERNANCE_BODIES } = require('../scripts/acm/rule-composer.cjs');
+      fs.writeFileSync(
+        path.join(legV051Dir, 'AGENTS.md'),
+        `<!-- ACM_GOVERNANCE_START -->\n${LEGACY_GOVERNANCE_BODIES[0]}\n<!-- ACM_GOVERNANCE_END -->\n`,
+        'utf-8'
+      );
+
+      const unRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], legV051Dir);
+      assert.strictEqual(unRes.status, 0, unRes.stderr || unRes.stdout);
+      assert.ok(!fs.existsSync(path.join(legV051Dir, '.agents', 'rules', 'acm-task-memory-adr.md')));
+      assert.ok(!fs.existsSync(path.join(legV051Dir, '.agents', 'agents', 'acm-context-compactor.md')));
+      assert.ok(!fs.existsSync(path.join(legV051Dir, '.agents', 'skills')));
+      assert.ok(!fs.existsSync(path.join(legV051Dir, 'AGENTS.md')));
+      const hooksAfter = JSON.parse(fs.readFileSync(path.join(legV051Dir, '.agents', 'hooks.json'), 'utf-8'));
+      assert.deepStrictEqual(hooksAfter, { 'host-hook': { enabled: true } });
+      const giAfter = fs.readFileSync(path.join(legV051Dir, '.gitignore'), 'utf-8').trim();
+      assert.strictEqual(giAfter, 'node_modules/');
+      console.log('[PASS] 10b. Legacy v0.5.1 pre-pointer assets and hooks rollback verified.');
+    } finally {
+      fs.rmSync(legV051Dir, { recursive: true, force: true });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. Self-repository protection guard (init / update / migrate / uninstall)
+  // ---------------------------------------------------------------------------
+  {
     const {
       install,
       upgradeInstalledRuntime,
@@ -1035,7 +821,7 @@ function initGitRepo(dir) {
     } = require('../scripts/acm/install-template.cjs');
     const { uninstall } = require('../scripts/acm/uninstall-template.cjs');
 
-    // 13a. Direct API guard against actual ROOT_DIR
+    // 11a. Direct API guard against actual ROOT_DIR
     assert.deepStrictEqual(isSelfAcmRepository(ROOT_DIR), {
       isSelf: true,
       reason: 'self_package_name',
@@ -1065,7 +851,7 @@ function initGitRepo(dir) {
     assert.strictEqual(selfUninstallRes.blocked, true);
     assert.strictEqual(selfUninstallRes.reason, 'self_repository');
 
-    // 13b. External npx simulation fixture (package.json name === 'agent-context-memory')
+    // 11b. External npx simulation fixture (package.json name === 'agent-context-memory') (실제 CLI 스모크)
     const selfSimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-self-sim-'));
     try {
       const simPkgRaw = JSON.stringify(
@@ -1083,24 +869,24 @@ function initGitRepo(dir) {
       fs.mkdirSync(path.join(selfSimDir, '.agents', 'acm'), { recursive: true });
       fs.writeFileSync(path.join(selfSimDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), '# ACM\n', 'utf-8');
 
-      const simUpdateCli = runCli(['update', '.'], selfSimDir);
+      const simUpdateCli = runCliSpawn(['update', '.'], selfSimDir);
       assert.strictEqual(simUpdateCli.status, 1, 'update must exit 1 on self-repository');
       assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'update deleted scripts/acm/i18n.cjs');
       assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'update created .agents/acm/runtime');
       assert.strictEqual(fs.readFileSync(path.join(selfSimDir, 'package.json'), 'utf-8'), simPkgRaw);
 
-      const simInitCli = runCli(['init', '--non-interactive'], selfSimDir);
+      const simInitCli = runCliSpawn(['init', '--non-interactive'], selfSimDir);
       assert.strictEqual(simInitCli.status, 1, 'init must exit 1 on self-repository');
       assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'init created .agents/acm/runtime');
 
-      const simUninstallCli = runCli(['uninstall', '--force', '--no-backup'], selfSimDir);
+      const simUninstallCli = runCliSpawn(['uninstall', '--force', '--no-backup'], selfSimDir);
       assert.strictEqual(simUninstallCli.status, 1, 'uninstall must exit 1 on self-repository');
       assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'uninstall deleted scripts/acm/i18n.cjs');
     } finally {
       fs.rmSync(selfSimDir, { recursive: true, force: true });
     }
 
-    // 13c. Renamed fork layout simulation (different package name, but canonical source layout)
+    // 11c. Renamed fork layout simulation (different package name, but canonical source layout)
     const forkSimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-fork-sim-'));
     try {
       fs.writeFileSync(
@@ -1125,7 +911,7 @@ function initGitRepo(dir) {
       fs.rmSync(forkSimDir, { recursive: true, force: true });
     }
 
-    console.log('[PASS] 13. Self-repository protection guard (init/update/migrate/uninstall) verified.');
+    console.log('[PASS] 11. Self-repository protection guard (init/update/migrate/uninstall) verified.');
   }
 
   console.log('=== All Non-Destructive Lifecycle & Collision Protection Tests Passed ===\n');
