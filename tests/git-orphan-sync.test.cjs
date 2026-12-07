@@ -18,6 +18,8 @@ const {
   ROOT_DIR,
   FAST_GIT_ENV,
   initGitRepoFast,
+  cloneGitRepoFast,
+  pushLocalBranchFast,
   runGitFast,
   runCliSpawn,
   runAcmInProcess,
@@ -92,21 +94,21 @@ async function runTests() {
     try {
       fs.mkdirSync(bareDir, { recursive: true });
       runGitFast(bareDir, ['init', '-q', '--bare']);
+      fs.writeFileSync(path.join(bareDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf-8');
 
-      runGitFast(sandbox, ['clone', '-q', bareDir, devADir]);
-      runGitFast(devADir, ['checkout', '-q', '-b', 'main']);
+      initGitRepoFast(devADir, { branch: 'main', remoteUrl: bareDir });
       fs.writeFileSync(path.join(devADir, 'README.md'), '# Shared Collab Repo\n');
       runGitFast(devADir, ['add', 'README.md']);
       runGitFast(devADir, ['commit', '-q', '-m', 'chore: initial main']);
-      runGitFast(devADir, ['push', '-q', '-u', 'origin', 'main']);
+      pushLocalBranchFast(devADir, 'origin', 'main');
 
       // Dev A initializes ACM and pushes baseline main; Dev B clones afterwards and runs acm init
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], devADir)).status, 0);
       runGitFast(devADir, ['add', '.gitignore', 'AGENTS.md', 'package.json']);
       runGitFast(devADir, ['commit', '-q', '-m', 'chore: setup acm on main']);
-      runGitFast(devADir, ['push', '-q', 'origin', 'main']);
+      pushLocalBranchFast(devADir, 'origin', 'main');
 
-      runGitFast(sandbox, ['clone', '-q', bareDir, devBDir]);
+      cloneGitRepoFast(bareDir, devBDir);
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], devBDir)).status, 0);
 
       const devAMainBefore = runGitFast(devADir, ['rev-parse', 'HEAD']);
@@ -248,8 +250,10 @@ async function runTests() {
       assert.strictEqual(devBTasksAll.find((t) => t.code === doneTaskA.code).status, 'done');
       assert.strictEqual(devBTasksAll.find((t) => t.code === wipTaskB.code).status, 'in_progress');
 
-      // Dev A pulls Dev B's updates
-      const dryPullRes = await runAcmInProcess(['sync', '--pull', '--dry-run', '--json'], devADir);
+      // Dev A pulls Dev B's updates (표준 git fetch 폴백 경로 1회 스모크 포함)
+      const dryPullRes = await runAcmInProcess(['sync', '--pull', '--dry-run', '--json'], devADir, {
+        env: { ACM_DISABLE_LOCAL_REMOTE_FASTPATH: '1' },
+      });
       assert.strictEqual(dryPullRes.status, 0);
       assert.ok(JSON.parse(dryPullRes.stdout).pulled >= 2);
 
@@ -307,13 +311,16 @@ async function runTests() {
         `Expected colliding later record to be reissued as short-id, got: ${reissued.code}`
       );
 
-      // Status command verification
+      // Status command verification & Fast-Path pushed bare repo integrity check
       const statusRes = await runAcmInProcess(['sync', '--status', '--json'], devADir);
       assert.strictEqual(statusRes.status, 0, statusRes.stderr);
       const statusOut = JSON.parse(statusRes.stdout);
       assert.strictEqual(statusOut.branch, 'acm-memory');
       assert.ok(statusOut.lastSyncCommit);
       assert.ok(Array.isArray(statusOut.history) && statusOut.history.length >= 2);
+
+      const bareFsck = runGitFast(bareDir, ['fsck', '--full'], { fullResult: true });
+      assert.strictEqual(bareFsck.status, 0, `Bare remote fsck failed: ${bareFsck.stderr || bareFsck.stdout}`);
 
       console.log('[PASS] 2. Multi-clone Git orphan sync, code collision resolution, and isolation verified.');
     } finally {

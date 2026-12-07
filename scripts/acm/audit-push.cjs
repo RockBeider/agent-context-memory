@@ -14,11 +14,17 @@ const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs
 
 const ROOT_DIR = process.env.ACM_ROOT_DIR ? path.resolve(process.env.ACM_ROOT_DIR) : process.cwd();
 
+function getGitBin() {
+  return typeof checkGitMod.resolveGitExecutable === 'function'
+    ? checkGitMod.resolveGitExecutable()
+    : 'git';
+}
+
 function resolveGitToplevel(rootDir) {
   if (typeof checkGitMod.resolveGitToplevelFast === 'function') {
     return checkGitMod.resolveGitToplevelFast(rootDir);
   }
-  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const res = spawnSync(getGitBin(), ['rev-parse', '--show-toplevel'], {
     cwd: rootDir,
     encoding: 'utf-8',
     shell: false,
@@ -84,7 +90,7 @@ function hasAnyRemoteTrackingRefFast(dirs) {
  * Synchronous Git command wrapper using argument arrays (shell: false) with pager deadlock protection.
  */
 function runGit(args, ignoreError = false, cwd = GIT_TOPLEVEL) {
-  const res = spawnSync('git', args, {
+  const res = spawnSync(getGitBin(), args, {
     cwd,
     encoding: 'utf-8',
     stdio: ['pipe', 'pipe', 'pipe'],

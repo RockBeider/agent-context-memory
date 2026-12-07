@@ -8,10 +8,63 @@
 
 const fs = require('fs');
 const path = require('path');
+const { fileURLToPath } = require('url');
 const { spawnSync } = require('child_process');
 const { createTranslator, resolveLanguage, parseLangFlag } = require('./i18n.cjs');
 
-let cachedGitBinary = null; // { pathKey, available, version }
+let cachedGitExecutable = null; // { pathKey, gitBin }
+let cachedGitBinary = null; // { pathKey, available, version, gitBin }
+
+/**
+ * Windows 환경에서 cmd/git.exe 래퍼 대신 mingw64/bin/git.exe를 직접 탐색해 2중 스폰을 제거한다.
+ */
+function resolveGitExecutable() {
+  const pathKey = process.env.PATH || process.env.Path || '';
+  if (cachedGitExecutable && cachedGitExecutable.pathKey === pathKey) {
+    return cachedGitExecutable.gitBin;
+  }
+
+  if (process.env.ACM_GIT_BIN_CACHE) {
+    try {
+      const parsed = JSON.parse(process.env.ACM_GIT_BIN_CACHE);
+      if (parsed && parsed.pathKey === pathKey && typeof parsed.gitBin === 'string' && parsed.gitBin) {
+        if (parsed.gitBin === 'git' || fs.existsSync(parsed.gitBin)) {
+          cachedGitExecutable = { pathKey, gitBin: parsed.gitBin };
+          return parsed.gitBin;
+        }
+      }
+    } catch (_) {}
+  }
+
+  let resolved = 'git';
+  if (process.platform === 'win32' && pathKey) {
+    const entries = pathKey.split(path.delimiter);
+    for (const rawEntry of entries) {
+      const dir = String(rawEntry || '').trim().replace(/^"+|"+$/g, '');
+      if (!dir) continue;
+      const candidate = path.join(dir, 'git.exe');
+      try {
+        if (!fs.statSync(candidate).isFile()) continue;
+      } catch (_) {
+        continue;
+      }
+      if (path.basename(dir).toLowerCase() === 'cmd') {
+        const mingwCandidate = path.resolve(dir, '..', 'mingw64', 'bin', 'git.exe');
+        try {
+          if (fs.statSync(mingwCandidate).isFile()) {
+            resolved = mingwCandidate;
+            break;
+          }
+        } catch (_) {}
+      }
+      resolved = candidate;
+      break;
+    }
+  }
+
+  cachedGitExecutable = { pathKey, gitBin: resolved };
+  return resolved;
+}
 
 function detectGitBinary() {
   const pathKey = process.env.PATH || process.env.Path || '';
@@ -23,24 +76,31 @@ function detectGitBinary() {
     try {
       const parsed = JSON.parse(process.env.ACM_GIT_BIN_CACHE);
       if (parsed && parsed.pathKey === pathKey && typeof parsed.available === 'boolean') {
+        const cachedBin =
+          typeof parsed.gitBin === 'string' && parsed.gitBin && (parsed.gitBin === 'git' || fs.existsSync(parsed.gitBin))
+            ? parsed.gitBin
+            : resolveGitExecutable();
         cachedGitBinary = {
           pathKey,
           available: parsed.available,
           version: parsed.version || null,
+          gitBin: cachedBin,
         };
+        cachedGitExecutable = { pathKey, gitBin: cachedBin };
         return cachedGitBinary;
       }
     } catch (_) {}
   }
 
-  const res = spawnSync('git', ['--version'], {
+  const gitBin = resolveGitExecutable();
+  const res = spawnSync(gitBin, ['--version'], {
     encoding: 'utf-8',
     shell: false,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   const available = !res.error && res.status === 0;
   const version = available ? String(res.stdout || '').trim() || null : null;
-  cachedGitBinary = { pathKey, available, version };
+  cachedGitBinary = { pathKey, available, version, gitBin };
   try {
     process.env.ACM_GIT_BIN_CACHE = JSON.stringify(cachedGitBinary);
   } catch (_) {}
@@ -88,7 +148,7 @@ function resolveGitDirsFast(startDir) {
 function resolveGitToplevelFast(startDir = process.cwd()) {
   const fallbackRoot = path.resolve(startDir || process.cwd());
   if (process.env.GIT_DIR || process.env.GIT_WORK_TREE) {
-    const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    const res = spawnSync(resolveGitExecutable(), ['rev-parse', '--show-toplevel'], {
       cwd: fallbackRoot,
       encoding: 'utf-8',
       shell: false,
@@ -104,21 +164,18 @@ function resolveGitToplevelFast(startDir = process.cwd()) {
 }
 
 /**
- * 표준 loose/packed ref를 FS로 즉시 조회한다. 해석 불가/비표준 환경(reftable 등)이면 undefined를 반환한다.
+ * 임의의 gitDir/commonDir에서 표준 loose/packed ref를 FS로 즉시 조회한다.
  */
-function resolveGitRefFast(startDir, refName) {
-  if (!refName || typeof refName !== 'string') return null;
+function resolveGitRefInGitDirFast(gitDir, commonDir, refName) {
+  if (!gitDir || !refName || typeof refName !== 'string') return null;
   const trimmed = refName.trim();
   if (!trimmed) return null;
-  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return undefined;
   if (!/^(HEAD|refs\/)/.test(trimmed) || /[\^~:@{]/.test(trimmed)) return undefined;
 
-  const dirs = resolveGitDirsFast(startDir);
-  if (!dirs) return null;
-
+  const effectiveCommonDir = commonDir || gitDir;
   if (
-    fs.existsSync(path.join(dirs.commonDir, 'reftable')) ||
-    fs.existsSync(path.join(dirs.gitDir, 'reftable'))
+    fs.existsSync(path.join(effectiveCommonDir, 'reftable')) ||
+    fs.existsSync(path.join(gitDir, 'reftable'))
   ) {
     return undefined;
   }
@@ -126,7 +183,7 @@ function resolveGitRefFast(startDir, refName) {
   let targetRef = trimmed;
   for (let depth = 0; depth < 5; depth++) {
     const segs = targetRef.split('/');
-    const baseDirs = dirs.gitDir === dirs.commonDir ? [dirs.gitDir] : [dirs.gitDir, dirs.commonDir];
+    const baseDirs = gitDir === effectiveCommonDir ? [gitDir] : [gitDir, effectiveCommonDir];
     let rawRef = null;
     for (const base of baseDirs) {
       const refPath = path.join(base, ...segs);
@@ -153,7 +210,7 @@ function resolveGitRefFast(startDir, refName) {
     }
 
     // loose ref가 없으면 packed-refs 확인
-    const packedPath = path.join(dirs.commonDir, 'packed-refs');
+    const packedPath = path.join(effectiveCommonDir, 'packed-refs');
     if (fs.existsSync(packedPath)) {
       try {
         const packedRaw = fs.readFileSync(packedPath, 'utf-8');
@@ -176,6 +233,258 @@ function resolveGitRefFast(startDir, refName) {
   }
 
   return undefined;
+}
+
+/**
+ * 표준 loose/packed ref를 FS로 즉시 조회한다. 해석 불가/비표준 환경(reftable 등)이면 undefined를 반환한다.
+ */
+function resolveGitRefFast(startDir, refName) {
+  if (!refName || typeof refName !== 'string') return null;
+  const trimmed = refName.trim();
+  if (!trimmed) return null;
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return undefined;
+  if (!/^(HEAD|refs\/)/.test(trimmed) || /[\^~:@{]/.test(trimmed)) return undefined;
+
+  const dirs = resolveGitDirsFast(startDir);
+  if (!dirs) return null;
+
+  return resolveGitRefInGitDirFast(dirs.gitDir, dirs.commonDir, trimmed);
+}
+
+/**
+ * 로컬 디렉터리 리모트(file:// 또는 디스크 경로)인지 검증하고 안전 가드를 통과한 gitDir 정보를 반환한다.
+ */
+function resolveLocalRemoteGitDir(startDir, remoteName = 'origin') {
+  if (process.env.ACM_DISABLE_LOCAL_REMOTE_FASTPATH === '1') return null;
+  if (
+    process.env.GIT_DIR ||
+    process.env.GIT_COMMON_DIR ||
+    process.env.GIT_OBJECT_DIRECTORY ||
+    process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES
+  ) {
+    return null;
+  }
+
+  const localDirs = resolveGitDirsFast(startDir);
+  if (!localDirs) return null;
+
+  const rawUrl = readGitRemoteUrlFast(startDir, remoteName);
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmedUrl = rawUrl.trim();
+  if (!trimmedUrl) return null;
+
+  let candidatePath = trimmedUrl;
+  if (/^file:\/\//i.test(trimmedUrl)) {
+    try {
+      candidatePath = fileURLToPath(trimmedUrl);
+    } catch (_) {
+      return null;
+    }
+  } else if (!/^[A-Za-z]:[\\/]/.test(trimmedUrl)) {
+    if (/^[A-Za-z0-9+.-]+:\/\//.test(trimmedUrl) || /^[^/\\]+@[^:/\\]+:/.test(trimmedUrl)) {
+      return null;
+    }
+  }
+
+  const remotePath = path.isAbsolute(candidatePath)
+    ? path.resolve(candidatePath)
+    : path.resolve(localDirs.toplevel, candidatePath);
+  if (!fs.existsSync(remotePath)) return null;
+
+  let remoteGitDir = null;
+  let isBare = false;
+  const dotGitPath = path.join(remotePath, '.git');
+  try {
+    if (fs.existsSync(dotGitPath) && fs.statSync(dotGitPath).isDirectory()) {
+      remoteGitDir = dotGitPath;
+      isBare = false;
+    } else if (
+      fs.existsSync(path.join(remotePath, 'HEAD')) &&
+      fs.existsSync(path.join(remotePath, 'objects')) &&
+      fs.existsSync(path.join(remotePath, 'refs'))
+    ) {
+      remoteGitDir = remotePath;
+      isBare = true;
+    }
+  } catch (_) {
+    return null;
+  }
+  if (!remoteGitDir) return null;
+
+  const guardTargets = [localDirs.gitDir, localDirs.commonDir, remoteGitDir];
+  for (const gDir of guardTargets) {
+    if (
+      fs.existsSync(path.join(gDir, 'reftable')) ||
+      fs.existsSync(path.join(gDir, 'shallow')) ||
+      fs.existsSync(path.join(gDir, 'objects', 'info', 'alternates'))
+    ) {
+      return null;
+    }
+  }
+
+  return {
+    localDirs,
+    remoteGitDir,
+    remotePath,
+    isBare,
+  };
+}
+
+/**
+ * 불변 Git loose/pack 오브젝트를 대상 저장소로 누락분만 증분 복사한다.
+ */
+function copyGitObjectsIncremental(srcObjectsDir, dstObjectsDir) {
+  if (!srcObjectsDir || !dstObjectsDir || !fs.existsSync(srcObjectsDir)) return;
+  fs.mkdirSync(dstObjectsDir, { recursive: true });
+
+  const entries = fs.readdirSync(srcObjectsDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const isLooseBucket = /^[0-9a-f]{2}$/i.test(entry.name);
+    const isPackDir = entry.name === 'pack';
+    if (!isLooseBucket && !isPackDir) continue;
+
+    const srcSub = path.join(srcObjectsDir, entry.name);
+    const dstSub = path.join(dstObjectsDir, entry.name);
+    fs.mkdirSync(dstSub, { recursive: true });
+
+    let files = fs.readdirSync(srcSub);
+    if (isPackDir && files.length > 1) {
+      // Git은 .idx보다 .pack 데이터가 먼저 존재해야 일관성을 유지한다
+      files = files.slice().sort((a, b) => (a.endsWith('.idx') ? 1 : 0) - (b.endsWith('.idx') ? 1 : 0));
+    }
+
+    for (const fileName of files) {
+      const srcFile = path.join(srcSub, fileName);
+      const dstFile = path.join(dstSub, fileName);
+      if (fs.existsSync(dstFile)) continue;
+      try {
+        if (!fs.statSync(srcFile).isFile()) continue;
+        fs.copyFileSync(srcFile, dstFile);
+      } catch (err) {
+        if (err && err.code === 'EEXIST') continue;
+        throw err;
+      }
+    }
+  }
+}
+
+/**
+ * 임시 파일 + rename으로 loose ref를 원자적으로 기록한다.
+ */
+function writeLooseRefAtomic(gitDir, refName, sha) {
+  if (!/^[0-9a-f]{40}$/i.test(String(sha || ''))) {
+    throw new Error(`Invalid Git SHA for ref "${refName}": ${sha}`);
+  }
+  const refPath = path.join(gitDir, ...String(refName).split('/'));
+  fs.mkdirSync(path.dirname(refPath), { recursive: true });
+  const tmpPath = `${refPath}.acm-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  fs.writeFileSync(tmpPath, `${sha.toLowerCase()}\n`, 'utf-8');
+  fs.renameSync(tmpPath, refPath);
+}
+
+function hasRemoteServerHooks(remoteGitDir) {
+  const hookNames = ['pre-receive', 'update', 'post-receive', 'proc-receive'];
+  for (const name of hookNames) {
+    const hookPath = path.join(remoteGitDir, 'hooks', name);
+    try {
+      if (fs.existsSync(hookPath) && fs.statSync(hookPath).isFile()) {
+        return true;
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+function isNonBareCheckedOutBranch(remoteGitDir, branch) {
+  try {
+    const headRaw = fs.readFileSync(path.join(remoteGitDir, 'HEAD'), 'utf-8').trim();
+    return headRaw === `ref: refs/heads/${branch}`;
+  } catch (_) {
+    return true;
+  }
+}
+
+/**
+ * 로컬 디렉터리 리모트에서 대상 브랜치를 MSYS2 sh.exe transport 스폰 없이 고속 fetch 한다.
+ */
+function fetchLocalRemoteBranchFast(startDir, remoteName, branch) {
+  const info = resolveLocalRemoteGitDir(startDir, remoteName);
+  if (!info) return null;
+
+  const remoteSha = resolveGitRefInGitDirFast(info.remoteGitDir, info.remoteGitDir, `refs/heads/${branch}`);
+  if (remoteSha === undefined) return null;
+
+  if (!remoteSha) {
+    return {
+      handled: true,
+      remoteConfigured: true,
+      remoteRefExists: false,
+      remoteSha: null,
+    };
+  }
+
+  copyGitObjectsIncremental(
+    path.join(info.remoteGitDir, 'objects'),
+    path.join(info.localDirs.commonDir, 'objects')
+  );
+  writeLooseRefAtomic(info.localDirs.commonDir, `refs/remotes/${remoteName}/${branch}`, remoteSha);
+
+  return {
+    handled: true,
+    remoteConfigured: true,
+    remoteRefExists: true,
+    remoteSha,
+  };
+}
+
+/**
+ * 로컬 디렉터리 리모트로 대상 브랜치를 MSYS2 sh.exe transport 스폰 없이 안전하게 fast-forward push 한다.
+ */
+function pushLocalRemoteBranchFast(startDir, remoteName, branch, localCommitSha, options = {}) {
+  if (!localCommitSha || !/^[0-9a-f]{40}$/i.test(String(localCommitSha))) {
+    return null;
+  }
+  const info = resolveLocalRemoteGitDir(startDir, remoteName);
+  if (!info) return null;
+  if (hasRemoteServerHooks(info.remoteGitDir)) return null;
+  if (!info.isBare && isNonBareCheckedOutBranch(info.remoteGitDir, branch)) return null;
+
+  const currentRemoteSha = resolveGitRefInGitDirFast(info.remoteGitDir, info.remoteGitDir, `refs/heads/${branch}`);
+  if (currentRemoteSha === undefined) return null;
+
+  const hasExpected = Object.prototype.hasOwnProperty.call(options, 'expectedRemoteSha');
+  if (hasExpected) {
+    const expected = options.expectedRemoteSha ? String(options.expectedRemoteSha).toLowerCase() : null;
+    if ((currentRemoteSha || null) !== expected) {
+      return null;
+    }
+  }
+
+  const normalizedLocalSha = String(localCommitSha).toLowerCase();
+  if (currentRemoteSha && currentRemoteSha !== normalizedLocalSha && options.knownFastForward !== true) {
+    const mbRes = spawnSync(resolveGitExecutable(), ['merge-base', '--is-ancestor', currentRemoteSha, normalizedLocalSha], {
+      cwd: info.localDirs.toplevel,
+      shell: false,
+      stdio: 'ignore',
+    });
+    if (mbRes.error || mbRes.status !== 0) {
+      return null;
+    }
+  }
+
+  copyGitObjectsIncremental(
+    path.join(info.localDirs.commonDir, 'objects'),
+    path.join(info.remoteGitDir, 'objects')
+  );
+  writeLooseRefAtomic(info.remoteGitDir, `refs/heads/${branch}`, normalizedLocalSha);
+  writeLooseRefAtomic(info.localDirs.commonDir, `refs/remotes/${remoteName}/${branch}`, normalizedLocalSha);
+
+  return {
+    handled: true,
+    ok: true,
+    commitSha: normalizedLocalSha,
+  };
 }
 
 /**
@@ -277,7 +586,7 @@ function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
 
   if (available) {
     if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_CEILING_DIRECTORIES) {
-      const res = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
+      const res = spawnSync(resolveGitExecutable(), ['rev-parse', '--is-inside-work-tree'], {
         cwd: targetDir,
         encoding: 'utf-8',
         shell: false,
@@ -341,12 +650,19 @@ if (require.main === module) {
 }
 
 module.exports = {
+  resolveGitExecutable,
   detectGitBinary,
   hasDotGitInAncestors,
   resolveGitDirsFast,
   resolveGitToplevelFast,
+  resolveGitRefInGitDirFast,
   resolveGitRefFast,
   readGitRemoteUrlFast,
+  resolveLocalRemoteGitDir,
+  copyGitObjectsIncremental,
+  writeLooseRefAtomic,
+  fetchLocalRemoteBranchFast,
+  pushLocalRemoteBranchFast,
   checkGitEnvironment,
   printGitNotice,
 };

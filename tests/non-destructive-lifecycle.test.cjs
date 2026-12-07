@@ -396,7 +396,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       'utf-8'
     );
 
-    const nonIntUninstall = runCliSpawn(['uninstall', '--non-interactive'], dir);
+    const nonIntUninstall = await runAcmInProcess(['uninstall', '--non-interactive'], dir);
     assert.strictEqual(nonIntUninstall.status, 0, nonIntUninstall.stderr || nonIntUninstall.stdout);
     assert.ok(
       fs.readdirSync(dir).some((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip')),
@@ -550,7 +550,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       'acm update overwrote [KEEP] host file without --force'
     );
 
-    const uninitRes = runCliSpawn(['update', '.'], uninitDir);
+    const uninitRes = await runAcmInProcess(['update', '.'], uninitDir);
     assert.notStrictEqual(uninitRes.status, 0, 'acm update should exit non-zero on uninitialized directory');
 
     console.log('[PASS] 8. Non-destructive postinstall upgrade, acm update, [KEEP] protection, and bin semver precedence verified.');
@@ -595,7 +595,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
 
     if (withGit) {
       initGitRepoFast(targetDir);
-      runGitFast(targetDir, ['add', '-f', 'scripts/acm']);
+      runGitFast(targetDir, ['add', '-f', 'scripts/acm/group-status.cjs']);
       runGitFast(targetDir, ['commit', '-q', '-m', 'chore: tracked legacy scripts/acm']);
     }
     return { legacyPkgRaw };
@@ -869,17 +869,17 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       fs.mkdirSync(path.join(selfSimDir, '.agents', 'acm'), { recursive: true });
       fs.writeFileSync(path.join(selfSimDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), '# ACM\n', 'utf-8');
 
-      const simUpdateCli = runCliSpawn(['update', '.'], selfSimDir);
+      const simUpdateCli = await runAcmInProcess(['update', '.'], selfSimDir);
       assert.strictEqual(simUpdateCli.status, 1, 'update must exit 1 on self-repository');
       assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'update deleted scripts/acm/i18n.cjs');
       assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'update created .agents/acm/runtime');
       assert.strictEqual(fs.readFileSync(path.join(selfSimDir, 'package.json'), 'utf-8'), simPkgRaw);
 
-      const simInitCli = runCliSpawn(['init', '--non-interactive'], selfSimDir);
+      const simInitCli = await runAcmInProcess(['init', '--non-interactive'], selfSimDir);
       assert.strictEqual(simInitCli.status, 1, 'init must exit 1 on self-repository');
       assert.ok(!fs.existsSync(path.join(selfSimDir, '.agents', 'acm', 'runtime')), 'init created .agents/acm/runtime');
 
-      const simUninstallCli = runCliSpawn(['uninstall', '--force', '--no-backup'], selfSimDir);
+      const simUninstallCli = await runAcmInProcess(['uninstall', '--force', '--no-backup'], selfSimDir);
       assert.strictEqual(simUninstallCli.status, 1, 'uninstall must exit 1 on self-repository');
       assert.ok(fs.existsSync(path.join(selfSimDir, 'scripts', 'acm', 'i18n.cjs')), 'uninstall deleted scripts/acm/i18n.cjs');
     } finally {

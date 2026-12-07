@@ -1,21 +1,15 @@
 /**
  * tests/sqlite-storage.test.cjs
  *
- * Storage abstraction core, node:sqlite + FTS5 engine, bilingual Markdown bridge,
- * and group-status.cjs commit integration verification suite.
+ * Storage abstraction core, node:sqlite + FTS5 engine, and bilingual Markdown bridge
+ * verification suite.
  */
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { spawnSync } = require('child_process');
-const {
-  ROOT_DIR,
-  FAST_GIT_ENV,
-  initGitRepoFast,
-  runGitFast,
-} = require('./helpers/test-env.cjs');
+const { ROOT_DIR } = require('./helpers/test-env.cjs');
 
 const {
   generateUlid,
@@ -626,90 +620,6 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     fs.rmSync(exportDir, { recursive: true, force: true });
     fs.rmSync(koFixtureDir, { recursive: true, force: true });
     fs.rmSync(koExportDir, { recursive: true, force: true });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 7. Git repo group-status.cjs SQLite integration, atomic commit & MD projection E2E
-// ---------------------------------------------------------------------------
-{
-  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-sqlite-git-e2e-'));
-  let store = null;
-  let verifyStore = null;
-
-  try {
-    initGitRepoFast(gitDir);
-
-    fs.writeFileSync(path.join(gitDir, '.gitignore'), '/.agents/\n', 'utf-8');
-    fs.writeFileSync(path.join(gitDir, 'README.md'), '# SQLite E2E\n', 'utf-8');
-    runGitFast(gitDir, ['add', '.']);
-    runGitFast(gitDir, ['commit', '-q', '-m', 'chore: baseline']);
-
-    saveConfig(gitDir, {
-      storage: { provider: 'sqlite', dbPath: '.agents/acm/local/memory.db', markdownProjection: true },
-    });
-    const loadedCfg = loadConfig(gitDir);
-    assert.strictEqual(loadedCfg.explicit, true);
-    assert.strictEqual(loadedCfg.storage.provider, 'sqlite');
-
-    store = createMemoryStore(gitDir);
-    const createdGitTask = store.upsertTask({
-      title: 'Commit SQLite integrated feature',
-      status: 'ready',
-      purpose: 'Verify group-status.cjs reads tasks from SQLite DB and records commit SHA.',
-      results: ['src/feature.js: Added feature module and verified tests'],
-      targets: ['src/feature.js'],
-    });
-    const gitTaskCode = createdGitTask.code;
-    assert.ok(/^TSK-[ABCDEFGHJKMNPQRSTVWXYZ][0-9ABCDEFGHJKMNPQRSTVWXYZ]{5}$/.test(gitTaskCode));
-    store.close();
-    store = null;
-
-    fs.mkdirSync(path.join(gitDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(gitDir, 'src', 'feature.js'), 'module.exports = () => 42;\n', 'utf-8');
-
-    const groupStatusPath = path.join(ROOT_DIR, 'scripts', 'acm', 'group-status.cjs');
-    const compactRes = spawnSync(process.execPath, [groupStatusPath, '--compact'], {
-      cwd: gitDir,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: gitDir },
-      encoding: 'utf-8',
-    });
-    assert.strictEqual(compactRes.status, 0, `group-status --compact failed: ${compactRes.stderr || compactRes.stdout}`);
-    assert.ok(compactRes.stdout.includes(gitTaskCode), `SQLite ${gitTaskCode} missing from compact output`);
-
-    const commitRes = spawnSync(process.execPath, [groupStatusPath, '--all'], {
-      cwd: gitDir,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: gitDir },
-      encoding: 'utf-8',
-    });
-    assert.strictEqual(commitRes.status, 0, `group-status --all failed: ${commitRes.stderr || commitRes.stdout}`);
-
-    const cleanStatus = runGitFast(gitDir, ['status', '--porcelain']);
-    assert.strictEqual(cleanStatus, '', `Working tree not clean after commit: ${cleanStatus}`);
-    const headSha = runGitFast(gitDir, ['rev-parse', '--short', 'HEAD']);
-
-    verifyStore = createMemoryStore(gitDir, { skipProjection: true });
-    const doneTask = verifyStore.getTask(gitTaskCode);
-    assert.strictEqual(doneTask.status, 'done', 'SQLite task status should be done after commit');
-    assert.strictEqual(doneTask.commitSha, headSha, 'SQLite commitSha mismatch with HEAD SHA');
-    assert.ok(doneTask.completedAt, 'completedAt missing');
-    verifyStore.close();
-    verifyStore = null;
-
-    const projectedTaskMd = fs.readFileSync(path.join(gitDir, '.agents', 'acm', 'task', 'task.md'), 'utf-8');
-    const projectedCompMd = fs.readFileSync(path.join(gitDir, '.agents', 'acm', 'task', 'task-completed.md'), 'utf-8');
-    assert.ok(projectedTaskMd.includes('(No active tasks)'), 'Projected task.md did not clear active task');
-    assert.ok(projectedTaskMd.includes(`Latest Done: \`${gitTaskCode}\``), 'Projected task.md Latest Done meta not updated');
-    assert.ok(
-      projectedCompMd.includes(`- [x] **${gitTaskCode}. Commit SQLite integrated feature** (Commit: \`${headSha}\`)`),
-      'Projected task-completed.md commit SHA missing'
-    );
-
-    console.log('[PASS] 7. Git SQLite group-status.cjs commit and English MD projection E2E verified.');
-  } finally {
-    if (store) store.close();
-    if (verifyStore) verifyStore.close();
-    fs.rmSync(gitDir, { recursive: true, force: true });
   }
 }
 

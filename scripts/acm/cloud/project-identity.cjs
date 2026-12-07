@@ -78,7 +78,11 @@ function getGitOriginUrl(rootDir) {
     }
   }
   try {
-    const res = spawnSync('git', ['remote', 'get-url', 'origin'], {
+    const gitBin =
+      typeof checkGitMod.resolveGitExecutable === 'function'
+        ? checkGitMod.resolveGitExecutable()
+        : 'git';
+    const res = spawnSync(gitBin, ['remote', 'get-url', 'origin'], {
       cwd: path.resolve(rootDir || process.cwd()),
       encoding: 'utf-8',
       shell: false,

@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { runCliSpawn, runAcmInProcess } = require('./helpers/test-env.cjs');
+const { runCliSpawn, runGroupStatusDirect, runAcmInProcess } = require('./helpers/test-env.cjs');
 
 console.log('=== Starting Non-Git Environment Compatibility E2E Tests ===');
 
@@ -39,7 +39,7 @@ async function runTests() {
 
     // 2. status (Non-Git Memory Viewer mode)
     console.log('[Step 2] Running status (Non-Git Memory Viewer mode)');
-    const statusRes = runCliSpawn(['status'], tempDir);
+    const statusRes = runGroupStatusDirect([], tempDir);
 
     assert.strictEqual(statusRes.status, 0, `status failed: ${statusRes.stderr || statusRes.stdout}`);
     assert.ok(
@@ -49,9 +49,9 @@ async function runTests() {
     assert.ok(statusRes.stdout.includes('Working Memory'), 'Working Memory section missing');
     console.log('[PASS] status Non-Git Memory Viewer verified.');
 
-    // 3. status --compact
+    // 3. status --compact (단일 프로세스 직접 실행)
     console.log('[Step 3] Running status --compact');
-    const compactRes = runCliSpawn(['status', '--compact'], tempDir);
+    const compactRes = runGroupStatusDirect(['--compact'], tempDir);
 
     assert.strictEqual(compactRes.status, 0, `status --compact failed: ${compactRes.stderr || compactRes.stdout}`);
     assert.ok(compactRes.stdout.includes('[Non-Git]'), 'Compact Non-Git prefix missing');
@@ -89,19 +89,19 @@ async function runTests() {
     const koInitRes = await runAcmInProcess(['init', '--lang=ko', '--force', '--non-interactive'], tempDir);
     assert.strictEqual(koInitRes.status, 0, 'Korean Non-Git init failed');
 
-    const koStatusRes = runCliSpawn(['status'], tempDir);
+    const koStatusRes = runGroupStatusDirect([], tempDir);
     assert.strictEqual(koStatusRes.status, 0, 'Korean Non-Git status failed');
     assert.ok(koStatusRes.stdout.includes('비-Git 모드'), 'Korean Non-Git viewer header missing');
     assert.ok(koStatusRes.stdout.includes('작업 기억 정본'), 'Korean Working Memory label missing');
 
-    const koCompactRes = runCliSpawn(['status', '--compact'], tempDir);
+    const koCompactRes = runGroupStatusDirect(['--compact'], tempDir);
     assert.strictEqual(koCompactRes.status, 0, 'Korean Non-Git status --compact failed');
     assert.ok(koCompactRes.stdout.includes('[비-Git 환경]'), 'Korean compact header missing');
     console.log('[PASS] Korean Non-Git viewer verified.');
 
     // 7.5 acm id command in Non-Git directory
     console.log('[Step 7.5] Running acm id in Non-Git directory');
-    const idRes = runCliSpawn(['id', 'pattern', '--count=2', '--json'], tempDir);
+    const idRes = await runAcmInProcess(['id', 'pattern', '--count=2', '--json'], tempDir);
     assert.strictEqual(idRes.status, 0, `acm id failed in Non-Git directory: ${idRes.stderr || idRes.stdout}`);
     const idOut = JSON.parse(idRes.stdout);
     assert.strictEqual(idOut.ok, true);
@@ -117,14 +117,14 @@ async function runTests() {
     );
     assert.strictEqual(mdInitRes.status, 0, 'Markdown Non-Git init failed');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'Markdown Non-Git mode missing task.md');
-    const mdStatusRes = runCliSpawn(['status'], tempDir);
+    const mdStatusRes = runGroupStatusDirect([], tempDir);
     assert.strictEqual(mdStatusRes.status, 0, 'Markdown Non-Git status failed');
     assert.ok(mdStatusRes.stdout.includes('Non-Git Mode'), 'Markdown Non-Git viewer header missing');
     console.log('[PASS] Markdown Non-Git fallback verified.');
 
-    // 8. uninstall --force rollback (실제 CLI 스모크)
+    // 8. uninstall --force rollback
     console.log('[Step 8] Running uninstall (rollback verification)');
-    const uninstallRes = runCliSpawn(['uninstall', '--force', '--no-backup'], tempDir);
+    const uninstallRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], tempDir);
 
     assert.strictEqual(uninstallRes.status, 0, `uninstall failed: ${uninstallRes.stderr || uninstallRes.stdout}`);
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), '.agents directory was not deleted');

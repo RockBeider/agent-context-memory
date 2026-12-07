@@ -1,0 +1,834 @@
+/**
+ * tests/rules-prompts-manifest.test.cjs
+ *
+ * Fast-tier verification suite for:
+ * - Distribution manifest, package.json, LICENSE, EN/KO template parity & locale key parity
+ * - @clack/prompts interactive TTY multiselect/select/confirm & readline EOF safety
+ * - Composable governance rule matrix, Activation Guard, multi-agent adapters, and 2-track detection
+ */
+
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+const os = require('os');
+const { PassThrough } = require('stream');
+const {
+  ROOT_DIR,
+  initGitRepoFast,
+  runCliSpawn,
+  runAcmInProcess,
+  driveTtyPrompt,
+} = require('./helpers/test-env.cjs');
+
+console.log('=== Starting ACM Rules, Prompts, Locale & Manifest Fast Tests ===');
+
+const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
+
+// 1. Verify required repository & distribution files exist
+const requiredFiles = [
+  'package.json',
+  'README.md',
+  'README.ko.md',
+  'LICENSE',
+  'AGENTS.md',
+  'bin/agent-context-memory.js',
+  'scripts/acm/i18n.cjs',
+  'scripts/acm/locales/en.cjs',
+  'scripts/acm/locales/ko.cjs',
+  'scripts/acm/install-template.cjs',
+  'scripts/acm/uninstall-template.cjs',
+  'scripts/acm/acm-manifest.cjs',
+  'scripts/acm/backup-archive.cjs',
+  'scripts/acm/backup-git.cjs',
+  'scripts/acm/acm-db-cli.cjs',
+  'scripts/acm/mcp-server.cjs',
+  'scripts/acm/cli-viewer.cjs',
+  'scripts/acm/ui-viewer.cjs',
+  'scripts/acm/viewer/read-model.cjs',
+  'scripts/acm/viewer/ui-bundle.cjs',
+  'scripts/acm/viewer/ui-template.cjs',
+  'scripts/acm/group-status.cjs',
+  'scripts/acm/smart-pull.cjs',
+  'scripts/acm/audit-push.cjs',
+  'scripts/acm/check-git.cjs',
+  'scripts/acm/rule-composer.cjs',
+  'scripts/acm/agent-profiles.cjs',
+  'scripts/acm/sync-agent-rules.cjs',
+  'scripts/acm/storage/id-utils.cjs',
+  'scripts/acm/storage/config.cjs',
+  'scripts/acm/storage/memory-store.cjs',
+  'scripts/acm/storage/sqlite-provider.cjs',
+  'scripts/acm/storage/markdown-bridge.cjs',
+  'scripts/acm/storage/markdown-provider.cjs',
+  'scripts/acm/storage/secret-scrubber.cjs',
+  'scripts/acm/storage/git-orphan-sync.cjs',
+  'scripts/acm/cloud-cli.cjs',
+  'scripts/acm/cloud/credentials.cjs',
+  'scripts/acm/cloud/project-identity.cjs',
+  'scripts/acm/cloud/merge-engine.cjs',
+  'scripts/acm/cloud/bundle-engine.cjs',
+  'scripts/acm/cloud/provider-registry.cjs',
+  'scripts/acm/cloud/providers/local-folder.cjs',
+  'scripts/acm/cloud/providers/github-vault.cjs',
+  'scripts/acm/cloud/cloud-sync.cjs',
+  '.agents/acm/ACM_GOVERNANCE.md',
+  'acm-template/AGENTS.md',
+  'acm-template/.agents/acm/ACM_GOVERNANCE.md',
+  'acm-template/.agents/acm/task/task.md',
+  'acm-template/.agents/acm/task/task-completed.md',
+  'acm-template/.agents/acm/memory/patterns-index.md',
+  'acm-template/.agents/acm/memory/patterns/P-00-sample-pattern.md',
+  'acm-template/.agents/acm/memory/project-changelog.md',
+  'acm-template/locales/ko/AGENTS.md',
+  'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md',
+  'acm-template/locales/ko/.agents/acm/task/task.md',
+  'acm-template/locales/ko/.agents/acm/task/task-completed.md',
+  'acm-template/locales/ko/.agents/acm/memory/patterns-index.md',
+  'acm-template/locales/ko/.agents/acm/memory/patterns/P-00-sample-pattern.md',
+  'acm-template/locales/ko/.agents/acm/memory/project-changelog.md',
+];
+
+for (const rel of requiredFiles) {
+  const fullPath = path.join(ROOT_DIR, rel);
+  assert.ok(fs.existsSync(fullPath), `Missing required file: ${rel}`);
+}
+assert.ok(
+  !fs.existsSync(path.join(ROOT_DIR, 'rules')),
+  'Legacy top-level rules/ directory still exists'
+);
+assert.ok(
+  !fs.existsSync(path.join(ROOT_DIR, 'acm-template/rules')),
+  'Legacy acm-template/rules/ directory still exists'
+);
+assert.ok(
+  !fs.existsSync(path.join(ROOT_DIR, 'acm-template/scripts')),
+  'Duplicate acm-template/scripts/ directory still exists'
+);
+assert.ok(
+  !fs.existsSync(path.join(ROOT_DIR, 'acm-template/.agents/acm/memory/patterns/P-01-git-pager-freeze-fix.md')),
+  'Real numbered pattern file (P-01) leaked into acm-template'
+);
+
+const normalizeEol = (s) => s.replace(/\r\n/g, '\n');
+for (const fileMeta of ACM_MANIFEST.files) {
+  const srcRel = fileMeta.src || fileMeta.path;
+  const rootScriptPath = path.join(ROOT_DIR, srcRel);
+  assert.ok(fs.existsSync(rootScriptPath), `Missing manifest script in root scripts/acm/: ${srcRel}`);
+}
+
+const sharedAgentFiles = [
+  'acm/ACM_GOVERNANCE.md',
+];
+for (const relAgent of sharedAgentFiles) {
+  const rootContent = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, '.agents', relAgent), 'utf-8'));
+  const tplContent = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', '.agents', relAgent), 'utf-8'));
+  assert.strictEqual(tplContent, rootContent, `.agents mismatch between root and acm-template: ${relAgent}`);
+}
+for (const obsoleteTplRel of [
+  'acm-template/.agents/rules',
+  'acm-template/.agents/agents',
+  'acm-template/.agents/skills',
+  'acm-template/.agents/hooks.json',
+  'acm-template/.agents/acm/scripts',
+  'acm-template/locales/ko/.agents/rules',
+  'acm-template/locales/ko/.agents/agents',
+  'acm-template/locales/ko/.agents/skills',
+]) {
+  assert.ok(!fs.existsSync(path.join(ROOT_DIR, obsoleteTplRel)), `Obsolete IDE asset still exists in acm-template: ${obsoleteTplRel}`);
+}
+
+// Verify manifest canonical pointer bodies match EN & KO template AGENTS.md and composed bodies match ACM_GOVERNANCE.md
+const tplAgentsEn = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'AGENTS.md'), 'utf-8'));
+const tplAgentsKo = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'locales', 'ko', 'AGENTS.md'), 'utf-8'));
+assert.ok(
+  tplAgentsEn.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedPointerBodies.en)),
+  'acm-template/AGENTS.md does not match expectedPointerBodies.en'
+);
+assert.ok(
+  tplAgentsKo.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedPointerBodies.ko)),
+  'acm-template/locales/ko/AGENTS.md does not match expectedPointerBodies.ko'
+);
+const tplGovEn = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'));
+const tplGovKo = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, 'acm-template', 'locales', 'ko', '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'));
+assert.ok(
+  tplGovEn.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.en)),
+  'acm-template/.agents/acm/ACM_GOVERNANCE.md does not match expectedBodies.en'
+);
+assert.ok(
+  tplGovKo.includes(normalizeEol(ACM_MANIFEST.governanceRules.expectedBodies.ko)),
+  'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md does not match expectedBodies.ko'
+);
+
+// Verify locale catalog key parity between en.cjs and ko.cjs
+const enCatalog = require('../scripts/acm/locales/en.cjs');
+const koCatalog = require('../scripts/acm/locales/ko.cjs');
+function collectKeys(obj, prefix = '') {
+  const keys = [];
+  for (const [k, v] of Object.entries(obj)) {
+    const full = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      keys.push(...collectKeys(v, full));
+    } else {
+      keys.push(full);
+    }
+  }
+  return keys.sort();
+}
+assert.deepStrictEqual(collectKeys(koCatalog), collectKeys(enCatalog), 'en.cjs and ko.cjs locale keys are out of sync');
+console.log('[PASS] Required files, sample isolation, EN/KO template parity, and 1:1 script sync verified.');
+
+// 2. Verify package.json metadata
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
+assert.strictEqual(pkg.name, 'agent-context-memory', 'package.json name mismatch');
+assert.strictEqual(pkg.license, 'MIT', 'package.json license mismatch');
+assert.ok(pkg.files.includes('LICENSE'), 'LICENSE missing from package.json files whitelist');
+assert.ok(pkg.files.includes('README.ko.md'), 'README.ko.md missing from package.json files whitelist');
+assert.ok(pkg.repository, 'repository field missing');
+assert.ok(pkg.publishConfig, 'publishConfig field missing');
+assert.ok(pkg.dependencies && pkg.dependencies['@clack/prompts'], '@clack/prompts dependency missing');
+console.log('[PASS] package.json metadata and dependencies verified.');
+
+// 3. Verify LICENSE integrity
+const license = fs.readFileSync(path.join(ROOT_DIR, 'LICENSE'), 'utf-8');
+assert.ok(license.includes('MIT License'), 'MIT License text missing from LICENSE');
+assert.ok(license.includes('Rock Beider'), 'Author missing from LICENSE');
+console.log('[PASS] LICENSE integrity verified.');
+
+async function runTests() {
+  const createMockTTY = () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    input.isTTY = true;
+    input.setRawMode = () => input;
+    output.isTTY = true;
+    return { input, output };
+  };
+
+  // 4. @clack/prompts interactive multiselect & non-interactive fallback
+  console.log('[Stage 1] @clack/prompts interactive multiselect, backup prompts, cancel, and fallback verification');
+  const {
+    loadClack,
+    promptCustomRuleFile,
+    resolveTargetRuleFiles,
+    resolveInstallTargets,
+    isInteractiveTerminal,
+    promptConfirm: promptRuleConfirm,
+  } = require('../scripts/acm/sync-agent-rules.cjs');
+  const {
+    install: runInstallApi,
+    promptLanguage,
+    promptStorageProvider,
+    promptBackupRestore,
+  } = require('../scripts/acm/install-template.cjs');
+  const {
+    uninstall: runUninstallApi,
+    promptConfirm: promptUninstallConfirm,
+    promptBackupConfirm,
+    promptBackupTarget,
+  } = require('../scripts/acm/uninstall-template.cjs');
+
+  const clack = await loadClack();
+  assert.ok(clack && typeof clack.multiselect === 'function', '@clack/prompts dynamic import failed');
+  assert.ok(typeof clack.intro === 'function' && typeof clack.spinner === 'function', '@clack/prompts API missing');
+
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x1b[B', ' ', '\r']);
+    try {
+      const selectedRules = await promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
+      assert.deepStrictEqual(
+        selectedRules,
+        ['AGENTS.md', 'CLAUDE.md'],
+        `Clack multiselect mismatch: ${JSON.stringify(selectedRules)}`
+      );
+    } finally {
+      stop();
+    }
+  }
+
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x03']);
+    try {
+      const cancelledResult = await promptCustomRuleFile({ input, output, silent: true, lang: 'en' });
+      assert.strictEqual(cancelledResult, null, 'Clack cancel did not return null');
+    } finally {
+      stop();
+    }
+  }
+
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-empty-fallback-'));
+  try {
+    const fallbackFiles = await resolveTargetRuleFiles(emptyDir, { nonInteractive: true, silent: true });
+    assert.deepStrictEqual(fallbackFiles, ['AGENTS.md'], 'Non-interactive fallback to AGENTS.md failed');
+  } finally {
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+
+  // Mock TTY tests for backup confirm, target select, and restore select prompts
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\r']);
+    try {
+      assert.strictEqual(
+        await promptBackupConfirm({ input, output, lang: 'en' }),
+        true,
+        'promptBackupConfirm default Enter did not select true'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['n\r']);
+    try {
+      assert.strictEqual(
+        await promptBackupConfirm({ input, output, lang: 'en' }),
+        false,
+        'promptBackupConfirm n did not select false'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x03']);
+    try {
+      assert.strictEqual(
+        await promptBackupConfirm({ input, output, lang: 'en' }),
+        null,
+        'promptBackupConfirm Ctrl+C did not return null'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\r']);
+    try {
+      assert.strictEqual(
+        await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+        'local',
+        'promptBackupTarget default Enter did not select local'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+    try {
+      assert.strictEqual(
+        await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+        'git',
+        'promptBackupTarget Down+Enter did not select git'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x03']);
+    try {
+      assert.strictEqual(
+        await promptBackupTarget({ input, output, lang: 'en', branch: 'acm-backups' }),
+        null,
+        'promptBackupTarget Ctrl+C did not return null'
+      );
+    } finally {
+      stop();
+    }
+  }
+
+  const sampleBackups = [
+    {
+      source: 'local',
+      name: '.acm-backup-20261125_120000.zip',
+      format: 'zip',
+      sizeBytes: 2048,
+      createdAt: '2026-11-25T12:00:00.000Z',
+    },
+  ];
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\r']);
+    try {
+      const selected = await promptBackupRestore(sampleBackups, { input, output, lang: 'en' });
+      assert.strictEqual(selected && selected.name, sampleBackups[0].name, 'promptBackupRestore default Enter failed');
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+    try {
+      assert.strictEqual(
+        await promptBackupRestore(sampleBackups, { input, output, lang: 'en' }),
+        false,
+        'promptBackupRestore fresh option did not return false'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x03']);
+    try {
+      assert.strictEqual(
+        await promptBackupRestore(sampleBackups, { input, output, lang: 'en' }),
+        null,
+        'promptBackupRestore Ctrl+C did not return null'
+      );
+    } finally {
+      stop();
+    }
+  }
+
+  // Interactive promptLanguage via mock TTY: default Enter -> 'en', Down+Enter -> 'ko', Ctrl+C -> null
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\r']);
+    try {
+      assert.strictEqual(
+        await promptLanguage({ input, output }),
+        'en',
+        'promptLanguage default Enter did not select en'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x1b[B', '\r']);
+    try {
+      assert.strictEqual(
+        await promptLanguage({ input, output }),
+        'ko',
+        'promptLanguage Down+Enter did not select ko'
+      );
+    } finally {
+      stop();
+    }
+  }
+  {
+    const { input, output } = createMockTTY();
+    const stop = driveTtyPrompt(input, output, ['\x03']);
+    try {
+      assert.strictEqual(
+        await promptLanguage({ input, output }),
+        null,
+        'promptLanguage Ctrl+C did not return null'
+      );
+    } finally {
+      stop();
+    }
+  }
+
+  // Invalid --lang rejection
+  const invalidLangDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-invalid-lang-'));
+  try {
+    const invalidLangRes = await runAcmInProcess(['init', '--lang=fr', '--non-interactive'], invalidLangDir);
+    assert.strictEqual(invalidLangRes.status, 1, 'Invalid --lang=fr should exit with code 1');
+  } finally {
+    fs.rmSync(invalidLangDir, { recursive: true, force: true });
+  }
+
+  console.log('[PASS] @clack/prompts rule multiselect, backup/language prompts, cancel, and fallback verified.');
+
+  // 5. Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety
+  console.log('[Stage 2] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety');
+  {
+    const { input, output } = createMockTTY();
+    assert.strictEqual(isInteractiveTerminal({ input, output, env: {} }), true, 'Mock TTY should be interactive');
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: {}, nonInteractive: true, forceInteractive: true, isInteractive: true }),
+      false,
+      'nonInteractive must override forceInteractive and isInteractive'
+    );
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: { ACM_NON_INTERACTIVE: '1' } }),
+      false,
+      'ACM_NON_INTERACTIVE=1 should disable interactive mode'
+    );
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: { CI: 'true' } }),
+      false,
+      'CI=true should disable interactive mode'
+    );
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: { GITHUB_ACTIONS: 'true' } }),
+      false,
+      'GITHUB_ACTIONS=true should disable interactive mode'
+    );
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: { TERM: 'dumb' } }),
+      false,
+      'TERM=dumb should disable interactive mode'
+    );
+    assert.strictEqual(
+      isInteractiveTerminal({ input, output, env: { CI: 'true' }, forceInteractive: true }),
+      true,
+      'forceInteractive should override CI env when nonInteractive is not set'
+    );
+  }
+
+  const ttyUninstallDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-tty-noninteractive-'));
+  try {
+    await runInstallApi(ttyUninstallDir, { nonInteractive: true, noRestoreBackup: true, lang: 'en' });
+    const agentsPath = path.join(ttyUninstallDir, 'AGENTS.md');
+    const agentsContent = fs.readFileSync(agentsPath, 'utf-8');
+    fs.writeFileSync(
+      agentsPath,
+      agentsContent.replace('<!-- ACM_GOVERNANCE_END -->', '\n7. [User Custom Drift]\n<!-- ACM_GOVERNANCE_END -->'),
+      'utf-8'
+    );
+
+    const { input, output } = createMockTTY();
+    const unRes = await runUninstallApi(ttyUninstallDir, {
+      nonInteractive: true,
+      input,
+      output,
+      env: {},
+    });
+    assert.strictEqual(unRes.success, true, 'Mock TTY nonInteractive uninstall should succeed without prompt hang');
+    assert.ok(
+      unRes.stats.backups.some((b) => b.endsWith('.zip')),
+      'Mock TTY nonInteractive uninstall should create default zip backup'
+    );
+    assert.ok(
+      unRes.stats.ruleActions.some((a) => a.status === 'PRESERVED'),
+      'nonInteractive uninstall without --force must preserve MODIFIED rule block'
+    );
+    assert.ok(
+      fs.readFileSync(agentsPath, 'utf-8').includes('7. [User Custom Drift]'),
+      'Modified AGENTS.md governance block was unexpectedly deleted'
+    );
+    assert.ok(!fs.existsSync(path.join(ttyUninstallDir, '.agents', 'acm')), '.agents/acm should be removed');
+  } finally {
+    fs.rmSync(ttyUninstallDir, { recursive: true, force: true });
+  }
+
+  // Early EOF (.end()) on all readline fallback prompts resolves cleanly without hanging
+  {
+    const { input, output } = createMockTTY();
+    const p = promptLanguage({ useClack: false, input, output });
+    input.end();
+    assert.strictEqual(await p, null, 'promptLanguage fallback should return null on EOF');
+  }
+  {
+    const { input, output } = createMockTTY();
+    const p = promptStorageProvider({ useClack: false, input, output, lang: 'en' });
+    input.end();
+    assert.strictEqual(await p, null, 'promptStorageProvider fallback should return null on EOF');
+  }
+  {
+    const { input, output } = createMockTTY();
+    const p = promptCustomRuleFile({ useClack: false, input, output, silent: true, lang: 'en' });
+    input.end();
+    assert.strictEqual(await p, null, 'promptCustomRuleFile fallback should return null on EOF');
+  }
+  {
+    const { input, output } = createMockTTY();
+    const p = promptUninstallConfirm('Confirm? ', { input, output });
+    input.end();
+    assert.strictEqual(await p, false, 'uninstall promptConfirm should return false on EOF');
+  }
+  {
+    const { input, output } = createMockTTY();
+    const p = promptRuleConfirm('Confirm? ', { input, output });
+    input.end();
+    assert.strictEqual(await p, false, 'rules promptConfirm should return false on EOF');
+  }
+
+  const { promptUserResolution } = require('../scripts/acm/smart-pull.cjs');
+  {
+    const { input, output } = createMockTTY();
+    const p = promptUserResolution('ours', 'theirs', 'src/a.js', 1, { input, output, silent: true });
+    input.end();
+    assert.strictEqual(await p, null, 'promptUserResolution should return null on EOF');
+  }
+  console.log('[PASS] Non-interactive terminal detection, mock TTY uninstall, and readline EOF safety verified.');
+
+  // 6. Composable rules matrix, Activation Guard, and multi-agent adapters
+  console.log('[Stage 3] Composable rule matrix, Activation Guard, and multi-agent rule adapters');
+  const { composeGovernanceRule } = require('../scripts/acm/rule-composer.cjs');
+  const { scanPresetRules: scanRulesForAdapters } = require('../scripts/acm/sync-agent-rules.cjs');
+
+  const enSqliteOnly = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: false });
+  assert.ok(enSqliteOnly.includes('0. [Activation Guard]') && enSqliteOnly.includes('.agents/acm/config.json'));
+  assert.ok(enSqliteOnly.includes('never hand-create or hand-edit Markdown memory files'));
+  assert.ok(!enSqliteOnly.includes('patterns-index.md'));
+  assert.ok(!enSqliteOnly.includes('6. [Cloud Sync]'));
+
+  const koSqliteProjCloud = composeGovernanceRule({ lang: 'ko', storageProvider: 'sqlite', markdownProjection: true, hasGit: false, cloudEnabled: true });
+  assert.ok(koSqliteProjCloud.includes('0. [활성화 가드]'));
+  assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
+  assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('npm run acm:commit'));
+  assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
+
+  const enMarkdown = composeGovernanceRule({ lang: 'en', storageProvider: 'markdown', markdownProjection: false, hasGit: true, cloudEnabled: false });
+  assert.ok(enMarkdown.includes('patterns-index.md') && enMarkdown.includes('ADR Index Map'));
+
+  const adapterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-multi-agent-'));
+  try {
+    initGitRepoFast(adapterDir);
+    fs.mkdirSync(path.join(adapterDir, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(adapterDir, '.windsurf'), { recursive: true });
+    fs.mkdirSync(path.join(adapterDir, '.github'), { recursive: true });
+    fs.mkdirSync(path.join(adapterDir, '.agents', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(adapterDir, '.github', 'copilot-instructions.md'), '# Existing Copilot\n', 'utf-8');
+    fs.writeFileSync(path.join(adapterDir, '.agents', 'rules', 'existing-host.md'), '# Host Rule\n', 'utf-8');
+    fs.writeFileSync(path.join(adapterDir, 'package.json'), JSON.stringify({ name: 'adapter-app', version: '1.0.0' }, null, 2));
+
+    const scannedAdapters = scanRulesForAdapters(adapterDir);
+    assert.ok(scannedAdapters.includes('.cursor/rules/acm-governance.mdc'), 'Failed to detect .cursor/rules/acm-governance.mdc from .cursor/');
+    assert.ok(scannedAdapters.includes('.windsurf/rules/acm-governance.md'), 'Failed to detect .windsurf/rules/acm-governance.md from .windsurf/');
+    assert.ok(scannedAdapters.includes('.github/copilot-instructions.md'), 'Failed to detect .github/copilot-instructions.md');
+    assert.ok(!scannedAdapters.includes('.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md must not be auto-selected solely from .agents/rules/');
+
+    const multiRuleArg = '.cursor/rules/acm-governance.mdc,.windsurf/rules/acm-governance.md,.github/copilot-instructions.md,CLAUDE.local.md,.agents/rules/acm-governance.md';
+    const adapterInitRes = await runAcmInProcess(
+      ['init', '--non-interactive', '--no-restore-backup', `--rule-file=${multiRuleArg}`],
+      adapterDir
+    );
+    assert.strictEqual(adapterInitRes.status, 0, adapterInitRes.stderr || adapterInitRes.stdout);
+
+    const cursorMdc = fs.readFileSync(path.join(adapterDir, '.cursor', 'rules', 'acm-governance.mdc'), 'utf-8');
+    assert.ok(cursorMdc.startsWith('---') && cursorMdc.includes('alwaysApply: true') && cursorMdc.includes('ACM_GOVERNANCE_START'));
+    const windsurfRule = fs.readFileSync(path.join(adapterDir, '.windsurf', 'rules', 'acm-governance.md'), 'utf-8');
+    assert.ok(windsurfRule.startsWith('---') && windsurfRule.includes('trigger: always_on') && windsurfRule.includes('ACM_GOVERNANCE_START'));
+    const agyLocalRule = fs.readFileSync(path.join(adapterDir, '.agents', 'rules', 'acm-governance.md'), 'utf-8');
+    assert.ok(agyLocalRule.startsWith('---') && agyLocalRule.includes('trigger: always_on'));
+    assert.ok(fs.existsSync(path.join(adapterDir, 'CLAUDE.local.md')));
+
+    const giAdapter = fs.readFileSync(path.join(adapterDir, '.gitignore'), 'utf-8');
+    assert.ok(giAdapter.includes('/CLAUDE.local.md'), 'CLAUDE.local.md not added to .gitignore');
+    assert.ok(giAdapter.includes('/.agents/rules/acm-governance.md'), '.agents/rules/acm-governance.md not added to .gitignore');
+
+    const adapterUnRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], adapterDir);
+    assert.strictEqual(adapterUnRes.status, 0, adapterUnRes.stderr || adapterUnRes.stdout);
+    assert.ok(!fs.existsSync(path.join(adapterDir, '.cursor', 'rules', 'acm-governance.mdc')), '.cursor/rules/acm-governance.mdc not removed on uninstall');
+    assert.ok(!fs.existsSync(path.join(adapterDir, '.windsurf', 'rules', 'acm-governance.md')), '.windsurf/rules/acm-governance.md not removed on uninstall');
+    assert.ok(!fs.existsSync(path.join(adapterDir, 'CLAUDE.local.md')), 'CLAUDE.local.md not removed on uninstall');
+    assert.ok(!fs.existsSync(path.join(adapterDir, '.agents', 'rules', 'acm-governance.md')), '.agents/rules/acm-governance.md not removed on uninstall');
+    const copilotRestored = fs.readFileSync(path.join(adapterDir, '.github', 'copilot-instructions.md'), 'utf-8');
+    assert.ok(copilotRestored.includes('# Existing Copilot') && !copilotRestored.includes('ACM_GOVERNANCE_START'));
+    if (fs.existsSync(path.join(adapterDir, '.gitignore'))) {
+      const giAfterUn = fs.readFileSync(path.join(adapterDir, '.gitignore'), 'utf-8');
+      assert.ok(!giAfterUn.includes('/CLAUDE.local.md'));
+      assert.ok(!giAfterUn.includes('/.agents/rules/acm-governance.md'));
+    }
+    console.log('[PASS] Composable rule matrix, Activation Guard, and multi-agent adapters verified.');
+  } finally {
+    fs.rmSync(adapterDir, { recursive: true, force: true });
+  }
+
+  // 7. 2-track agent detection, dedicated entry isolation, multiple/unreadable prompts & --agent flag
+  console.log('[Stage 4] 2-track agent detection, dedicated isolation, ambiguous prompt, and --agent CLI');
+  const { detectProjectAgents, parseAgentFlag } = require('../scripts/acm/agent-profiles.cjs');
+
+  for (const setupCase of [
+    {
+      name: 'claude-md',
+      prep: (d) => fs.writeFileSync(path.join(d, 'CLAUDE.md'), '# Existing Claude\n', 'utf-8'),
+      expectedRule: 'CLAUDE.md',
+      expectedAgent: 'claude',
+    },
+    {
+      name: 'claude-dir',
+      prep: (d) => fs.mkdirSync(path.join(d, '.claude'), { recursive: true }),
+      expectedRule: 'CLAUDE.md',
+      expectedAgent: 'claude',
+    },
+    {
+      name: 'gemini-md',
+      prep: (d) => fs.writeFileSync(path.join(d, 'GEMINI.md'), '# Existing Gemini\n', 'utf-8'),
+      expectedRule: 'GEMINI.md',
+      expectedAgent: 'gemini',
+    },
+    {
+      name: 'cline-dir',
+      prep: (d) => fs.mkdirSync(path.join(d, '.roo'), { recursive: true }),
+      expectedRule: '.clinerules',
+      expectedAgent: 'cline',
+    },
+  ]) {
+    const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), `acm-detect-${setupCase.name}-`));
+    try {
+      setupCase.prep(caseDir);
+      const det = detectProjectAgents(caseDir);
+      assert.strictEqual(det.status, 'single', `${setupCase.name} expected single detection`);
+      assert.deepStrictEqual(det.agents, [setupCase.expectedAgent]);
+      assert.deepStrictEqual(det.ruleFiles, [setupCase.expectedRule]);
+
+      const res = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], caseDir);
+      assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+      assert.ok(!fs.existsSync(path.join(caseDir, 'AGENTS.md')), `${setupCase.name} must NOT create AGENTS.md`);
+      assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'hooks.json')), `${setupCase.name} must NOT create hooks.json`);
+      assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'rules')), `${setupCase.name} must NOT create .agents/rules`);
+      const entryContent = fs.readFileSync(path.join(caseDir, setupCase.expectedRule), 'utf-8');
+      assert.ok(entryContent.includes('.agents/acm/ACM_GOVERNANCE.md') && entryContent.includes('[Activation Guard]'));
+      assert.ok(!entryContent.includes('[3-Tier Memory & Immutable IDs]'), `${setupCase.expectedRule} should contain pointer only`);
+      assert.ok(
+        fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[3-Tier Memory & Immutable IDs]')
+      );
+    } finally {
+      fs.rmSync(caseDir, { recursive: true, force: true });
+    }
+  }
+
+  for (const stdName of ['.cursor', '.windsurf', '.github/copilot-instructions.md']) {
+    const stdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-detect-std-'));
+    try {
+      if (stdName.endsWith('.md')) {
+        fs.mkdirSync(path.join(stdDir, '.github'), { recursive: true });
+        fs.writeFileSync(path.join(stdDir, stdName), '# Copilot\n', 'utf-8');
+      } else {
+        fs.mkdirSync(path.join(stdDir, stdName), { recursive: true });
+      }
+      const det = detectProjectAgents(stdDir);
+      assert.strictEqual(det.status, 'single', `${stdName} expected single standard detection`);
+      assert.deepStrictEqual(det.agents, ['standard']);
+      assert.deepStrictEqual(det.ruleFiles, ['AGENTS.md']);
+
+      const res = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], stdDir);
+      assert.strictEqual(res.status, 0, res.stderr || res.stdout);
+      assert.ok(fs.existsSync(path.join(stdDir, 'AGENTS.md')), `${stdName} should apply pointer to AGENTS.md`);
+      assert.ok(!fs.existsSync(path.join(stdDir, '.cursor', 'rules', 'acm-governance.mdc')), 'Should not create .cursor/rules/acm-governance.mdc by default');
+    } finally {
+      fs.rmSync(stdDir, { recursive: true, force: true });
+    }
+  }
+
+  const multiDetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-detect-multi-'));
+  try {
+    fs.writeFileSync(path.join(multiDetDir, 'CLAUDE.md'), '# Team Claude\n', 'utf-8');
+    fs.writeFileSync(path.join(multiDetDir, 'AGENTS.md'), '# Team Agents\n', 'utf-8');
+    const detMulti = detectProjectAgents(multiDetDir);
+    assert.strictEqual(detMulti.status, 'multiple');
+    assert.ok(detMulti.agents.includes('claude') && detMulti.agents.includes('standard'));
+
+    {
+      const { input, output } = createMockTTY();
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        const interactiveRes = await resolveInstallTargets(multiDetDir, {
+          input,
+          output,
+          env: {},
+          silent: true,
+          lang: 'en',
+        });
+        assert.ok(interactiveRes && interactiveRes.ruleFiles.includes('AGENTS.md') && interactiveRes.ruleFiles.includes('CLAUDE.md'));
+        assert.strictEqual(interactiveRes.source, 'prompt');
+      } finally {
+        stop();
+      }
+    }
+
+    const nonIntMultiRes = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], multiDetDir);
+    assert.strictEqual(nonIntMultiRes.status, 0, nonIntMultiRes.stderr || nonIntMultiRes.stdout);
+    assert.strictEqual(fs.readFileSync(path.join(multiDetDir, 'CLAUDE.md'), 'utf-8'), '# Team Claude\n', 'Non-interactive ambiguous fallback must not alter CLAUDE.md');
+    assert.ok(fs.readFileSync(path.join(multiDetDir, 'AGENTS.md'), 'utf-8').includes('.agents/acm/ACM_GOVERNANCE.md'));
+  } finally {
+    fs.rmSync(multiDetDir, { recursive: true, force: true });
+  }
+
+  const unreadableMockTarget = path.join(os.tmpdir(), 'acm-unreadable-mock');
+  const unreadableDet = detectProjectAgents(unreadableMockTarget, {
+    fsImpl: {
+      existsSync: () => true,
+      readdirSync: () => {
+        const err = new Error('EACCES: permission denied');
+        err.code = 'EACCES';
+        throw err;
+      },
+    },
+  });
+  assert.strictEqual(unreadableDet.status, 'unreadable');
+  const unreadableFallback = await resolveInstallTargets(unreadableMockTarget, {
+    nonInteractive: true,
+    silent: true,
+    fsImpl: {
+      existsSync: () => true,
+      readdirSync: () => {
+        const err = new Error('EACCES: permission denied');
+        err.code = 'EACCES';
+        throw err;
+      },
+    },
+  });
+  assert.deepStrictEqual(unreadableFallback.ruleFiles, ['AGENTS.md']);
+
+  const agentFlagDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-agent-flag-'));
+  try {
+    const badAgentRes = runCliSpawn(['init', '--non-interactive', '--agent=nonexistent-ai'], agentFlagDir);
+    assert.strictEqual(badAgentRes.status, 1, 'Invalid --agent must exit with status 1');
+
+    const goodAgentRes = await runAcmInProcess(
+      ['init', '--non-interactive', '--no-restore-backup', '--agent=claude,gemini'],
+      agentFlagDir
+    );
+    assert.strictEqual(goodAgentRes.status, 0, goodAgentRes.stderr || goodAgentRes.stdout);
+    assert.ok(fs.existsSync(path.join(agentFlagDir, 'CLAUDE.md')));
+    assert.ok(fs.existsSync(path.join(agentFlagDir, 'GEMINI.md')));
+    assert.ok(!fs.existsSync(path.join(agentFlagDir, 'AGENTS.md')), '--agent=claude,gemini must not create AGENTS.md');
+    assert.deepStrictEqual(parseAgentFlag('antigravity,claude').ruleFiles, ['AGENTS.md', 'CLAUDE.md']);
+  } finally {
+    fs.rmSync(agentFlagDir, { recursive: true, force: true });
+  }
+
+  console.log('[PASS] Composable rule matrix, 2-track detection, isolated pointers, and --agent CLI verified.');
+
+  // 8. smart-pull.cjs conflict resolution & branch validation unit tests
+  const { tryResolveJsxProps, tryResolveFunctionBlocks, isValidBranchName } = require('../scripts/acm/smart-pull.cjs');
+  assert.strictEqual(isValidBranchName('feature/ok-1'), true, 'C02 valid branch rejected');
+  assert.strictEqual(isValidBranchName('--upload-pack=evil'), false, 'C02 leading dash branch flag not blocked');
+  assert.strictEqual(isValidBranchName('main;whoami'), false, 'C02 invalid branch name not blocked');
+  assert.strictEqual(isValidBranchName('main && echo pwn'), false, 'C02 shell metachar branch name not blocked');
+  assert.strictEqual(
+    tryResolveJsxProps('<Button className="btn primary" onClick={a}>', '<Button className="btn primary" disabled>'),
+    '<Button className="btn primary" disabled onClick={a}>',
+    'H1 JSX props merge failed'
+  );
+  assert.strictEqual(
+    tryResolveJsxProps('<Button variant="primary">', '<Button variant="secondary">'),
+    null,
+    'H1 conflicting JSX props should return null'
+  );
+  assert.strictEqual(
+    tryResolveJsxProps('<Button className="btn primary">', '<Button className="btn secondary">'),
+    null,
+    'H1 conflicting spaced JSX props should return null'
+  );
+  assert.strictEqual(
+    tryResolveFunctionBlocks('if (a) { return 1; }', 'if (b) { return 2; }'),
+    null,
+    'H2 control flow statement mistaken for method'
+  );
+  assert.strictEqual(
+    tryResolveFunctionBlocks('function foo() { return 1; }', 'function foo() { return 2; }'),
+    null,
+    'H2 duplicate function name should return null'
+  );
+  assert.strictEqual(
+    tryResolveFunctionBlocks('function foo() {}', 'function bar() {}'),
+    'function bar() {}\n\nfunction foo() {}',
+    'H2 distinct functions merge failed'
+  );
+  console.log('[PASS] smart-pull branch validation, JSX props merge, and function block merge verified.');
+  console.log('=== All Rules, Prompts, Locale & Manifest Tests Passed ===\n');
+}
+
+runTests().catch((err) => {
+  console.error('[TEST FAILED]', err);
+  process.exit(1);
+});

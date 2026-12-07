@@ -20,9 +20,12 @@ const {
   discoverGitBackups,
   readGitBackupBuffer,
 } = require('../scripts/acm/backup-git.cjs');
+const { resolveGitRefInGitDirFast } = require('../scripts/acm/check-git.cjs');
 const {
   runGitFast,
   initGitRepoFast,
+  cloneGitRepoFast,
+  pushLocalBranchFast,
   runCliSpawn,
   runAcmInProcess,
 } = require('./helpers/test-env.cjs');
@@ -129,23 +132,47 @@ async function runTests() {
 
       const gitDiscovered = discoverGitBackups(dir, { fetchRemote: false });
       assert.strictEqual(gitDiscovered.length, 1, 'Expected 1 backup on acm-backups orphan branch');
-      const remoteLs = runGitFast(dir, ['ls-remote', remoteDir, 'refs/heads/acm-backups']);
-      assert.ok(remoteLs, 'acm-backups branch not pushed to bare remote');
+      const remoteBackupSha = resolveGitRefInGitDirFast(remoteDir, remoteDir, 'refs/heads/acm-backups');
+      assert.ok(remoteBackupSha, 'acm-backups branch not pushed to bare remote');
+      const bareFsck = runGitFast(remoteDir, ['fsck', '--full'], { fullResult: true });
+      assert.strictEqual(bareFsck.status, 0, `Bare remote fsck failed: ${bareFsck.stderr || bareFsck.stdout}`);
+
+      // 표준 git fetch(ls-remote 제거 단일 fetch) 폴백 경로 호환성 1회 스모크 검증
+      const prevDisableFastPath = process.env.ACM_DISABLE_LOCAL_REMOTE_FASTPATH;
+      process.env.ACM_DISABLE_LOCAL_REMOTE_FASTPATH = '1';
+      try {
+        const fallbackDiscovered = discoverGitBackups(dir, { fetchRemote: true });
+        assert.strictEqual(fallbackDiscovered.length, 1, 'Fallback git fetch discovery failed');
+      } finally {
+        if (prevDisableFastPath === undefined) {
+          delete process.env.ACM_DISABLE_LOCAL_REMOTE_FASTPATH;
+        } else {
+          process.env.ACM_DISABLE_LOCAL_REMOTE_FASTPATH = prevDisableFastPath;
+        }
+      }
+
       const gitBuf = readGitBackupBuffer(dir, gitDiscovered[0]);
       assert.ok(readZipEntries(gitBuf).some((e) => e.name === '.agents/acm/local/memory.db'));
 
-      for (let k = 1; k <= 3; k += 1) {
-        pushBackupToGit(dir, {
-          archiveBuffer: Buffer.from(`dummy-${k}`),
-          filename: `.acm-backup-20261125_15000${k}.zip`,
-          format: 'zip',
-          branch: 'acm-prune-test',
-          maxRetained: 2,
-        });
+      // 프루닝 루프는 원격이 없는 독립 로컬 저장소에서 수행해 불필요한 원격 push 3회 제거
+      const pruneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-prune-'));
+      try {
+        initGitRepoFast(pruneDir);
+        for (let k = 1; k <= 3; k += 1) {
+          pushBackupToGit(pruneDir, {
+            archiveBuffer: Buffer.from(`dummy-${k}`),
+            filename: `.acm-backup-20261125_15000${k}.zip`,
+            format: 'zip',
+            branch: 'acm-prune-test',
+            maxRetained: 2,
+          });
+        }
+        const pruned = discoverGitBackups(pruneDir, { branch: 'acm-prune-test' });
+        assert.strictEqual(pruned.length, 2, 'Git backup pruning did not cap retained count at maxRetained');
+        assert.strictEqual(pruned[0].name, '.acm-backup-20261125_150003.zip');
+      } finally {
+        fs.rmSync(pruneDir, { recursive: true, force: true });
       }
-      const pruned = discoverGitBackups(dir, { branch: 'acm-prune-test' });
-      assert.strictEqual(pruned.length, 2, 'Git backup pruning did not cap retained count at maxRetained');
-      assert.strictEqual(pruned[0].name, '.acm-backup-20261125_150003.zip');
 
       const giAfterLegacy = fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8');
       assert.ok(!giAfterLegacy.includes('/.acm-backup-*/'), 'Legacy /.acm-backup-*/ remained in .gitignore');
@@ -171,7 +198,7 @@ async function runTests() {
       fs.writeFileSync(path.join(dir, 'README.md'), '# Restore Test\n', 'utf-8');
       runGitFast(dir, ['add', '.']);
       runGitFast(dir, ['commit', '-q', '-m', 'chore: init']);
-      runGitFast(dir, ['push', '-q', '-u', 'origin', 'HEAD']);
+      pushLocalBranchFast(dir, 'origin', 'HEAD');
 
       // 2a. SQLite task + pattern -> uninstall --backup-target=both -> delete local zip -> restore from git
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
@@ -208,7 +235,7 @@ async function runTests() {
       assert.strictEqual(restoreMeta.restoredFromBackup && restoreMeta.restoredFromBackup.source, 'git');
 
       // 2b. Fresh clone from remote fetches acm-backups and restores automatically via --restore-backup=git
-      runGitFast(os.tmpdir(), ['clone', '-q', remoteDir, cloneDir]);
+      cloneGitRepoFast(remoteDir, cloneDir);
       const cloneRestoreRes = await runAcmInProcess(['init', '--non-interactive', '--restore-backup=git'], cloneDir);
       assert.strictEqual(cloneRestoreRes.status, 0, cloneRestoreRes.stderr || cloneRestoreRes.stdout);
       const cloneShow = await runAcmInProcess(['task', 'show', addedTaskCode, '--json'], cloneDir);

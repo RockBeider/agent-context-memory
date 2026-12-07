@@ -10,6 +10,7 @@ const assert = require('assert');
 const os = require('os');
 const readline = require('readline');
 const vm = require('vm');
+const { PassThrough } = require('stream');
 const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 
@@ -19,11 +20,14 @@ const {
   ROOT_DIR,
   CLI_PATH,
   FAST_GIT_ENV,
+  cloneGitRepoFast,
+  pushLocalBranchFast,
   runGitFast,
   runCliSpawn,
   runAcmInProcess,
 } = require('./helpers/test-env.cjs');
-const { buildMcpConfigSnippets } = require('../scripts/acm/mcp-server.cjs');
+const { resolveGitRefInGitDirFast } = require('../scripts/acm/check-git.cjs');
+const { buildMcpConfigSnippets, createMcpServer } = require('../scripts/acm/mcp-server.cjs');
 const { syncIdePlugins, syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
 
 const MCP_SERVER_PATH = path.join(ROOT_DIR, 'scripts', 'acm', 'mcp-server.cjs');
@@ -141,6 +145,58 @@ function parseToolPayload(resp) {
   return JSON.parse(resp.result.content[0].text);
 }
 
+/**
+ * 보조 MCP 세션(roots, plugin cwd, 재시작 복구)을 인메모리 PassThrough 스트림으로 구동한다.
+ */
+function createInMemoryMcpClient({ rootDir, acmHome, onServerRequest = null }) {
+  const clientToServer = new PassThrough();
+  const serverToClient = new PassThrough();
+  const errStream = new PassThrough();
+
+  const hadPrevHome = Object.prototype.hasOwnProperty.call(process.env, 'ACM_HOME');
+  const prevHome = process.env.ACM_HOME;
+  if (acmHome !== undefined && acmHome !== null) {
+    process.env.ACM_HOME = acmHome;
+  }
+
+  const server = createMcpServer({
+    rootDir,
+    input: clientToServer,
+    output: serverToClient,
+    errStream,
+  });
+
+  const fakeProc = {
+    stdin: clientToServer,
+    stdout: serverToClient,
+    stderr: errStream,
+    kill: () => {
+      if (!clientToServer.writableEnded) clientToServer.end();
+    },
+    once: (ev, cb) => {
+      if (ev === 'exit') {
+        server.done.then((code) => cb(code), () => cb(1));
+      }
+    },
+  };
+
+  const client = createMcpClient(fakeProc, onServerRequest);
+  const origClose = client.close.bind(client);
+  client.close = async () => {
+    try {
+      return await origClose();
+    } finally {
+      if (hadPrevHome) {
+        process.env.ACM_HOME = prevHome;
+      } else {
+        delete process.env.ACM_HOME;
+      }
+    }
+  };
+
+  return client;
+}
+
 async function runTests() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-e2e-'));
   const remoteDir = path.join(tempRoot, 'remote.git');
@@ -211,8 +267,9 @@ async function runTests() {
     // 2. Initialize bare Git remote + host SQLite workspace
     console.log('[Stage 2] Setup temp Git repo + bare remote and initialize ACM SQLite workspace');
     fs.mkdirSync(remoteDir, { recursive: true });
-    runGit(['init', '--bare'], remoteDir);
-    runGit(['clone', remoteDir, repoDir], tempRoot);
+    runGit(['init', '-q', '--bare'], remoteDir);
+    fs.writeFileSync(path.join(remoteDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf-8');
+    cloneGitRepoFast(remoteDir, repoDir, { branch: 'main' });
     fs.writeFileSync(
       path.join(repoDir, 'package.json'),
       JSON.stringify({ name: 'mcp-host-app', version: '1.0.0', scripts: {} }, null, 2)
@@ -220,7 +277,7 @@ async function runTests() {
     fs.writeFileSync(path.join(repoDir, 'README.md'), '# MCP Host App\n');
     runGit(['add', '.'], repoDir);
     runGit(['commit', '-q', '-m', 'chore: initial commit'], repoDir);
-    runGit(['push', '-u', 'origin', 'HEAD'], repoDir);
+    pushLocalBranchFast(repoDir, 'origin', 'HEAD');
 
     const initRes = await runAcmInProcess(
       ['init', '--force', '--non-interactive', '--storage=sqlite'],
@@ -472,8 +529,8 @@ async function runTests() {
     assert.ok(syncPushPayload.commitSha, 'Expected commitSha from acm_sync push');
     assert.ok(syncPushPayload.pushed >= 3, 'Expected patterns + adr + done task pushed');
 
-    const remoteBranchCheck = runGit(['ls-remote', '--heads', 'origin', 'acm-memory'], repoDir);
-    assert.ok(remoteBranchCheck.includes('refs/heads/acm-memory'), 'acm-memory branch was not pushed to bare remote');
+    const remoteBranchSha = resolveGitRefInGitDirFast(remoteDir, remoteDir, 'refs/heads/acm-memory');
+    assert.ok(remoteBranchSha, 'acm-memory branch was not pushed to bare remote');
 
     // 3-11b. acm_compact (default dryRun=true, then dryRun=false)
     const compactDryPayload = parseToolPayload(
@@ -975,23 +1032,20 @@ async function runTests() {
     // 3-13. Phase 2: Bidirectional MCP roots/list workspace auto-selection & list_changed
     console.log('[Stage 4] Verify bidirectional MCP roots/list auto-workspace selection and list_changed');
     let advertisedRoots = [repoB];
-    const rootsProc = spawn(process.execPath, [MCP_SERVER_PATH, `--root=${repoDir}`], {
-      cwd: repoDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
-    });
-    activeProc = rootsProc;
-    const rootsClient = createMcpClient(rootsProc, (srvReq) => {
-      if (srvReq.method === 'roots/list') {
-        return {
-          roots: advertisedRoots.map((p) => ({
-            uri: pathToFileURL(p).href,
-            name: path.basename(p),
-          })),
-        };
-      }
-      return {};
+    const rootsClient = createInMemoryMcpClient({
+      rootDir: repoDir,
+      acmHome: acmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return {
+            roots: advertisedRoots.map((p) => ({
+              uri: pathToFileURL(p).href,
+              name: path.basename(p),
+            })),
+          };
+        }
+        return {};
+      },
     });
 
     const rootsInit = await rootsClient.sendRequest(
@@ -1067,25 +1121,22 @@ async function runTests() {
 
     const pluginAcmHomeDir = path.join(tempRoot, 'plugin-acm-home');
     fs.mkdirSync(pluginAcmHomeDir, { recursive: true });
-    const pluginProc = spawn(process.execPath, [MCP_SERVER_PATH], {
-      cwd: pluginCwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: pluginAcmHomeDir },
-    });
-    activeProc = pluginProc;
-    const pluginClient = createMcpClient(pluginProc, (srvReq) => {
-      if (srvReq.method === 'roots/list') {
-        return {
-          roots: [
-            {
-              uri: pathToFileURL(projDir).href,
-              name: path.basename(projDir),
-            },
-          ],
-        };
-      }
-      return {};
+    const pluginClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: pluginAcmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return {
+            roots: [
+              {
+                uri: pathToFileURL(projDir).href,
+                name: path.basename(projDir),
+              },
+            ],
+          };
+        }
+        return {};
+      },
     });
 
     await pluginClient.sendRequest(
@@ -1164,18 +1215,15 @@ async function runTests() {
 
     const emptyAcmHomeDir = path.join(tempRoot, 'empty-acm-home');
     fs.mkdirSync(emptyAcmHomeDir, { recursive: true });
-    const pluginEmptyProc = spawn(process.execPath, [MCP_SERVER_PATH], {
-      cwd: pluginCwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: emptyAcmHomeDir },
-    });
-    activeProc = pluginEmptyProc;
-    const pluginEmptyClient = createMcpClient(pluginEmptyProc, (srvReq) => {
-      if (srvReq.method === 'roots/list') {
-        return { roots: [] };
-      }
-      return {};
+    const pluginEmptyClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: emptyAcmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return { roots: [] };
+        }
+        return {};
+      },
     });
     await pluginEmptyClient.sendRequest(
       'initialize',
@@ -1255,14 +1303,10 @@ async function runTests() {
 
     const persistedHomeDir = path.join(tempRoot, 'persisted-acm-home');
     fs.mkdirSync(persistedHomeDir, { recursive: true });
-    const seedProc = spawn(process.execPath, [MCP_SERVER_PATH], {
-      cwd: pluginCwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: persistedHomeDir },
+    const seedClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: persistedHomeDir,
     });
-    activeProc = seedProc;
-    const seedClient = createMcpClient(seedProc);
     await seedClient.sendRequest(
       'initialize',
       {
@@ -1280,14 +1324,10 @@ async function runTests() {
     );
     assert.strictEqual(await seedClient.close(), 0);
 
-    const restartProc = spawn(process.execPath, [MCP_SERVER_PATH], {
-      cwd: pluginCwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: persistedHomeDir },
+    const restartClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: persistedHomeDir,
     });
-    activeProc = restartProc;
-    const restartClient = createMcpClient(restartProc);
     await restartClient.sendRequest(
       'initialize',
       {

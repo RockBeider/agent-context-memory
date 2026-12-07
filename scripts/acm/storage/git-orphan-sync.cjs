@@ -40,9 +40,15 @@ function isValidRefName(name) {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(trimmed);
 }
 
+function getGitBin() {
+  return typeof checkGitMod.resolveGitExecutable === 'function'
+    ? checkGitMod.resolveGitExecutable()
+    : 'git';
+}
+
 function runGit(args, options = {}) {
   const { cwd = process.cwd(), input = undefined, env = {}, ignoreError = false } = options;
-  const res = spawnSync('git', args, {
+  const res = spawnSync(getGitBin(), args, {
     cwd,
     input,
     encoding: 'utf-8',
@@ -108,20 +114,15 @@ function fetchRemoteBranch(rootDir, remoteName, branch) {
     return { remoteConfigured: false, remoteRefExists: false, remoteSha: null };
   }
 
-  const lsRes = runGit(['ls-remote', '--heads', remoteName, `refs/heads/${branch}`], {
-    cwd: rootDir,
-    ignoreError: true,
-  });
-  if (!lsRes.ok) {
-    return {
-      remoteConfigured: true,
-      remoteRefExists: false,
-      remoteSha: null,
-      warning: lsRes.stderr || 'ls-remote failed',
-    };
-  }
-  if (!lsRes.stdout) {
-    return { remoteConfigured: true, remoteRefExists: false, remoteSha: null };
+  if (typeof checkGitMod.fetchLocalRemoteBranchFast === 'function') {
+    const fast = checkGitMod.fetchLocalRemoteBranchFast(rootDir, remoteName, branch);
+    if (fast && fast.handled) {
+      return {
+        remoteConfigured: fast.remoteConfigured,
+        remoteRefExists: fast.remoteRefExists,
+        remoteSha: fast.remoteSha,
+      };
+    }
   }
 
   const fetchRes = runGit(
@@ -129,6 +130,10 @@ function fetchRemoteBranch(rootDir, remoteName, branch) {
     { cwd: rootDir, ignoreError: true }
   );
   if (!fetchRes.ok) {
+    const errText = `${fetchRes.stderr || ''}\n${fetchRes.stdout || ''}`;
+    if (/couldn't find remote ref|remote ref .* does not exist|does not match any/i.test(errText)) {
+      return { remoteConfigured: true, remoteRefExists: false, remoteSha: null };
+    }
     return {
       remoteConfigured: true,
       remoteRefExists: false,
@@ -176,7 +181,7 @@ function readSnapshotFromRef(rootDir, commitSha) {
     return { patterns: [], adrs: [], tasks: [], manifest: null };
   }
   const relPaths = ['patterns.jsonl', 'adrs.jsonl', 'tasks-archived.jsonl', 'manifest.json'];
-  const batchRes = spawnSync('git', ['cat-file', '--batch'], {
+  const batchRes = spawnSync(getGitBin(), ['cat-file', '--batch'], {
     cwd: rootDir,
     input: Buffer.from(relPaths.map((p) => `${commitSha}:${p}`).join('\n') + '\n', 'utf-8'),
     shell: false,
@@ -311,7 +316,7 @@ function writeOrphanCommit(rootDir, { branch, parentShas = [], filesMap, message
     );
   }
 
-  const res = spawnSync('git', ['fast-import', '--force', '--quiet'], {
+  const res = spawnSync(getGitBin(), ['fast-import', '--force', '--quiet'], {
     cwd: rootDir,
     input: Buffer.concat(chunks),
     shell: false,
@@ -746,9 +751,18 @@ function syncWithGitOrphan(rootDir = process.cwd(), options = {}) {
       }
 
       if (fetchInfo.remoteConfigured && finalCommitSha && finalCommitSha !== remoteSha) {
-        runGit(['push', remote, `refs/heads/${branch}:refs/heads/${branch}`], {
-          cwd: resolvedRoot,
-        });
+        const fastPush =
+          typeof checkGitMod.pushLocalRemoteBranchFast === 'function'
+            ? checkGitMod.pushLocalRemoteBranchFast(resolvedRoot, remote, branch, finalCommitSha, {
+                expectedRemoteSha: remoteSha,
+                knownFastForward: Boolean(needsCommit),
+              })
+            : null;
+        if (!fastPush || !fastPush.handled) {
+          runGit(['push', remote, `refs/heads/${branch}:refs/heads/${branch}`], {
+            cwd: resolvedRoot,
+          });
+        }
       }
 
       store.recordSyncLog({

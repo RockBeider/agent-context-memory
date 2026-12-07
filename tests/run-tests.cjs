@@ -5,8 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 11 suites in parallel
- *   node tests/run-tests.cjs --fast              # Run fast tier suites only (7 suites)
+ *   node tests/run-tests.cjs                     # Run all 13 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (8 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -20,51 +20,10 @@ const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const { detectGitBinary } = require('../scripts/acm/check-git.cjs');
+const { detectGitBinary, resolveGitExecutable } = require('../scripts/acm/check-git.cjs');
 
 // LPT(Longest Processing Time) 기준 내림차순 정렬: 긴 E2E 스위트를 워커에 먼저 배정해 tail 지연 최소화
 const SUITES = [
-  {
-    file: 'tests/e2e-install.test.cjs',
-    tier: 'e2e',
-    matches: [
-      'tests/helpers/',
-      'bin/',
-      'acm-template/',
-      '.agents/',
-      'AGENTS.md',
-      'package.json',
-      'LICENSE',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/uninstall-template.cjs',
-      'scripts/acm/ide-plugin-sync.cjs',
-      'scripts/acm/rule-composer.cjs',
-      'scripts/acm/sync-agent-rules.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/i18n.cjs',
-      'scripts/acm/locales/',
-      'scripts/acm/check-git.cjs',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/smart-pull.cjs',
-      'scripts/acm/audit-push.cjs',
-    ],
-  },
-  {
-    file: 'tests/backup-restore.test.cjs',
-    tier: 'e2e',
-    matches: [
-      'tests/helpers/',
-      'bin/',
-      'acm-template/',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/uninstall-template.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/backup-archive.cjs',
-      'scripts/acm/backup-git.cjs',
-      'scripts/acm/check-git.cjs',
-      'scripts/acm/locales/',
-    ],
-  },
   {
     file: 'tests/git-orphan-sync.test.cjs',
     tier: 'e2e',
@@ -73,25 +32,57 @@ const SUITES = [
       'bin/',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/audit-push.cjs',
+      'scripts/acm/check-git.cjs',
       'scripts/acm/storage/git-orphan-sync.cjs',
       'scripts/acm/storage/secret-scrubber.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
       'scripts/acm/storage/id-utils.cjs',
       'scripts/acm/storage/config.cjs',
     ],
   },
   {
-    file: 'tests/mcp-server.test.cjs',
+    file: 'tests/e2e-git-lifecycle.test.cjs',
     tier: 'e2e',
     matches: [
       'tests/helpers/',
       'bin/',
-      'scripts/acm/mcp-server.cjs',
-      'scripts/acm/ide-plugin-sync.cjs',
-      'scripts/acm/rule-composer.cjs',
-      'scripts/acm/viewer/',
+      'acm-template/locales/',
+      '.agents/hooks.json',
+      '.agents/acm/scripts/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/smart-pull.cjs',
+      'scripts/acm/audit-push.cjs',
+      'scripts/acm/check-git.cjs',
+    ],
+  },
+  {
+    file: 'tests/backup-restore.test.cjs',
+    tier: 'e2e',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
       'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/storage/',
+      'scripts/acm/backup-archive.cjs',
+      'scripts/acm/backup-git.cjs',
+      'scripts/acm/check-git.cjs',
+    ],
+  },
+  {
+    file: 'tests/e2e-install.test.cjs',
+    tier: 'e2e',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
     ],
   },
   {
@@ -123,39 +114,54 @@ const SUITES = [
       'bin/',
       'scripts/acm/cloud/',
       'scripts/acm/cloud-cli.cjs',
-      'scripts/acm/storage/',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/secret-scrubber.cjs',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/mcp-server.cjs',
       'scripts/acm/acm-manifest.cjs',
       'scripts/acm/rule-composer.cjs',
       'scripts/acm/audit-push.cjs',
-      'scripts/acm/locales/',
+      'scripts/acm/check-git.cjs',
       'package.json',
     ],
   },
   {
-    file: 'tests/sqlite-storage.test.cjs',
-    tier: 'fast',
+    file: 'tests/mcp-server.test.cjs',
+    tier: 'e2e',
     matches: [
       'tests/helpers/',
-      'scripts/acm/storage/',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/locales/',
+      'bin/',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/viewer/ui-template.cjs',
+      'scripts/acm/viewer/ui-bundle.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/storage/workspace-registry.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
     ],
   },
   {
-    file: 'tests/viewer.test.cjs',
+    file: 'tests/cli-db-commands.test.cjs',
     tier: 'fast',
     matches: [
       'tests/helpers/',
       'bin/',
-      'scripts/acm/viewer/',
-      'scripts/acm/cli-viewer.cjs',
-      'scripts/acm/ui-viewer.cjs',
       'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/storage/',
-      'scripts/acm/locales/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
     ],
   },
   {
@@ -172,20 +178,43 @@ const SUITES = [
       'scripts/acm/uninstall-template.cjs',
       'scripts/acm/rule-composer.cjs',
       'scripts/acm/acm-db-cli.cjs',
+    ],
+  },
+  {
+    file: 'tests/rules-prompts-manifest.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'acm-template/',
+      '.agents/acm/ACM_GOVERNANCE.md',
+      'AGENTS.md',
+      'package.json',
+      'LICENSE',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/agent-profiles.cjs',
+      'scripts/acm/sync-agent-rules.cjs',
+      'scripts/acm/smart-pull.cjs',
+      'scripts/acm/i18n.cjs',
       'scripts/acm/locales/',
     ],
   },
   {
-    file: 'tests/cli-db-commands.test.cjs',
+    file: 'tests/viewer.test.cjs',
     tier: 'fast',
     matches: [
       'tests/helpers/',
       'bin/',
+      'scripts/acm/viewer/',
+      'scripts/acm/cli-viewer.cjs',
+      'scripts/acm/ui-viewer.cjs',
       'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/rule-composer.cjs',
-      'scripts/acm/storage/',
-      'scripts/acm/locales/',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/storage/workspace-registry.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/secret-scrubber.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
     ],
   },
   {
@@ -195,7 +224,24 @@ const SUITES = [
       'tests/helpers/',
       'bin/',
       'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/storage/',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+    ],
+  },
+  {
+    file: 'tests/sqlite-storage.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/markdown-provider.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
     ],
   },
 ];
@@ -244,7 +290,7 @@ function getChangedFiles(cwd = ROOT_DIR) {
   if (!gitCheck || !gitCheck.available) {
     return null;
   }
-  const res = spawnSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'status', '--porcelain'], {
+  const res = spawnSync(resolveGitExecutable(), ['-c', 'core.quotepath=false', '--no-pager', 'status', '--porcelain'], {
     cwd,
     encoding: 'utf-8',
     shell: false,
@@ -306,7 +352,10 @@ function resolveConcurrency(opts, totalSuites) {
   if (opts.serial) return 1;
   const envVal = Number(process.env.ACM_TEST_CONCURRENCY);
   const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  const defaultCap = Math.min(4, Math.max(2, cpuCount || 2));
+  const defaultCap =
+    process.platform === 'win32'
+      ? Math.min(5, Math.max(2, cpuCount || 2))
+      : Math.min(8, Math.max(2, (cpuCount || 2) - 1));
   const desired = opts.concurrency || (Number.isInteger(envVal) && envVal >= 1 ? envVal : defaultCap);
   return Math.max(1, Math.min(desired, Math.max(1, totalSuites)));
 }
@@ -374,10 +423,10 @@ async function main() {
         'Usage: node tests/run-tests.cjs [options] [suite-filters...]',
         '',
         'Options:',
-        '  --fast               Run fast tier suites only (7 core logic/DB/non-Git/UI suites)',
+        '  --fast               Run fast tier suites only (8 core logic/DB/non-Git/rules/UI suites)',
         '  --changed            Run only suites affected by current git working tree changes',
         '  --serial             Run suites sequentially (concurrency=1)',
-        '  --concurrency=<N>    Max parallel suites (default: min(4, max(2, CPUs)))',
+        '  --concurrency=<N>    Max parallel suites (default: min(5, CPUs) on Windows, min(8, CPUs-1) otherwise)',
         '  --dry-run, --list    Print selected suites and concurrency without executing',
         '  -h, --help           Show help',
       ].join('\n')

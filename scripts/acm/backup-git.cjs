@@ -39,9 +39,15 @@ function isValidRefName(name) {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(trimmed);
 }
 
+function getGitBin() {
+  return typeof checkGitMod.resolveGitExecutable === 'function'
+    ? checkGitMod.resolveGitExecutable()
+    : 'git';
+}
+
 function runGitText(args, options = {}) {
   const { cwd = process.cwd(), input = undefined, env = {}, ignoreError = false } = options;
-  const res = spawnSync('git', args, {
+  const res = spawnSync(getGitBin(), args, {
     cwd,
     input,
     encoding: 'utf-8',
@@ -80,7 +86,7 @@ function runGitText(args, options = {}) {
 
 function runGitBinary(args, options = {}) {
   const { cwd = process.cwd(), input = undefined, env = {}, ignoreError = false } = options;
-  const res = spawnSync('git', args, {
+  const res = spawnSync(getGitBin(), args, {
     cwd,
     input,
     shell: false,
@@ -219,28 +225,27 @@ function fetchBackupBranch(rootDir, remoteName, branch) {
     return { remoteConfigured: false, remoteRefExists: false, remoteSha: null };
   }
 
-  const lsRes = runGitText(['ls-remote', '--heads', remoteName, `refs/heads/${branch}`], {
-    cwd: rootDir,
-    ignoreError: true,
-  });
-  if (!lsRes.ok) {
-    return {
-      remoteConfigured: true,
-      remoteRefExists: false,
-      remoteSha: resolveRef(rootDir, `refs/remotes/${remoteName}/${branch}`),
-      warning: lsRes.stderr || 'ls-remote failed',
-    };
-  }
-  if (!lsRes.stdout) {
-    return { remoteConfigured: true, remoteRefExists: false, remoteSha: null };
+  if (typeof checkGitMod.fetchLocalRemoteBranchFast === 'function') {
+    const fast = checkGitMod.fetchLocalRemoteBranchFast(rootDir, remoteName, branch);
+    if (fast && fast.handled) {
+      return {
+        remoteConfigured: fast.remoteConfigured,
+        remoteRefExists: fast.remoteRefExists,
+        remoteSha: fast.remoteSha,
+      };
+    }
   }
 
   const fetchRes = runGitText(
     ['fetch', '--no-tags', remoteName, `refs/heads/${branch}:refs/remotes/${remoteName}/${branch}`],
     { cwd: rootDir, ignoreError: true }
   );
-  const remoteSha = resolveRef(rootDir, `refs/remotes/${remoteName}/${branch}`);
   if (!fetchRes.ok) {
+    const errText = `${fetchRes.stderr || ''}\n${fetchRes.stdout || ''}`;
+    if (/couldn't find remote ref|remote ref .* does not exist|does not match any/i.test(errText)) {
+      return { remoteConfigured: true, remoteRefExists: false, remoteSha: null };
+    }
+    const remoteSha = resolveRef(rootDir, `refs/remotes/${remoteName}/${branch}`);
     return {
       remoteConfigured: true,
       remoteRefExists: Boolean(remoteSha),
@@ -249,6 +254,7 @@ function fetchBackupBranch(rootDir, remoteName, branch) {
     };
   }
 
+  const remoteSha = resolveRef(rootDir, `refs/remotes/${remoteName}/${branch}`);
   return {
     remoteConfigured: true,
     remoteRefExists: Boolean(remoteSha),
@@ -383,7 +389,7 @@ function writeBackupOrphanCommit(rootDir, { branch, parentShas = [], entriesByPa
     }
   }
 
-  const res = spawnSync('git', ['fast-import', '--force', '--quiet'], {
+  const res = spawnSync(getGitBin(), ['fast-import', '--force', '--quiet'], {
     cwd: rootDir,
     input: Buffer.concat(chunks),
     shell: false,
@@ -514,14 +520,25 @@ function pushBackupToGit(targetDir, options = {}) {
   let pushWarning = fetchInfo.warning || null;
 
   if (fetchInfo.remoteConfigured) {
-    const pushRes = runGitText(['push', remote, `refs/heads/${branch}:refs/heads/${branch}`], {
-      cwd: resolvedRoot,
-      ignoreError: true,
-    });
-    if (pushRes.ok) {
-      pushed = true;
+    const fastPush =
+      typeof checkGitMod.pushLocalRemoteBranchFast === 'function'
+        ? checkGitMod.pushLocalRemoteBranchFast(resolvedRoot, remote, branch, commitSha, {
+            expectedRemoteSha: remoteSha,
+            knownFastForward: true,
+          })
+        : null;
+    if (fastPush && fastPush.handled) {
+      pushed = Boolean(fastPush.ok);
     } else {
-      pushWarning = pushRes.stderr || pushRes.stdout || 'git push failed';
+      const pushRes = runGitText(['push', remote, `refs/heads/${branch}:refs/heads/${branch}`], {
+        cwd: resolvedRoot,
+        ignoreError: true,
+      });
+      if (pushRes.ok) {
+        pushed = true;
+      } else {
+        pushWarning = pushRes.stderr || pushRes.stdout || 'git push failed';
+      }
     }
   }
 

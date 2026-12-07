@@ -637,11 +637,21 @@ async function main() {
     case 'stats': {
       const scriptPath = resolveEngineScript('acm-db-cli.cjs');
       const bundleDbScript = path.resolve(__dirname, '../scripts/acm/acm-db-cli.cjs');
-      if (
-        scriptPath &&
-        path.resolve(scriptPath) === bundleDbScript &&
-        process.env.ACM_BIN_FORCE_SPAWN !== '1'
-      ) {
+      const resolvedScript = scriptPath ? path.resolve(scriptPath) : null;
+      let canRunInProcess = false;
+      if (resolvedScript && process.env.ACM_BIN_FORCE_SPAWN !== '1') {
+        if (resolvedScript === bundleDbScript) {
+          canRunInProcess = true;
+        } else if (fs.existsSync(resolvedScript) && fs.existsSync(bundleDbScript)) {
+          try {
+            canRunInProcess =
+              Buffer.compare(fs.readFileSync(resolvedScript), fs.readFileSync(bundleDbScript)) === 0;
+          } catch (_) {
+            canRunInProcess = false;
+          }
+        }
+      }
+      if (canRunInProcess) {
         process.env.ACM_ROOT_DIR = process.cwd();
         process.env.GIT_PAGER = 'cat';
         process.env.PAGER = 'cat';

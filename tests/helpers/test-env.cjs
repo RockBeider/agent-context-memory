@@ -24,7 +24,16 @@ const {
 } = require('../../scripts/acm/i18n.cjs');
 const { normalizeStorageProvider } = require('../../scripts/acm/storage/config.cjs');
 const { normalizeBackupFormat, normalizeBackupTarget } = require('../../scripts/acm/backup-archive.cjs');
-const { checkGitEnvironment, printGitNotice } = require('../../scripts/acm/check-git.cjs');
+const {
+  resolveGitExecutable,
+  resolveGitRefFast,
+  resolveGitRefInGitDirFast,
+  copyGitObjectsIncremental,
+  writeLooseRefAtomic,
+  pushLocalRemoteBranchFast,
+  checkGitEnvironment,
+  printGitNotice,
+} = require('../../scripts/acm/check-git.cjs');
 const { install, upgradeInstalledRuntime } = require('../../scripts/acm/install-template.cjs');
 const { uninstall } = require('../../scripts/acm/uninstall-template.cjs');
 const { runDbCli } = require('../../scripts/acm/acm-db-cli.cjs');
@@ -75,7 +84,21 @@ const KNOWN_COMMANDS = new Set([
   'version',
 ]);
 
+const GROUP_STATUS_PATH = path.join(ROOT_DIR, 'scripts', 'acm', 'group-status.cjs');
 const gitTemplateCache = new Map();
+let emptyGitConfigPath = null;
+
+function getEmptyGitConfigPath() {
+  if (!emptyGitConfigPath || !fs.existsSync(emptyGitConfigPath)) {
+    emptyGitConfigPath = path.join(os.tmpdir(), `acm-empty-gitconfig-${process.pid}.gitconfig`);
+    fs.writeFileSync(
+      emptyGitConfigPath,
+      '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[core]\n\tfsync = none\n',
+      'utf-8'
+    );
+  }
+  return emptyGitConfigPath;
+}
 
 function cleanupGitTemplates() {
   for (const tplDir of gitTemplateCache.values()) {
@@ -84,6 +107,12 @@ function cleanupGitTemplates() {
     } catch (_) {}
   }
   gitTemplateCache.clear();
+  if (emptyGitConfigPath) {
+    try {
+      if (fs.existsSync(emptyGitConfigPath)) fs.unlinkSync(emptyGitConfigPath);
+    } catch (_) {}
+    emptyGitConfigPath = null;
+  }
 }
 
 process.once('exit', cleanupGitTemplates);
@@ -101,13 +130,18 @@ function runGitFast(cwd, args, options = {}) {
     fullResult = false,
   } = options;
 
-  const res = spawnSync('git', args, {
+  const res = spawnSync(resolveGitExecutable(), args, {
     cwd,
     input,
     encoding,
     shell: false,
     stdio,
-    env: { ...process.env, ...FAST_GIT_ENV, ...env },
+    env: {
+      ...process.env,
+      ...FAST_GIT_ENV,
+      GIT_CONFIG_GLOBAL: getEmptyGitConfigPath(),
+      ...env,
+    },
   });
 
   if (fullResult) {
@@ -136,6 +170,11 @@ function initGitRepoFast(dir, options = {}) {
     tplDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-git-tpl-'));
     const initArgs = branch ? ['init', '-q', '-b', branch] : ['init', '-q'];
     runGitFast(tplDir, initArgs);
+    fs.appendFileSync(
+      path.join(tplDir, '.git', 'config'),
+      '\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[core]\n\tfsync = none\n',
+      'utf-8'
+    );
     gitTemplateCache.set(cacheKey, tplDir);
   }
 
@@ -152,6 +191,106 @@ function initGitRepoFast(dir, options = {}) {
   }
 
   return dir;
+}
+
+/**
+ * 로컬 디렉터리 리모트를 MSYS2 sh.exe 스폰 없이 FS 객체/ref 복사 + reset으로 고속 clone 한다.
+ */
+function cloneGitRepoFast(remoteDir, destDir, options = {}) {
+  const { remoteName = 'origin', branch = null } = options;
+  const resolvedRemote = path.resolve(remoteDir);
+  const dotGit = path.join(resolvedRemote, '.git');
+  const remoteGitDir = fs.existsSync(dotGit) && fs.statSync(dotGit).isDirectory() ? dotGit : resolvedRemote;
+
+  let defaultBranch = branch;
+  if (!defaultBranch) {
+    try {
+      const headRaw = fs.readFileSync(path.join(remoteGitDir, 'HEAD'), 'utf-8').trim();
+      const m = headRaw.match(/^ref:\s*refs\/heads\/(.+)$/);
+      if (m && m[1]) defaultBranch = m[1].trim();
+    } catch (_) {}
+  }
+  if (!defaultBranch) defaultBranch = 'main';
+
+  initGitRepoFast(destDir, { branch: defaultBranch, remoteUrl: resolvedRemote, remoteName });
+  copyGitObjectsIncremental(
+    path.join(remoteGitDir, 'objects'),
+    path.join(destDir, '.git', 'objects')
+  );
+
+  let targetBranch = defaultBranch;
+  let sha = resolveGitRefInGitDirFast(remoteGitDir, remoteGitDir, `refs/heads/${targetBranch}`);
+  if (!sha && !branch) {
+    for (const fallbackBranch of ['main', 'master']) {
+      const candSha = resolveGitRefInGitDirFast(remoteGitDir, remoteGitDir, `refs/heads/${fallbackBranch}`);
+      if (candSha) {
+        targetBranch = fallbackBranch;
+        sha = candSha;
+        break;
+      }
+    }
+  }
+
+  if (sha) {
+    const destGitDir = path.join(destDir, '.git');
+    writeLooseRefAtomic(destGitDir, `refs/heads/${targetBranch}`, sha);
+    writeLooseRefAtomic(destGitDir, `refs/remotes/${remoteName}/${targetBranch}`, sha);
+    fs.writeFileSync(path.join(destGitDir, 'HEAD'), `ref: refs/heads/${targetBranch}\n`, 'utf-8');
+    const cfgPath = path.join(destGitDir, 'config');
+    const existingCfg = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf-8') : '';
+    if (!existingCfg.includes(`[branch "${targetBranch}"]`)) {
+      const trackingSection = `\n[branch "${targetBranch}"]\n\tremote = ${remoteName}\n\tmerge = refs/heads/${targetBranch}\n`;
+      fs.writeFileSync(cfgPath, existingCfg + trackingSection, 'utf-8');
+    }
+    runGitFast(destDir, ['reset', '--hard', '-q', 'HEAD']);
+  }
+
+  return destDir;
+}
+
+/**
+ * 테스트 셋업용 로컬 리모트 고속 push + upstream 트래킹 설정 헬퍼.
+ */
+function pushLocalBranchFast(repoDir, remoteName = 'origin', branch = null) {
+  const gitDir = path.join(repoDir, '.git');
+  let targetBranch = branch;
+  if (!targetBranch || targetBranch === 'HEAD') {
+    const headRaw = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf-8').trim();
+    const m = headRaw.match(/^ref:\s*refs\/heads\/(.+)$/);
+    if (m && m[1]) targetBranch = m[1].trim();
+  }
+  if (!targetBranch) {
+    throw new Error(`Cannot determine branch for pushLocalBranchFast in ${repoDir}`);
+  }
+  const headSha = resolveGitRefFast(repoDir, `refs/heads/${targetBranch}`);
+  if (!headSha) {
+    throw new Error(`Cannot resolve refs/heads/${targetBranch} in ${repoDir}`);
+  }
+  const pushed = pushLocalRemoteBranchFast(repoDir, remoteName, targetBranch, headSha);
+  if (!pushed || !pushed.handled) {
+    runGitFast(repoDir, ['push', '-q', '-u', remoteName, targetBranch]);
+    return headSha;
+  }
+  const cfgPath = path.join(gitDir, 'config');
+  const existingCfg = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf-8') : '';
+  if (!existingCfg.includes(`[branch "${targetBranch}"]`)) {
+    const trackingSection = `\n[branch "${targetBranch}"]\n\tremote = ${remoteName}\n\tmerge = refs/heads/${targetBranch}\n`;
+    fs.writeFileSync(cfgPath, existingCfg + trackingSection, 'utf-8');
+  }
+  return headSha;
+}
+
+/**
+ * group-status.cjs를 CLI 래퍼 이중 스폰 없이 직접 단일 프로세스로 실행한다.
+ */
+function runGroupStatusDirect(args = [], cwd = process.cwd(), options = {}) {
+  return spawnSync(process.execPath, [GROUP_STATUS_PATH, ...args], {
+    cwd,
+    encoding: 'utf-8',
+    shell: false,
+    input: options.input,
+    env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: cwd, ...(options.env || {}) },
+  });
 }
 
 /**
@@ -619,8 +758,11 @@ module.exports = {
   FAST_GIT_ENV,
   runGitFast,
   initGitRepoFast,
+  cloneGitRepoFast,
+  pushLocalBranchFast,
   captureConsoleAndEnv,
   runCliSpawn,
+  runGroupStatusDirect,
   runAcmInProcess,
   driveTtyPrompt,
 };

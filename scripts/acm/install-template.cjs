@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { spawnSync } = require('child_process');
-const { checkGitEnvironment, printGitNotice } = require('./check-git.cjs');
+const { resolveGitExecutable, checkGitEnvironment, printGitNotice } = require('./check-git.cjs');
 const {
   isInteractiveTerminal,
   loadClack,
@@ -925,7 +925,7 @@ function migrateLegacyV2Runtime(targetDir, options = {}) {
 
   if (existingDeletables.length > 0) {
     try {
-      const gitRes = spawnSync('git', ['ls-files', '--', 'scripts/acm'], {
+      const gitRes = spawnSync(resolveGitExecutable(), ['ls-files', '--', 'scripts/acm'], {
         cwd: resolvedTarget,
         encoding: 'utf-8',
         shell: false,

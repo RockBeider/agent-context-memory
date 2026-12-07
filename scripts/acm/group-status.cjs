@@ -68,11 +68,17 @@ function resolveProjectRoot() {
   return process.cwd();
 }
 
+function getGitBin() {
+  return typeof checkGitMod.resolveGitExecutable === 'function'
+    ? checkGitMod.resolveGitExecutable()
+    : 'git';
+}
+
 function resolveGitToplevel(rootDir) {
   if (typeof checkGitMod.resolveGitToplevelFast === 'function') {
     return checkGitMod.resolveGitToplevelFast(rootDir);
   }
-  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const res = spawnSync(getGitBin(), ['rev-parse', '--show-toplevel'], {
     cwd: rootDir,
     encoding: 'utf-8',
     shell: false,
@@ -85,7 +91,13 @@ function resolveGitToplevel(rootDir) {
 }
 
 function getShortHeadSha() {
-  const res = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+  if (!process.env.GIT_DIR && typeof checkGitMod.resolveGitRefFast === 'function') {
+    const fastSha = checkGitMod.resolveGitRefFast(GIT_TOPLEVEL, 'HEAD');
+    if (fastSha) {
+      return fastSha.slice(0, 7);
+    }
+  }
+  const res = spawnSync(getGitBin(), ['rev-parse', '--short', 'HEAD'], {
     cwd: GIT_TOPLEVEL,
     encoding: 'utf-8',
     shell: false,
@@ -131,7 +143,7 @@ function getGitStatus() {
     return null;
   }
   try {
-    const res = spawnSync('git', ['--no-pager', 'status', '--porcelain=v1', '-uall'], {
+    const res = spawnSync(getGitBin(), ['--no-pager', 'status', '--porcelain=v1', '-uall'], {
       cwd: GIT_TOPLEVEL,
       encoding: 'utf-8',
       shell: false,
@@ -1270,7 +1282,7 @@ function executeCommitGroup(group) {
   if (headFullSha !== undefined) {
     hasHead = Boolean(headFullSha);
   } else {
-    const headRes = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+    const headRes = spawnSync(getGitBin(), ['rev-parse', '--verify', 'HEAD'], {
       cwd: GIT_TOPLEVEL,
       encoding: 'utf-8',
       shell: false,
@@ -1293,7 +1305,7 @@ function executeCommitGroup(group) {
           : null;
       let gitDirResolved = fastDirs ? fastDirs.gitDir : '';
       if (!gitDirResolved) {
-        const gitDirRes = spawnSync('git', ['rev-parse', '--git-dir'], {
+        const gitDirRes = spawnSync(getGitBin(), ['rev-parse', '--git-dir'], {
           cwd: GIT_TOPLEVEL,
           encoding: 'utf-8',
           shell: false,
@@ -1310,7 +1322,7 @@ function executeCommitGroup(group) {
 
       if (hasHead) {
         if (!headFullSha) {
-          const revRes = spawnSync('git', ['rev-parse', 'HEAD'], {
+          const revRes = spawnSync(getGitBin(), ['rev-parse', 'HEAD'], {
             cwd: GIT_TOPLEVEL,
             encoding: 'utf-8',
             shell: false,
@@ -1318,7 +1330,7 @@ function executeCommitGroup(group) {
           });
           headFullSha = String(revRes.stdout || '').trim();
         }
-        const readTreeRes = spawnSync('git', ['read-tree', 'HEAD'], {
+        const readTreeRes = spawnSync(getGitBin(), ['read-tree', 'HEAD'], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
           encoding: 'utf-8',
@@ -1330,7 +1342,7 @@ function executeCommitGroup(group) {
       }
 
       if (uniqueFilesToRemove.length > 0) {
-        const rmRes = spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
+        const rmRes = spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
           stdio: 'inherit',
@@ -1342,7 +1354,7 @@ function executeCommitGroup(group) {
       }
 
       if (uniqueFilesToAdd.length > 0) {
-        const addRes = spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
+        const addRes = spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
           stdio: 'inherit',
@@ -1352,7 +1364,7 @@ function executeCommitGroup(group) {
           return false;
         }
 
-        const checkRes = spawnSync('git', ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
+        const checkRes = spawnSync(getGitBin(), ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
           encoding: 'utf-8',
@@ -1364,7 +1376,7 @@ function executeCommitGroup(group) {
         }
       }
 
-      const writeTreeRes = spawnSync('git', ['write-tree'], {
+      const writeTreeRes = spawnSync(getGitBin(), ['write-tree'], {
         cwd: GIT_TOPLEVEL,
         env: tempEnv,
         encoding: 'utf-8',
@@ -1376,7 +1388,7 @@ function executeCommitGroup(group) {
       const treeHash = writeTreeRes.stdout.trim();
 
       if (hasHead) {
-        const headTreeRes = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: GIT_TOPLEVEL, encoding: 'utf-8' });
+        const headTreeRes = spawnSync(getGitBin(), ['rev-parse', 'HEAD^{tree}'], { cwd: GIT_TOPLEVEL, encoding: 'utf-8' });
         const headTree = (headTreeRes.stdout || '').trim();
         if (headTreeRes.status === 0 && treeHash === headTree) {
           console.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
@@ -1385,7 +1397,7 @@ function executeCommitGroup(group) {
       }
 
       const commitTreeArgs = ['commit-tree', treeHash, ...(hasHead ? ['-p', headFullSha] : []), '-F', '-'];
-      const commitTreeRes = spawnSync('git', commitTreeArgs, {
+      const commitTreeRes = spawnSync(getGitBin(), commitTreeArgs, {
         cwd: GIT_TOPLEVEL,
         env: tempEnv,
         input: group.message.full,
@@ -1397,7 +1409,7 @@ function executeCommitGroup(group) {
       }
       const newCommitHash = commitTreeRes.stdout.trim();
 
-      const updateRefRes = spawnSync('git', ['update-ref', '-m', `commit: ${group.message.header}`, 'HEAD', newCommitHash], {
+      const updateRefRes = spawnSync(getGitBin(), ['update-ref', '-m', `commit: ${group.message.header}`, 'HEAD', newCommitHash], {
         cwd: GIT_TOPLEVEL,
         encoding: 'utf-8',
       });
@@ -1408,13 +1420,13 @@ function executeCommitGroup(group) {
 
       // Sync real .git/index for committed paths without touching other staged files
       if (uniqueFilesToRemove.length > 0) {
-        spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
+        spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
           cwd: GIT_TOPLEVEL,
           stdio: 'ignore',
         });
       }
       if (uniqueFilesToAdd.length > 0) {
-        spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
+        spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
           cwd: GIT_TOPLEVEL,
           stdio: 'ignore',
         });
@@ -1430,7 +1442,7 @@ function executeCommitGroup(group) {
     }
   } else {
     if (uniqueFilesToRemove.length > 0) {
-      const rmRes = spawnSync('git', ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
+      const rmRes = spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
         cwd: GIT_TOPLEVEL,
         stdio: 'inherit',
       });
@@ -1441,7 +1453,7 @@ function executeCommitGroup(group) {
     }
 
     if (uniqueFilesToAdd.length > 0) {
-      const addRes = spawnSync('git', ['add', '--', ...uniqueFilesToAdd], {
+      const addRes = spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
         cwd: GIT_TOPLEVEL,
         stdio: 'inherit',
       });
@@ -1450,7 +1462,7 @@ function executeCommitGroup(group) {
         return false;
       }
 
-      const checkRes = spawnSync('git', ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
+      const checkRes = spawnSync(getGitBin(), ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
         cwd: GIT_TOPLEVEL,
         encoding: 'utf-8',
         env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
@@ -1462,11 +1474,39 @@ function executeCommitGroup(group) {
       }
     }
 
-    const trackedRemovals = hasHead
-      ? uniqueFilesToRemove.filter(
-          (p) => spawnSync('git', ['cat-file', '-e', `HEAD:${p}`], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0
-        )
-      : [];
+    let trackedRemovals = [];
+    if (hasHead && uniqueFilesToRemove.length > 0) {
+      if (uniqueFilesToRemove.length === 1) {
+        const single = uniqueFilesToRemove[0];
+        if (spawnSync(getGitBin(), ['cat-file', '-e', `HEAD:${single}`], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0) {
+          trackedRemovals = [single];
+        }
+      } else {
+        const batchRes = spawnSync(getGitBin(), ['cat-file', '--batch-check'], {
+          cwd: GIT_TOPLEVEL,
+          input: uniqueFilesToRemove.map((p) => `HEAD:${p}`).join('\n') + '\n',
+          encoding: 'utf-8',
+          shell: false,
+        });
+        if (!batchRes.error && batchRes.status === 0 && typeof batchRes.stdout === 'string') {
+          const outLines = batchRes.stdout.split(/\r?\n/);
+          if (outLines.length >= uniqueFilesToRemove.length) {
+            trackedRemovals = uniqueFilesToRemove.filter((_, idx) => {
+              const line = String(outLines[idx] || '').trim();
+              return line.length > 0 && !line.endsWith(' missing');
+            });
+          } else {
+            trackedRemovals = uniqueFilesToRemove.filter(
+              (p) => spawnSync(getGitBin(), ['cat-file', '-e', `HEAD:${p}`], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0
+            );
+          }
+        } else {
+          trackedRemovals = uniqueFilesToRemove.filter(
+            (p) => spawnSync(getGitBin(), ['cat-file', '-e', `HEAD:${p}`], { cwd: GIT_TOPLEVEL, stdio: 'ignore' }).status === 0
+          );
+        }
+      }
+    }
 
     const commitPaths = Array.from(new Set([...uniqueFilesToAdd, ...trackedRemovals]));
     if (commitPaths.length === 0) {
@@ -1474,7 +1514,7 @@ function executeCommitGroup(group) {
       return false;
     }
 
-    const commitRes = spawnSync('git', ['commit', '-F', '-', '--', ...commitPaths], {
+    const commitRes = spawnSync(getGitBin(), ['commit', '-F', '-', '--', ...commitPaths], {
       cwd: GIT_TOPLEVEL,
       input: group.message.full,
       encoding: 'utf-8',
