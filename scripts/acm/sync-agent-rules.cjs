@@ -11,17 +11,113 @@ const path = require('path');
 const readline = require('readline');
 const {
   ACM_MANIFEST,
+  getGovernancePointerSnippet,
   getFullGovernanceSnippet,
   getAllGovernanceBodies,
 } = require('./acm-manifest.cjs');
+const { resolveRuleProfileFromProject } = require('./rule-composer.cjs');
+const {
+  detectProjectAgents,
+  parseAgentFlag,
+  inferAgentsFromRuleFiles,
+} = require('./agent-profiles.cjs');
+const { resolveMetaPath } = require('./storage/config.cjs');
 const { t, createTranslator, resolveLanguage, DEFAULT_LANGUAGE } = require('./i18n.cjs');
+
+const AGENT_RULE_ADAPTERS = [
+  {
+    path: 'AGENTS.md',
+    format: 'markdown',
+    localOnly: false,
+  },
+  {
+    path: 'CLAUDE.md',
+    format: 'markdown',
+    localOnly: false,
+  },
+  {
+    path: 'CLAUDE.local.md',
+    format: 'markdown',
+    localOnly: true,
+  },
+  {
+    path: 'GEMINI.md',
+    format: 'markdown',
+    localOnly: false,
+  },
+  {
+    path: '.agents/rules/acm-governance.md',
+    format: 'frontmatter',
+    localOnly: true,
+    frontmatter: [
+      '---',
+      'trigger: always_on',
+      'description: Agent Context Memory (ACM) workspace governance rules',
+      '---',
+    ].join('\n'),
+  },
+  {
+    path: '.cursor/rules/acm-governance.mdc',
+    format: 'frontmatter',
+    localOnly: false,
+    dirHints: ['.cursor/rules', '.cursor'],
+    legacyCounterpart: '.cursorrules',
+    frontmatter: [
+      '---',
+      'description: Agent Context Memory (ACM) workspace governance rules',
+      'alwaysApply: true',
+      '---',
+    ].join('\n'),
+  },
+  {
+    path: '.cursorrules',
+    format: 'markdown',
+    localOnly: false,
+    legacy: true,
+  },
+  {
+    path: '.windsurf/rules/acm-governance.md',
+    format: 'frontmatter',
+    localOnly: false,
+    dirHints: ['.windsurf/rules', '.windsurf'],
+    legacyCounterpart: '.windsurfrules',
+    frontmatter: [
+      '---',
+      'trigger: always_on',
+      'description: Agent Context Memory (ACM) workspace governance rules',
+      '---',
+    ].join('\n'),
+  },
+  {
+    path: '.windsurfrules',
+    format: 'markdown',
+    localOnly: false,
+    legacy: true,
+  },
+  {
+    path: '.github/copilot-instructions.md',
+    format: 'markdown',
+    localOnly: false,
+  },
+  {
+    path: '.clinerules',
+    format: 'markdown',
+    localOnly: false,
+  },
+];
 
 const PRESET_RULE_FILES = [
   'CLAUDE.md',
+  'CLAUDE.local.md',
   'GEMINI.md',
   'AGENTS.md',
+  '.agents/rules/acm-governance.md',
+  '.cursor/rules/acm-governance.mdc',
   '.cursorrules',
+  '.windsurf/rules/acm-governance.md',
   '.windsurfrules',
+  '.github/copilot-instructions.md',
+  '.clinerules',
 ];
 
 function getRuleFileOptions(lang = DEFAULT_LANGUAGE) {
@@ -29,8 +125,28 @@ function getRuleFileOptions(lang = DEFAULT_LANGUAGE) {
     { value: 'AGENTS.md', label: 'AGENTS.md', hint: t('rules.optAgentsHint', {}, lang) },
     { value: 'CLAUDE.md', label: 'CLAUDE.md', hint: t('rules.optClaudeHint', {}, lang) },
     { value: 'GEMINI.md', label: 'GEMINI.md', hint: t('rules.optGeminiHint', {}, lang) },
-    { value: '.cursorrules', label: '.cursorrules', hint: t('rules.optCursorHint', {}, lang) },
-    { value: '.windsurfrules', label: '.windsurfrules', hint: t('rules.optWindsurfHint', {}, lang) },
+    { value: '.clinerules', label: '.clinerules', hint: t('rules.optClineHint', {}, lang) },
+    { value: 'CLAUDE.local.md', label: 'CLAUDE.local.md', hint: t('rules.optClaudeLocalHint', {}, lang) },
+    {
+      value: '.agents/rules/acm-governance.md',
+      label: '.agents/rules/acm-governance.md',
+      hint: t('rules.optAntigravityLocalHint', {}, lang),
+    },
+    {
+      value: '.cursor/rules/acm-governance.mdc',
+      label: '.cursor/rules/acm-governance.mdc',
+      hint: t('rules.optCursorMdcHint', {}, lang),
+    },
+    {
+      value: '.windsurf/rules/acm-governance.md',
+      label: '.windsurf/rules/acm-governance.md',
+      hint: t('rules.optWindsurfRulesHint', {}, lang),
+    },
+    {
+      value: '.github/copilot-instructions.md',
+      label: '.github/copilot-instructions.md',
+      hint: t('rules.optCopilotHint', {}, lang),
+    },
     {
       value: '__custom__',
       label: t('rules.optCustomLabel', {}, lang),
@@ -93,6 +209,7 @@ const START_MARKER = ACM_MANIFEST.governanceRules.startMarker;
 const END_MARKER = ACM_MANIFEST.governanceRules.endMarker;
 const EXPECTED_BODY = ACM_MANIFEST.governanceRules.expectedBody;
 const GOVERNANCE_SNIPPET = getFullGovernanceSnippet(DEFAULT_LANGUAGE);
+const POINTER_SNIPPET = getGovernancePointerSnippet(DEFAULT_LANGUAGE);
 
 /**
  * Normalizes line endings and trailing whitespace for reliable text comparison.
@@ -107,8 +224,40 @@ function normalizeText(text) {
     .trim();
 }
 
+function getRuleAdapterForPath(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!norm) return null;
+  for (const adapter of AGENT_RULE_ADAPTERS) {
+    if (norm === adapter.path || norm.endsWith(`/${adapter.path}`)) {
+      return adapter;
+    }
+  }
+  return null;
+}
+
+function getLocalRuleGitignoreEntries(targetFiles = []) {
+  const entries = [];
+  const list = Array.isArray(targetFiles) ? targetFiles : [];
+  for (const rel of list) {
+    const relNorm = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    const adapter = AGENT_RULE_ADAPTERS.find((item) => item.path === relNorm);
+    if (adapter && adapter.localOnly) {
+      entries.push(`/${adapter.path}`);
+    }
+  }
+  return Array.from(new Set(entries));
+}
+
+function isExistingDirectory(fullPath) {
+  try {
+    return fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory();
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
- * Scans targetDir for preset AI agent rule files.
+ * Scans targetDir for preset AI agent rule files and modern IDE rule directories.
  * @param {string} targetDir
  * @returns {string[]}
  */
@@ -120,25 +269,54 @@ function scanPresetRules(targetDir) {
       detected.push(file);
     }
   }
+
+  for (const adapter of AGENT_RULE_ADAPTERS) {
+    if (!Array.isArray(adapter.dirHints) || adapter.dirHints.length === 0) {
+      continue;
+    }
+    if (detected.includes(adapter.path)) {
+      continue;
+    }
+    if (adapter.legacyCounterpart && detected.includes(adapter.legacyCounterpart)) {
+      continue;
+    }
+    const hasDirHint = adapter.dirHints.some((relDir) =>
+      isExistingDirectory(path.join(targetDir, relDir))
+    );
+    if (hasDirHint) {
+      detected.push(adapter.path);
+    }
+  }
+
   return detected;
 }
 
 /**
  * Idempotently injects or updates the ACM governance marker block inside a rule file.
+ * Defaults to lightweight entry pointer ('pointer'); pass mode: 'full' for .agents/acm/ACM_GOVERNANCE.md.
  * @param {string} filePath
  * @param {object} [options={}]
  * @returns {{ file: string, created: boolean, updated: boolean }}
  */
 function injectRuleToFile(filePath, options = {}) {
-  const lang = options.lang || DEFAULT_LANGUAGE;
-  const snippet = getFullGovernanceSnippet(lang);
+  const lang = options.lang || (options.profile && options.profile.lang) || DEFAULT_LANGUAGE;
+  const mode = options.mode === 'full' ? 'full' : 'pointer';
+  const snippet =
+    mode === 'full'
+      ? getFullGovernanceSnippet(lang, options.profile || null)
+      : getGovernancePointerSnippet(lang);
+  const adapter = getRuleAdapterForPath(filePath);
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, snippet + '\n', 'utf-8');
+    const initialContent =
+      adapter && adapter.frontmatter
+        ? `${adapter.frontmatter}\n\n${snippet}\n`
+        : `${snippet}\n`;
+    fs.writeFileSync(filePath, initialContent, 'utf-8');
     return { file: filePath, created: true, updated: false };
   }
 
@@ -150,6 +328,15 @@ function injectRuleToFile(filePath, options = {}) {
     const before = content.slice(0, startIndex).trimEnd();
     const after = content.slice(endIndex + END_MARKER.length).trimStart();
     const newContent = (before ? before + '\n\n' : '') + snippet + (after ? '\n\n' + after : '') + '\n';
+    fs.writeFileSync(filePath, newContent, 'utf-8');
+    return { file: filePath, created: false, updated: true };
+  }
+
+  const frontmatterMatch = content.match(/^(---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))/);
+  if (frontmatterMatch) {
+    const fm = frontmatterMatch[1].trimEnd();
+    const rest = content.slice(frontmatterMatch[1].length).trimStart();
+    const newContent = `${fm}\n\n${snippet}${rest ? `\n\n---\n\n${rest}` : ''}\n`;
     fs.writeFileSync(filePath, newContent, 'utf-8');
     return { file: filePath, created: false, updated: true };
   }
@@ -263,11 +450,22 @@ async function removeRuleFromFile(filePath, options = {}) {
   let after = content.slice(endIndex + END_MARKER.length);
 
   after = after.replace(/^\s*---\s*(\r?\n)?/, '');
-  before = before.replace(/(\r?\n)?\s*---\s*$/, '');
+  const beforeTrimmed = before.replace(/\r\n/g, '\n').trimEnd();
+  const isPureYamlFrontmatter =
+    /^---\n[\s\S]*?\n---$/.test(beforeTrimmed) &&
+    (beforeTrimmed.match(/^---$/gm) || []).length === 2;
+  if (!isPureYamlFrontmatter) {
+    before = before.replace(/(\r?\n)?\s*---\s*$/, '');
+  }
 
   const remaining = (before.trimEnd() + (after.trim() ? '\n\n' + after.trimStart() : '')).trim();
+  const adapter = getRuleAdapterForPath(filePath);
+  const onlyDefaultFrontmatter =
+    adapter &&
+    adapter.frontmatter &&
+    normalizeText(remaining) === normalizeText(adapter.frontmatter);
 
-  if (!remaining) {
+  if (!remaining || onlyDefaultFrontmatter) {
     fs.unlinkSync(filePath);
     return { file: filePath, status: 'REMOVED_FILE', detail: tr('rules.detailRemovedEmpty') };
   }
@@ -300,13 +498,17 @@ function promptCustomRuleFileFallback(lang = DEFAULT_LANGUAGE, options = {}) {
     rl.on('close', () => finish(null));
 
     if (!options.silent) {
-      console.log(tr('rules.fallbackNoRules'));
+      console.log(options.fallbackNotice || tr('rules.fallbackNoRules'));
       console.log(tr('rules.fallbackExamples'));
     }
     rl.question(tr('rules.fallbackPrompt'), (answer) => {
       const trimmed = String(answer || '').trim();
       if (!trimmed) {
-        return finish(['AGENTS.md']);
+        const defaults =
+          Array.isArray(options.initialValues) && options.initialValues.length > 0
+            ? options.initialValues
+            : ['AGENTS.md'];
+        return finish(defaults);
       }
       const files = trimmed
         .split(',')
@@ -318,8 +520,8 @@ function promptCustomRuleFileFallback(lang = DEFAULT_LANGUAGE, options = {}) {
 }
 
 /**
- * Prompts for AI agent rule file selection via @clack/prompts multiselect when no presets are found.
- * Returns null if the user cancels (e.g. Ctrl+C).
+ * Prompts for AI agent rule file selection via @clack/prompts multiselect when detection is ambiguous,
+ * missing, or unreadable. Returns null if the user cancels (e.g. Ctrl+C).
  * @param {object} [options={}]
  * @returns {Promise<string[] | null>}
  */
@@ -336,13 +538,21 @@ async function promptCustomRuleFile(options = {}) {
   if (options.output) ioOpts.output = options.output;
 
   if (!options.silent) {
-    clack.log.info(tr('rules.clackNoRules'), ioOpts);
+    clack.log.info(options.noticeMessage || tr('rules.clackNoRules'), ioOpts);
   }
+
+  const ruleOptions = getRuleFileOptions(lang);
+  const allowedOptionValues = new Set(ruleOptions.map((opt) => opt.value));
+  const rawInitials =
+    Array.isArray(options.initialValues) && options.initialValues.length > 0
+      ? options.initialValues.filter((val) => allowedOptionValues.has(val))
+      : [];
+  const initialValues = rawInitials.length > 0 ? rawInitials : ['AGENTS.md'];
 
   const selected = await clack.multiselect({
     message: tr('rules.clackSelectPrompt'),
-    options: getRuleFileOptions(lang),
-    initialValues: ['AGENTS.md'],
+    options: ruleOptions,
+    initialValues,
     required: true,
     ...ioOpts,
   });
@@ -382,66 +592,215 @@ async function promptCustomRuleFile(options = {}) {
 }
 
 /**
- * Resolves the target AI agent rule files for the project.
+ * Resolves installation rule targets and canonical agent IDs via explicit flags,
+ * project detection (single auto / multiple or missing or unreadable -> prompt / fallback).
  * Returns null if the user cancels interactive selection.
  */
-async function resolveTargetRuleFiles(targetDir, options = {}) {
-  let targetFiles = [];
+async function resolveInstallTargets(targetDir, options = {}) {
   const silent = Boolean(options.silent);
   const lang = options.lang || resolveLanguage(targetDir);
   const tr = createTranslator(lang);
 
   if (options.ruleFile) {
-    if (Array.isArray(options.ruleFile)) {
-      targetFiles = options.ruleFile;
-    } else if (typeof options.ruleFile === 'string') {
-      targetFiles = options.ruleFile
-        .split(',')
-        .map((f) => f.trim())
-        .filter(Boolean);
+    const targetFiles = Array.isArray(options.ruleFile)
+      ? options.ruleFile.map((f) => String(f || '').trim()).filter(Boolean)
+      : typeof options.ruleFile === 'string'
+        ? options.ruleFile
+            .split(',')
+            .map((f) => f.trim())
+            .filter(Boolean)
+        : [];
+    if (targetFiles.length > 0) {
+      return {
+        ruleFiles: Array.from(new Set(targetFiles)),
+        agents: inferAgentsFromRuleFiles(targetFiles),
+        detection: null,
+        source: 'rule-file',
+      };
     }
   }
 
-  if (targetFiles.length === 0) {
-    const scanned = scanPresetRules(targetDir);
-    if (scanned.length > 0) {
-      if (!silent) {
-        console.log(tr('rules.autoScanDetected', { count: scanned.length, files: scanned.join(', ') }));
-      }
-      targetFiles = scanned;
+  if (options.agent) {
+    const parsed = parseAgentFlag(options.agent);
+    if (!parsed.ok) {
+      throw new Error(
+        tr('cli.unsupportedAgent', {
+          agent: parsed.invalid,
+          supported: parsed.supported.join(', '),
+        })
+      );
     }
+    return {
+      ruleFiles: parsed.ruleFiles,
+      agents: parsed.agents,
+      detection: null,
+      source: 'agent-flag',
+    };
   }
 
-  if (targetFiles.length === 0) {
-    const isInteractive = isInteractiveTerminal(options);
-    if (isInteractive) {
-      const selected = await promptCustomRuleFile({ ...options, lang });
-      if (selected === null) {
-        return null;
-      }
-      targetFiles = selected;
+  const detection = detectProjectAgents(targetDir, options);
+
+  if (detection.status === 'single') {
+    let resolvedFiles = [...detection.ruleFiles];
+    const resolvedRoot = path.resolve(targetDir || process.cwd());
+    if (
+      detection.agents[0] === 'standard' &&
+      !fs.existsSync(path.join(resolvedRoot, 'AGENTS.md')) &&
+      detection.existingAcmRuleFiles.length > 0
+    ) {
+      resolvedFiles = [...detection.existingAcmRuleFiles];
+    }
+    if (!silent) {
+      console.log(
+        tr('rules.autoScanDetected', {
+          count: resolvedFiles.length,
+          files: resolvedFiles.join(', '),
+        })
+      );
+    }
+    return {
+      ruleFiles: resolvedFiles,
+      agents: detection.agents,
+      detection,
+      source: 'detected-single',
+    };
+  }
+
+  const isInteractive = isInteractiveTerminal(options);
+  if (isInteractive) {
+    let noticeMessage = tr('rules.clackNoRules');
+    let fallbackNotice = tr('rules.fallbackNoRules');
+    let initialValues = ['AGENTS.md'];
+
+    if (detection.status === 'multiple') {
+      noticeMessage = tr('rules.clackMultipleDetected', {
+        files: detection.ruleFiles.join(', '),
+      });
+      fallbackNotice = tr('rules.fallbackMultiple', {
+        files: detection.ruleFiles.join(', '),
+      });
+      initialValues = detection.ruleFiles;
+    } else if (detection.status === 'unreadable') {
+      noticeMessage = tr('rules.clackUnreadable', {
+        error: detection.error || 'IO error',
+      });
+      fallbackNotice = tr('rules.fallbackUnreadable', {
+        error: detection.error || 'IO error',
+      });
+    }
+
+    const selected = await promptCustomRuleFile({
+      ...options,
+      lang,
+      initialValues,
+      noticeMessage,
+      fallbackNotice,
+    });
+    if (selected === null) {
+      return null;
+    }
+    return {
+      ruleFiles: selected,
+      agents: inferAgentsFromRuleFiles(selected),
+      detection,
+      source: 'prompt',
+    };
+  }
+
+  if (detection.existingAcmRuleFiles.length > 0) {
+    const preservedFiles = [...detection.existingAcmRuleFiles];
+    if (!silent) {
+      console.log(
+        tr('rules.autoScanDetected', {
+          count: preservedFiles.length,
+          files: preservedFiles.join(', '),
+        })
+      );
+    }
+    return {
+      ruleFiles: preservedFiles,
+      agents: inferAgentsFromRuleFiles(preservedFiles),
+      detection,
+      source: 'preserved-existing',
+    };
+  }
+
+  if (!silent) {
+    if (detection.status === 'multiple') {
+      console.log(
+        tr('rules.autoFallbackMultiple', {
+          files: detection.ruleFiles.join(', '),
+        })
+      );
+    } else if (detection.status === 'unreadable') {
+      console.log(tr('rules.autoFallbackUnreadable'));
     } else {
-      if (!silent) {
-        console.log(tr('rules.autoFallbackDefault'));
-      }
-      targetFiles = ['AGENTS.md'];
+      console.log(tr('rules.autoFallbackDefault'));
     }
   }
-
-  return targetFiles;
+  return {
+    ruleFiles: ['AGENTS.md'],
+    agents: ['standard'],
+    detection,
+    source: 'fallback-non-interactive',
+  };
 }
 
 /**
- * Injects or updates governance rules in all target files.
+ * Resolves the target AI agent rule files for the project.
+ * Returns null if the user cancels interactive selection.
+ */
+async function resolveTargetRuleFiles(targetDir, options = {}) {
+  const resolved = await resolveInstallTargets(targetDir, options);
+  return resolved ? resolved.ruleFiles : null;
+}
+
+/**
+ * Synchronizes the composed modular governance block inside .agents/acm/ACM_GOVERNANCE.md.
+ * Preserves user-modified (MODIFIED) blocks unless force=true.
+ */
+function syncComposedGovernanceDoc(targetDir, options = {}) {
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const govRel = '.agents/acm/ACM_GOVERNANCE.md';
+  const govPath = path.join(resolvedRoot, '.agents', 'acm', 'ACM_GOVERNANCE.md');
+  if (!fs.existsSync(govPath)) {
+    return { status: 'NOT_EXISTS', file: govRel };
+  }
+  if (options.skipIfProtected) {
+    return { status: 'SKIPPED_PROTECTED', file: govRel };
+  }
+
+  const profile = options.profile || resolveRuleProfileFromProject(resolvedRoot, options);
+  const drift = checkRuleContentDrift(govPath);
+  if (drift.status === 'MODIFIED' && !options.force) {
+    return { status: 'PRESERVED', file: govRel, profile };
+  }
+
+  injectRuleToFile(govPath, {
+    lang: profile.lang,
+    profile,
+    mode: 'full',
+  });
+  return {
+    status: drift.status === 'NOT_FOUND' ? 'INJECTED' : 'UPDATED',
+    file: govRel,
+    profile,
+  };
+}
+
+/**
+ * Injects or updates governance pointer rules (or explicit mode) in all target files.
  */
 function applyGovernanceRules(targetDir, targetFiles, options = {}) {
   const silent = Boolean(options.silent);
-  const lang = options.lang || resolveLanguage(targetDir);
+  const lang = options.lang || (options.profile && options.profile.lang) || resolveLanguage(targetDir);
+  const profile = options.profile || null;
+  const mode = options.mode === 'full' ? 'full' : 'pointer';
   const tr = createTranslator(lang);
   const actions = [];
   for (const relFile of targetFiles) {
     const fullPath = path.resolve(targetDir, relFile);
-    const result = injectRuleToFile(fullPath, { lang });
+    const result = injectRuleToFile(fullPath, { lang, profile, mode });
     const relResult = path.relative(targetDir, fullPath);
     actions.push({ ...result, relFile: relResult });
     if (!silent) {
@@ -452,7 +811,76 @@ function applyGovernanceRules(targetDir, targetFiles, options = {}) {
       }
     }
   }
-  return { files: targetFiles, actions };
+  let governanceDoc = null;
+  if (options.syncGovernanceDoc) {
+    governanceDoc = syncComposedGovernanceDoc(targetDir, {
+      profile,
+      force: Boolean(options.force),
+      skipIfProtected: Boolean(options.skipGovIfProtected),
+    });
+  }
+  return { files: targetFiles, actions, governanceDoc };
+}
+
+/**
+ * Re-syncs .agents/acm/ACM_GOVERNANCE.md (composed rules) and unmodified (EXACT_MATCH)
+ * entry rule files (pointer) with the project's current composed profile.
+ * User-modified (MODIFIED) blocks are preserved untouched.
+ */
+function syncRulesFromCurrentConfig(targetDir, options = {}) {
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const profile = options.profile || resolveRuleProfileFromProject(resolvedRoot, options);
+  const metaPath = resolveMetaPath(resolvedRoot);
+  let targetFiles = [];
+  let govProtectedInMeta = false;
+  if (fs.existsSync(metaPath)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+      if (meta && Array.isArray(meta.ruleFiles)) {
+        targetFiles = meta.ruleFiles.filter(Boolean);
+      }
+      if (meta && Array.isArray(meta.skippedExistingFiles)) {
+        govProtectedInMeta = meta.skippedExistingFiles.includes('.agents/acm/ACM_GOVERNANCE.md');
+      }
+    } catch (_) {}
+  }
+  if (targetFiles.length === 0) {
+    targetFiles = scanPresetRules(resolvedRoot);
+  }
+
+  const governanceDoc = syncComposedGovernanceDoc(resolvedRoot, {
+    profile,
+    force: Boolean(options.force),
+    skipIfProtected: Boolean(options.skipGovIfProtected || (govProtectedInMeta && !options.force)),
+  });
+
+  const updated = [];
+  const preserved = [];
+  const skipped = [];
+  const tr = createTranslator(profile.lang);
+  const silent = Boolean(options.silent);
+
+  for (const relFile of targetFiles) {
+    const fullPath = path.resolve(resolvedRoot, relFile);
+    if (!fs.existsSync(fullPath)) {
+      skipped.push(relFile);
+      continue;
+    }
+    const drift = checkRuleContentDrift(fullPath);
+    if (drift.status === 'EXACT_MATCH') {
+      injectRuleToFile(fullPath, { lang: profile.lang, profile, mode: 'pointer' });
+      updated.push(relFile);
+      if (!silent) {
+        console.log(tr('rules.ruleSynced', { file: relFile }));
+      }
+    } else if (drift.status === 'MODIFIED') {
+      preserved.push(relFile);
+    } else {
+      skipped.push(relFile);
+    }
+  }
+
+  return { updated, preserved, skipped, profile, governanceDoc };
 }
 
 /**
@@ -488,21 +916,29 @@ async function removeGovernanceRules(targetDir, targetFiles = [], options = {}) 
  * Unified governance rule sync entry point.
  */
 async function syncAgentRules(targetDir, options = {}) {
-  const targetFiles = await resolveTargetRuleFiles(targetDir, options);
-  if (targetFiles === null) {
-    return { cancelled: true, files: [], actions: [] };
+  const resolved = await resolveInstallTargets(targetDir, options);
+  if (resolved === null) {
+    return { cancelled: true, files: [], actions: [], agents: [] };
   }
-  return applyGovernanceRules(targetDir, targetFiles, options);
+  const applied = applyGovernanceRules(targetDir, resolved.ruleFiles, {
+    ...options,
+    syncGovernanceDoc: options.syncGovernanceDoc !== false,
+  });
+  return { ...applied, agents: resolved.agents, source: resolved.source };
 }
 
 module.exports = {
+  AGENT_RULE_ADAPTERS,
   PRESET_RULE_FILES,
   RULE_FILE_OPTIONS,
   getRuleFileOptions,
+  getRuleAdapterForPath,
+  getLocalRuleGitignoreEntries,
   START_MARKER,
   END_MARKER,
   EXPECTED_BODY,
   GOVERNANCE_SNIPPET,
+  POINTER_SNIPPET,
   isInteractiveTerminal,
   loadClack,
   normalizeText,
@@ -514,7 +950,10 @@ module.exports = {
   removeGovernanceRules,
   promptCustomRuleFile,
   promptCustomRuleFileFallback,
+  resolveInstallTargets,
   resolveTargetRuleFiles,
+  syncComposedGovernanceDoc,
   applyGovernanceRules,
+  syncRulesFromCurrentConfig,
   syncAgentRules,
 };

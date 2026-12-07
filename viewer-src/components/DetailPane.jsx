@@ -1,8 +1,11 @@
 /**
  * viewer-src/components/DetailPane.jsx
  *
- * 문서형 상세 패널: Sticky 액션 바, 인라인 상태 변경, 프로퍼티 그리드,
- * XSS 안전 마크다운 본문 및 1줄 1파일 대상 목록.
+ * 문서형 상세 패널:
+ * - Sticky 상단 바(모바일 뒤로가기, 코드+상태 배지, ID 복사, 편집, 거버넌스 준수 삭제)
+ * - 문서 본문 우선 배치(Purpose/Results/Targets 또는 Pattern/ADR 본문)
+ * - 원클릭 STATUS 4개 필(Todo/In Progress/Paused/Ready)
+ * - IDE MCP App 실행 위임 2분할 버튼(todo/paused/in_progress) 및 Ready 커밋 안내
  */
 
 import { useState } from 'preact/hooks';
@@ -13,7 +16,6 @@ import {
   Pencil,
   ExternalLink,
   Trash2,
-  CheckCircle2,
   AlertTriangle,
   Play,
   MessageSquarePlus,
@@ -48,7 +50,6 @@ export function DetailPane({
   onQuickStatusChange,
   onRunTask,
   onRequestDelete,
-  onRequestComplete,
   onOpenWorkspaceFile,
 }) {
   const [copiedId, setCopiedId] = useState(false);
@@ -70,12 +71,19 @@ export function DetailPane({
     !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
   const canOpenFile = config.mode === 'mcp-app' && Boolean(rootDir);
-  const isPaused = item.status === 'paused';
+  const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
     Boolean(canRunTask) &&
     item.kind === 'task' &&
-    (item.status === 'todo' || isPaused) &&
+    ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
+
+  const statusOptions = [
+    { id: 'todo', label: copy.groupTodo || copy.statusTodo || 'Todo' },
+    { id: 'in_progress', label: copy.groupInProgress || copy.statusInProgress || 'In Progress' },
+    { id: 'paused', label: copy.groupPaused || copy.statusPaused || 'Paused' },
+    { id: 'ready', label: copy.filterReady || copy.statusReady || 'Ready' },
+  ];
 
   async function handleCopyId() {
     const ok = await copyToClipboard(item.code);
@@ -112,42 +120,27 @@ export function DetailPane({
     <section class="detail-pane" aria-label="Record Detail">
       <div class="detail-topbar">
         <div class="detail-topbar-left">
-          <button type="button" class="btn btn-sm back-btn" onClick={onBack}>
+          <button type="button" class="btn btn-sm btn-ghost back-btn" onClick={onBack}>
             <ArrowLeft size={13} class="icon" />
             <span>{copy.backToList || 'Back'}</span>
           </button>
           <span class="code-chip">{item.code}</span>
-          <button type="button" class="btn btn-sm btn-ghost" onClick={handleCopyId}>
+          <span class={`status-pill tone-${tone}`}>
+            <span class={`status-dot tone-${tone}`} />
+            <span>{item.statusLabel || item.status}</span>
+          </span>
+          <button type="button" class="btn btn-sm btn-ghost copy-id-btn" onClick={handleCopyId} title={copy.copyId}>
             {copiedId ? <Check size={12} class="icon" /> : <Copy size={12} class="icon" />}
             <span>{copiedId ? copy.copied : copy.copyId}</span>
           </button>
         </div>
 
         <div class="detail-topbar-right">
-          {canEdit ? (
-            <>
-              <select
-                class="inline-status-select"
-                aria-label={copy.fieldStatus}
-                value={item.status}
-                disabled={statusUpdating}
-                onChange={(e) => onQuickStatusChange(item, e.target.value)}
-              >
-                <option value="todo">{copy.statusTodo}</option>
-                <option value="in_progress">{copy.statusInProgress}</option>
-                <option value="paused">{copy.statusPaused}</option>
-                <option value="ready">{copy.statusReady}</option>
-              </select>
-              <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
-                <Pencil size={12} class="icon" />
-                <span>{copy.editTask}</span>
-              </button>
-            </>
-          ) : (
-            <span class={`status-pill tone-${tone}`}>
-              <span class={`status-dot tone-${tone}`} />
-              <span>{item.statusLabel || item.status}</span>
-            </span>
+          {canEdit && (
+            <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
+              <Pencil size={12} class="icon" />
+              <span>{copy.editTask}</span>
+            </button>
           )}
           {canDelete && (
             <button
@@ -164,36 +157,9 @@ export function DetailPane({
 
       <div class="detail-scroll">
         <article class="detail-doc">
-          <h2 class="doc-title">{item.title}</h2>
-
-          {showRunActions && (
-            <div class="task-run-bar" role="group" aria-label={copy.runTask}>
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                disabled={dispatching || statusUpdating}
-                onClick={() => onRunTask(item, 'current')}
-              >
-                <Play size={12} class="icon" />
-                <span>
-                  {dispatching
-                    ? copy.runningTask || 'Sending...'
-                    : isPaused
-                      ? copy.resumeTask || 'Resume'
-                      : copy.runTask || 'Run'}
-                </span>
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                disabled={dispatching || statusUpdating}
-                onClick={() => onRunTask(item, 'new')}
-              >
-                <MessageSquarePlus size={12} class="icon" />
-                <span>{copy.runTaskNewChat || 'Run in New Chat'}</span>
-              </button>
-            </div>
-          )}
+          <div class="doc-header">
+            <h2 class="doc-title">{item.title}</h2>
+          </div>
 
           {suggestion && !config.readOnly && (
             <div class="cleanup-suggestion-card" role="region" aria-label={copy.cleanupCardTitle}>
@@ -203,14 +169,6 @@ export function DetailPane({
               </div>
               <p class="cleanup-suggestion-reason">{suggestion.reason}</p>
               <div class="cleanup-suggestion-actions">
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary"
-                  onClick={() => onRequestComplete(item, suggestion.suggestedCommitSha)}
-                >
-                  <CheckCircle2 size={12} class="icon" />
-                  <span>{copy.completeTask}</span>
-                </button>
                 {suggestion.deletable ? (
                   <button
                     type="button"
@@ -223,7 +181,7 @@ export function DetailPane({
                 ) : (
                   <button
                     type="button"
-                    class="btn btn-sm"
+                    class="btn btn-sm btn-warn"
                     disabled={statusUpdating}
                     onClick={() => onQuickStatusChange(item, 'paused')}
                   >
@@ -233,22 +191,6 @@ export function DetailPane({
               </div>
             </div>
           )}
-
-          <div class="prop-grid">
-            <div class="prop-row">
-              <span class="prop-key">{copy.statusChange || 'Status'}</span>
-              <span class={`status-pill tone-${tone}`}>
-                <span class={`status-dot tone-${tone}`} />
-                <span>{item.statusLabel || item.status}</span>
-              </span>
-            </div>
-            {props.map((p, idx) => (
-              <div class="prop-row" key={idx}>
-                <span class="prop-key">{p.k}</span>
-                <span class="prop-val">{p.v}</span>
-              </div>
-            ))}
-          </div>
 
           {item.kind === 'task' && (
             <>
@@ -308,7 +250,7 @@ export function DetailPane({
                     <div class="file-actions">
                       <button
                         type="button"
-                        class="btn btn-sm"
+                        class="btn btn-sm btn-ghost"
                         onClick={() => handleCopyPath(filePath)}
                       >
                         {copiedFile === filePath ? (
@@ -321,7 +263,7 @@ export function DetailPane({
                       {canOpenFile && (
                         <button
                           type="button"
-                          class="btn btn-sm"
+                          class="btn btn-sm btn-ghost"
                           onClick={() => onOpenWorkspaceFile(filePath)}
                         >
                           <ExternalLink size={11} class="icon" />
@@ -333,6 +275,70 @@ export function DetailPane({
                 ))}
               </div>
             </section>
+          )}
+
+          {canEdit && (
+            <section class="doc-section status-section">
+              <div class="doc-section-title">{copy.statusChange || 'Status'}</div>
+              <div class="status-pills-row" role="group" aria-label={copy.fieldStatus}>
+                {statusOptions.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    class={`status-pill-btn ${item.status === st.id ? 'active' : ''}`}
+                    disabled={statusUpdating || item.status === st.id}
+                    aria-pressed={item.status === st.id}
+                    onClick={() => onQuickStatusChange(item, st.id)}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {showRunActions && (
+            <div class="task-run-bar" role="group" aria-label={copy.runTask}>
+              <button
+                type="button"
+                class="btn btn-primary task-run-btn"
+                disabled={dispatching || statusUpdating}
+                onClick={() => onRunTask(item, 'current')}
+              >
+                <Play size={13} class="icon" />
+                <span>
+                  {dispatching
+                    ? copy.runningTask || 'Sending...'
+                    : isResumeState
+                      ? copy.resumeTask || 'Resume Task'
+                      : copy.runTask || 'Run'}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary-outline task-run-btn"
+                disabled={dispatching || statusUpdating}
+                onClick={() => onRunTask(item, 'new')}
+              >
+                <MessageSquarePlus size={13} class="icon" />
+                <span>{copy.runTaskNewChat || 'Run in New Chat'}</span>
+              </button>
+            </div>
+          )}
+
+          {item.kind === 'task' && item.status === 'ready' && (
+            <div class="detail-commit-hint">{copy.commitRequiresHint}</div>
+          )}
+
+          {props.length > 0 && (
+            <div class="prop-grid">
+              {props.map((p, idx) => (
+                <div class="prop-row" key={idx}>
+                  <span class="prop-key">{p.k}</span>
+                  <span class="prop-val">{p.v}</span>
+                </div>
+              ))}
+            </div>
           )}
         </article>
       </div>

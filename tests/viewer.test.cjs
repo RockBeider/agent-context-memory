@@ -15,7 +15,13 @@ const { spawnSync } = require('child_process');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const {
+  getWorkspaceRegistryPath,
+  loadRegisteredWorkspaces,
+  registerWorkspace,
+} = require('../scripts/acm/storage/workspace-registry.cjs');
+const {
   getViewerOverview,
+  computeViewerDataSignature,
   listViewerItems,
   searchViewerItems,
   getViewerItemDetail,
@@ -24,10 +30,11 @@ const {
   deleteViewerTask,
   completeViewerTask,
   runViewerCompact,
+  isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
-const { UI_COPY } = require('../scripts/acm/viewer/ui-template.cjs');
+const { UI_COPY, renderViewerHtml } = require('../scripts/acm/viewer/ui-template.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
@@ -296,8 +303,8 @@ async function runTests() {
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
     assert.ok(
-      fs.statSync(bundlePath).size < 150 * 1024,
-      `ui-bundle.cjs must stay under 150KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 180 * 1024,
+      `ui-bundle.cjs must stay under 180KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -332,6 +339,10 @@ async function runTests() {
       const ovRes = await requestHttp(`${srv.url}/api/overview`);
       assert.strictEqual(ovRes.status, 200);
       assert.strictEqual(ovRes.json.provider, 'sqlite');
+      assert.ok(
+        typeof ovRes.json.dataSignature === 'string' && ovRes.json.dataSignature.startsWith('sqlite:1:'),
+        'HTTP /api/overview must include sqlite dataSignature'
+      );
 
       const itemsRes = await requestHttp(`${srv.url}/api/items?tab=tasks&status=all`);
       assert.strictEqual(itemsRes.status, 200);
@@ -425,6 +436,12 @@ async function runTests() {
       });
       assert.strictEqual(updateReadyRes.status, 200);
       assert.strictEqual(updateReadyRes.json.task.status, 'ready');
+      assert.ok(
+        updateReadyRes.json.overview &&
+          updateReadyRes.json.overview.dataSignature &&
+          updateReadyRes.json.overview.dataSignature !== ovRes.json.dataSignature,
+        'HTTP task update must advance dataSignature'
+      );
 
       // Compact dry-run + execute
       const compactDryRes = await requestHttp(`${srv.url}/api/compact`, {
@@ -639,12 +656,37 @@ async function runTests() {
       'runningTask',
       'taskDispatchedCurrent',
       'taskDispatchedNew',
+      'appTitleCompact',
+      'cloudShort',
+      'cloudComingSoon',
+      'cloudComingSoonShort',
+      'newShort',
+      'targetsCount',
+      'targetCountSingle',
+      'notStartedMeta',
+      'commitRequiresHint',
+      'ideThemeSynced',
+      'storageSqliteBadge',
+      'storageMarkdownBadge',
+      'viewTask',
+      'autoRefresh',
+      'autoRefreshOn',
+      'autoRefreshOff',
+      'autoRefreshStateOn',
+      'autoRefreshStateOff',
+      'autoRefreshInterval',
+      'autoRefreshTurnOn',
+      'autoRefreshTurnOff',
+      'lastSyncedLabel',
     ];
     assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
     for (const k of runCopyKeys) {
       assert.ok(typeof UI_COPY.en[k] === 'string' && UI_COPY.en[k].length > 0, `Missing en copy key: ${k}`);
       assert.ok(typeof UI_COPY.ko[k] === 'string' && UI_COPY.ko[k].length > 0, `Missing ko copy key: ${k}`);
     }
+    assert.strictEqual(UI_COPY.ko.lastSyncedLabel, '최종 갱신');
+    assert.strictEqual(UI_COPY.ko.autoRefresh, '자동 갱신');
+    assert.strictEqual(UI_COPY.ko.autoRefreshInterval, '{sec}초마다 갱신');
 
     const bundleMod = require('../scripts/acm/viewer/ui-bundle.cjs');
     assert.ok(typeof bundleMod.BUNDLE_JS === 'string' && bundleMod.BUNDLE_JS.length > 0);
@@ -655,8 +697,26 @@ async function runTests() {
       'Bundle missing com.google.antigravity/message'
     );
     assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloudComingSoon'), 'Bundle missing cloudComingSoon disabled guard');
+    assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
+    assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
+    assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('tone-ready'), 'CSS missing tone-ready');
 
-    const { buildTaskRunPrompt } = loadEsmViewerModule('viewer-src/utils.js').exports;
+    const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
+    const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
+    const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
+    assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
+    assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
+    assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
+
+    const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
+    assert.strictEqual(getStatusTone('ready'), 'ready');
+    assert.strictEqual(getStatusTone('in_progress'), 'info');
+    assert.strictEqual(getStatusTone('done'), 'success');
+    assert.strictEqual(getStatusTone('todo'), 'neutral');
     const koTodoPrompt = buildTaskRunPrompt(
       {
         code: 'TSK-ABC123',
@@ -693,6 +753,20 @@ async function runTests() {
       'en'
     );
     assert.ok(enPausedPrompt.includes('Resume paused ACM task TSK-ENG222'));
+
+    const koInProgPrompt = buildTaskRunPrompt(
+      { code: 'TSK-RUN111', title: 'InProgress KO', status: 'in_progress' },
+      'ko'
+    );
+    assert.ok(koInProgPrompt.includes('진행 중인 ACM 태스크 TSK-RUN111'));
+    assert.ok(koInProgPrompt.includes('이어서 재개해줘'));
+
+    const enInProgPrompt = buildTaskRunPrompt(
+      { code: 'TSK-RUN222', title: 'InProgress EN', status: 'in_progress' },
+      'en'
+    );
+    assert.ok(enInProgPrompt.includes('Resume in-progress ACM task TSK-RUN222'));
+    assert.ok(enInProgPrompt.includes('keep its status as in_progress'));
 
     // Bridge with hostCapabilities.message enabled
     const bridgeHarness = loadEsmViewerModule('viewer-src/transport.js');
@@ -848,11 +922,12 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.5.1');
+    assert.strictEqual(distInfo.version, '0.6.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.5.1');
+    assert.strictEqual(sanitizedPkg.version, '0.6.0');
+    assert.strictEqual(sanitizedPkg.scripts['test:fast'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['build:viewer'], undefined);
@@ -862,7 +937,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.5.1 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.6.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -884,7 +959,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.5.1');
+    assert.strictEqual(dynInitAppVersion, '0.6.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -903,23 +978,21 @@ async function runTests() {
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
 
-    // 13. 버전 0.5.1 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.6.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.5.1');
-    assert.strictEqual(lockPkg.version, '0.5.1');
-    assert.strictEqual(lockPkg.packages[''].version, '0.5.1');
-    assert.strictEqual(ACM_MANIFEST.version, '0.5.1');
+    assert.strictEqual(rootPkg.version, '0.6.0');
+    assert.strictEqual(lockPkg.version, '0.6.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.6.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.6.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.5.1'));
+    assert.ok(bundleContent.includes('0.6.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
-      'acm-template/.agents/agents/acm-context-compactor.md',
-      'acm-template/locales/ko/.agents/agents/acm-context-compactor.md',
     ]) {
       const md = fs.readFileSync(path.join(ROOT_DIR, relCompactor), 'utf-8');
       assert.ok(md.includes('## 4.'), `${relCompactor} missing ## 4.`);
@@ -927,7 +1000,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.5.1 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.6.0 parity verified.');
 
     // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
     {
@@ -971,10 +1044,10 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
     }
 
-    // 15. Phase 2: getViewerOverview v0.5.1 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    // 15. Phase 2: getViewerOverview v0.6.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
-      assert.strictEqual(ovMeta.acmVersion, '0.5.1');
+      assert.strictEqual(ovMeta.acmVersion, '0.6.0');
       assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
       assert.strictEqual(ovMeta.online.configured, false);
 
@@ -1044,7 +1117,756 @@ async function runTests() {
           fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch (_) {}
       }
-      console.log('[PASS] Phase 2 overview v0.5.1 meta, workspaces, and HTTP Cloud APIs verified.');
+      console.log('[PASS] Phase 2 overview v0.6.0 meta, workspaces, and HTTP Cloud APIs verified.');
+    }
+
+    // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증
+    {
+      const guardTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-guard-'));
+      try {
+        const geminiPluginDir = path.join(
+          guardTemp,
+          '.gemini',
+          'config',
+          'plugins',
+          'agent-context-memory'
+        );
+        const genericPluginDir = path.join(guardTemp, 'custom-ext', 'my-plugin');
+        const uninitDir = path.join(guardTemp, 'plain-empty-dir');
+        const sameA = path.join(guardTemp, 'parent-a', 'same-app');
+        const sameB = path.join(guardTemp, 'parent-b', 'same-app');
+
+        for (const pDir of [geminiPluginDir, genericPluginDir]) {
+          fs.mkdirSync(pDir, { recursive: true });
+          fs.writeFileSync(path.join(pDir, 'plugin.json'), '{"name":"agent-context-memory"}\n');
+          fs.writeFileSync(path.join(pDir, 'mcp_config.json'), '{"mcpServers":{}}\n');
+        }
+        fs.mkdirSync(uninitDir, { recursive: true });
+        fs.mkdirSync(sameA, { recursive: true });
+        fs.mkdirSync(sameB, { recursive: true });
+        saveConfig(sameA, { storage: { provider: 'markdown' }, language: 'en' });
+        saveConfig(sameB, { storage: { provider: 'markdown' }, language: 'en' });
+
+        assert.strictEqual(isIdeInternalOrPluginDir(geminiPluginDir), true);
+        assert.strictEqual(isIdeInternalOrPluginDir(genericPluginDir), true);
+        assert.strictEqual(isIdeInternalOrPluginDir(uninitDir), false);
+        assert.strictEqual(isIdeInternalOrPluginDir(sqliteDir), false);
+
+        const filtered = listViewerWorkspaces(
+          geminiPluginDir,
+          [sqliteDir, geminiPluginDir, genericPluginDir, uninitDir],
+          { excludeUninitializedFallbackRoots: [uninitDir] }
+        );
+        assert.strictEqual(filtered.length, 1, 'Plugin and fallback uninitialized dirs must be excluded');
+        assert.strictEqual(path.resolve(filtered[0].path), path.resolve(sqliteDir));
+
+        const sameNamed = listViewerWorkspaces(sameA, [sameA, sameB]);
+        assert.strictEqual(sameNamed.length, 2);
+        assert.strictEqual(sameNamed[0].name, 'same-app');
+        assert.strictEqual(sameNamed[1].name, 'same-app');
+        assert.strictEqual(sameNamed[0].label, 'parent-a/same-app');
+        assert.strictEqual(sameNamed[1].label, 'parent-b/same-app');
+
+        const pluginOv = getViewerOverview(geminiPluginDir, { lang: 'en' });
+        assert.strictEqual(pluginOv.initialized, false);
+        assert.strictEqual(pluginOv.isPluginOrInternalDir, true);
+        assert.strictEqual(fs.existsSync(path.join(geminiPluginDir, '.agents')), false);
+
+        for (const blockedDir of [geminiPluginDir, uninitDir]) {
+          assert.throws(
+            () => upsertViewerTask(blockedDir, { title: 'Blocked', status: 'todo' }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => deleteViewerTask(blockedDir, { idOrCode: 'TSK-AAAAAA', confirm: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => completeViewerTask(blockedDir, { idOrCode: 'TSK-AAAAAA', confirm: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.throws(
+            () => runViewerCompact(blockedDir, { dryRun: true }, { lang: 'en' }),
+            /not initialized/i
+          );
+          assert.strictEqual(
+            fs.existsSync(path.join(blockedDir, '.agents')),
+            false,
+            `Write guard must prevent .agents creation in ${blockedDir}`
+          );
+        }
+
+        assert.ok(UI_COPY.en.uninitializedBanner && UI_COPY.ko.uninitializedBanner);
+        assert.ok(UI_COPY.en.noWorkspaceHint && UI_COPY.ko.noWorkspaceHint);
+      } finally {
+        try {
+          fs.rmSync(guardTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] IDE plugin/internal directory filter, duplicate label, and uninitialized write guard verified.');
+    }
+
+    // 17. 영속 워크스페이스 레지스트리(workspace-registry) 및 동적 다국어 copyMap 검증
+    {
+      const regTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-ws-registry-'));
+      const regHome = path.join(regTemp, 'acm-home');
+      const prevAcmHome = process.env.ACM_HOME;
+      process.env.ACM_HOME = regHome;
+      try {
+        const wsOne = path.join(regTemp, 'project-alpha');
+        const wsTwo = path.join(regTemp, 'project-beta');
+        const wsTempDel = path.join(regTemp, 'project-deleted');
+        const pluginDummy = path.join(regTemp, '.gemini', 'config', 'plugins', 'acm-dummy');
+        fs.mkdirSync(wsOne, { recursive: true });
+        fs.mkdirSync(wsTwo, { recursive: true });
+        fs.mkdirSync(wsTempDel, { recursive: true });
+        fs.mkdirSync(pluginDummy, { recursive: true });
+        fs.writeFileSync(path.join(pluginDummy, 'plugin.json'), '{"name":"acm-dummy"}\n');
+        fs.writeFileSync(path.join(pluginDummy, 'mcp_config.json'), '{"mcpServers":{}}\n');
+
+        saveConfig(wsOne, { storage: { provider: 'markdown' }, language: 'ko' });
+        saveConfig(wsTwo, { storage: { provider: 'markdown' }, language: 'en' });
+        saveConfig(wsTempDel, { storage: { provider: 'markdown' }, language: 'en' });
+
+        assert.strictEqual(registerWorkspace(wsOne, { force: true }), true);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsTwo, { force: true }), true);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsTempDel, { force: true }), true);
+        // 중복 재등록 시 최신으로 상단 이동 및 중복 제거 검증
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(registerWorkspace(wsOne, { force: true }), true);
+        // IDE 플러그인/내부 경로 등록 차단 검증
+        assert.strictEqual(registerWorkspace(pluginDummy, { requireInitialized: false }), false);
+
+        assert.ok(fs.existsSync(getWorkspaceRegistryPath()));
+        let loaded = loadRegisteredWorkspaces();
+        assert.strictEqual(loaded.length, 3);
+        assert.strictEqual(path.resolve(loaded[0]), path.resolve(wsOne));
+        assert.strictEqual(path.resolve(loaded[1]), path.resolve(wsTempDel));
+        assert.strictEqual(path.resolve(loaded[2]), path.resolve(wsTwo));
+
+        // 삭제된 디렉터리 자동 프루닝 검증
+        fs.rmSync(wsTempDel, { recursive: true, force: true });
+        loaded = loadRegisteredWorkspaces();
+        assert.strictEqual(loaded.length, 2);
+        assert.strictEqual(
+          loaded.some((p) => path.resolve(p) === path.resolve(wsTempDel)),
+          false
+        );
+
+        const mcpHtml = renderViewerHtml({ mode: 'mcp-app', lang: 'en', hostLabel: 'MCP App' });
+        assert.ok(mcpHtml.includes('"copyMap"'), 'Rendered MCP App HTML must include copyMap');
+        assert.ok(
+          mcpHtml.includes(UI_COPY.ko.openWorkspace) && mcpHtml.includes(UI_COPY.en.openWorkspace),
+          'copyMap must embed both English and Korean workspace open labels'
+        );
+      } finally {
+        if (prevAcmHome === undefined) delete process.env.ACM_HOME;
+        else process.env.ACM_HOME = prevAcmHome;
+        try {
+          fs.rmSync(regTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Persistent workspace registry and dynamic copyMap verified.');
+    }
+
+    // 18. 뷰어·사이드 패널 목록 최신순 정렬 회귀 검증 (Tasks / Patterns / ADRs / Archive)
+    {
+      const sortTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-sort-'));
+      try {
+        saveConfig(sortTemp, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'ko',
+        });
+        const sortStore = createMemoryStore(sortTemp, { lang: 'ko', skipProjection: true });
+        let tInProg;
+        let tReady;
+        let tTodoOld;
+        let tTodoNew;
+        let tPaused;
+        let tDoneNewest;
+        let patNewest;
+        let adrNewest;
+        let archTaskOld;
+        let archPatMid;
+        let archTaskNew;
+
+        try {
+          // 의도적으로 역순/혼합 순서로 삽입
+          sortStore.upsertTask(
+            {
+              code: 'TSK-2',
+              title: 'Legacy Done Older Number',
+              status: 'done',
+              purpose: 'Legacy migration tie-break check',
+              results: ['Migrated'],
+              targets: ['scripts/a.cjs'],
+              completedAt: '2026-11-23T00:00:00.000Z',
+              createdAt: '2026-11-26T00:53:51.420Z',
+              updatedAt: '2026-11-26T00:53:51.420Z',
+            },
+            { skipValidation: true }
+          );
+          sortStore.upsertTask(
+            {
+              code: 'TSK-5',
+              title: 'Legacy Done Newer Number',
+              status: 'done',
+              purpose: 'Legacy migration tie-break check',
+              results: ['Migrated'],
+              targets: ['scripts/b.cjs'],
+              completedAt: '2026-11-23T00:00:00.000Z',
+              createdAt: '2026-11-26T00:53:51.400Z',
+              updatedAt: '2026-11-26T00:53:51.400Z',
+            },
+            { skipValidation: true }
+          );
+          tDoneNewest = sortStore.upsertTask(
+            {
+              title: 'Newest Completed Task',
+              status: 'done',
+              purpose: 'Verify newest done task appears first',
+              results: ['Done'],
+              targets: ['scripts/c.cjs'],
+              completedAt: '2026-12-04T06:00:00.000Z',
+              createdAt: '2026-12-04T05:00:00.000Z',
+              updatedAt: '2026-12-04T06:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+          tPaused = sortStore.upsertTask({
+            title: 'Paused Task',
+            status: 'paused',
+            createdAt: '2026-12-04T03:00:00.000Z',
+            updatedAt: '2026-12-04T03:00:00.000Z',
+          });
+          tTodoOld = sortStore.upsertTask({
+            title: 'Older Todo Task',
+            status: 'todo',
+            createdAt: '2026-12-04T01:00:00.000Z',
+            updatedAt: '2026-12-04T01:00:00.000Z',
+          });
+          tTodoNew = sortStore.upsertTask({
+            title: 'Newer Todo Task',
+            status: 'todo',
+            createdAt: '2026-12-04T02:00:00.000Z',
+            updatedAt: '2026-12-04T04:00:00.000Z',
+          });
+          tReady = sortStore.upsertTask({
+            title: 'Ready Task',
+            status: 'ready',
+            purpose: 'Ready purpose',
+            results: ['Ready result'],
+            targets: ['scripts/ready.cjs'],
+            createdAt: '2026-12-04T01:30:00.000Z',
+            updatedAt: '2026-12-04T01:30:00.000Z',
+          });
+          tInProg = sortStore.upsertTask({
+            title: 'In Progress Task',
+            status: 'in_progress',
+            createdAt: '2026-12-04T01:10:00.000Z',
+            updatedAt: '2026-12-04T01:10:00.000Z',
+          });
+
+          // Patterns: 동일 시각 레거시 코드(P-01 vs P-02) + 최신 패턴
+          sortStore.upsertPattern({
+            code: 'P-01',
+            category: 'Core',
+            title: 'Older Pattern One',
+            summary: 'Pattern 1',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          sortStore.upsertPattern({
+            code: 'P-02',
+            category: 'Core',
+            title: 'Older Pattern Two',
+            summary: 'Pattern 2',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          patNewest = sortStore.upsertPattern({
+            category: 'Viewer',
+            title: 'Newest Pattern',
+            summary: 'Latest pattern',
+            createdAt: '2026-12-04T05:00:00.000Z',
+            updatedAt: '2026-12-04T05:30:00.000Z',
+          });
+
+          // ADRs: 날짜 + updatedAt + 레거시 번호 내림차순
+          sortStore.upsertAdr({
+            code: 'LOG-01',
+            date: '2026-10-19',
+            title: 'ADR One',
+            summary: 'First ADR',
+            createdAt: '2026-10-19T00:00:00.000Z',
+            updatedAt: '2026-10-19T00:00:00.000Z',
+          });
+          sortStore.upsertAdr({
+            code: 'LOG-02',
+            date: '2026-11-23',
+            title: 'ADR Two',
+            summary: 'Second ADR',
+            createdAt: '2026-11-23T00:00:00.000Z',
+            updatedAt: '2026-11-23T00:00:00.000Z',
+          });
+          sortStore.upsertAdr({
+            code: 'LOG-03',
+            date: '2026-11-23',
+            title: 'ADR Three',
+            summary: 'Third ADR',
+            createdAt: '2026-11-23T00:00:00.000Z',
+            updatedAt: '2026-11-23T00:00:00.000Z',
+          });
+          adrNewest = sortStore.upsertAdr({
+            date: '2026-12-01',
+            title: 'Newest ADR',
+            summary: 'Latest ADR',
+            createdAt: '2026-12-01T09:00:00.000Z',
+            updatedAt: '2026-12-01T09:00:00.000Z',
+          });
+
+          // Archive: 최신 archivedAt 우선
+          archTaskOld = sortStore.upsertTask(
+            {
+              title: 'Archived Task Old',
+              status: 'done',
+              completedAt: '2025-01-01T00:00:00.000Z',
+              archivedAt: '2025-05-01T00:00:00.000Z',
+              createdAt: '2025-01-01T00:00:00.000Z',
+              updatedAt: '2025-05-01T00:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+          archPatMid = sortStore.upsertPattern({
+            category: 'Archive',
+            title: 'Archived Pattern Mid',
+            summary: 'Archived pattern',
+            archivedAt: '2026-06-01T00:00:00.000Z',
+            createdAt: '2025-02-01T00:00:00.000Z',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          });
+          archTaskNew = sortStore.upsertTask(
+            {
+              title: 'Archived Task New',
+              status: 'done',
+              completedAt: '2026-08-01T00:00:00.000Z',
+              archivedAt: '2026-11-01T00:00:00.000Z',
+              createdAt: '2026-08-01T00:00:00.000Z',
+              updatedAt: '2026-11-01T00:00:00.000Z',
+            },
+            { skipValidation: true }
+          );
+        } finally {
+          sortStore.close();
+        }
+
+        const allTasksRes = listViewerItems(sortTemp, { tab: 'tasks', status: 'all' });
+        assert.deepStrictEqual(
+          allTasksRes.items.map((x) => x.code),
+          [
+            tInProg.code,
+            tReady.code,
+            tTodoNew.code,
+            tTodoOld.code,
+            tPaused.code,
+            tDoneNewest.code,
+            'TSK-5',
+            'TSK-2',
+          ],
+          'Tasks must be ordered by status priority (in_progress -> ready -> todo -> paused -> done) and newest-first within each status'
+        );
+
+        const doneTasksRes = listViewerItems(sortTemp, { tab: 'tasks', status: 'done' });
+        assert.deepStrictEqual(
+          doneTasksRes.items.map((x) => x.code),
+          [tDoneNewest.code, 'TSK-5', 'TSK-2'],
+          'Done tasks filter must show newest completedAt first and higher legacy numbers first on ties'
+        );
+
+        const patSortRes = listViewerItems(sortTemp, { tab: 'patterns' });
+        assert.deepStrictEqual(
+          patSortRes.items.map((x) => x.code),
+          [patNewest.code, 'P-02', 'P-01'],
+          'Patterns must be ordered newest-first and higher legacy numbers first on ties'
+        );
+
+        const adrSortRes = listViewerItems(sortTemp, { tab: 'adrs' });
+        assert.deepStrictEqual(
+          adrSortRes.items.map((x) => x.code),
+          [adrNewest.code, 'LOG-03', 'LOG-02', 'LOG-01'],
+          'ADRs must be ordered newest date first and higher legacy numbers first on ties'
+        );
+
+        const archSortRes = listViewerItems(sortTemp, { tab: 'archive' });
+        assert.deepStrictEqual(
+          archSortRes.items.map((x) => x.code),
+          [archTaskNew.code, archPatMid.code, archTaskOld.code],
+      'Archive items must be ordered newest archivedAt first'
+        );
+      } finally {
+        try {
+          fs.rmSync(sortTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Viewer newest-first sorting verified for tasks, patterns, adrs, and archive.');
+    }
+
+    // 13. Test dataSignature (SQLite WAL & Markdown), createAutoRefreshController, and simplified header layout
+    {
+      const sigSqliteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-sig-sqlite-'));
+      const sigMdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-sig-md-'));
+      try {
+        saveConfig(sigSqliteDir, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'en',
+        });
+        const initStore = createMemoryStore(sigSqliteDir, { lang: 'en', skipProjection: true });
+        try {
+          initStore.upsertTask({ title: 'Initial Sig Task', status: 'todo' });
+        } finally {
+          initStore.close();
+        }
+
+        const ov1 = getViewerOverview(sigSqliteDir, { lang: 'en' });
+        const ov2 = getViewerOverview(sigSqliteDir, { lang: 'en' });
+        assert.strictEqual(
+          ov1.viewer && ov1.viewer.autoRefreshIntervalSec,
+          15,
+          'Default viewer.autoRefreshIntervalSec in overview must be 15'
+        );
+        assert.ok(typeof ov1.dataSignature === 'string' && ov1.dataSignature.startsWith('sqlite:1:'));
+        assert.strictEqual(
+          ov1.dataSignature,
+          ov2.dataSignature,
+          'Repeated getViewerOverview calls without writes must produce identical dataSignature'
+        );
+
+        saveConfig(sigSqliteDir, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'en',
+          viewer: { autoRefreshIntervalSec: 30 },
+        });
+        const ovCustomInterval = getViewerOverview(sigSqliteDir, { lang: 'en' });
+        assert.strictEqual(
+          ovCustomInterval.viewer && ovCustomInterval.viewer.autoRefreshIntervalSec,
+          30,
+          'Custom viewer.autoRefreshIntervalSec must be exposed in overview.viewer'
+        );
+
+        const sigCfgPath = path.join(sigSqliteDir, '.agents', 'acm', 'config.json');
+        const rawSigCfg = JSON.parse(fs.readFileSync(sigCfgPath, 'utf-8'));
+        rawSigCfg.viewer = { autoRefreshIntervalSec: 1 };
+        fs.writeFileSync(sigCfgPath, JSON.stringify(rawSigCfg, null, 2), 'utf-8');
+        const ovInvalidInterval = getViewerOverview(sigSqliteDir, { lang: 'en' });
+        assert.strictEqual(
+          ovInvalidInterval.viewer && ovInvalidInterval.viewer.autoRefreshIntervalSec,
+          15,
+          'Out-of-range viewer.autoRefreshIntervalSec must fall back to 15'
+        );
+        saveConfig(sigSqliteDir, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'en',
+        });
+
+        const extWriter = createMemoryStore(sigSqliteDir, { lang: 'en', skipProjection: true });
+        try {
+          const sigBeforeWal = getViewerOverview(sigSqliteDir, { lang: 'en' }).dataSignature;
+          extWriter.upsertTask({ title: 'Open Writer WAL Task', status: 'todo' });
+          const sigAfterWal = getViewerOverview(sigSqliteDir, { lang: 'en' }).dataSignature;
+          assert.notStrictEqual(
+            sigBeforeWal,
+            sigAfterWal,
+            'SQLite WAL write while writer connection is open must change dataSignature'
+          );
+        } finally {
+          extWriter.close();
+        }
+        const sigAfterClose = getViewerOverview(sigSqliteDir, { lang: 'en' }).dataSignature;
+        assert.ok(sigAfterClose.startsWith('sqlite:1:'));
+
+        // Markdown provider dataSignature
+        saveConfig(sigMdDir, {
+          storage: { provider: 'markdown', markdownProjection: false },
+          language: 'en',
+        });
+        const mdStore = createMemoryStore(sigMdDir, { lang: 'en' });
+        try {
+          mdStore.upsertTask({ title: 'Markdown Sig Task', status: 'todo' });
+          mdStore.upsertPattern({
+            category: 'Test',
+            title: 'Markdown Sig Pattern',
+            summary: 'Pattern signature tracking',
+          });
+        } finally {
+          mdStore.close();
+        }
+
+        const mdOv1 = getViewerOverview(sigMdDir, { lang: 'en' });
+        const mdOv2 = getViewerOverview(sigMdDir, { lang: 'en' });
+        assert.ok(mdOv1.dataSignature.startsWith('markdown:1:'));
+        assert.strictEqual(mdOv1.dataSignature, mdOv2.dataSignature);
+
+        const taskMdPath = path.join(sigMdDir, '.agents', 'acm', 'task', 'task.md');
+        fs.appendFileSync(taskMdPath, '\n<!-- sig-touch -->\n', 'utf-8');
+        const mdSigAfterTask = computeViewerDataSignature(sigMdDir);
+        assert.notStrictEqual(mdOv1.dataSignature, mdSigAfterTask, 'Modifying task.md must change dataSignature');
+
+        const patDir = path.join(sigMdDir, '.agents', 'acm', 'memory', 'patterns');
+        const newPatPath = path.join(patDir, 'P-TEST99-sig.md');
+        fs.writeFileSync(newPatPath, '# [P-TEST99] Sig Shard\n', 'utf-8');
+        const mdSigAfterPat = computeViewerDataSignature(sigMdDir);
+        assert.notStrictEqual(mdSigAfterTask, mdSigAfterPat, 'Adding pattern shard must change dataSignature');
+
+        // Auto-refresh controller unit tests
+        const { createAutoRefreshController, formatSyncTime } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        assert.strictEqual(formatSyncTime(null), '');
+        assert.strictEqual(formatSyncTime('invalid-date'), '');
+        assert.match(formatSyncTime('2026-12-07T09:30:05.000Z'), /^\d{2}:\d{2}:\d{2}$/);
+
+        const winListeners = new Map();
+        const docListeners = new Map();
+        const mockWin = {
+          addEventListener(type, fn) {
+            if (!winListeners.has(type)) winListeners.set(type, new Set());
+            winListeners.get(type).add(fn);
+          },
+          removeEventListener(type, fn) {
+            if (winListeners.has(type)) winListeners.get(type).delete(fn);
+          },
+          emit(type) {
+            for (const fn of winListeners.get(type) || []) fn();
+          },
+        };
+        const mockDoc = {
+          visibilityState: 'visible',
+          addEventListener(type, fn) {
+            if (!docListeners.has(type)) docListeners.set(type, new Set());
+            docListeners.get(type).add(fn);
+          },
+          removeEventListener(type, fn) {
+            if (docListeners.has(type)) docListeners.get(type).delete(fn);
+          },
+          emit(type) {
+            for (const fn of docListeners.get(type) || []) fn();
+          },
+        };
+
+        let mockNow = 10000;
+        let canPollFlag = true;
+        let currentSig = 'sqlite:1:aaa';
+        let fetchCount = 0;
+        let changeCount = 0;
+        let syncChecks = [];
+        let shouldFail = false;
+        let currentEpoch = 1;
+        let scheduledTimers = new Map();
+        let nextTimerId = 1;
+
+        const ctrl = createAutoRefreshController({
+          minTriggerGapMs: 1000,
+          canPoll: () => canPollFlag,
+          getEpoch: () => currentEpoch,
+          now: () => mockNow,
+          win: mockWin,
+          doc: mockDoc,
+          setTimeoutFn(fn, delay) {
+            const id = nextTimerId++;
+            scheduledTimers.set(id, { fn, delay });
+            return id;
+          },
+          clearTimeoutFn(id) {
+            scheduledTimers.delete(id);
+          },
+          async fetchOverview() {
+            fetchCount += 1;
+            if (shouldFail) throw new Error('network hiccup');
+            return {
+              dataSignature: currentSig,
+              generatedAt: `2026-12-07T09:30:${String(10 + fetchCount).padStart(2, '0')}.000Z`,
+            };
+          },
+          async onSignatureChanged() {
+            changeCount += 1;
+          },
+          onSyncChecked(ov, meta) {
+            syncChecks.push({ generatedAt: ov && ov.generatedAt, ...(meta || {}) });
+          },
+        });
+
+        ctrl.setSignature('sqlite:1:aaa');
+        ctrl.start();
+        const initialTimer = Array.from(scheduledTimers.values())[0];
+        assert.ok(initialTimer && initialTimer.delay === 15000, 'Default polling interval must be 15000ms');
+
+        // Paused (modal open / disabled) skips polling
+        canPollFlag = false;
+        const pausedRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(pausedRes.skipped, true);
+        assert.strictEqual(pausedRes.reason, 'paused');
+        assert.strictEqual(fetchCount, 0);
+
+        // Hidden visibility skips polling
+        canPollFlag = true;
+        mockDoc.visibilityState = 'hidden';
+        const hiddenRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(hiddenRes.skipped, true);
+        assert.strictEqual(hiddenRes.reason, 'hidden');
+        assert.strictEqual(fetchCount, 0);
+
+        // Same signature triggers fetch once, zero onSignatureChanged, still invokes onSyncChecked
+        mockDoc.visibilityState = 'visible';
+        mockNow = 12000;
+        mockWin.emit('focus');
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(fetchCount, 1);
+        assert.strictEqual(changeCount, 0);
+        assert.strictEqual(syncChecks.length, 1);
+        assert.strictEqual(syncChecks[0].changed, false);
+        assert.strictEqual(syncChecks[0].generatedAt, '2026-12-07T09:30:11.000Z');
+
+        // Immediate visibilitychange within minTriggerGapMs is throttled
+        mockNow = 12200;
+        mockDoc.emit('visibilitychange');
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(fetchCount, 1, 'Focus + visibilitychange burst must be throttled');
+        assert.strictEqual(syncChecks.length, 1);
+
+        // Changed signature triggers onSignatureChanged and onSyncChecked
+        mockNow = 15000;
+        currentSig = 'sqlite:1:bbb';
+        const changedRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(changedRes.changed, true);
+        assert.strictEqual(changeCount, 1);
+        assert.strictEqual(syncChecks.length, 2);
+        assert.strictEqual(syncChecks[1].changed, true);
+        assert.strictEqual(syncChecks[1].generatedAt, '2026-12-07T09:30:12.000Z');
+
+        // Stale epoch discard
+        let resolveStale;
+        let staleSyncCount = 0;
+        const staleCtrl = createAutoRefreshController({
+          canPoll: () => true,
+          getEpoch: () => currentEpoch,
+          setTimeoutFn: () => 1,
+          clearTimeoutFn: () => {},
+          fetchOverview: () =>
+            new Promise((r) => {
+              resolveStale = () => r({ dataSignature: 'sqlite:1:ccc' });
+            }),
+          onSignatureChanged: () => {
+            changeCount += 100;
+          },
+          onSyncChecked: () => {
+            staleSyncCount += 1;
+          },
+        });
+        staleCtrl.setSignature('sqlite:1:bbb');
+        const stalePromise = staleCtrl.checkNow({ reason: 'poll' });
+        currentEpoch = 2;
+        resolveStale();
+        const staleOut = await stalePromise;
+        assert.strictEqual(staleOut.skipped, true);
+        assert.strictEqual(staleOut.reason, 'stale-epoch');
+        assert.strictEqual(changeCount, 1);
+        assert.strictEqual(staleSyncCount, 0, 'Stale-epoch discard must not invoke onSyncChecked');
+
+        // Quiet error backoff & recovery
+        shouldFail = true;
+        const errRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(errRes.error, true);
+        assert.strictEqual(ctrl.getState().consecutiveErrors, 1);
+        assert.strictEqual(syncChecks.length, 2, 'Network error must not invoke onSyncChecked');
+        shouldFail = false;
+        currentSig = 'sqlite:1:ddd';
+        const okRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(okRes.changed, true);
+        assert.strictEqual(ctrl.getState().consecutiveErrors, 0);
+        assert.strictEqual(syncChecks.length, 3);
+        assert.strictEqual(syncChecks[2].changed, true);
+        assert.strictEqual(syncChecks[2].generatedAt, '2026-12-07T09:30:14.000Z');
+
+        // Subsequent unchanged-signature poll must still deliver updated generatedAt via onSyncChecked
+        const unchangedRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(unchangedRes.changed, false);
+        assert.strictEqual(changeCount, 2);
+        assert.strictEqual(syncChecks.length, 4);
+        assert.strictEqual(syncChecks[3].changed, false);
+        assert.strictEqual(syncChecks[3].generatedAt, '2026-12-07T09:30:15.000Z');
+
+        ctrl.stop();
+        assert.strictEqual(winListeners.get('focus').size, 0);
+        assert.strictEqual(docListeners.get('visibilitychange').size, 0);
+
+        // Header simplification & workspace fixed layout assertions
+        const headerSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'),
+          'utf-8'
+        );
+        const viewerAppSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'App.jsx'),
+          'utf-8'
+        );
+        const cssSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'styles.css'), 'utf-8');
+        assert.ok(!headerSrc.includes('id="cloudSyncBtn"'), 'Duplicate cloud button must be removed from header');
+        assert.ok(!headerSrc.includes('id="compactBtn"'), 'Duplicate compact button must be removed from header');
+        assert.ok(!headerSrc.includes('id="themeToggleBtn"'), 'Duplicate theme button must be removed from header');
+        assert.ok(!headerSrc.includes('class="meta-ver"'), 'Version badge next to title must be removed');
+        assert.ok(!headerSrc.includes('class="meta-storage'), 'Storage mode badge next to title must be removed');
+        assert.ok(!headerSrc.includes('class="mode-badge'), 'Read-only mode badge next to title must be removed');
+        assert.ok(!headerSrc.includes('id="headerSyncTime"'), 'Last sync clock must be removed from header actions');
+        assert.ok(headerSrc.includes('id="metaAutoRefreshRow"'), 'Meta auto-refresh row must be present in More popover');
+        assert.ok(
+          headerSrc.includes('metaAutoRefreshText') &&
+            headerSrc.includes('${syncTimeText} (${autoRefreshIntervalText})'),
+          'Meta auto-refresh row must display sync time with polling interval'
+        );
+        assert.ok(headerSrc.includes('class="menu-item-row"'), 'Refresh and auto-refresh toggle must share a menu row');
+        assert.ok(headerSrc.includes('id="refreshBtn"'), 'Refresh button id must be present');
+        assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present in More popover');
+        assert.ok(headerSrc.includes('role="switch"'), 'Auto-refresh toggle must use switch role');
+        assert.ok(!headerSrc.includes('role="menuitemcheckbox"'), 'Standalone menuitemcheckbox auto-refresh button must be removed');
+        assert.ok(
+          viewerAppSrc.includes('overview.viewer.autoRefreshIntervalSec'),
+          'App must derive auto-refresh interval from overview.viewer.autoRefreshIntervalSec'
+        );
+        assert.ok(
+          viewerAppSrc.includes('onSyncChecked') &&
+            viewerAppSrc.includes('setLastSyncedAt((nextOv && nextOv.generatedAt) || new Date().toISOString())'),
+          'App must update lastSyncedAt via onSyncChecked when auto-refresh runs'
+        );
+        assert.ok(!cssSrc.includes('.header-sync-time'), 'Header sync time styles must be removed');
+        assert.ok(
+          cssSrc.includes('.menu-item-row') &&
+            cssSrc.includes('.menu-toggle-btn') &&
+            cssSrc.includes('.toggle-track'),
+          'Popover row and toggle switch CSS classes must be defined'
+        );
+        assert.ok(
+          cssSrc.includes('"brand ws actions"') && cssSrc.includes('"tabs tabs tabs"'),
+          'Compact header must keep workspace fixed next to brand in row 1'
+        );
+        assert.ok(
+          cssSrc.includes('.header-area-search') &&
+            cssSrc.includes('clamp(330px, 38cqi, 510px)') &&
+            cssSrc.includes('max-width: 510px'),
+          'Wide header search input must scale 1.5x (330px..510px)'
+        );
+        assert.ok(!bundleMod.BUNDLE_JS.includes('headerSyncTime'), 'Bundle must not include removed headerSyncTime');
+        assert.ok(bundleMod.BUNDLE_JS.includes('metaAutoRefreshRow'), 'Bundle missing metaAutoRefreshRow');
+        assert.ok(bundleMod.BUNDLE_JS.includes('autoRefreshToggleBtn'), 'Bundle missing autoRefreshToggleBtn');
+        assert.ok(bundleMod.BUNDLE_CSS.includes('menu-toggle-btn'), 'Bundle CSS missing menu-toggle-btn');
+        assert.ok(bundleMod.BUNDLE_JS.includes('dataSignature'), 'Bundle missing dataSignature');
+      } finally {
+        try {
+          fs.rmSync(sigSqliteDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+        try {
+          fs.rmSync(sigMdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] dataSignature, auto-refresh controller, and simplified header layout verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

@@ -5,7 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 8 suites in parallel
+ *   node tests/run-tests.cjs                     # Run all 13 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (8 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -19,141 +20,234 @@ const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
+const { detectGitBinary, resolveGitExecutable } = require('../scripts/acm/check-git.cjs');
 
+// LPT(Longest Processing Time) 기준 내림차순 정렬: 긴 E2E 스위트를 워커에 먼저 배정해 tail 지연 최소화
 const SUITES = [
   {
-    file: 'tests/e2e-install.test.cjs',
-    matches: [
-      'bin/',
-      'acm-template/',
-      '.agents/',
-      'AGENTS.md',
-      'package.json',
-      'LICENSE',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/uninstall-template.cjs',
-      'scripts/acm/ide-plugin-sync.cjs',
-      'scripts/acm/sync-agent-rules.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/i18n.cjs',
-      'scripts/acm/locales/',
-      'scripts/acm/check-git.cjs',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/smart-pull.cjs',
-      'scripts/acm/audit-push.cjs',
-    ],
-  },
-  {
-    file: 'tests/non-git-compatibility.test.cjs',
-    matches: [
-      'bin/',
-      'scripts/acm/check-git.cjs',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/smart-pull.cjs',
-      'scripts/acm/audit-push.cjs',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/uninstall-template.cjs',
-      'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/locales/',
-    ],
-  },
-  {
-    file: 'tests/sqlite-storage.test.cjs',
-    matches: [
-      'scripts/acm/storage/',
-      'scripts/acm/group-status.cjs',
-      'scripts/acm/locales/',
-    ],
-  },
-  {
-    file: 'tests/cli-db-commands.test.cjs',
-    matches: [
-      'bin/',
-      'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/install-template.cjs',
-      'scripts/acm/storage/',
-      'scripts/acm/locales/',
-    ],
-  },
-  {
     file: 'tests/git-orphan-sync.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/audit-push.cjs',
+      'scripts/acm/check-git.cjs',
       'scripts/acm/storage/git-orphan-sync.cjs',
       'scripts/acm/storage/secret-scrubber.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
       'scripts/acm/storage/id-utils.cjs',
       'scripts/acm/storage/config.cjs',
     ],
   },
   {
-    file: 'tests/mcp-server.test.cjs',
+    file: 'tests/e2e-git-lifecycle.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
       'bin/',
-      'scripts/acm/mcp-server.cjs',
-      'scripts/acm/ide-plugin-sync.cjs',
-      'scripts/acm/viewer/',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/storage/',
+      'acm-template/locales/',
+      '.agents/hooks.json',
+      '.agents/acm/scripts/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/smart-pull.cjs',
+      'scripts/acm/audit-push.cjs',
+      'scripts/acm/check-git.cjs',
     ],
   },
   {
-    file: 'tests/compact-retention.test.cjs',
+    file: 'tests/backup-restore.test.cjs',
+    tier: 'e2e',
     matches: [
+      'tests/helpers/',
       'bin/',
-      'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/storage/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/backup-archive.cjs',
+      'scripts/acm/backup-git.cjs',
+      'scripts/acm/check-git.cjs',
+    ],
+  },
+  {
+    file: 'tests/e2e-install.test.cjs',
+    tier: 'e2e',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
     ],
   },
   {
     file: 'tests/non-destructive-lifecycle.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
       'bin/',
       'acm-template/',
       '.agents/',
       'scripts/acm/install-template.cjs',
       'scripts/acm/uninstall-template.cjs',
       'scripts/acm/ide-plugin-sync.cjs',
+      'scripts/acm/rule-composer.cjs',
       'scripts/acm/sync-agent-rules.cjs',
       'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
       'scripts/acm/backup-archive.cjs',
       'scripts/acm/backup-git.cjs',
       'scripts/acm/locales/',
     ],
   },
   {
-    file: 'tests/viewer.test.cjs',
+    file: 'tests/cloud-sync.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/cloud/',
+      'scripts/acm/cloud-cli.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/secret-scrubber.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/audit-push.cjs',
+      'scripts/acm/check-git.cjs',
+      'package.json',
+    ],
+  },
+  {
+    file: 'tests/mcp-server.test.cjs',
+    tier: 'e2e',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/ide-plugin-sync.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/viewer/ui-template.cjs',
+      'scripts/acm/viewer/ui-bundle.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/storage/workspace-registry.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+    ],
+  },
+  {
+    file: 'tests/cli-db-commands.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+    ],
+  },
+  {
+    file: 'tests/non-git-compatibility.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/smart-pull.cjs',
+      'scripts/acm/audit-push.cjs',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+    ],
+  },
+  {
+    file: 'tests/rules-prompts-manifest.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'acm-template/',
+      '.agents/acm/ACM_GOVERNANCE.md',
+      'AGENTS.md',
+      'package.json',
+      'LICENSE',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/rule-composer.cjs',
+      'scripts/acm/agent-profiles.cjs',
+      'scripts/acm/sync-agent-rules.cjs',
+      'scripts/acm/smart-pull.cjs',
+      'scripts/acm/i18n.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
+    file: 'tests/viewer.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
       'bin/',
       'scripts/acm/viewer/',
       'scripts/acm/cli-viewer.cjs',
       'scripts/acm/ui-viewer.cjs',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/storage/',
-      'scripts/acm/locales/',
+      'scripts/acm/storage/workspace-registry.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/secret-scrubber.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
     ],
   },
   {
-    file: 'tests/cloud-sync.test.cjs',
+    file: 'tests/compact-retention.test.cjs',
+    tier: 'fast',
     matches: [
+      'tests/helpers/',
       'bin/',
-      'scripts/acm/cloud/',
-      'scripts/acm/cloud-cli.cjs',
-      'scripts/acm/storage/',
       'scripts/acm/acm-db-cli.cjs',
-      'scripts/acm/mcp-server.cjs',
-      'scripts/acm/acm-manifest.cjs',
-      'scripts/acm/audit-push.cjs',
-      'scripts/acm/locales/',
-      'package.json',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+    ],
+  },
+  {
+    file: 'tests/sqlite-storage.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/markdown-provider.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
     ],
   },
 ];
 
 function parseCliArgs(argv = []) {
+  let fast = false;
   let serial = false;
   let changed = false;
   let dryRun = false;
@@ -164,7 +258,9 @@ function parseCliArgs(argv = []) {
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '').trim();
     if (!arg) continue;
-    if (arg === '--serial') {
+    if (arg === '--fast') {
+      fast = true;
+    } else if (arg === '--serial') {
       serial = true;
     } else if (arg === '--changed') {
       changed = true;
@@ -186,11 +282,15 @@ function parseCliArgs(argv = []) {
     }
   }
 
-  return { serial, changed, dryRun, help, concurrency, filters };
+  return { fast, serial, changed, dryRun, help, concurrency, filters };
 }
 
 function getChangedFiles(cwd = ROOT_DIR) {
-  const res = spawnSync('git', ['-c', 'core.quotepath=false', '--no-pager', 'status', '--porcelain'], {
+  const gitCheck = detectGitBinary();
+  if (!gitCheck || !gitCheck.available) {
+    return null;
+  }
+  const res = spawnSync(resolveGitExecutable(), ['-c', 'core.quotepath=false', '--no-pager', 'status', '--porcelain'], {
     cwd,
     encoding: 'utf-8',
     shell: false,
@@ -223,6 +323,10 @@ function suiteMatchesPath(suite, relPath) {
 function selectSuites(opts) {
   let selected = [...SUITES];
 
+  if (opts.fast) {
+    selected = selected.filter((suite) => suite.tier === 'fast');
+  }
+
   if (opts.changed) {
     const changedFiles = getChangedFiles(ROOT_DIR);
     if (changedFiles === null) {
@@ -248,12 +352,15 @@ function resolveConcurrency(opts, totalSuites) {
   if (opts.serial) return 1;
   const envVal = Number(process.env.ACM_TEST_CONCURRENCY);
   const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
-  const defaultCap = Math.min(4, Math.max(2, cpuCount || 2));
+  const defaultCap =
+    process.platform === 'win32'
+      ? Math.min(5, Math.max(2, cpuCount || 2))
+      : Math.min(8, Math.max(2, (cpuCount || 2) - 1));
   const desired = opts.concurrency || (Number.isInteger(envVal) && envVal >= 1 ? envVal : defaultCap);
   return Math.max(1, Math.min(desired, Math.max(1, totalSuites)));
 }
 
-function runSuite(suite) {
+function runSuite(suite, progressState) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const child = spawn(process.execPath, [path.join(ROOT_DIR, suite.file)], {
@@ -265,7 +372,20 @@ function runSuite(suite) {
 
     const stdoutChunks = [];
     const stderrChunks = [];
-    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    let stdoutLineBuf = '';
+    child.stdout.on('data', (chunk) => {
+      stdoutChunks.push(chunk);
+      if (progressState) {
+        stdoutLineBuf += chunk.toString('utf-8');
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() || '';
+        for (const line of lines) {
+          if (/^\[PASS\]/i.test(line.trim())) {
+            progressState.passCount += 1;
+          }
+        }
+      }
+    });
     child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
 
     child.on('error', (err) => {
@@ -280,6 +400,9 @@ function runSuite(suite) {
     });
 
     child.on('close', (code) => {
+      if (progressState && stdoutLineBuf && /^\[PASS\]/i.test(stdoutLineBuf.trim())) {
+        progressState.passCount += 1;
+      }
       const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
       resolve({
         file: suite.file,
@@ -300,15 +423,19 @@ async function main() {
         'Usage: node tests/run-tests.cjs [options] [suite-filters...]',
         '',
         'Options:',
+        '  --fast               Run fast tier suites only (8 core logic/DB/non-Git/rules/UI suites)',
         '  --changed            Run only suites affected by current git working tree changes',
         '  --serial             Run suites sequentially (concurrency=1)',
-        '  --concurrency=<N>    Max parallel suites (default: min(4, max(2, CPUs)))',
+        '  --concurrency=<N>    Max parallel suites (default: min(5, CPUs) on Windows, min(8, CPUs-1) otherwise)',
         '  --dry-run, --list    Print selected suites and concurrency without executing',
         '  -h, --help           Show help',
       ].join('\n')
     );
     process.exit(0);
   }
+
+  // 워커 자식 프로세스들이 ACM_GIT_BIN_CACHE 환경 변수를 상속받도록 runner 시작 시 1회 예열
+  detectGitBinary();
 
   const selected = selectSuites(opts);
   if (selected.length === 0) {
@@ -317,7 +444,8 @@ async function main() {
   }
 
   const concurrency = resolveConcurrency(opts, selected.length);
-  console.log(`[Test Runner] Selected ${selected.length}/${SUITES.length} suite(s) (concurrency=${concurrency}):`);
+  const tierLabel = opts.fast ? ', tier=fast' : '';
+  console.log(`[Test Runner] Selected ${selected.length}/${SUITES.length} suite(s) (concurrency=${concurrency}${tierLabel}):`);
   for (const suite of selected) {
     console.log(`  - ${suite.file}`);
   }
@@ -330,13 +458,43 @@ async function main() {
   const overallStart = Date.now();
   const results = new Array(selected.length);
   let nextIndex = 0;
+  let completedCount = 0;
+  const activeSuites = new Map();
+
+  const rawHeartbeat = process.env.ACM_TEST_HEARTBEAT_SEC;
+  const heartbeatSec = rawHeartbeat === undefined || rawHeartbeat === '' ? 30 : Number(rawHeartbeat);
+  let heartbeatTimer = null;
+  if (Number.isFinite(heartbeatSec) && heartbeatSec > 0) {
+    heartbeatTimer = setInterval(() => {
+      if (activeSuites.size === 0) return;
+      const overallSec = Math.round((Date.now() - overallStart) / 1000);
+      const summary = Array.from(activeSuites.entries())
+        .map(([file, state]) => {
+          const suiteSec = Math.round((Date.now() - state.startedAt) / 1000);
+          return `${path.basename(file)} (${state.passCount} checks, ${suiteSec}s)`;
+        })
+        .join(', ');
+      console.log(`[Test Runner] Running (${overallSec}s, ${completedCount}/${selected.length} done): ${summary}`);
+    }, heartbeatSec * 1000);
+    if (typeof heartbeatTimer.unref === 'function') {
+      heartbeatTimer.unref();
+    }
+  }
 
   async function worker() {
     while (true) {
       const idx = nextIndex++;
       if (idx >= selected.length) return;
       const suite = selected[idx];
-      const res = await runSuite(suite);
+      const progressState = { startedAt: Date.now(), passCount: 0 };
+      activeSuites.set(suite.file, progressState);
+      let res;
+      try {
+        res = await runSuite(suite, progressState);
+      } finally {
+        activeSuites.delete(suite.file);
+        completedCount += 1;
+      }
       results[idx] = res;
       if (res.code === 0) {
         console.log(`[PASS] ${res.file} (${res.elapsedSec}s)`);
@@ -350,7 +508,13 @@ async function main() {
   for (let i = 0; i < concurrency; i++) {
     workers.push(worker());
   }
-  await Promise.all(workers);
+  try {
+    await Promise.all(workers);
+  } finally {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+    }
+  }
 
   const totalElapsedSec = ((Date.now() - overallStart) / 1000).toFixed(2);
   const failed = results.filter((r) => r.code !== 0);

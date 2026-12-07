@@ -1,6 +1,6 @@
 {
   "name": "agent-context-memory",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Agentic Three-Tier Agent Context Memory & Task-Centric Git Engine",
   "keywords": [
     "ai-agent",
@@ -46,6 +46,7 @@
   },
   "scripts": {
     "test": "node tests/run-tests.cjs",
+    "test:fast": "node tests/run-tests.cjs --fast",
     "test:changed": "node tests/run-tests.cjs --changed",
     "test:serial": "node tests/run-tests.cjs --serial",
     "build:viewer": "node scripts/build-viewer.cjs",

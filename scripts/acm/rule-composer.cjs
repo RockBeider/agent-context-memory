@@ -1,0 +1,357 @@
+/**
+ * scripts/acm/rule-composer.cjs
+ *
+ * Config-driven modular governance rule composer and MCP instruction builder.
+ * Leaf module: must NOT require acm-manifest.cjs or sync-agent-rules.cjs to avoid circular imports.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { normalizeLanguage, DEFAULT_LANGUAGE } = require('./i18n.cjs');
+const { loadConfig, resolveConfigPath } = require('./storage/config.cjs');
+const { checkGitEnvironment } = require('./check-git.cjs');
+
+const DEFAULT_RULE_PROFILE = Object.freeze({
+  lang: DEFAULT_LANGUAGE,
+  storageProvider: 'sqlite',
+  markdownProjection: false,
+  hasGit: true,
+  cloudEnabled: false,
+  runtimeRoot: '.agents/acm/runtime',
+});
+
+const LEGACY_V051_EN = `# Context Memory & Execution Guardrails (STRICT)
+1. [Three Canonical Stores] Working memory \`.agents/acm/task/task.md\` & archive \`task-completed.md\` (immutable 6-char short IDs \`TSK-XXXXXX\`, 5KB cap — temporary overflow allowed while multiple \`[Ready]\` tasks await commit; legacy \`TSK-{N}\` supported), long-term knowledge \`.agents/acm/memory/patterns-index.md\` & \`patterns/\` (\`P-XXXXXX\` / legacy \`P-XX\`), and macro ADRs \`.agents/acm/memory/project-changelog.md\` (\`LOG-XXXXXX\` / legacy \`LOG-XX\`). Issue new IDs via \`acm\` / \`npm run acm --\` CLI (\`node .agents/acm/runtime/acm-db-cli.cjs\`: \`task add\`, \`pattern add\`, \`adr add\`, \`id\`) or MCP tools; never invent random IDs manually. (\`TSK-SAMPLE\`, \`P-00\`, and \`LOG-00\` are format samples only — never treat them as real records.)
+2. [Task Lifecycle & 3 Elements] Status flow: \`[ ]\` (Todo) -> \`[In Progress]\` -> \`[Ready]\` (verified) -> \`[x]\` (committed). Before any commit (including minor fixes), update \`task.md\` to \`[Ready] TSK-XXXXXX\` with all 3 elements: \`- **Purpose**:\`, \`- **Results**:\` (<=5 bullets per key file), and \`- **Targets**:\` (changed file/dir paths). (\`/task\` and \`/태스크\` prefixes skip exploration/plans ONLY for viewing, adding, or updating \`task.md\`; code changes follow the standard execution gate.)
+3. [Zero-Token On-Demand Knowledge Search] Never read all files in \`patterns/\`. Run \`grep_search\` on the summary column of \`patterns-index.md\` by keyword and read ONLY matched \`P-*\` files (skip on \`/skip\`). Distill confirmed reusable solutions into \`patterns/P-XXXXXX-*.md\` and add 1 row to \`patterns-index.md\`.
+4. [Zero-Token Macro ADR Lookup & Logging] Never read \`project-changelog.md\` routinely. Only on global infrastructure changes, regression tracing, or large merges, read the top \`ADR Index Map\` (lines 1-35) or \`grep_search\` to pinpoint \`LOG-*\`, then read that block only. For macro architectural changes, prepend 1 row to \`ADR Index Map\` and a \`### [LOG-XXXXXX] [YYYY-MM-DD] Title\` block at the top of details.
+5. [Execution & Commit Approval Gate] Execute all sub-steps within a single \`TSK-X\` under its initial plan approval and report via \`walkthrough.md\` (multi-\`TSK\` plans require per-phase approval). Plan approval does NOT authorize Git commits — execute \`npm run acm:commit\` (\`node .agents/acm/runtime/group-status.cjs --all\`) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which auto-archives to \`task-completed.md\`. In non-Git environments, archive with \`(Completed: YYYY-MM-DD / Non-Git)\` after user confirmation.
+6. [Isolation & Rule Separation] In host projects, \`.agents/\` files are local-only (\`.gitignore\`); never attempt a secondary Git commit for them. For multi-agent work, declare owners in \`task.md\` and never overlap \`Targets\`. Add project-specific rules only under \`# Project Execution Rules\`.
+* [Mandatory Read Triggers] Before distilling \`P-*\` patterns or recording \`LOG-*\` ADRs, read [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md). Before non-Git archiving, multi-agent coordination, or checking full governance specs, read [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md).
+* [Storage & MCP Mode] When \`.agents/acm/config.json\` uses \`sqlite\`, \`.agents/acm/local/memory.db\` is the sole canonical store (\`markdownProjection: false\` by default). Use \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node .agents/acm/runtime/acm-db-cli.cjs <cmd>\` when \`acm\` is not in PATH: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`) or MCP tools (\`acm mcp\` / \`npm run acm:mcp\`) as the authoritative interface (never hand-edit Markdown files); generate Markdown on demand via \`export\` or opt in via \`config set storage.markdownProjection true\`.`;
+
+const LEGACY_V051_KO = `# Context Memory & Execution Guardrails (STRICT)
+1. [3대 정본] 작업 기억 \`.agents/acm/task/task.md\` & 완료 보관소 \`task-completed.md\`(불변 6자리 단축 ID \`TSK-XXXXXX\`, 5KB 상한 — 단, 다중 \`[커밋 대기]\` 누적 시 일시 초과 허용; 기존 \`TSK-{N}\` 호환), 장기 지식 \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`(\`P-XXXXXX\` / 기존 \`P-XX\`), 거시 ADR \`.agents/acm/memory/project-changelog.md\`(\`LOG-XXXXXX\` / 기존 \`LOG-XX\`). 신규 ID는 \`acm\` / \`npm run acm --\` CLI(\`node .agents/acm/runtime/acm-db-cli.cjs\`: \`task add\`, \`pattern add\`, \`adr add\`, \`id\`) 또는 MCP 도구로 발급하며 임의 수기 채번을 금지한다. (\`TSK-SAMPLE\`, \`P-00\`, \`LOG-00\`은 양식 샘플이므로 실제 작업 취급 금지)
+2. [Task 라이프사이클 & 3요소] 상태 전이: \`[ ]\`(대기) -> \`[진행 중]\` -> \`[커밋 대기]\`(검증 완료) -> \`[x]\`(커밋 완료). 경미한 수정을 포함한 모든 커밋 전 반드시 \`task.md\`를 \`[커밋 대기] TSK-XXXXXX\`로 갱신하고 \`- **목적**:\`, \`- **수행결과**:\`(핵심 파일별 5줄 이내 요약), \`- **대상영역**:\`(변경 파일·폴더 경로) 3요소를 필수 기재한다. (\`/태스크\`, \`/task\` 프리픽스는 \`task.md\` 문서 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현이 수반될 때는 표준 실행 게이트 준수)
+3. [지식 온디맨드 검색 (0토큰)] \`patterns/\` 전수 통조회 금지. 핵심 키워드로 \`patterns-index.md\` 요약열만 \`grep_search\` 후 매칭된 \`P-*\` 파일만 핀포인트 열람 (\`/스킵\`, \`/태스크\` 시 생략). 확정된 재사용 솔루션은 \`patterns/P-XXXXXX-*.md\` 신설 및 \`patterns-index.md\` 1행 추가.
+4. [거시 ADR 열람·기록 (0토큰)] \`project-changelog.md\` 평소 조회 금지. 전역 인프라 수정·회귀 역추적·대규모 머지 직후에만 최상단 \`ADR Index Map\`(1~35라인) 슬라이스 조회 또는 키워드 \`grep_search\`로 대상 \`LOG-*\` 특정 후 해당 블록만 열람. 거시 아키텍처 변경 시 \`ADR Index Map\` 1행 추가 및 상세 최상단에 \`### [LOG-XXXXXX] [YYYY-MM-DD] 제목\` 누적 기록.
+5. [실행 & 커밋 승인 게이트] 단일 \`TSK-X\` 내 세부 작업은 계획서 최초 승인 1회로 구현·검증 후 \`walkthrough.md\`로 보고한다(다중 \`TSK\` Phase 작업만 Phase별 승인). 계획서 승인만으로 Git 커밋을 자동 실행하지 않으며, **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`npm run acm:commit\`(\`node .agents/acm/runtime/group-status.cjs --all\`)을 단 1회 실행한다(커밋 직후 \`task-completed.md\` 자동 이관). 비-Git 환경은 사용자 승인 확인 후 \`(Completed: YYYY-MM-DD / Non-Git)\` 이관.
+6. [격리 & 규칙 분리] 호스트 프로젝트에서 \`.agents/\` 하위 문서는 로컬 전용(\`.gitignore\`)이므로 Git 2차 커밋 시도 금지. 멀티 에이전트 작업 시 \`task.md\` 담당자 명기 및 대상 영역 중첩 금지. 프로젝트 전용 규칙은 \`# Project Execution Rules\` 하위에만 작성.
+* [필수 열람 트리거] P-* 패턴 신설·증류 또는 LOG-* ADR 기록 시 [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md)를, 비-Git 수동 이관·멀티 에이전트 동시성·전체 거버넌스 상세 규격 확인 시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 작업 전 반드시 열람할 것.
+* [저장소 및 MCP 모드] \`.agents/acm/config.json\`이 \`sqlite\` 모드일 때는 \`.agents/acm/local/memory.db\`가 유일한 단일 정본(\`markdownProjection: false\` 기본값)입니다. \`acm\` DB CLI(PATH 미등록 시 \`npm run acm -- <cmd>\` 또는 \`node .agents/acm/runtime/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`) 또는 MCP 도구(\`acm mcp\` / \`npm run acm:mcp\`)를 정본 인터페이스로만 사용하고 Markdown 파일 수기 편집을 금지하며, Markdown 출력이 필요할 때는 \`export\` 또는 \`config set storage.markdownProjection true\` 옵트인을 사용합니다.`;
+
+const LEGACY_V03_EN = `# Context Memory & Execution Guardrails (STRICT)
+1. [Three Canonical Stores] Working memory \`.agents/acm/task/task.md\` & archive \`task-completed.md\` (immutable 6-char short IDs \`TSK-XXXXXX\`, 5KB cap — temporary overflow allowed while multiple \`[Ready]\` tasks await commit; legacy \`TSK-{N}\` supported), long-term knowledge \`.agents/acm/memory/patterns-index.md\` & \`patterns/\` (\`P-XXXXXX\` / legacy \`P-XX\`), and macro ADRs \`.agents/acm/memory/project-changelog.md\` (\`LOG-XXXXXX\` / legacy \`LOG-XX\`). Issue new IDs via \`acm\` CLI (\`task add\`, \`pattern add\`, \`adr add\`, \`id\`) or MCP tools; never invent random IDs manually. (\`TSK-SAMPLE\`, \`P-00\`, and \`LOG-00\` are format samples only — never treat them as real records.)
+2. [Task Lifecycle & 3 Elements] Status flow: \`[ ]\` (Todo) -> \`[In Progress]\` -> \`[Ready]\` (verified) -> \`[x]\` (committed). Before any commit (including minor fixes), update \`task.md\` to \`[Ready] TSK-XXXXXX\` with all 3 elements: \`- **Purpose**:\`, \`- **Results**:\` (<=5 bullets per key file), and \`- **Targets**:\` (changed file/dir paths). (\`/task\` and \`/태스크\` prefixes skip exploration/plans ONLY for viewing, adding, or updating \`task.md\`; code changes follow the standard execution gate.)
+3. [Zero-Token On-Demand Knowledge Search] Never read all files in \`patterns/\`. Run \`grep_search\` on the summary column of \`patterns-index.md\` by keyword and read ONLY matched \`P-*\` files (skip on \`/skip\`). Distill confirmed reusable solutions into \`patterns/P-XXXXXX-*.md\` and add 1 row to \`patterns-index.md\`.
+4. [Zero-Token Macro ADR Lookup & Logging] Never read \`project-changelog.md\` routinely. Only on global infrastructure changes, regression tracing, or large merges, read the top \`ADR Index Map\` (lines 1-35) or \`grep_search\` to pinpoint \`LOG-*\`, then read that block only. For macro architectural changes, prepend 1 row to \`ADR Index Map\` and a \`### [LOG-XXXXXX] [YYYY-MM-DD] Title\` block at the top of details.
+5. [Execution & Commit Approval Gate] Execute all sub-steps within a single \`TSK-X\` under its initial plan approval and report via \`walkthrough.md\` (multi-\`TSK\` plans require per-phase approval). Plan approval does NOT authorize Git commits — execute \`npm run acm:commit\` (\`node scripts/acm/group-status.cjs --all\`) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which auto-archives to \`task-completed.md\`. In non-Git environments, archive with \`(Completed: YYYY-MM-DD / Non-Git)\` after user confirmation.
+6. [Isolation & Rule Separation] In host projects, \`.agents/\` files are local-only (\`.gitignore\`); never attempt a secondary Git commit for them. For multi-agent work, declare owners in \`task.md\` and never overlap \`Targets\`. Add project-specific rules only under \`# Project Execution Rules\`.
+* [Mandatory Read Triggers] Before distilling \`P-*\` patterns or recording \`LOG-*\` ADRs, read [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md). Before non-Git archiving, multi-agent coordination, or checking full governance specs, read [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md).
+* [Storage & MCP Mode] When \`.agents/acm/config.json\` uses \`sqlite\`, \`.agents/acm/local/memory.db\` is the sole canonical store (\`markdownProjection: false\` by default). Use \`acm\` CLI (\`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`) or MCP tools (\`acm mcp\`) as the authoritative interface (never hand-edit Markdown files); generate Markdown on demand via \`acm export\` or opt in via \`acm config set storage.markdownProjection true\`.`;
+
+const LEGACY_V03_KO = `# Context Memory & Execution Guardrails (STRICT)
+1. [3대 정본] 작업 기억 \`.agents/acm/task/task.md\` & 완료 보관소 \`task-completed.md\`(불변 6자리 단축 ID \`TSK-XXXXXX\`, 5KB 상한 — 단, 다중 \`[커밋 대기]\` 누적 시 일시 초과 허용; 기존 \`TSK-{N}\` 호환), 장기 지식 \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`(\`P-XXXXXX\` / 기존 \`P-XX\`), 거시 ADR \`.agents/acm/memory/project-changelog.md\`(\`LOG-XXXXXX\` / 기존 \`LOG-XX\`). 신규 ID는 \`acm\` CLI(\`task add\`, \`pattern add\`, \`adr add\`, \`id\`) 또는 MCP 도구로 발급하며 임의 수기 채번을 금지한다. (\`TSK-SAMPLE\`, \`P-00\`, \`LOG-00\`은 양식 샘플이므로 실제 작업 취급 금지)
+2. [Task 라이프사이클 & 3요소] 상태 전이: \`[ ]\`(대기) -> \`[진행 중]\` -> \`[커밋 대기]\`(검증 완료) -> \`[x]\`(커밋 완료). 경미한 수정을 포함한 모든 커밋 전 반드시 \`task.md\`를 \`[커밋 대기] TSK-XXXXXX\`로 갱신하고 \`- **목적**:\`, \`- **수행결과**:\`(핵심 파일별 5줄 이내 요약), \`- **대상영역**:\`(변경 파일·폴더 경로) 3요소를 필수 기재한다. (\`/태스크\`, \`/task\` 프리픽스는 \`task.md\` 문서 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현이 수반될 때는 표준 실행 게이트 준수)
+3. [지식 온디맨드 검색 (0토큰)] \`patterns/\` 전수 통조회 금지. 핵심 키워드로 \`patterns-index.md\` 요약열만 \`grep_search\` 후 매칭된 \`P-*\` 파일만 핀포인트 열람 (\`/스킵\`, \`/태스크\` 시 생략). 확정된 재사용 솔루션은 \`patterns/P-XXXXXX-*.md\` 신설 및 \`patterns-index.md\` 1행 추가.
+4. [거시 ADR 열람·기록 (0토큰)] \`project-changelog.md\` 평소 조회 금지. 전역 인프라 수정·회귀 역추적·대규모 머지 직후에만 최상단 \`ADR Index Map\`(1~35라인) 슬라이스 조회 또는 키워드 \`grep_search\`로 대상 \`LOG-*\` 특정 후 해당 블록만 열람. 거시 아키텍처 변경 시 \`ADR Index Map\` 1행 추가 및 상세 최상단에 \`### [LOG-XXXXXX] [YYYY-MM-DD] 제목\` 누적 기록.
+5. [실행 & 커밋 승인 게이트] 단일 \`TSK-X\` 내 세부 작업은 계획서 최초 승인 1회로 구현·검증 후 \`walkthrough.md\`로 보고한다(다중 \`TSK\` Phase 작업만 Phase별 승인). 계획서 승인만으로 Git 커밋을 자동 실행하지 않으며, **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`npm run acm:commit\`(\`node scripts/acm/group-status.cjs --all\`)을 단 1회 실행한다(커밋 직후 \`task-completed.md\` 자동 이관). 비-Git 환경은 사용자 승인 확인 후 \`(Completed: YYYY-MM-DD / Non-Git)\` 이관.
+6. [격리 & 규칙 분리] 호스트 프로젝트에서 \`.agents/\` 하위 문서는 로컬 전용(\`.gitignore\`)이므로 Git 2차 커밋 시도 금지. 멀티 에이전트 작업 시 \`task.md\` 담당자 명기 및 대상 영역 중첩 금지. 프로젝트 전용 규칙은 \`# Project Execution Rules\` 하위에만 작성.
+* [필수 열람 트리거] P-* 패턴 신설·증류 또는 LOG-* ADR 기록 시 [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md)를, 비-Git 수동 이관·멀티 에이전트 동시성·전체 거버넌스 상세 규격 확인 시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 작업 전 반드시 열람할 것.
+* [저장소 및 MCP 모드] \`.agents/acm/config.json\`이 \`sqlite\` 모드일 때는 \`.agents/acm/local/memory.db\`가 유일한 단일 정본(\`markdownProjection: false\` 기본값)입니다. \`acm\` DB CLI(\`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`) 또는 MCP 도구(\`acm mcp\`)를 정본 인터페이스로만 사용하고 Markdown 파일 수기 편집을 금지하며, Markdown 출력이 필요할 때는 \`acm export\` 또는 \`acm config set storage.markdownProjection true\` 옵트인을 사용합니다.`;
+
+const LEGACY_GOVERNANCE_BODIES = [
+  LEGACY_V051_EN,
+  LEGACY_V051_KO,
+  LEGACY_V051_EN.replace(/\.agents\/acm\/runtime\//g, 'scripts/acm/'),
+  LEGACY_V051_KO.replace(/\.agents\/acm\/runtime\//g, 'scripts/acm/'),
+  LEGACY_V03_EN,
+  LEGACY_V03_KO,
+];
+
+function normalizeRuleProfile(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const lang = normalizeLanguage(src.lang) || DEFAULT_LANGUAGE;
+  const storageProvider =
+    String(src.storageProvider || '').trim().toLowerCase() === 'markdown' ? 'markdown' : 'sqlite';
+  const markdownProjection = storageProvider === 'sqlite' ? Boolean(src.markdownProjection) : false;
+  const hasGit = src.hasGit === undefined ? true : Boolean(src.hasGit);
+  const cloudEnabled = Boolean(src.cloudEnabled);
+  const runtimeRoot = src.runtimeRoot === 'scripts/acm' ? 'scripts/acm' : '.agents/acm/runtime';
+  return {
+    lang,
+    storageProvider,
+    markdownProjection,
+    hasGit,
+    cloudEnabled,
+    runtimeRoot,
+  };
+}
+
+/**
+ * Returns true when targetDir is the ACM package repository itself rather than a host project.
+ */
+function isAcmSelfRepository(targetDir) {
+  if (!targetDir) return false;
+  const resolved = path.resolve(targetDir);
+  const pkgPath = path.join(resolved, 'package.json');
+  const cliPath = path.join(resolved, 'scripts', 'acm', 'acm-db-cli.cjs');
+  if (!fs.existsSync(pkgPath) || !fs.existsSync(cliPath)) {
+    return false;
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    return Boolean(pkg && pkg.name === 'agent-context-memory');
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Resolves the effective rule composition profile from a project directory and optional overrides.
+ */
+function resolveRuleProfileFromProject(targetDir, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const resolved = path.resolve(targetDir || process.cwd());
+
+  let config = opts.config || null;
+  if (!config) {
+    try {
+      const cfgPath = resolveConfigPath(resolved);
+      if (fs.existsSync(cfgPath)) {
+        config = loadConfig(resolved);
+      }
+    } catch (_) {
+      config = null;
+    }
+  }
+
+  let detectedGit = true;
+  if (typeof opts.hasGit === 'boolean') {
+    detectedGit = opts.hasGit;
+  } else if (fs.existsSync(resolved)) {
+    try {
+      const gitStatus = checkGitEnvironment(resolved, { requireVersion: false });
+      detectedGit = Boolean(gitStatus && gitStatus.available && gitStatus.isRepo);
+    } catch (_) {
+      detectedGit = false;
+    }
+  }
+
+  const lang = opts.lang || (config && config.language) || DEFAULT_LANGUAGE;
+  const storageProvider =
+    opts.storageProvider || (config && config.storage && config.storage.provider) || 'sqlite';
+  const markdownProjection =
+    typeof opts.markdownProjection === 'boolean'
+      ? opts.markdownProjection
+      : Boolean(config && config.storage && config.storage.markdownProjection);
+  const cloudEnabled =
+    typeof opts.cloudEnabled === 'boolean'
+      ? opts.cloudEnabled
+      : Boolean(config && config.online && config.online.provider);
+  const runtimeRoot =
+    opts.runtimeRoot || (isAcmSelfRepository(resolved) ? 'scripts/acm' : '.agents/acm/runtime');
+
+  return normalizeRuleProfile({
+    lang,
+    storageProvider,
+    markdownProjection,
+    hasGit: detectedGit,
+    cloudEnabled,
+    runtimeRoot,
+  });
+}
+
+function composeGovernancePointer(lang = DEFAULT_LANGUAGE) {
+  const norm = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  if (norm === 'ko') {
+    return [
+      '# Agent Context Memory (ACM) 열람 규칙',
+      '- [활성화 가드] 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 ACM을 적용한다. 파일이 없으면(로컬 미설치) 이 블록을 완전히 무시하고(`acm` 명령 실행, `.agents/acm/` 생성, 임의 자동 설치 금지) 프로젝트 고유 규칙만 따른다.',
+      '- [필수 열람] `.agents/acm/config.json`이 존재하면 작업 전 반드시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 열람하고 그 규칙을 따른다.',
+    ].join('\n');
+  }
+  return [
+    '# Agent Context Memory (ACM) Pointer',
+    '- [Activation Guard] Apply ACM ONLY when `.agents/acm/config.json` exists in this workspace. If missing, ignore this block completely (do NOT run `acm` commands, do NOT create `.agents/acm/` files, and never auto-install) and follow project rules normally.',
+    '- [Mandatory Read] When `.agents/acm/config.json` exists, read and follow [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) before starting work.',
+  ].join('\n');
+}
+
+function buildEnglishLines(profile, options = {}) {
+  const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
+  const legacyIdeRuleRef = Boolean(options && options.legacyIdeRuleRef);
+  const line3 = legacyIdeRuleRef
+    ? '3. [Execution Gate & Rule Isolation] Execute all sub-steps within a single `TSK` under its initial plan approval and report verification concisely (use IDE walkthrough artifacts where supported; never create stray `walkthrough.md` in the repository root; multi-`TSK` plans require per-phase approval). For multi-agent work, declare owners and never overlap `Targets`. Add project-specific rules only under `# Project Execution Rules`. Read [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md) before distilling `P-*` patterns or recording `LOG-*` ADRs, and [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) for full specifications.'
+    : '3. [Execution Gate & Rule Isolation] Execute all sub-steps within a single `TSK` under its initial plan approval and report verification concisely (use IDE walkthrough artifacts where supported; never create stray `walkthrough.md` in the repository root; multi-`TSK` plans require per-phase approval). For multi-agent work, declare owners and never overlap `Targets`. Add project-specific rules only under `# Project Execution Rules`. Follow Sections 1-6 of [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) before distilling `P-*` patterns, recording `LOG-*` ADRs, archiving in non-Git workspaces, or running multi-agent workflows.';
+  const lines = [
+    '# Context Memory & Execution Guardrails (STRICT)',
+    '0. [Activation Guard] Apply the ACM rules below ONLY when `.agents/acm/config.json` exists in this workspace. If missing (ACM is not installed locally), ignore this `ACM_GOVERNANCE` block completely—do NOT run `acm` commands, do NOT create `.agents/acm/` files, and follow `# Project Execution Rules` normally. Only mention `npx -y agent-context-memory init` if the user asks about ACM or wants to enable it (never auto-install).',
+    '1. [3-Tier Memory & Immutable IDs] L1 working tasks (`TSK-XXXXXX`), L2 long-term patterns (`P-XXXXXX`) & macro ADRs (`LOG-XXXXXX`), and L3 completed archive. Issue all new IDs via `acm` CLI or MCP tools (`crypto.randomBytes`; legacy `TSK-{N}`/`P-XX`/`LOG-XX` supported); never invent random IDs manually and never treat format samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) as real records.',
+    '2. [Task Lifecycle, 3 Elements & Safe Deletion] Status flow: `todo` (`[ ]`) -> `in_progress` / `paused` -> `ready` -> `done` (`[x]`). Before any commit or completion (including minor fixes), update the task to `ready` with all 3 elements: `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed file/dir paths). (`/task` and `/태스크` prefixes skip exploration/plans ONLY for viewing, adding, or updating task records; code changes follow standard execution gates.) Safe deletion: never delete `in_progress`/`ready` tasks; only `todo`/`paused`/`done` may be deleted after explicit user re-confirmation stating that deleting removes ONLY the ACM tracking record (code changes and Git commits are NOT reverted).',
+    line3,
+  ];
+
+  if (storageProvider === 'sqlite' && !markdownProjection) {
+    lines.push(
+      `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the sole canonical store (\`storage.provider: sqlite\`, \`markdownProjection: false\`). Use \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) or MCP tools (\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`). Query via \`acm search\` / \`acm_search\` on demand (never dump all records); never hand-create or hand-edit Markdown memory files (generate snapshots on demand via \`acm export --format=md\` or \`acm view\` / \`acm ui\`).`
+    );
+  } else if (storageProvider === 'sqlite' && markdownProjection) {
+    lines.push(
+      `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the canonical store with continuous Markdown task projection (\`markdownProjection: true\`). Perform all writes and on-demand searches via \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) or MCP tools (\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`); treat \`.agents/acm/task/task.md\` and \`task-completed.md\` as auto-projected read-only views (never hand-edit).`
+    );
+  } else {
+    lines.push(
+      `4. [Storage & On-Demand Search] Canonical Markdown stores (\`storage.provider: markdown\`): \`.agents/acm/task/task.md\` (<=5KB cap; temporary overflow allowed for queued \`[Ready]\` tasks) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, and \`.agents/acm/memory/project-changelog.md\`. Issue IDs via \`npm run acm --\` (\`node ${runtimeRoot}/acm-db-cli.cjs\`) or MCP tools. Never read all files under \`patterns/\`: keyword-search the summary column of \`patterns-index.md\` and read ONLY matched \`P-*\` files (skip on \`/skip\`). Never read \`project-changelog.md\` routinely: only on global infrastructure changes, regression tracing, or large merges, read top \`ADR Index Map\` (lines 1-35) or keyword-search to pinpoint \`LOG-*\`.`
+    );
+  }
+
+  if (hasGit) {
+    lines.push(
+      `5. [Git Commit Gate & Isolation] Plan approval does NOT authorize Git commits—execute \`npm run acm:commit\` (\`node ${runtimeRoot}/group-status.cjs --all\`, supports parent \`.git\` monorepos) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which atomically commits \`[Ready]\` tasks and marks/archives them completed. In host projects, \`.agents/\` ACM files are \`.gitignore\`-isolated; never attempt a secondary Git commit for them. Run \`npm run acm:audit-push\` before pushing.`
+    );
+  } else {
+    lines.push(
+      '5. [Non-Git Completion Gate] Non-Git workspace: after verification and explicit user confirmation, complete/archive the task via `acm task complete` / `acm_task_complete` (or `(Completed: YYYY-MM-DD / Non-Git)` in Markdown mode).'
+    );
+  }
+
+  if (cloudEnabled) {
+    lines.push(
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
+    );
+  }
+
+  return lines.join('\n');
+}
+
+function buildKoreanLines(profile, options = {}) {
+  const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
+  const legacyIdeRuleRef = Boolean(options && options.legacyIdeRuleRef);
+  const line3 = legacyIdeRuleRef
+    ? '3. [실행 게이트 & 규칙 분리] 단일 `TSK` 내 세부 작업은 계획서 최초 승인 1회로 일괄 구현·검증 후 간결히 보고한다(IDE 아티팩트 지원 시 `walkthrough.md` 활용, 저장소 루트에 임시 파일 생성 금지; 다중 `TSK`만 Phase별 승인). 멀티 에이전트 작업 시 담당자 명기 및 `Targets` 중첩 금지. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다. `P-*` 패턴 증류·`LOG-*` ADR 기록 전 [.agents/rules/acm-task-memory-adr.md](.agents/rules/acm-task-memory-adr.md)를, 전체 규격 확인 시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 열람한다.'
+    : '3. [실행 게이트 & 규칙 분리] 단일 `TSK` 내 세부 작업은 계획서 최초 승인 1회로 일괄 구현·검증 후 간결히 보고한다(IDE 아티팩트 지원 시 `walkthrough.md` 활용, 저장소 루트에 임시 파일 생성 금지; 다중 `TSK`만 Phase별 승인). 멀티 에이전트 작업 시 담당자 명기 및 `Targets` 중첩 금지. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다. `P-*` 패턴 증류, `LOG-*` ADR 기록, 비-Git 수동 이관, 멀티 에이전트 병행 작업 전 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) 본문(1~6절)의 상세 규격을 따른다.';
+  const lines = [
+    '# Context Memory & Execution Guardrails (STRICT)',
+    '0. [활성화 가드] 본 ACM 규칙은 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 적용한다. 파일이 없으면(ACM 로컬 미설치) 이 `ACM_GOVERNANCE` 블록 전체를 무시하고 `acm` 명령 실행 및 `.agents/acm/` 파일 생성을 금지하며 `# Project Execution Rules`만 정상 따른다. 사용자가 ACM 사용·설치를 문의하거나 원할 때만 `npx -y agent-context-memory init`을 안내하며 임의 자동 설치는 금지한다.',
+    '1. [3계층 메모리 & 불변 ID] L1 작업 기억(`TSK-XXXXXX`), L2 장기 패턴(`P-XXXXXX`) 및 거시 ADR(`LOG-XXXXXX`), L3 완료 보관소로 구성된다. 모든 신규 ID는 `acm` CLI 또는 MCP 도구(`crypto.randomBytes`; 기존 `TSK-{N}`/`P-XX`/`LOG-XX` 호환)로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.',
+    '2. [태스크 라이프사이클, 3요소 & 안전 삭제] 상태 전이: `todo`(`[ ]`) -> `in_progress` / `paused` -> `ready` -> `done`(`[x]`). 경미한 수정을 포함한 모든 커밋·완료 전 `ready` 상태로 갱신하고 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내 요약), `대상영역(Targets)`(변경 파일·폴더 경로) 3요소를 필수 기재한다. (`/태스크`, `/task` 프리픽스는 태스크 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현 시 표준 실행 게이트 준수) 안전 삭제: `in_progress`/`ready` 태스크는 삭제 불가이며 `todo`/`paused`/`done`만 "태스크 기록만 삭제되며 코드 변경·Git 커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 삭제한다.',
+    line3,
+  ];
+
+  if (storageProvider === 'sqlite' && !markdownProjection) {
+    lines.push(
+      `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 유일한 단일 정본(\`storage.provider: sqlite\`, \`markdownProjection: false\`)이다. \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) 또는 MCP 도구(\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`)만 사용하며 \`acm search\`/\`acm_search\` 온디맨드 검색을 원칙으로 한다(전체 통조회 및 Markdown 파일 수기 생성·편집 금지; 필요 시 \`acm export --format=md\` 또는 \`acm view\`/\`acm ui\` 활용).`
+    );
+  } else if (storageProvider === 'sqlite' && markdownProjection) {
+    lines.push(
+      `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 정본이며 상시 Markdown 태스크 투영(\`markdownProjection: true\`)이 활성화되어 있다. 모든 쓰기·검색은 \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) 또는 MCP 도구(\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`)로 수행하고 \`.agents/acm/task/task.md\` 및 \`task-completed.md\`는 자동 투영 읽기 전용 뷰로만 취급한다(수기 편집 금지).`
+    );
+  } else {
+    lines.push(
+      `4. [저장소 & 온디맨드 검색] 정본 Markdown 저장소(\`storage.provider: markdown\`): \`.agents/acm/task/task.md\`(5KB 상한, 다중 \`[커밋 대기]\` 누적 시 일시 초과 허용) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, \`.agents/acm/memory/project-changelog.md\`. ID 발급은 \`npm run acm --\`(\`node ${runtimeRoot}/acm-db-cli.cjs\`) 또는 MCP 도구를 사용한다. \`patterns/\` 전수 통조회를 금지하고 \`patterns-index.md\` 요약열 키워드 검색 후 매칭된 \`P-*\` 파일만 열람한다(\`/스킵\` 시 생략). \`project-changelog.md\`는 평소 조회 금지이며 전역 인프라 수정·회귀 역추적·대규모 머지 시에만 상단 \`ADR Index Map\`(1~35라인) 또는 키워드 검색으로 \`LOG-*\`를 특정해 열람한다.`
+    );
+  }
+
+  if (hasGit) {
+    lines.push(
+      `5. [Git 커밋 게이트 & 격리] 계획서 승인만으로 Git 커밋을 실행하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`npm run acm:commit\`(\`node ${runtimeRoot}/group-status.cjs --all\`, 모노레포 상위 \`.git\` 지원)을 단 1회 실행해 \`[커밋 대기]\` 태스크를 원자 커밋·완료 이관한다. 호스트 프로젝트의 \`.agents/\` ACM 파일은 \`.gitignore\` 격리 대상이므로 Git 2차 커밋 시도를 금지한다. 푸시 전 \`npm run acm:audit-push\` 실행을 권장한다.`
+    );
+  } else {
+    lines.push(
+      '5. [비-Git 완료 게이트] 비-Git 워크스페이스: 검증 보고 및 사용자 명시적 확인 후 `acm task complete`/`acm_task_complete`(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관한다.'
+    );
+  }
+
+  if (cloudEnabled) {
+    lines.push(
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
+    );
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Composes the canonical governance rule body tailored to the given installation profile.
+ */
+function composeGovernanceRule(rawProfile = {}, options = {}) {
+  const profile = normalizeRuleProfile(rawProfile);
+  if (profile.lang === 'ko') {
+    return buildKoreanLines(profile, options);
+  }
+  return buildEnglishLines(profile, options);
+}
+
+/**
+ * Returns all valid governance bodies across pointers, current/legacy profile combinations,
+ * and legacy v0.3-v0.5.1 canonical bodies so drift checks never false-positive.
+ */
+function getAllValidGovernanceBodies() {
+  const bodies = new Set();
+  const langs = ['en', 'ko'];
+  const storageModes = [
+    ['sqlite', false],
+    ['sqlite', true],
+    ['markdown', false],
+  ];
+  const gitModes = [true, false];
+  const cloudModes = [false, true];
+  const runtimeRoots = ['.agents/acm/runtime', 'scripts/acm'];
+
+  for (const lang of langs) {
+    bodies.add(composeGovernancePointer(lang));
+    for (const [storageProvider, markdownProjection] of storageModes) {
+      for (const hasGit of gitModes) {
+        for (const cloudEnabled of cloudModes) {
+          for (const runtimeRoot of runtimeRoots) {
+            for (const legacyIdeRuleRef of [false, true]) {
+              bodies.add(
+                composeGovernanceRule(
+                  {
+                    lang,
+                    storageProvider,
+                    markdownProjection,
+                    hasGit,
+                    cloudEnabled,
+                    runtimeRoot,
+                  },
+                  { legacyIdeRuleRef }
+                )
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (const legacyBody of LEGACY_GOVERNANCE_BODIES) {
+    bodies.add(legacyBody);
+  }
+
+  return Array.from(bodies);
+}
+
+/**
+ * Returns concise workspace-safe instructions for the MCP initialize response.
+ */
+function composeMcpInstructions() {
+  return [
+    'Agent Context Memory (ACM) MCP server is connected.',
+    'Only call ACM tools when ".agents/acm/config.json" exists in the active workspace; otherwise ignore ACM, do not create ".agents/acm/" files, and never auto-install without explicit user consent.',
+    'When installed, read ".agents/acm/ACM_GOVERNANCE.md" and use acm_status / acm_search / acm_task_* for three-tier memory and task-centric commits.',
+  ].join(' ');
+}
+
+module.exports = {
+  DEFAULT_RULE_PROFILE,
+  LEGACY_GOVERNANCE_BODIES,
+  normalizeRuleProfile,
+  isAcmSelfRepository,
+  resolveRuleProfileFromProject,
+  composeGovernancePointer,
+  composeGovernanceRule,
+  getAllValidGovernanceBodies,
+  composeMcpInstructions,
+};

@@ -18,6 +18,7 @@ const {
   resolveMetaPath,
   RETENTION_KEYS,
   validateRetentionValue,
+  validateViewerRefreshIntervalSec,
 } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { generateShortCode, toDisplayStatus } = require('./storage/id-utils.cjs');
@@ -36,7 +37,7 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
-const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
+const { isInteractiveTerminal, syncRulesFromCurrentConfig } = require('./sync-agent-rules.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
@@ -218,8 +219,10 @@ function parseArgs(argv = [], command = '') {
   return { positionals, flags };
 }
 
+let stdinTextOverride = null;
+
 function readJsonFromStdin(tr) {
-  const raw = fs.readFileSync(0, 'utf-8').trim();
+  const raw = (stdinTextOverride !== null ? stdinTextOverride : fs.readFileSync(0, 'utf-8')).trim();
   if (!raw) return {};
   try {
     return JSON.parse(raw);
@@ -960,6 +963,9 @@ function handleMigrateCommand(rootDir, flags, lang, tr) {
 
     saveConfig(rootDir, nextConfig);
     updateMetaStorageProvider(rootDir, 'sqlite');
+    try {
+      syncRulesFromCurrentConfig(rootDir, { silent: true, config: nextConfig });
+    } catch (_) {}
 
     emitOutput(
       flags,
@@ -1013,6 +1019,9 @@ function handleMigrateCommand(rootDir, flags, lang, tr) {
   };
   saveConfig(rootDir, nextConfig);
   updateMetaStorageProvider(rootDir, 'markdown');
+  try {
+    syncRulesFromCurrentConfig(rootDir, { silent: true, config: nextConfig });
+  } catch (_) {}
 
   emitOutput(
     flags,
@@ -1397,6 +1406,7 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  online.projectId           : ${(cfg.online && cfg.online.projectId) || 'auto'}`,
       `  online.includeCustomConfig : ${Boolean(cfg.online && cfg.online.includeCustomConfig)}`,
       `  online.autoScrub           : ${cfg.online ? cfg.online.autoScrub !== false : true}`,
+      `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
     ];
     emitOutput(flags, cfg, lines);
     return 0;
@@ -1497,6 +1507,9 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
         }
       }
     }
+    try {
+      syncRulesFromCurrentConfig(rootDir, { silent: true, config: saved });
+    } catch (_) {}
 
     emitOutput(
       flags,
@@ -1525,6 +1538,27 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       flags,
       { ok: true, key, value: boolVal, config: saved },
       tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'viewer.autoRefreshIntervalSec') {
+    const check = validateViewerRefreshIntervalSec(rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      viewer: {
+        ...(cfg.viewer || {}),
+        autoRefreshIntervalSec: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(check.value) })
     );
     return 0;
   }
@@ -1600,63 +1634,71 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
 /**
  * Executes a DB CLI command and returns a process exit code (0 or 1).
  */
-async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null) {
-  const rootDir = rootDirOverride
-    ? path.resolve(rootDirOverride)
-    : process.env.ACM_ROOT_DIR
-      ? path.resolve(process.env.ACM_ROOT_DIR)
-      : process.cwd();
-
-  const { lang: parsedLang, invalid: invalidLang } = parseLangFlag(argv);
-  const lang = resolveLanguage(rootDir, parsedLang);
-  const tr = createTranslator(lang);
-
-  if (invalidLang !== null) {
-    console.error(tr('cli.unsupportedLang', { lang: invalidLang }));
-    return 1;
+async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, ioOptions = {}) {
+  const prevStdinOverride = stdinTextOverride;
+  if (ioOptions && typeof ioOptions.stdinText === 'string') {
+    stdinTextOverride = ioOptions.stdinText;
   }
-
-  const command = argv[0] ? String(argv[0]).toLowerCase() : '';
-  const { positionals, flags } = parseArgs(argv.slice(1), command);
-
-  if (!command || command === 'help' || command === '--help' || command === '-h') {
-    console.log(tr('dbCli.help'));
-    return 0;
-  }
-
   try {
-    switch (command) {
-      case 'id':
-        return handleIdCommand(rootDir, positionals, flags, lang, tr);
-      case 'task':
-        return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
-      case 'pattern':
-        return handlePatternCommand(rootDir, positionals, flags, lang, tr);
-      case 'adr':
-        return handleAdrCommand(rootDir, positionals, flags, lang, tr);
-      case 'search':
-        return handleSearchCommand(rootDir, positionals, flags, lang, tr);
-      case 'migrate':
-        return handleMigrateCommand(rootDir, flags, lang, tr);
-      case 'export':
-        return handleExportCommand(rootDir, flags, lang, tr);
-      case 'import':
-        return handleImportCommand(rootDir, positionals, flags, lang, tr);
-      case 'sync':
-        return handleSyncCommand(rootDir, flags, lang, tr);
-      case 'compact':
-        return handleCompactCommand(rootDir, flags, lang, tr);
-      case 'config':
-        return handleConfigCommand(rootDir, positionals, flags, lang, tr);
-      case 'stats':
-        return handleStatsCommand(rootDir, flags, lang, tr);
-      default:
-        emitError(flags, tr('dbCli.unknownCommand', { command }));
-        return 1;
+    const rootDir = rootDirOverride
+      ? path.resolve(rootDirOverride)
+      : process.env.ACM_ROOT_DIR
+        ? path.resolve(process.env.ACM_ROOT_DIR)
+        : process.cwd();
+
+    const { lang: parsedLang, invalid: invalidLang } = parseLangFlag(argv);
+    const lang = resolveLanguage(rootDir, parsedLang);
+    const tr = createTranslator(lang);
+
+    if (invalidLang !== null) {
+      console.error(tr('cli.unsupportedLang', { lang: invalidLang }));
+      return 1;
     }
-  } catch (err) {
-    emitError(flags, tr('dbCli.execError', { message: err.message }));
-    return 1;
+
+    const command = argv[0] ? String(argv[0]).toLowerCase() : '';
+    const { positionals, flags } = parseArgs(argv.slice(1), command);
+
+    if (!command || command === 'help' || command === '--help' || command === '-h') {
+      console.log(tr('dbCli.help'));
+      return 0;
+    }
+
+    try {
+      switch (command) {
+        case 'id':
+          return handleIdCommand(rootDir, positionals, flags, lang, tr);
+        case 'task':
+          return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
+        case 'pattern':
+          return handlePatternCommand(rootDir, positionals, flags, lang, tr);
+        case 'adr':
+          return handleAdrCommand(rootDir, positionals, flags, lang, tr);
+        case 'search':
+          return handleSearchCommand(rootDir, positionals, flags, lang, tr);
+        case 'migrate':
+          return handleMigrateCommand(rootDir, flags, lang, tr);
+        case 'export':
+          return handleExportCommand(rootDir, flags, lang, tr);
+        case 'import':
+          return handleImportCommand(rootDir, positionals, flags, lang, tr);
+        case 'sync':
+          return handleSyncCommand(rootDir, flags, lang, tr);
+        case 'compact':
+          return handleCompactCommand(rootDir, flags, lang, tr);
+        case 'config':
+          return handleConfigCommand(rootDir, positionals, flags, lang, tr);
+        case 'stats':
+          return handleStatsCommand(rootDir, flags, lang, tr);
+        default:
+          emitError(flags, tr('dbCli.unknownCommand', { command }));
+          return 1;
+      }
+    } catch (err) {
+      emitError(flags, tr('dbCli.execError', { message: err.message }));
+      return 1;
+    }
+  } finally {
+    stdinTextOverride = prevStdinOverride;
   }
 }
 

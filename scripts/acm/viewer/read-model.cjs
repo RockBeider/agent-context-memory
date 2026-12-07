@@ -6,10 +6,19 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
-const { loadConfig, normalizeRetentionConfig, validateRetentionValue } = require('../storage/config.cjs');
-const { normalizeTaskStatus, toDisplayStatus } = require('../storage/id-utils.cjs');
+const {
+  loadConfig,
+  normalizeRetentionConfig,
+  normalizeViewerConfig,
+  validateRetentionValue,
+  resolveConfigPath,
+  resolveDbPath,
+} = require('../storage/config.cjs');
+const { resolveTaskFiles, resolveMemoryFiles } = require('../storage/markdown-bridge.cjs');
+const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment } = require('../check-git.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
@@ -17,11 +26,101 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('../storage/task-hygiene.cjs');
+const {
+  normalizeWorkspaceKey,
+  isAcmWorkspace,
+  isIdeInternalOrPluginDir,
+} = require('../storage/workspace-registry.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'];
 const WRITABLE_TASK_STATUSES = ['todo', 'in_progress', 'paused', 'ready'];
+const TASK_STATUS_SORT_ORDER = { in_progress: 0, ready: 1, todo: 2, paused: 3, done: 4 };
+
+function parseTimestampMs(raw) {
+  if (!raw) return 0;
+  const ms = Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function compareViewerTieBreakDesc(a, b, prefix = '') {
+  if (prefix) {
+    const na = parseCodeNumber(a && a.code, prefix);
+    const nb = parseCodeNumber(b && b.code, prefix);
+    if (na !== null && nb !== null && na !== nb) {
+      return nb - na;
+    }
+  }
+  const ua = parseTimestampMs(a && a.updatedAt);
+  const ub = parseTimestampMs(b && b.updatedAt);
+  if (ub !== ua) return ub - ua;
+
+  const ca = parseTimestampMs(a && a.createdAt);
+  const cb = parseTimestampMs(b && b.createdAt);
+  if (cb !== ca) return cb - ca;
+
+  const ida = String((a && (a.uid || a.code)) || '');
+  const idb = String((b && (b.uid || b.code)) || '');
+  return idb.localeCompare(ida);
+}
+
+/**
+ * Sorts viewer tasks by status priority (matching TASK_GROUP_ORDER) and newest-first timestamps.
+ */
+function compareViewerTasks(a, b) {
+  const sa = normalizeTaskStatus(a && a.status);
+  const sb = normalizeTaskStatus(b && b.status);
+  const oa = Object.prototype.hasOwnProperty.call(TASK_STATUS_SORT_ORDER, sa)
+    ? TASK_STATUS_SORT_ORDER[sa]
+    : 99;
+  const ob = Object.prototype.hasOwnProperty.call(TASK_STATUS_SORT_ORDER, sb)
+    ? TASK_STATUS_SORT_ORDER[sb]
+    : 99;
+  if (oa !== ob) return oa - ob;
+
+  // For done tasks, prioritize completedAt so batch-migrated historical tasks retain completion order.
+  const ta =
+    sa === 'done'
+      ? parseTimestampMs((a && (a.completedAt || a.updatedAt || a.createdAt)) || '')
+      : parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb =
+    sb === 'done'
+      ? parseTimestampMs((b && (b.completedAt || b.updatedAt || b.createdAt)) || '')
+      : parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'TSK');
+}
+
+function compareViewerPatterns(a, b) {
+  const ta = parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'P');
+}
+
+function compareViewerAdrs(a, b) {
+  const da = String((a && a.date) || '');
+  const db = String((b && b.date) || '');
+  if (da !== db) return db.localeCompare(da);
+
+  const ta = parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  return compareViewerTieBreakDesc(a, b, 'LOG');
+}
+
+function compareViewerArchive(a, b) {
+  const ta = parseTimestampMs((a && (a.archivedAt || a.completedAt || a.updatedAt || a.createdAt)) || '');
+  const tb = parseTimestampMs((b && (b.archivedAt || b.completedAt || b.updatedAt || b.createdAt)) || '');
+  if (tb !== ta) return tb - ta;
+
+  const prefix = a && b && a.kind === b.kind ? (a.kind === 'pattern' ? 'P' : 'TSK') : '';
+  return compareViewerTieBreakDesc(a, b, prefix);
+}
 
 const RAW_STATUS_ALIASES = {
   todo: 'todo',
@@ -141,41 +240,30 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
   return null;
 }
 
-function normalizeWorkspaceKey(dirPath) {
-  const resolved = path.resolve(dirPath);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-/**
- * Checks whether a directory contains ACM initialization markers.
- */
-function isAcmWorkspace(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') return false;
-  try {
-    const resolved = path.resolve(dirPath);
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return false;
-    const markers = [
-      path.join(resolved, '.agents', 'acm', 'config.json'),
-      path.join(resolved, '.agents', 'acm', 'ACM_GOVERNANCE.md'),
-      path.join(resolved, '.agents', 'acm', 'local', 'memory.db'),
-      path.join(resolved, '.agents', 'acm', 'meta.json'),
-      path.join(resolved, '.agents', 'MEMORY_GOVERNANCE.md'),
-    ];
-    return markers.some((m) => fs.existsSync(m));
-  } catch (_) {
-    return false;
-  }
-}
-
 /**
  * Normalizes, deduplicates, and summarizes candidate workspaces for the viewer switcher.
  */
-function listViewerWorkspaces(activeRootDir, candidateRoots = []) {
-  const activeResolved = path.resolve(activeRootDir || process.cwd());
-  const activeKey = normalizeWorkspaceKey(activeResolved);
+function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) {
+  const activeResolved =
+    typeof activeRootDir === 'string' && activeRootDir.trim()
+      ? path.resolve(activeRootDir.trim())
+      : null;
+  const activeKey = activeResolved ? normalizeWorkspaceKey(activeResolved) : null;
+  const excludeFallbackKeys = new Set(
+    (options && Array.isArray(options.excludeUninitializedFallbackRoots)
+      ? options.excludeUninitializedFallbackRoots
+      : []
+    )
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map((p) => normalizeWorkspaceKey(p.trim()))
+  );
+
   const seen = new Set();
-  const out = [];
-  const rawList = [activeResolved, ...(Array.isArray(candidateRoots) ? candidateRoots : [])];
+  const entries = [];
+  const rawList = [
+    ...(activeResolved ? [activeResolved] : []),
+    ...(Array.isArray(candidateRoots) ? candidateRoots : []),
+  ];
 
   for (const raw of rawList) {
     if (!raw || typeof raw !== 'string' || !raw.trim()) continue;
@@ -189,15 +277,108 @@ function listViewerWorkspaces(activeRootDir, candidateRoots = []) {
     const key = normalizeWorkspaceKey(resolved);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
+    const initialized = isAcmWorkspace(resolved);
+    if (isIdeInternalOrPluginDir(resolved) && !initialized) continue;
+    entries.push({
       path: resolved,
+      key,
       name: path.basename(resolved) || resolved,
-      initialized: isAcmWorkspace(resolved),
-      active: key === activeKey,
+      initialized,
+      active: activeKey !== null && key === activeKey,
     });
   }
 
-  return out;
+  const hasOtherValid = entries.some((it) => !excludeFallbackKeys.has(it.key) || it.initialized);
+  const filtered = hasOtherValid
+    ? entries.filter((it) => !(excludeFallbackKeys.has(it.key) && !it.initialized))
+    : entries;
+
+  const nameCounts = new Map();
+  for (const item of filtered) {
+    nameCounts.set(item.name, (nameCounts.get(item.name) || 0) + 1);
+  }
+
+  return filtered.map((item) => {
+    let label = item.name;
+    if ((nameCounts.get(item.name) || 0) > 1) {
+      const parent = path.basename(path.dirname(item.path));
+      label = parent ? `${parent}/${item.name}` : item.path;
+    }
+    return {
+      path: item.path,
+      name: item.name,
+      label,
+      initialized: item.initialized,
+      active: item.active,
+    };
+  });
+}
+
+/**
+ * Computes a lightweight mtimeMs:size signature string for a single file.
+ */
+function statFileSignature(filePath) {
+  if (!filePath) return 'missing';
+  try {
+    const stat = fs.statSync(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch (_) {
+    return 'missing';
+  }
+}
+
+/**
+ * Computes a deterministic short signature reflecting SQLite (-wal/-shm) or Markdown storage metadata.
+ */
+function computeViewerDataSignature(rootDir = process.cwd(), { config = null, provider = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const cfg = config || loadConfig(resolvedRoot);
+  const effProvider = provider || (cfg && cfg.storage && cfg.storage.provider) || 'markdown';
+  const initialized = isAcmWorkspace(resolvedRoot);
+  const parts = [
+    `provider=${effProvider}`,
+    `init=${initialized ? '1' : '0'}`,
+    `config=${statFileSignature(resolveConfigPath(resolvedRoot))}`,
+  ];
+
+  if (effProvider === 'sqlite') {
+    const dbPath = resolveDbPath(resolvedRoot, cfg);
+    parts.push(
+      `db=${statFileSignature(dbPath)}`,
+      `wal=${statFileSignature(`${dbPath}-wal`)}`,
+      `shm=${statFileSignature(`${dbPath}-shm`)}`
+    );
+  } else {
+    const { taskFile, completedFile } = resolveTaskFiles(resolvedRoot);
+    const { changelogFile, patternsIndexFile, patternsDir } = resolveMemoryFiles(resolvedRoot);
+    parts.push(
+      `task=${statFileSignature(taskFile)}`,
+      `completed=${statFileSignature(completedFile)}`,
+      `changelog=${statFileSignature(changelogFile)}`,
+      `patternsIndex=${statFileSignature(patternsIndexFile)}`
+    );
+
+    let patternFiles = [];
+    try {
+      if (patternsDir && fs.existsSync(patternsDir) && fs.statSync(patternsDir).isDirectory()) {
+        patternFiles = fs
+          .readdirSync(patternsDir)
+          .filter((name) => /\.md$/i.test(name))
+          .sort((a, b) => a.localeCompare(b));
+      } else {
+        parts.push('patternsDir=missing');
+      }
+    } catch (_) {
+      parts.push('patternsDir=missing');
+    }
+
+    for (const fileName of patternFiles) {
+      parts.push(`pattern:${fileName}=${statFileSignature(path.join(patternsDir, fileName))}`);
+    }
+  }
+
+  const digest = crypto.createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 24);
+  return `${effProvider}:${initialized ? '1' : '0'}:${digest}`;
 }
 
 /**
@@ -208,9 +389,12 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   const effLang = resolveLanguage(resolvedRoot, lang);
   const config = loadConfig(resolvedRoot);
   const retention = normalizeRetentionConfig(config.retention);
+  const viewerCfg = normalizeViewerConfig(config.viewer);
   const git = checkGitEnvironment(resolvedRoot);
   const onlineCfg = config && config.online && typeof config.online === 'object' ? config.online : {};
 
+  let overview = null;
+  let resolvedProvider = (config.storage && config.storage.provider) || 'markdown';
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     const stats = store.getStats();
@@ -219,16 +403,22 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
     const patArchived = Number(stats.patterns && stats.patterns.archived) || 0;
-    return {
+    resolvedProvider = stats.provider || resolvedProvider;
+    overview = {
       acmVersion: ACM_MANIFEST.version,
       rootDir: resolvedRoot,
       workspaceName: path.basename(resolvedRoot) || resolvedRoot,
-      provider: stats.provider || (config.storage && config.storage.provider) || 'markdown',
+      initialized: isAcmWorkspace(resolvedRoot),
+      isPluginOrInternalDir: isIdeInternalOrPluginDir(resolvedRoot),
+      provider: resolvedProvider,
       schemaVersion: String(stats.schemaVersion || ''),
       dbSizeBytes: Number(stats.dbSizeBytes) || 0,
       markdownProjection: Boolean(config.storage && config.storage.markdownProjection),
       language: effLang,
       retention,
+      viewer: {
+        autoRefreshIntervalSec: viewerCfg.autoRefreshIntervalSec,
+      },
       online: {
         configured: Boolean(onlineCfg.provider),
         provider: onlineCfg.provider || null,
@@ -267,6 +457,12 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   } finally {
     store.close();
   }
+  // Compute signature after store.close() so temporary read WAL/SHM activity is settled.
+  overview.dataSignature = computeViewerDataSignature(resolvedRoot, {
+    config,
+    provider: resolvedProvider,
+  });
+  return overview;
 }
 
 /**
@@ -300,15 +496,17 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
       } else if (normStatus !== 'all') {
         raw = raw.filter((item) => normalizeTaskStatus(item.status) === normStatus);
       }
-      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang));
+      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang)).sort(compareViewerTasks);
     } else if (normTab === 'patterns') {
       const raw = store
         .listPatterns({ includeSuperseded: true, includeArchived: false })
         .filter((item) => item && !item.archivedAt && !item.deletedAt);
-      items = raw.map((item) => normalizeRecordForViewer('pattern', item, effLang));
+      items = raw
+        .map((item) => normalizeRecordForViewer('pattern', item, effLang))
+        .sort(compareViewerPatterns);
     } else if (normTab === 'adrs') {
       const raw = store.listAdrs({}).filter((item) => item && !item.deletedAt);
-      items = raw.map((item) => normalizeRecordForViewer('adr', item, effLang));
+      items = raw.map((item) => normalizeRecordForViewer('adr', item, effLang)).sort(compareViewerAdrs);
     } else if (normTab === 'archive') {
       const archivedTasks = store
         .listTasks({ includeDone: true, includeArchived: true })
@@ -318,9 +516,7 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
         .listPatterns({ includeSuperseded: true, includeArchived: true })
         .filter((item) => item && Boolean(item.archivedAt) && !item.deletedAt)
         .map((item) => normalizeRecordForViewer('pattern', item, effLang));
-      items = [...archivedTasks, ...archivedPatterns].sort((a, b) =>
-        String(b.archivedAt || b.updatedAt || '').localeCompare(String(a.archivedAt || a.updatedAt || ''))
-      );
+      items = [...archivedTasks, ...archivedPatterns].sort(compareViewerArchive);
     }
 
     const total = items.length;
@@ -495,12 +691,24 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
 }
 
 /**
+ * Rejects viewer write operations on directories where ACM has not been initialized.
+ */
+function assertInitializedWorkspace(resolvedRoot, tr) {
+  if (!isAcmWorkspace(resolvedRoot)) {
+    const err = new Error(tr('viewer.uninitializedWorkspaceBlocked', { rootDir: resolvedRoot }));
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+/**
  * Safely creates or updates a task from the viewer while blocking direct 'done' transitions and enforcing Ready validation.
  */
 function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -565,6 +773,7 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -615,6 +824,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error(tr('storage.taskInputRequired'));
@@ -660,6 +870,7 @@ function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null }
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
 
   const compactOpts = {
     dryRun: Boolean(options.dryRun),
@@ -706,7 +917,9 @@ module.exports = {
   WRITABLE_TASK_STATUSES,
   normalizeRecordForViewer,
   isAcmWorkspace,
+  isIdeInternalOrPluginDir,
   listViewerWorkspaces,
+  computeViewerDataSignature,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,

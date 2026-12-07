@@ -107,7 +107,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
     async connect() {
       const initRes = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'agent-context-memory', version: '0.5.1' },
+        appInfo: { name: 'agent-context-memory', version: '0.6.0' },
         appCapabilities: {},
       });
       if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {
@@ -371,6 +371,16 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         });
       }
       return { ok: true, workspaces: [] };
+    },
+
+    async openWorkspace(dirPath) {
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'open_workspace',
+          payload: { rootDir: String(dirPath || '').trim() },
+        });
+      }
+      throw new Error('Workspace switching is only available in interactive MCP App mode');
     },
 
     async loadCloudStatus() {

@@ -72,6 +72,7 @@ function generateDistributionPackageJson(pkgPath) {
 
     // 2) Remove test and build scripts referencing excluded directories/files
     delete cleaned['test'];
+    delete cleaned['test:fast'];
     delete cleaned['test:changed'];
     delete cleaned['test:serial'];
     delete cleaned['build:viewer'];

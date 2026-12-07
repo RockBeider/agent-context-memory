@@ -16,7 +16,7 @@ const {
 } = require('../scripts/acm/i18n.cjs');
 
 const pkgPath = path.resolve(__dirname, '../package.json');
-let pkgVersion = '0.5.1';
+let pkgVersion = '0.6.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
   pkgVersion = pkg.version;
@@ -40,6 +40,7 @@ function parseCliArgs(argv = []) {
   let restoreBackup = null;
   let noRestoreBackup = false;
   let ruleFile = null;
+  let agent = null;
   let storage = null;
   let markdownProjection;
 
@@ -123,6 +124,15 @@ function parseCliArgs(argv = []) {
         ruleFile = String(argv[i + 1]);
         i += 1;
       }
+    } else if (arg.startsWith('--agent=')) {
+      agent = arg.slice('--agent='.length);
+    } else if (arg === '--agent' || arg === '-a') {
+      if (argv[i + 1] && !String(argv[i + 1]).startsWith('-')) {
+        agent = String(argv[i + 1]);
+        i += 1;
+      } else {
+        agent = '';
+      }
     } else if (arg.startsWith('--storage=')) {
       storage = arg.slice('--storage='.length);
     } else if (arg === '--storage') {
@@ -155,6 +165,7 @@ function parseCliArgs(argv = []) {
     restoreBackup,
     noRestoreBackup,
     ruleFile,
+    agent,
     storage,
     markdownProjection,
     targetDir: positionals[0] || '.',
@@ -356,6 +367,8 @@ function isImplicitInitInvocation(firstArg) {
     firstArg === '--force' ||
     firstArg === '-r' ||
     firstArg === '--rule-file' ||
+    firstArg === '-a' ||
+    firstArg === '--agent' ||
     firstArg === '-l' ||
     firstArg === '--lang' ||
     firstArg === '--storage' ||
@@ -367,6 +380,7 @@ function isImplicitInitInvocation(firstArg) {
     firstArg === '--backup-branch' ||
     firstArg === '--backup-remote' ||
     firstArg.startsWith('--rule-file=') ||
+    firstArg.startsWith('--agent=') ||
     firstArg.startsWith('--storage=') ||
     firstArg.startsWith('--restore-backup=') ||
     firstArg.startsWith('--backup-branch=') ||
@@ -390,7 +404,7 @@ function isImplicitInitInvocation(firstArg) {
 
 function ensureGit(actionName, explicitLang = null) {
   const { checkGitEnvironment } = require('../scripts/acm/check-git.cjs');
-  const gitEnv = checkGitEnvironment(process.cwd());
+  const gitEnv = checkGitEnvironment(process.cwd(), { requireVersion: false });
   if (!gitEnv.available || !gitEnv.isRepo) {
     const tr = createTranslator(resolveLanguage(process.cwd(), explicitLang));
     if (actionName === 'commit') {
@@ -454,6 +468,7 @@ async function main() {
         const result = await install(parsed.targetDir, {
           force: parsed.force,
           ruleFile: parsed.ruleFile,
+          agent: parsed.agent,
           nonInteractive: parsed.nonInteractive,
           lang: effectiveLang,
           storage,
@@ -465,6 +480,9 @@ async function main() {
         });
         if (result && result.cancelled) {
           process.exit(0);
+        }
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
         }
       } catch (err) {
         const tr = createTranslator(resolveLanguage(process.cwd(), effectiveLang));
@@ -483,6 +501,9 @@ async function main() {
           lang: effectiveLang,
           silent: false,
         });
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
+        }
         if (result && result.reason === 'not_initialized') {
           const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
           console.error(
@@ -538,6 +559,9 @@ async function main() {
         });
         if (result && result.cancelled) {
           process.exit(0);
+        }
+        if (result && result.reason === 'self_repository') {
+          process.exit(1);
         }
       } catch (err) {
         const tr = createTranslator(resolveLanguage(process.cwd(), effectiveLang));
@@ -611,7 +635,35 @@ async function main() {
     case 'compact':
     case 'config':
     case 'stats': {
-      runEngine('acm-db-cli.cjs', [command, ...args.slice(1)], effectiveLang);
+      const scriptPath = resolveEngineScript('acm-db-cli.cjs');
+      const bundleDbScript = path.resolve(__dirname, '../scripts/acm/acm-db-cli.cjs');
+      const resolvedScript = scriptPath ? path.resolve(scriptPath) : null;
+      let canRunInProcess = false;
+      if (resolvedScript && process.env.ACM_BIN_FORCE_SPAWN !== '1') {
+        if (resolvedScript === bundleDbScript) {
+          canRunInProcess = true;
+        } else if (fs.existsSync(resolvedScript) && fs.existsSync(bundleDbScript)) {
+          try {
+            canRunInProcess =
+              Buffer.compare(fs.readFileSync(resolvedScript), fs.readFileSync(bundleDbScript)) === 0;
+          } catch (_) {
+            canRunInProcess = false;
+          }
+        }
+      }
+      if (canRunInProcess) {
+        process.env.ACM_ROOT_DIR = process.cwd();
+        process.env.GIT_PAGER = 'cat';
+        process.env.PAGER = 'cat';
+        if (effectiveLang) {
+          process.env.ACM_LANG = effectiveLang;
+        }
+        const { runDbCli } = require(bundleDbScript);
+        const exitCode = await runDbCli([command, ...args.slice(1)], process.cwd());
+        process.exit(exitCode);
+      } else {
+        runEngine('acm-db-cli.cjs', [command, ...args.slice(1)], effectiveLang);
+      }
       break;
     }
 

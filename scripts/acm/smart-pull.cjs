@@ -16,6 +16,13 @@ const { spawnSync } = require('child_process');
 const readline = require('readline');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
+const checkGitMod = require('./check-git.cjs');
+
+function getGitBin() {
+  return typeof checkGitMod.resolveGitExecutable === 'function'
+    ? checkGitMod.resolveGitExecutable()
+    : 'git';
+}
 
 function resolveProjectRoot() {
   if (process.env.ACM_ROOT_DIR) {
@@ -32,7 +39,10 @@ function resolveProjectRoot() {
 }
 
 function resolveGitToplevel(rootDir) {
-  const res = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  if (typeof checkGitMod.resolveGitToplevelFast === 'function') {
+    return checkGitMod.resolveGitToplevelFast(rootDir);
+  }
+  const res = spawnSync(getGitBin(), ['rev-parse', '--show-toplevel'], {
     cwd: rootDir,
     encoding: 'utf-8',
     shell: false,
@@ -67,7 +77,7 @@ function runGit(args, options = {}) {
     spawnOpts.input = input;
   }
 
-  const res = spawnSync('git', args, spawnOpts);
+  const res = spawnSync(getGitBin(), args, spawnOpts);
   const stdout = res.stdout ? res.stdout.toString() : '';
   const stderr = res.stderr ? res.stderr.toString() : '';
 
@@ -95,7 +105,7 @@ function isValidBranchName(branch, cwd = GIT_TOPLEVEL) {
   if (!trimmed || trimmed.startsWith('-') || /[\s;&|`$><\\]/.test(trimmed)) {
     return false;
   }
-  const res = spawnSync('git', ['check-ref-format', '--branch', trimmed], {
+  const res = spawnSync(getGitBin(), ['check-ref-format', '--branch', trimmed], {
     cwd,
     encoding: 'utf-8',
     shell: false,

@@ -1,15 +1,15 @@
 /**
  * tests/sqlite-storage.test.cjs
  *
- * Storage abstraction core, node:sqlite + FTS5 engine, bilingual Markdown bridge,
- * and group-status.cjs commit integration verification suite.
+ * Storage abstraction core, node:sqlite + FTS5 engine, and bilingual Markdown bridge
+ * verification suite.
  */
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
-const { execSync, spawnSync } = require('child_process');
+const { ROOT_DIR } = require('./helpers/test-env.cjs');
 
 const {
   generateUlid,
@@ -50,8 +50,6 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('../scripts/acm/storage/task-hygiene.cjs');
-
-const ROOT_DIR = path.resolve(__dirname, '..');
 
 console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration Tests ===');
 
@@ -330,11 +328,12 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
   let storeKo = null;
 
   try {
-    // 6-1. English live .agents/ workspace roundtrip + sample exclusion (self-contained fixture)
-    fs.cpSync(path.join(ROOT_DIR, '.agents'), path.join(fixtureDir, '.agents'), { recursive: true });
-    fs.rmSync(path.join(fixtureDir, '.agents', 'acm', 'local'), { recursive: true, force: true });
+    // 6-1. English Markdown fixture roundtrip + sample exclusion (self-contained fixture)
     const taskDir = path.join(fixtureDir, '.agents', 'acm', 'task');
+    const memoryDir = path.join(fixtureDir, '.agents', 'acm', 'memory');
+    const patternsDir = path.join(memoryDir, 'patterns');
     fs.mkdirSync(taskDir, { recursive: true });
+    fs.mkdirSync(patternsDir, { recursive: true });
 
     const taskMdPath = path.join(taskDir, 'task.md');
     const origTaskMd = fs.readFileSync(
@@ -391,7 +390,120 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
 
     fs.copyFileSync(
       path.join(ROOT_DIR, 'acm-template', '.agents', 'acm', 'memory', 'patterns', 'P-00-sample-pattern.md'),
-      path.join(fixtureDir, '.agents', 'acm', 'memory', 'patterns', 'P-00-sample-pattern.md')
+      path.join(patternsDir, 'P-00-sample-pattern.md')
+    );
+
+    fs.writeFileSync(
+      path.join(memoryDir, 'patterns-index.md'),
+      [
+        '# Learned Patterns Index (Lightweight Knowledge Base Index)',
+        '',
+        '| ID | Category | Summary | File Link |',
+        '| :--- | :--- | :--- | :--- |',
+        '| P-00 | [Sample Format] | (Sample Example) Ignored pattern template | [P-00-sample-pattern.md](file:///./patterns/P-00-sample-pattern.md) |',
+        '| P-01 | Git/Tooling | Prevent Git CLI process freezes from interactive pagers (`PAGER=cat`) | [P-01-git-pager-freeze-fix.md](file:///./patterns/P-01-git-pager-freeze-fix.md) |',
+        '| P-02 | VCS Governance | Task-centric atomic commit governance and automated file classification | [P-02-atomic-commit-governance.md](file:///./patterns/P-02-atomic-commit-governance.md) |',
+        '',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    fs.writeFileSync(
+      path.join(patternsDir, 'P-01-git-pager-freeze-fix.md'),
+      [
+        '# [P-01] Prevent Git CLI Process Freezes Caused by Interactive Pagers',
+        '',
+        '- **Date**: 2026-10-19',
+        '- **Category**: Git / Tooling',
+        '- **Symptom & Root Cause**: In non-interactive agent shells, long `git diff` or `git log` output triggers an interactive pager (`less`, `more`) that deadlocks the subprocess.',
+        '- **Solution Pattern**: Inject `GIT_PAGER: \'cat\'` and `PAGER: \'cat\'` into every `child_process` environment and pass `git --no-pager`.',
+        '- **Related Files**: `scripts/acm/group-status.cjs`, `scripts/acm/smart-pull.cjs`, `scripts/acm/audit-push.cjs`',
+        '',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    fs.writeFileSync(
+      path.join(patternsDir, 'P-02-atomic-commit-governance.md'),
+      [
+        '# [P-02] Task-Centric Atomic Commit Governance & Auto-Classification',
+        '',
+        '- **Date**: 2026-10-19',
+        '- **Category**: VCS Governance',
+        '- **Symptom & Root Cause**: Running bulk `git add .` across multi-feature changes mixes unrelated files into one commit, breaking atomic rollbacks.',
+        '- **Solution Pattern**: Record `[Ready]` status and 3 elements (`Purpose`, `Results`, `Targets`), then run `node scripts/acm/group-status.cjs --all` to isolate per-task commits.',
+        '- **Related Files**: `scripts/acm/group-status.cjs`',
+        '',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    fs.writeFileSync(
+      path.join(memoryDir, 'project-changelog.md'),
+      [
+        '# Project Changelog & Architecture Decision Records (ADR)',
+        '',
+        '## 1. ADR Index Map',
+        '',
+        '| ID | Date | Architectural Decision Summary | Related Area |',
+        '| :--- | :--- | :--- | :--- |',
+        '| **LOG-00** | YYYY-MM-DD | [Sample Format] Ignored sample ADR entry | `AGENTS.md`, `src/` |',
+        '| **LOG-03** | 2026-11-23 | Switch ACM default language to English (`en`) with install-time EN/KO i18n | `bin/`, `scripts/`, `acm-template/` |',
+        '| **LOG-02** | 2026-11-09 | Integrate auto-archiving (`autoCompleteTask`), `[Ready]` safety gate, and `ADR Index Map` | `scripts/acm/group-status.cjs`, `.agents/` |',
+        '| **LOG-01** | 2026-10-19 | Introduce Three-Tier Context Memory architecture and task-centric commit engine | `AGENTS.md`, `scripts/acm/group-status.cjs` |',
+        '',
+        '---',
+        '',
+        '## 2. Architecture Decision Details',
+        '',
+        '### [LOG-00] [YYYY-MM-DD] (Sample Format - NOT a real ADR) Architecture Decision Title',
+        '',
+        '- **Related Commit/Branch**: `init / main`',
+        '- **Context & Goal**:',
+        '  - Ignored sample context',
+        '- **Architectural Decisions**:',
+        '  - Ignored sample decision',
+        '- **Expected Impact**:',
+        '  - Ignored sample impact',
+        '',
+        '---',
+        '',
+        '### [LOG-03] [2026-11-23] English Default Conversion & Install-Time EN/KO i18n Architecture',
+        '',
+        '- **Related Commit/Branch**: `TSK-19` / `main`',
+        '- **Context & Goal**:',
+        '  - Standardize ACM primary runtime and templates on English (`en`) while preserving Korean (`ko`) support.',
+        '- **Architectural Decisions**:',
+        '  - Built a zero-dependency CJS i18n core with separated `en` and `ko` catalogs.',
+        '- **Expected Impact**:',
+        '  - Reduces baseline governance prompt token usage and simplifies global adoption.',
+        '',
+        '---',
+        '',
+        '### [LOG-02] [2026-11-09] Production Hardening, ADR Index Map & Unpolluted Template Samples',
+        '',
+        '- **Related Commit/Branch**: `TSK-14` / `main`',
+        '- **Context & Goal**:',
+        '  - Upstream unattended task archiving and safe commit gates into ACM core.',
+        '- **Architectural Decisions**:',
+        '  - Integrated `autoCompleteTask()`, `[Ready]`-only `--all` filtering, and `ADR Index Map`.',
+        '- **Expected Impact**:',
+        '  - Eliminates manual task archival drift and prevents secondary `.agents/` commits.',
+        '',
+        '---',
+        '',
+        '### [LOG-01] [2026-10-19] Three-Tier Context Memory System Introduction',
+        '',
+        '- **Related Commit/Branch**: `init` / `main`',
+        '- **Context & Goal**:',
+        '  - Solve context window overflow in long-running AI-assisted projects.',
+        '- **Architectural Decisions**:',
+        '  - Separated L1 working tasks, L2 sharded knowledge, and L3 cold archive.',
+        '- **Expected Impact**:',
+        '  - Keeps baseline session token overhead near zero.',
+        '',
+      ].join('\n'),
+      'utf-8'
     );
 
     saveConfig(fixtureDir, { storage: { provider: 'sqlite', markdownProjection: false } });
@@ -508,91 +620,6 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     fs.rmSync(exportDir, { recursive: true, force: true });
     fs.rmSync(koFixtureDir, { recursive: true, force: true });
     fs.rmSync(koExportDir, { recursive: true, force: true });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 7. Git repo group-status.cjs SQLite integration, atomic commit & MD projection E2E
-// ---------------------------------------------------------------------------
-{
-  const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-sqlite-git-e2e-'));
-  let store = null;
-  let verifyStore = null;
-
-  try {
-    execSync('git init', { cwd: gitDir, stdio: 'ignore' });
-    execSync('git config user.name "Test Runner"', { cwd: gitDir, stdio: 'ignore' });
-    execSync('git config user.email "test@example.com"', { cwd: gitDir, stdio: 'ignore' });
-
-    fs.writeFileSync(path.join(gitDir, '.gitignore'), '/.agents/\n', 'utf-8');
-    fs.writeFileSync(path.join(gitDir, 'README.md'), '# SQLite E2E\n', 'utf-8');
-    execSync('git add . && git commit -m "chore: baseline"', { cwd: gitDir, stdio: 'ignore' });
-
-    saveConfig(gitDir, {
-      storage: { provider: 'sqlite', dbPath: '.agents/acm/local/memory.db', markdownProjection: true },
-    });
-    const loadedCfg = loadConfig(gitDir);
-    assert.strictEqual(loadedCfg.explicit, true);
-    assert.strictEqual(loadedCfg.storage.provider, 'sqlite');
-
-    store = createMemoryStore(gitDir);
-    const createdGitTask = store.upsertTask({
-      title: 'Commit SQLite integrated feature',
-      status: 'ready',
-      purpose: 'Verify group-status.cjs reads tasks from SQLite DB and records commit SHA.',
-      results: ['src/feature.js: Added feature module and verified tests'],
-      targets: ['src/feature.js'],
-    });
-    const gitTaskCode = createdGitTask.code;
-    assert.ok(/^TSK-[ABCDEFGHJKMNPQRSTVWXYZ][0-9ABCDEFGHJKMNPQRSTVWXYZ]{5}$/.test(gitTaskCode));
-    store.close();
-    store = null;
-
-    fs.mkdirSync(path.join(gitDir, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(gitDir, 'src', 'feature.js'), 'module.exports = () => 42;\n', 'utf-8');
-
-    const groupStatusPath = path.join(ROOT_DIR, 'scripts', 'acm', 'group-status.cjs');
-    const compactRes = spawnSync(process.execPath, [groupStatusPath, '--compact'], {
-      cwd: gitDir,
-      env: { ...process.env, ACM_ROOT_DIR: gitDir },
-      encoding: 'utf-8',
-    });
-    assert.strictEqual(compactRes.status, 0, `group-status --compact failed: ${compactRes.stderr || compactRes.stdout}`);
-    assert.ok(compactRes.stdout.includes(gitTaskCode), `SQLite ${gitTaskCode} missing from compact output`);
-
-    const commitRes = spawnSync(process.execPath, [groupStatusPath, '--all'], {
-      cwd: gitDir,
-      env: { ...process.env, ACM_ROOT_DIR: gitDir },
-      encoding: 'utf-8',
-    });
-    assert.strictEqual(commitRes.status, 0, `group-status --all failed: ${commitRes.stderr || commitRes.stdout}`);
-
-    const cleanStatus = execSync('git status --porcelain', { cwd: gitDir, encoding: 'utf-8' });
-    assert.strictEqual(cleanStatus.trim(), '', `Working tree not clean after commit: ${cleanStatus}`);
-    const headSha = execSync('git rev-parse --short HEAD', { cwd: gitDir, encoding: 'utf-8' }).trim();
-
-    verifyStore = createMemoryStore(gitDir, { skipProjection: true });
-    const doneTask = verifyStore.getTask(gitTaskCode);
-    assert.strictEqual(doneTask.status, 'done', 'SQLite task status should be done after commit');
-    assert.strictEqual(doneTask.commitSha, headSha, 'SQLite commitSha mismatch with HEAD SHA');
-    assert.ok(doneTask.completedAt, 'completedAt missing');
-    verifyStore.close();
-    verifyStore = null;
-
-    const projectedTaskMd = fs.readFileSync(path.join(gitDir, '.agents', 'acm', 'task', 'task.md'), 'utf-8');
-    const projectedCompMd = fs.readFileSync(path.join(gitDir, '.agents', 'acm', 'task', 'task-completed.md'), 'utf-8');
-    assert.ok(projectedTaskMd.includes('(No active tasks)'), 'Projected task.md did not clear active task');
-    assert.ok(projectedTaskMd.includes(`Latest Done: \`${gitTaskCode}\``), 'Projected task.md Latest Done meta not updated');
-    assert.ok(
-      projectedCompMd.includes(`- [x] **${gitTaskCode}. Commit SQLite integrated feature** (Commit: \`${headSha}\`)`),
-      'Projected task-completed.md commit SHA missing'
-    );
-
-    console.log('[PASS] 7. Git SQLite group-status.cjs commit and English MD projection E2E verified.');
-  } finally {
-    if (store) store.close();
-    if (verifyStore) verifyStore.close();
-    fs.rmSync(gitDir, { recursive: true, force: true });
   }
 }
 

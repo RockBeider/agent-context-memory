@@ -12,39 +12,74 @@ import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
-import { CloudModal } from './components/CloudModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
-import { buildTaskRunPrompt, fmt, fmtBytes } from './utils.js';
+import { buildTaskRunPrompt, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
+const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
+const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+
+function getInitialAutoRefresh(mode) {
+  if (mode === 'snapshot') return false;
+  if (mode !== 'mcp-app') {
+    try {
+      const saved = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    } catch (_) {}
+  }
+  return true;
+}
 
 function getInitialTheme(mode) {
+  let initial = '';
   if (mode !== 'mcp-app') {
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
       if (saved === 'dark' || saved === 'light') {
-        document.documentElement.setAttribute('data-theme', saved);
-        return saved;
+        initial = saved;
       }
     } catch (_) {}
   }
-  const attr = document.documentElement.getAttribute('data-theme');
-  if (attr === 'dark' || attr === 'light') return attr;
-  const prefersDark =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return prefersDark ? 'dark' : 'light';
+  if (!initial) {
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'dark' || attr === 'light') initial = attr;
+  }
+  if (!initial) {
+    const prefersDark =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    initial = prefersDark ? 'dark' : 'light';
+  }
+  document.documentElement.setAttribute('data-theme', initial);
+  return initial;
 }
 
 export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
-  const copy = config.copy || {};
+  const [hostLocale, setHostLocale] = useState('');
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
   const [overview, setOverview] = useState(
     config.snapshot ? config.snapshot.overview : null
   );
+
+  const activeLang =
+    overview && overview.initialized && (overview.language === 'ko' || overview.language === 'en')
+      ? overview.language
+      : hostLocale || config.lang || 'en';
+  const copy = useMemo(
+    () => (config.copyMap && config.copyMap[activeLang]) || config.copy || {},
+    [config.copyMap, config.copy, activeLang]
+  );
+
+  useEffect(() => {
+    document.documentElement.lang = activeLang;
+    if (copy.appTitle) {
+      document.title = copy.appTitle;
+    }
+  }, [activeLang, copy.appTitle]);
   const [tab, setTab] = useState(config.initialTab || 'tasks');
   const [statusFilter, setStatusFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -63,14 +98,6 @@ export function App({ initialConfig }) {
     preview: null,
     errorMsg: '',
   });
-  const [cloudModal, setCloudModal] = useState({
-    open: false,
-    loading: false,
-    status: null,
-    dryRun: false,
-    actionMsg: '',
-    errorMsg: '',
-  });
   const [confirmModal, setConfirmModal] = useState({
     open: false,
     mode: 'delete',
@@ -81,7 +108,31 @@ export function App({ initialConfig }) {
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [ideThemeSynced, setIdeThemeSynced] = useState(false);
+  const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
   const [dispatching, setDispatching] = useState(false);
+  const [wsPicker, setWsPicker] = useState({
+    open: false,
+    inputPath: '',
+    loading: false,
+    errorMsg: '',
+  });
+  const [autoRefresh, setAutoRefresh] = useState(() => getInitialAutoRefresh(initialConfig.mode));
+  const [bridgeReady, setBridgeReady] = useState(initialConfig.mode !== 'mcp-app');
+  const [lastSyncedAt, setLastSyncedAt] = useState(() =>
+    config.snapshot && config.snapshot.overview ? config.snapshot.overview.generatedAt || null : null
+  );
+
+  const rawViewerIntervalSec = Number(
+    overview && overview.viewer && overview.viewer.autoRefreshIntervalSec
+  );
+  const autoRefreshIntervalSec =
+    Number.isInteger(rawViewerIntervalSec) &&
+    rawViewerIntervalSec >= 5 &&
+    rawViewerIntervalSec <= 300
+      ? rawViewerIntervalSec
+      : DEFAULT_AUTO_REFRESH_INTERVAL_SEC;
+  const autoRefreshIntervalMs = autoRefreshIntervalSec * 1000;
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
@@ -90,6 +141,60 @@ export function App({ initialConfig }) {
   rootDirRef.current = rootDir;
   const configRef = useRef(config);
   configRef.current = config;
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const statusFilterRef = useRef(statusFilter);
+  statusFilterRef.current = statusFilter;
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const selectedUidRef = useRef(selectedUid);
+  selectedUidRef.current = selectedUid;
+
+  const hasBlockingModal = Boolean(
+    taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
+  );
+  const isMutating = Boolean(statusUpdating || dispatching);
+
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
+  const bridgeReadyRef = useRef(bridgeReady);
+  bridgeReadyRef.current = bridgeReady;
+  const hasBlockingModalRef = useRef(hasBlockingModal);
+  hasBlockingModalRef.current = hasBlockingModal;
+  const isMutatingRef = useRef(isMutating);
+  isMutatingRef.current = isMutating;
+  const syncEpochRef = useRef(0);
+  const lastKnownSigRef = useRef(
+    config.snapshot && config.snapshot.overview && config.snapshot.overview.dataSignature
+      ? config.snapshot.overview.dataSignature
+      : ''
+  );
+  const autoRefreshCtrlRef = useRef(null);
+  const prevBlockingModalRef = useRef(hasBlockingModal);
+
+  const applyOverview = useCallback((nextOverview) => {
+    if (!nextOverview) return;
+    setOverview(nextOverview);
+    setLastSyncedAt(nextOverview.generatedAt || new Date().toISOString());
+    if (typeof nextOverview.dataSignature === 'string' && nextOverview.dataSignature) {
+      lastKnownSigRef.current = nextOverview.dataSignature;
+      if (autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.setSignature(nextOverview.dataSignature);
+      }
+    }
+  }, []);
+  const applyOverviewRef = useRef(applyOverview);
+  applyOverviewRef.current = applyOverview;
+
+  const isUninitializedWorkspace = Boolean(overview && overview.initialized === false);
+  const isPluginOrInternalDir = Boolean(overview && overview.isPluginOrInternalDir);
+  const effectiveReadOnly = Boolean(config.readOnly || isUninitializedWorkspace);
+  const effectiveReadOnlyRef = useRef(effectiveReadOnly);
+  effectiveReadOnlyRef.current = effectiveReadOnly;
+  const effectiveConfig = useMemo(
+    () => ({ ...config, readOnly: effectiveReadOnly }),
+    [config, effectiveReadOnly]
+  );
 
   const mcpBridge = useMemo(() => {
     return createMcpBridge({
@@ -101,9 +206,14 @@ export function App({ initialConfig }) {
       },
       onHostContext(hostCtx) {
         if (!hostCtx || typeof hostCtx !== 'object') return;
+        let synced = false;
+        if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
+          setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
+        }
         if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
           document.documentElement.setAttribute('data-theme', hostCtx.theme);
           setTheme(hostCtx.theme);
+          synced = true;
         }
         if (
           hostCtx.styles &&
@@ -113,13 +223,23 @@ export function App({ initialConfig }) {
           for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
             if (k && v !== undefined && v !== null) {
               document.documentElement.style.setProperty(String(k), String(v));
+              synced = true;
             }
           }
+        }
+        if (synced) {
+          setIdeThemeSynced(true);
         }
       },
       onToolResult(sc) {
         if (!sc || typeof sc !== 'object') return;
-        if (sc.rootDir) {
+        const isBlockedPluginOverview = Boolean(
+          sc.overview && sc.overview.isPluginOrInternalDir && !sc.overview.initialized
+        );
+        if (isBlockedPluginOverview) {
+          rootDirRef.current = '';
+          setRootDir('');
+        } else if (sc.rootDir) {
           rootDirRef.current = String(sc.rootDir);
           setRootDir(String(sc.rootDir));
         }
@@ -129,7 +249,7 @@ export function App({ initialConfig }) {
         if (sc.readOnly !== undefined) {
           setConfig((prev) => ({ ...prev, readOnly: Boolean(sc.readOnly) }));
         }
-        if (sc.overview) setOverview(sc.overview);
+        if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
         if (sc.status) setStatusFilter(sc.status);
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
@@ -153,7 +273,7 @@ export function App({ initialConfig }) {
       mcpBridge,
       getRootDir: () => rootDirRef.current,
       getSessionToken: () => configRef.current.sessionToken,
-      getReadOnly: () => Boolean(configRef.current && configRef.current.readOnly),
+      getReadOnly: () => Boolean(effectiveReadOnlyRef.current),
     });
   }, [initialConfig, mcpBridge]);
 
@@ -176,15 +296,26 @@ export function App({ initialConfig }) {
   );
 
   const refreshAll = useCallback(async () => {
+    syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
+      if (configRef.current.mode === 'mcp-app') {
+        const wsRes = await transport.loadWorkspaces().catch(() => null);
+        if (wsRes && Array.isArray(wsRes.workspaces)) {
+          setWorkspaces(wsRes.workspaces);
+          if (!rootDirRef.current && wsRes.activeRootDir) {
+            rootDirRef.current = wsRes.activeRootDir;
+            setRootDir(wsRes.activeRootDir);
+          }
+        }
+      }
       const ov = await transport.loadOverview();
-      if (ov) setOverview(ov);
+      if (ov) applyOverview(ov);
       await loadList(tab, statusFilter, query);
     } catch (err) {
       setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
-  }, [transport, loadList, tab, statusFilter, query]);
+  }, [transport, loadList, tab, statusFilter, query, applyOverview]);
 
   // 초기 마운트 연결 및 로드
   useEffect(() => {
@@ -192,8 +323,9 @@ export function App({ initialConfig }) {
       mcpBridge
         .connect()
         .then(async () => {
+          bridgeReadyRef.current = true;
+          setBridgeReady(true);
           if (!mcpBridge.hasInitialToolResult()) {
-            await refreshAll();
             const wsRes = await transport.loadWorkspaces().catch(() => null);
             if (wsRes && Array.isArray(wsRes.workspaces)) {
               setWorkspaces(wsRes.workspaces);
@@ -202,6 +334,7 @@ export function App({ initialConfig }) {
                 setRootDir(wsRes.activeRootDir);
               }
             }
+            await refreshAll();
           }
           return undefined;
         })
@@ -211,6 +344,66 @@ export function App({ initialConfig }) {
     refreshAll();
     return undefined;
   }, [initialConfig.mode, mcpBridge]);
+
+  // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
+  useEffect(() => {
+    if (config.mode === 'snapshot') return undefined;
+
+    const ctrl = createAutoRefreshController({
+      intervalMs: autoRefreshIntervalMs,
+      minTriggerGapMs: 1000,
+      maxBackoffMs: 60000,
+      canPoll: () =>
+        configRef.current.mode !== 'snapshot' &&
+        autoRefreshRef.current &&
+        bridgeReadyRef.current &&
+        !hasBlockingModalRef.current &&
+        !isMutatingRef.current,
+      fetchOverview: () => transport.loadOverview(),
+      getEpoch: () => syncEpochRef.current,
+      onSignatureChanged: async (nextOv) => {
+        applyOverviewRef.current(nextOv);
+        await loadList(
+          tabRef.current,
+          statusFilterRef.current,
+          queryRef.current,
+          selectedUidRef.current
+        );
+      },
+      onSyncChecked: (nextOv, meta) => {
+        if (meta && meta.changed) return;
+        setLastSyncedAt((nextOv && nextOv.generatedAt) || new Date().toISOString());
+      },
+    });
+
+    if (lastKnownSigRef.current) {
+      ctrl.setSignature(lastKnownSigRef.current);
+    }
+    autoRefreshCtrlRef.current = ctrl;
+    ctrl.start();
+
+    return () => {
+      ctrl.stop();
+      if (autoRefreshCtrlRef.current === ctrl) {
+        autoRefreshCtrlRef.current = null;
+      }
+    };
+  }, [config.mode, transport, loadList, autoRefreshIntervalMs]);
+
+  // 편집/확인 모달이 닫히면 대기 중이던 변경 여부를 즉시 확인
+  useEffect(() => {
+    const wasBlocking = prevBlockingModalRef.current;
+    prevBlockingModalRef.current = hasBlockingModal;
+    if (
+      wasBlocking &&
+      !hasBlockingModal &&
+      autoRefreshRef.current &&
+      bridgeReadyRef.current &&
+      autoRefreshCtrlRef.current
+    ) {
+      autoRefreshCtrlRef.current.checkNow({ reason: 'modal-close' });
+    }
+  }, [hasBlockingModal]);
 
   // 탭/필터/검색어 변경 시 디바운스 로드 (초기 마운트 이후)
   const didMountRef = useRef(false);
@@ -249,6 +442,35 @@ export function App({ initialConfig }) {
       ) || null
     );
   }, [cleanupSuggestions, selectedItem]);
+
+  const activeSuggestion = useMemo(() => {
+    if (cleanupSuggestions.length === 0) return null;
+    return (
+      cleanupSuggestions.find((s) => s.code === activeSuggestionCode) ||
+      cleanupSuggestions[0]
+    );
+  }, [cleanupSuggestions, activeSuggestionCode]);
+
+  const activeSuggestionTask = useMemo(() => {
+    if (!activeSuggestion) return null;
+    const fromList = items.find(
+      (x) => x.code === activeSuggestion.code || x.uid === activeSuggestion.uid
+    );
+    if (fromList) return fromList;
+    const statusMap = {
+      todo: copy.statusTodo || 'Todo',
+      in_progress: copy.statusInProgress || 'In Progress',
+      paused: copy.statusPaused || 'Paused',
+      ready: copy.statusReady || 'Ready',
+    };
+    return {
+      uid: activeSuggestion.uid,
+      code: activeSuggestion.code,
+      title: activeSuggestion.title,
+      status: activeSuggestion.status,
+      statusLabel: statusMap[activeSuggestion.status] || activeSuggestion.status,
+    };
+  }, [activeSuggestion, items, copy]);
 
   const handleSelectRecord = useCallback((uid) => {
     if (listScrollRef.current) {
@@ -303,6 +525,10 @@ export function App({ initialConfig }) {
           setConfirmModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
           return;
         }
+        if (wsPicker.open && !wsPicker.loading) {
+          setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }));
+          return;
+        }
         if (moreOpen) {
           setMoreOpen(false);
           return;
@@ -330,14 +556,14 @@ export function App({ initialConfig }) {
         return;
       }
 
-      if (isEditable || taskModal.open || compactModal.open || confirmModal.open) return;
+      if (isEditable || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open) return;
 
       if (e.key === '/') {
         e.preventDefault();
         if (searchInputRef.current) {
           searchInputRef.current.focus();
         }
-      } else if (e.key === 'n' && !config.readOnly) {
+      } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
         setTaskModal({ open: true, editingTask: null });
       } else if (e.key === 'j' || e.key === 'ArrowDown') {
@@ -364,10 +590,12 @@ export function App({ initialConfig }) {
     compactModal.open,
     confirmModal.open,
     confirmModal.loading,
+    wsPicker.open,
+    wsPicker.loading,
     moreOpen,
     mobileDetailOpen,
     query,
-    config.readOnly,
+    effectiveReadOnly,
     items,
     selectedUid,
     selectedItem,
@@ -376,11 +604,11 @@ export function App({ initialConfig }) {
   ]);
 
   async function handleSaveTask(payload) {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null });
     setBanner({ msg: '', isErr: false, actionItem: null });
-    if (res.overview) setOverview(res.overview);
+    if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid);
@@ -390,7 +618,7 @@ export function App({ initialConfig }) {
     if (
       !item ||
       item.status === nextStatus ||
-      (configRef.current && configRef.current.readOnly)
+      effectiveReadOnlyRef.current
     ) {
       return;
     }
@@ -401,7 +629,7 @@ export function App({ initialConfig }) {
         idOrCode: item.code,
         status: nextStatus,
       });
-      if (res.overview) setOverview(res.overview);
+      if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, res.task ? res.task.uid : item.uid);
     } catch (err) {
       const msg =
@@ -419,11 +647,11 @@ export function App({ initialConfig }) {
   }
 
   async function handleRunTask(task, target = 'current') {
-    if (!task || dispatching || (configRef.current && configRef.current.readOnly)) return;
+    if (!task || dispatching || effectiveReadOnlyRef.current) return;
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     try {
-      const prompt = buildTaskRunPrompt(task, configRef.current.lang);
+      const prompt = buildTaskRunPrompt(task, activeLang);
       const res = await transport.dispatchTask(prompt, { target });
       const tpl =
         target === 'new'
@@ -450,7 +678,7 @@ export function App({ initialConfig }) {
   }
 
   function openConfirmModal(mode, task, suggestedCommitSha = '') {
-    if (!task || config.readOnly) return;
+    if (!task || effectiveReadOnlyRef.current) return;
     setConfirmModal({
       open: true,
       mode,
@@ -476,7 +704,7 @@ export function App({ initialConfig }) {
           loading: false,
           errorMsg: '',
         });
-        if (res.overview) setOverview(res.overview);
+        if (res.overview) applyOverview(res.overview);
         setMobileDetailOpen(false);
         await loadList(tab, statusFilter, query, null);
         setBanner({
@@ -494,7 +722,7 @@ export function App({ initialConfig }) {
           loading: false,
           errorMsg: '',
         });
-        if (res.overview) setOverview(res.overview);
+        if (res.overview) applyOverview(res.overview);
         await loadList(tab, statusFilter, query, res.task ? res.task.uid : task.uid);
         setBanner({
           msg: fmt(copy.taskCompletedBanner, { code: task.code }),
@@ -512,7 +740,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleOpenCompact() {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     setCompactModal({ open: true, loading: true, preview: null, errorMsg: '' });
     try {
       const res = await transport.runCompact({ dryRun: true });
@@ -533,7 +761,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleConfirmCompact() {
-    if (configRef.current && configRef.current.readOnly) return;
+    if (effectiveReadOnlyRef.current) return;
     setCompactModal((prev) => ({ ...prev, loading: true }));
     try {
       const res = await transport.runCompact({ dryRun: false });
@@ -556,6 +784,11 @@ export function App({ initialConfig }) {
 
   async function handleSwitchWorkspace(nextRootDir) {
     if (!nextRootDir || nextRootDir === rootDirRef.current) return;
+    syncEpochRef.current += 1;
+    lastKnownSigRef.current = '';
+    if (autoRefreshCtrlRef.current) {
+      autoRefreshCtrlRef.current.resetSignature();
+    }
     rootDirRef.current = nextRootDir;
     setRootDir(nextRootDir);
     setSelectedUid(null);
@@ -564,43 +797,44 @@ export function App({ initialConfig }) {
     await refreshAll();
   }
 
-  async function refreshCloudStatus(keepActionMsg = false) {
-    setCloudModal((prev) => ({
-      ...prev,
-      open: true,
-      loading: true,
-      errorMsg: '',
-      actionMsg: keepActionMsg ? prev.actionMsg : '',
-    }));
+  async function handleOpenWorkspace(rawPath) {
+    const trimmed = String(rawPath || '').trim();
+    if (!trimmed || wsPicker.loading) return;
+    setWsPicker((prev) => ({ ...prev, loading: true, errorMsg: '' }));
     try {
-      const st = await transport.loadCloudStatus();
-      setCloudModal((prev) => ({ ...prev, loading: false, status: st, errorMsg: '' }));
-    } catch (err) {
-      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
-    }
-  }
-
-  async function handleCloudSyncAction(kind) {
-    if (configRef.current && configRef.current.readOnly) return;
-    const isDryRun = Boolean(cloudModal.dryRun);
-    setCloudModal((prev) => ({ ...prev, loading: true, actionMsg: '', errorMsg: '' }));
-    try {
-      const res =
-        kind === 'push'
-          ? await transport.runCloudPush({ dryRun: isDryRun })
-          : await transport.runCloudPull({ dryRun: isDryRun, strategy: 'merge' });
-      const msg = isDryRun
-        ? fmt(copy.cloudDryRunDone, { rev: res.revision || res.remoteRevision || 0 })
-        : kind === 'push'
-          ? fmt(copy.cloudPushDone, { rev: res.revision || 0 })
-          : fmt(copy.cloudPullDone, { count: (res.mergeSummary && res.mergeSummary.applied) || 0 });
-      setCloudModal((prev) => ({ ...prev, loading: false, actionMsg: msg, errorMsg: '' }));
-      await refreshCloudStatus(true);
-      if (!isDryRun && kind === 'pull') {
-        await refreshAll();
+      const res = await transport.openWorkspace(trimmed);
+      syncEpochRef.current += 1;
+      lastKnownSigRef.current = '';
+      if (autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.resetSignature();
       }
+      if (res && res.activeRootDir) {
+        rootDirRef.current = res.activeRootDir;
+        setRootDir(res.activeRootDir);
+      }
+      if (res && Array.isArray(res.workspaces)) {
+        setWorkspaces(res.workspaces);
+      }
+      if (res && res.overview) {
+        applyOverview(res.overview);
+      }
+      setSelectedUid(null);
+      setMobileDetailOpen(false);
+      setWsPicker({ open: false, inputPath: '', loading: false, errorMsg: '' });
+      await loadList(tab, statusFilter, query);
+      const wsTitle =
+        (res && res.overview && res.overview.workspaceName) ||
+        (res && res.activeRootDir) ||
+        trimmed;
+      setBanner({
+        msg: fmt(copy.workspaceOpened || 'Switched workspace to {name}.', { name: wsTitle }),
+        isErr: false,
+        actionItem: null,
+      });
     } catch (err) {
-      setCloudModal((prev) => ({ ...prev, loading: false, errorMsg: err.message }));
+      const errMsg = err && err.message ? err.message : String(err);
+      setWsPicker((prev) => ({ ...prev, loading: false, errorMsg: errMsg }));
+      setBanner({ msg: errMsg, isErr: true, actionItem: null });
     }
   }
 
@@ -628,27 +862,47 @@ export function App({ initialConfig }) {
     }
   }
 
+  const handleToggleAutoRefresh = useCallback(() => {
+    setAutoRefresh((prev) => {
+      const next = !prev;
+      autoRefreshRef.current = next;
+      if (initialConfig.mode !== 'mcp-app') {
+        try {
+          window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
+        } catch (_) {}
+      }
+      if (next && bridgeReadyRef.current && autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.checkNow({ reason: 'toggle' });
+      }
+      return next;
+    });
+  }, [initialConfig.mode]);
+
+  const workspaceNotice =
+    !banner.msg && isUninitializedWorkspace
+      ? isPluginOrInternalDir
+        ? copy.noWorkspaceHint || copy.uninitializedBanner
+        : copy.uninitializedBanner
+      : '';
+
   return (
     <div class={`viewer-shell mode-${config.mode}`}>
       <TopHeader
-        config={config}
+        config={effectiveConfig}
         copy={copy}
         overview={overview}
         rootDir={rootDir}
         workspaces={workspaces}
         tab={tab}
-        statusFilter={statusFilter}
         query={query}
         theme={theme}
         moreOpen={moreOpen}
+        autoRefresh={autoRefresh}
+        autoRefreshIntervalSec={autoRefreshIntervalSec}
+        lastSyncedAt={lastSyncedAt}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
           setTab(nextTab);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
-        }}
-        onSelectFilter={(nextFilter) => {
-          setStatusFilter(nextFilter);
           setSelectedUid(null);
           setMobileDetailOpen(false);
         }}
@@ -664,66 +918,155 @@ export function App({ initialConfig }) {
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
         onOpenNewTask={() => setTaskModal({ open: true, editingTask: null })}
+        onOpenWorkspaceModal={() =>
+          setWsPicker({
+            open: true,
+            inputPath: rootDirRef.current || '',
+            loading: false,
+            errorMsg: '',
+          })
+        }
         onToggleMore={() => setMoreOpen((v) => !v)}
         onCloseMore={() => setMoreOpen(false)}
         onRefresh={refreshAll}
+        onToggleAutoRefresh={handleToggleAutoRefresh}
         onOpenCompact={handleOpenCompact}
-        onOpenCloud={() => refreshCloudStatus(false)}
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
       />
 
-      {banner.msg && (
-        <div class={`status-banner ${banner.isErr ? 'err' : ''}`} role="status">
-          <span>{banner.msg}</span>
-          <div class="banner-actions">
-            {banner.actionItem && (
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => {
-                  const target = banner.actionItem;
-                  setBanner({ msg: '', isErr: false, actionItem: null });
-                  setTaskModal({ open: true, editingTask: target });
+      {(banner.msg || workspaceNotice) && (
+        <div
+          class={`status-banner ${banner.isErr ? 'err' : ''} ${
+            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && config.mode === 'mcp-app'
+              ? 'has-ws-form'
+              : ''
+          }`}
+          role="status"
+        >
+          <div class="status-banner-row">
+            <span>{banner.msg || workspaceNotice}</span>
+            {banner.msg && (
+              <div class="banner-actions">
+                {banner.actionItem && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      const target = banner.actionItem;
+                      setBanner({ msg: '', isErr: false, actionItem: null });
+                      setTaskModal({ open: true, editingTask: target });
+                    }}
+                  >
+                    {copy.openEditor || copy.editTask}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </div>
+          {!banner.msg &&
+            isPluginOrInternalDir &&
+            isUninitializedWorkspace &&
+            config.mode === 'mcp-app' && (
+              <form
+                class="ws-open-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleOpenWorkspace(wsPicker.inputPath);
                 }}
               >
-                {copy.openEditor || copy.editTask}
+                <input
+                  type="text"
+                  class="ws-open-input"
+                  value={wsPicker.inputPath}
+                  placeholder={
+                    copy.openWorkspacePlaceholder || 'Enter absolute project path...'
+                  }
+                  disabled={wsPicker.loading}
+                  onInput={(e) =>
+                    setWsPicker((prev) => ({
+                      ...prev,
+                      inputPath: e.target.value,
+                      errorMsg: '',
+                    }))
+                  }
+                />
+                <button
+                  type="submit"
+                  class="btn btn-sm btn-primary"
+                  disabled={wsPicker.loading || !wsPicker.inputPath.trim()}
+                >
+                  {copy.openWorkspaceSubmit || 'Open'}
+                </button>
+              </form>
+            )}
+        </div>
+      )}
+
+      {activeSuggestion && activeSuggestionTask && !effectiveReadOnly && (
+        <div class="cleanup-banner-card" role="region" aria-label={copy.cleanupCardTitle}>
+          <div class="cleanup-banner-head">
+            <span class="cleanup-bar-title">
+              <AlertTriangle size={13} class="icon" />
+              <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
+            </span>
+            {cleanupSuggestions.length > 1 && (
+              <div class="cleanup-banner-chips">
+                {cleanupSuggestions.slice(0, 6).map((sug) => (
+                  <button
+                    type="button"
+                    key={sug.uid || sug.code}
+                    class={`cleanup-chip ${sug.code === activeSuggestion.code ? 'active' : ''}`}
+                    title={sug.reason}
+                    onClick={() => setActiveSuggestionCode(sug.code)}
+                  >
+                    {sug.code}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <p class="cleanup-banner-reason">{activeSuggestion.reason}</p>
+          <div class="cleanup-banner-actions">
+            {activeSuggestion.deletable ? (
+              <button
+                type="button"
+                class="btn btn-sm btn-danger-outline"
+                onClick={() => openConfirmModal('delete', activeSuggestionTask)}
+              >
+                {copy.deleteTask}
+              </button>
+            ) : (
+              <button
+                type="button"
+                class="btn btn-sm btn-warn"
+                disabled={statusUpdating}
+                onClick={() => handleQuickStatusChange(activeSuggestionTask, 'paused')}
+              >
+                {copy.pauseFirstToDelete}
               </button>
             )}
             <button
               type="button"
-              class="btn btn-sm btn-ghost"
-              onClick={() => setBanner({ msg: '', isErr: false, actionItem: null })}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      )}
-
-      {cleanupSuggestions.length > 0 && !config.readOnly && (
-        <div class="cleanup-bar" role="region" aria-label={copy.cleanupCardTitle}>
-          <span class="cleanup-bar-title">
-            <AlertTriangle size={12} class="icon" />
-            <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
-          </span>
-          {cleanupSuggestions.slice(0, 6).map((sug) => (
-            <button
-              type="button"
-              key={sug.uid || sug.code}
-              class="cleanup-chip"
-              title={sug.reason}
+              class="btn btn-sm"
               onClick={() => {
                 setTab('tasks');
                 setStatusFilter('all');
                 setQuery('');
-                handleSelectRecord(sug.uid);
+                handleSelectRecord(activeSuggestion.uid);
               }}
             >
-              {sug.code}
+              {copy.viewTask || 'View'}
             </button>
-          ))}
+          </div>
         </div>
       )}
 
@@ -737,17 +1080,22 @@ export function App({ initialConfig }) {
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
+          onSelectFilter={(nextFilter) => {
+            setStatusFilter(nextFilter);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
         />
 
         <DetailPane
           item={selectedItem}
-          config={config}
+          config={effectiveConfig}
           rootDir={rootDir}
           copy={copy}
           statusUpdating={statusUpdating}
           canRunTask={
             config.mode === 'mcp-app' &&
-            !config.readOnly &&
+            !effectiveReadOnly &&
             Boolean(hostCapabilities.message)
           }
           dispatching={dispatching}
@@ -757,12 +1105,17 @@ export function App({ initialConfig }) {
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
-          onRequestComplete={(t, sha) => openConfirmModal('complete', t, sha)}
           onOpenWorkspaceFile={(filePath) => {
             if (mcpBridge) mcpBridge.openWorkspaceFile(rootDir, filePath);
           }}
         />
       </main>
+
+      {config.mode === 'mcp-app' && (
+        <footer class={`ide-sync-footer ${ideThemeSynced ? 'is-synced' : ''}`}>
+          <span>{copy.ideThemeSynced}</span>
+        </footer>
+      )}
 
       <TaskModal
         open={taskModal.open}
@@ -800,23 +1153,82 @@ export function App({ initialConfig }) {
         onConfirm={handleConfirmAction}
       />
 
-      <CloudModal
-        open={cloudModal.open}
-        loading={cloudModal.loading}
-        status={cloudModal.status}
-        dryRun={cloudModal.dryRun}
-        actionMsg={cloudModal.actionMsg}
-        errorMsg={cloudModal.errorMsg}
-        readOnly={Boolean(config.readOnly)}
-        copy={copy}
-        onToggleDryRun={(val) => setCloudModal((prev) => ({ ...prev, dryRun: val }))}
-        onRefresh={() => refreshCloudStatus(false)}
-        onPush={() => handleCloudSyncAction('push')}
-        onPull={() => handleCloudSyncAction('pull')}
-        onClose={() =>
-          setCloudModal((prev) => (prev.loading ? prev : { ...prev, open: false, errorMsg: '' }))
-        }
-      />
+      {wsPicker.open && (
+        <div
+          class="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !wsPicker.loading) {
+              setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }));
+            }
+          }}
+        >
+          <form
+            class="modal-card"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleOpenWorkspace(wsPicker.inputPath);
+            }}
+          >
+            <div class="modal-head">
+              <h3>{copy.openWorkspace || 'Open Workspace'}</h3>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost"
+                disabled={wsPicker.loading}
+                onClick={() => setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }))}
+              >
+                ×
+              </button>
+            </div>
+            <div class="modal-body">
+              <div class="field">
+                <label for="wsPathInput">{copy.workspace || 'Workspace'}</label>
+                <input
+                  id="wsPathInput"
+                  type="text"
+                  value={wsPicker.inputPath}
+                  placeholder={copy.openWorkspacePlaceholder || 'Enter absolute project path...'}
+                  disabled={wsPicker.loading}
+                  autoFocus
+                  onInput={(e) =>
+                    setWsPicker((prev) => ({
+                      ...prev,
+                      inputPath: e.target.value,
+                      errorMsg: '',
+                    }))
+                  }
+                />
+              </div>
+              <div class="modal-hint">
+                {copy.openWorkspaceHint ||
+                  'Enter the absolute path of a project folder to inspect its ACM memory.'}
+              </div>
+              {wsPicker.errorMsg && (
+                <div class="status-banner err" style={{ margin: 0 }}>
+                  <span>{wsPicker.errorMsg}</span>
+                </div>
+              )}
+            </div>
+            <div class="modal-foot">
+              <button
+                type="button"
+                class="btn"
+                disabled={wsPicker.loading}
+                onClick={() => setWsPicker((prev) => ({ ...prev, open: false, errorMsg: '' }))}
+              >
+                {copy.cancel}
+              </button>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={wsPicker.loading || !wsPicker.inputPath.trim()}
+              >
+                {copy.openWorkspaceSubmit || 'Open'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

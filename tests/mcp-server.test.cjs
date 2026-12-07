@@ -10,20 +10,30 @@ const assert = require('assert');
 const os = require('os');
 const readline = require('readline');
 const vm = require('vm');
+const { PassThrough } = require('stream');
 const { pathToFileURL } = require('url');
-const { spawn, spawnSync, execSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 console.log('=== Starting Agent Context Memory Stdio MCP Server E2E Tests ===');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
-const CLI_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
+const {
+  ROOT_DIR,
+  CLI_PATH,
+  FAST_GIT_ENV,
+  cloneGitRepoFast,
+  pushLocalBranchFast,
+  runGitFast,
+  runCliSpawn,
+  runAcmInProcess,
+} = require('./helpers/test-env.cjs');
+const { resolveGitRefInGitDirFast } = require('../scripts/acm/check-git.cjs');
+const { buildMcpConfigSnippets, createMcpServer } = require('../scripts/acm/mcp-server.cjs');
+const { syncIdePlugins, syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
+
+const MCP_SERVER_PATH = path.join(ROOT_DIR, 'scripts', 'acm', 'mcp-server.cjs');
 
 function runGit(args, cwd) {
-  const res = spawnSync('git', args, { cwd, encoding: 'utf-8', shell: false });
-  if (res.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
-  }
-  return res.stdout.trim();
+  return runGitFast(cwd, args);
 }
 
 function createMcpClient(proc, onServerRequest = null) {
@@ -135,6 +145,58 @@ function parseToolPayload(resp) {
   return JSON.parse(resp.result.content[0].text);
 }
 
+/**
+ * 보조 MCP 세션(roots, plugin cwd, 재시작 복구)을 인메모리 PassThrough 스트림으로 구동한다.
+ */
+function createInMemoryMcpClient({ rootDir, acmHome, onServerRequest = null }) {
+  const clientToServer = new PassThrough();
+  const serverToClient = new PassThrough();
+  const errStream = new PassThrough();
+
+  const hadPrevHome = Object.prototype.hasOwnProperty.call(process.env, 'ACM_HOME');
+  const prevHome = process.env.ACM_HOME;
+  if (acmHome !== undefined && acmHome !== null) {
+    process.env.ACM_HOME = acmHome;
+  }
+
+  const server = createMcpServer({
+    rootDir,
+    input: clientToServer,
+    output: serverToClient,
+    errStream,
+  });
+
+  const fakeProc = {
+    stdin: clientToServer,
+    stdout: serverToClient,
+    stderr: errStream,
+    kill: () => {
+      if (!clientToServer.writableEnded) clientToServer.end();
+    },
+    once: (ev, cb) => {
+      if (ev === 'exit') {
+        server.done.then((code) => cb(code), () => cb(1));
+      }
+    },
+  };
+
+  const client = createMcpClient(fakeProc, onServerRequest);
+  const origClose = client.close.bind(client);
+  client.close = async () => {
+    try {
+      return await origClose();
+    } finally {
+      if (hadPrevHome) {
+        process.env.ACM_HOME = prevHome;
+      } else {
+        delete process.env.ACM_HOME;
+      }
+    }
+  };
+
+  return client;
+}
+
 async function runTests() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-e2e-'));
   const remoteDir = path.join(tempRoot, 'remote.git');
@@ -144,17 +206,11 @@ async function runTests() {
   try {
     // 1. CLI --help & --print-config checks
     console.log('[Stage 1] Verify acm mcp --help and --print-config');
-    const helpRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--help'], {
-      cwd: ROOT_DIR,
-      encoding: 'utf-8',
-    });
+    const helpRes = runCliSpawn(['mcp', '--help'], ROOT_DIR);
     assert.strictEqual(helpRes.status, 0, `mcp --help failed: ${helpRes.stderr || helpRes.stdout}`);
     assert.ok(helpRes.stdout.includes('--print-config'), 'mcp --help missing --print-config');
 
-    const printCfgRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config', '--json'], {
-      cwd: ROOT_DIR,
-      encoding: 'utf-8',
-    });
+    const printCfgRes = runCliSpawn(['mcp', '--print-config', '--json'], ROOT_DIR);
     assert.strictEqual(printCfgRes.status, 0, `mcp --print-config --json failed: ${printCfgRes.stderr || printCfgRes.stdout}`);
     const snippets = JSON.parse(printCfgRes.stdout);
     assert.ok(
@@ -173,13 +229,7 @@ async function runTests() {
       'Invalid localNodeScript config snippet in source repo (expected scripts/acm/mcp-server.cjs fallback)'
     );
 
-    const hostSnippetsRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--print-config', '--json', `--root=${tempRoot}`],
-      { cwd: tempRoot, encoding: 'utf-8' }
-    );
-    assert.strictEqual(hostSnippetsRes.status, 0, `host mcp --print-config --json failed: ${hostSnippetsRes.stderr || hostSnippetsRes.stdout}`);
-    const hostSnippets = JSON.parse(hostSnippetsRes.stdout);
+    const hostSnippets = buildMcpConfigSnippets(tempRoot);
     assert.ok(
       hostSnippets.localNodeScript &&
         hostSnippets.localNodeScript.mcpServers &&
@@ -205,9 +255,10 @@ async function runTests() {
       'Invalid vscodeProject config snippet (expected servers[].type=stdio)'
     );
 
-    const printHumanRes = spawnSync(process.execPath, [CLI_PATH, 'mcp', '--print-config'], {
+    const printHumanRes = spawnSync(process.execPath, [MCP_SERVER_PATH, '--print-config'], {
       cwd: ROOT_DIR,
       encoding: 'utf-8',
+      shell: false,
     });
     assert.strictEqual(printHumanRes.status, 0, 'mcp --print-config failed');
     assert.ok(printHumanRes.stdout.includes('mcpServers'), 'mcp --print-config output missing mcpServers');
@@ -216,23 +267,21 @@ async function runTests() {
     // 2. Initialize bare Git remote + host SQLite workspace
     console.log('[Stage 2] Setup temp Git repo + bare remote and initialize ACM SQLite workspace');
     fs.mkdirSync(remoteDir, { recursive: true });
-    runGit(['init', '--bare'], remoteDir);
-    runGit(['clone', remoteDir, repoDir], tempRoot);
-    runGit(['config', 'user.name', 'MCP Test'], repoDir);
-    runGit(['config', 'user.email', 'mcp@example.com'], repoDir);
+    runGit(['init', '-q', '--bare'], remoteDir);
+    fs.writeFileSync(path.join(remoteDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf-8');
+    cloneGitRepoFast(remoteDir, repoDir, { branch: 'main' });
     fs.writeFileSync(
       path.join(repoDir, 'package.json'),
       JSON.stringify({ name: 'mcp-host-app', version: '1.0.0', scripts: {} }, null, 2)
     );
     fs.writeFileSync(path.join(repoDir, 'README.md'), '# MCP Host App\n');
     runGit(['add', '.'], repoDir);
-    runGit(['commit', '-m', 'chore: initial commit'], repoDir);
-    runGit(['push', '-u', 'origin', 'HEAD'], repoDir);
+    runGit(['commit', '-q', '-m', 'chore: initial commit'], repoDir);
+    pushLocalBranchFast(repoDir, 'origin', 'HEAD');
 
-    const initRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite'],
-      { cwd: repoDir, encoding: 'utf-8' }
+    const initRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite'],
+      repoDir
     );
     assert.strictEqual(initRes.status, 0, `init failed: ${initRes.stderr || initRes.stdout}`);
     assert.ok(fs.existsSync(path.join(repoDir, '.agents', 'acm', 'local', 'memory.db')), 'SQLite DB missing after init');
@@ -247,7 +296,7 @@ async function runTests() {
       cwd: repoDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
+      env: { ...process.env, ...FAST_GIT_ENV, ACM_HOME: acmHomeDir },
     });
     activeProc = proc;
     const client = createMcpClient(proc);
@@ -263,6 +312,11 @@ async function runTests() {
     assert.strictEqual(initRpc.result.serverInfo.name, 'agent-context-memory');
     assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.tools, 'capabilities.tools missing');
     assert.ok(initRpc.result.capabilities && initRpc.result.capabilities.resources, 'capabilities.resources missing');
+    assert.ok(
+      typeof initRpc.result.instructions === 'string' &&
+        initRpc.result.instructions.includes('.agents/acm/config.json'),
+      'initialize result.instructions missing workspace Activation Guard pointer'
+    );
 
     client.sendNotification('notifications/initialized', {});
     const pingRpc = await client.sendRequest('ping', {}, 2);
@@ -475,11 +529,8 @@ async function runTests() {
     assert.ok(syncPushPayload.commitSha, 'Expected commitSha from acm_sync push');
     assert.ok(syncPushPayload.pushed >= 3, 'Expected patterns + adr + done task pushed');
 
-    const remoteBranchCheck = execSync('git ls-remote --heads origin acm-memory', {
-      cwd: repoDir,
-      encoding: 'utf-8',
-    });
-    assert.ok(remoteBranchCheck.includes('refs/heads/acm-memory'), 'acm-memory branch was not pushed to bare remote');
+    const remoteBranchSha = resolveGitRefInGitDirFast(remoteDir, remoteDir, 'refs/heads/acm-memory');
+    assert.ok(remoteBranchSha, 'acm-memory branch was not pushed to bare remote');
 
     // 3-11b. acm_compact (default dryRun=true, then dryRun=false)
     const compactDryPayload = parseToolPayload(
@@ -502,10 +553,9 @@ async function runTests() {
     assert.strictEqual(compactExecPayload.vacuumed, true);
 
     // 3-11c. Opt-in markdownProjection via config set -> subsequent acm_task_upsert projects task.md
-    const enableProj = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'config', 'set', 'storage.markdownProjection', 'true'],
-      { cwd: repoDir, encoding: 'utf-8' }
+    const enableProj = await runAcmInProcess(
+      ['config', 'set', 'storage.markdownProjection', 'true'],
+      repoDir
     );
     assert.strictEqual(enableProj.status, 0, enableProj.stderr || enableProj.stdout);
     const optInPayload = parseToolPayload(
@@ -535,10 +585,9 @@ async function runTests() {
       path.join(repoB, 'package.json'),
       JSON.stringify({ name: 'mcp-host-app-b', version: '1.0.0', scripts: {} }, null, 2)
     );
-    const initBRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
-      { cwd: repoB, encoding: 'utf-8' }
+    const initBRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
+      repoB
     );
     assert.strictEqual(initBRes.status, 0, `repoB init failed: ${initBRes.stderr || initBRes.stdout}`);
 
@@ -983,23 +1032,20 @@ async function runTests() {
     // 3-13. Phase 2: Bidirectional MCP roots/list workspace auto-selection & list_changed
     console.log('[Stage 4] Verify bidirectional MCP roots/list auto-workspace selection and list_changed');
     let advertisedRoots = [repoB];
-    const rootsProc = spawn(process.execPath, [CLI_PATH, 'mcp', `--root=${repoDir}`], {
-      cwd: repoDir,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
-    });
-    activeProc = rootsProc;
-    const rootsClient = createMcpClient(rootsProc, (srvReq) => {
-      if (srvReq.method === 'roots/list') {
-        return {
-          roots: advertisedRoots.map((p) => ({
-            uri: pathToFileURL(p).href,
-            name: path.basename(p),
-          })),
-        };
-      }
-      return {};
+    const rootsClient = createInMemoryMcpClient({
+      rootDir: repoDir,
+      acmHome: acmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return {
+            roots: advertisedRoots.map((p) => ({
+              uri: pathToFileURL(p).href,
+              name: path.basename(p),
+            })),
+          };
+        }
+        return {};
+      },
     });
 
     const rootsInit = await rootsClient.sendRequest(
@@ -1027,7 +1073,7 @@ async function runTests() {
         autoViewer.workspaces.some((w) => path.resolve(w.path) === path.resolve(repoB) && w.active),
       'workspaces list missing active repoB'
     );
-    assert.strictEqual(autoViewer.overview.acmVersion, '0.5.1');
+    assert.strictEqual(autoViewer.overview.acmVersion, '0.6.0');
 
     advertisedRoots = [repoDir];
     rootsClient.sendNotification('notifications/roots/list_changed', {});
@@ -1047,6 +1093,289 @@ async function runTests() {
     assert.strictEqual(rootsExit, 0);
     console.log('[PASS] Bidirectional MCP roots/list workspace switching verified.');
 
+    // 3-13b. Plugin cwd isolation: exclude IDE plugin dir even when basename matches project dir
+    console.log('[Stage 4b] Verify IDE plugin cwd exclusion and uninitialized viewer write guard');
+    const pluginCwd = path.join(
+      tempRoot,
+      'fake-home',
+      '.gemini',
+      'config',
+      'plugins',
+      'agent-context-memory'
+    );
+    fs.mkdirSync(pluginCwd, { recursive: true });
+    fs.writeFileSync(path.join(pluginCwd, 'plugin.json'), '{"name":"agent-context-memory"}\n');
+    fs.writeFileSync(path.join(pluginCwd, 'mcp_config.json'), '{"mcpServers":{}}\n');
+
+    const projDir = path.join(tempRoot, 'workspace', 'agent-context-memory');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(projDir, 'package.json'),
+      JSON.stringify({ name: 'same-basename-project', version: '1.0.0', scripts: {} }, null, 2)
+    );
+    const initProjRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=en'],
+      projDir
+    );
+    assert.strictEqual(initProjRes.status, 0, `projDir init failed: ${initProjRes.stderr || initProjRes.stdout}`);
+
+    const pluginAcmHomeDir = path.join(tempRoot, 'plugin-acm-home');
+    fs.mkdirSync(pluginAcmHomeDir, { recursive: true });
+    const pluginClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: pluginAcmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return {
+            roots: [
+              {
+                uri: pathToFileURL(projDir).href,
+                name: path.basename(projDir),
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    });
+
+    await pluginClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'plugin-roots-test', version: '1.0' },
+      },
+      111
+    );
+    pluginClient.sendNotification('notifications/initialized', {});
+
+    const pluginViewer = (
+      await pluginClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 112)
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(pluginViewer.rootDir),
+      path.resolve(projDir),
+      'acm_viewer must select projDir instead of pluginCwd'
+    );
+    assert.strictEqual(pluginViewer.workspaces.length, 1, 'pluginCwd must be excluded from workspaces');
+    assert.strictEqual(path.resolve(pluginViewer.workspaces[0].path), path.resolve(projDir));
+    assert.strictEqual(pluginViewer.overview.initialized, true);
+    assert.strictEqual(pluginViewer.overview.isPluginOrInternalDir, false);
+
+    const pluginWsRes = (
+      await pluginClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'workspaces' } },
+        113
+      )
+    ).result.structuredContent;
+    assert.strictEqual(path.resolve(pluginWsRes.activeRootDir), path.resolve(projDir));
+    assert.strictEqual(pluginWsRes.workspaces.length, 1);
+    assert.strictEqual(
+      pluginWsRes.workspaces.some((w) => path.resolve(w.path) === path.resolve(pluginCwd)),
+      false
+    );
+
+    const pluginWriteBlocked = await pluginClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'task_upsert',
+          rootDir: pluginCwd,
+          payload: { title: 'Should Fail' },
+        },
+      },
+      114
+    );
+    assert.strictEqual(pluginWriteBlocked.result.isError, true, 'task_upsert in pluginCwd must fail');
+    assert.strictEqual(
+      fs.existsSync(path.join(pluginCwd, '.agents')),
+      false,
+      'pluginCwd must never receive .agents directory'
+    );
+
+    const pluginCloudBlocked = await pluginClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'cloud_push',
+          rootDir: pluginCwd,
+          payload: { dryRun: true },
+        },
+      },
+      115
+    );
+    assert.strictEqual(pluginCloudBlocked.result.isError, true, 'cloud_push in pluginCwd must fail');
+
+    const pluginExit = await pluginClient.close();
+    assert.strictEqual(pluginExit, 0);
+
+    const emptyAcmHomeDir = path.join(tempRoot, 'empty-acm-home');
+    fs.mkdirSync(emptyAcmHomeDir, { recursive: true });
+    const pluginEmptyClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: emptyAcmHomeDir,
+      onServerRequest: (srvReq) => {
+        if (srvReq.method === 'roots/list') {
+          return { roots: [] };
+        }
+        return {};
+      },
+    });
+    await pluginEmptyClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'plugin-empty-roots-test', version: '1.0' },
+      },
+      121
+    );
+    pluginEmptyClient.sendNotification('notifications/initialized', {});
+
+    const emptyViewer = (
+      await pluginEmptyClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 122)
+    ).result.structuredContent;
+    assert.strictEqual(emptyViewer.workspaces.length, 0);
+    assert.strictEqual(emptyViewer.overview.initialized, false);
+    assert.strictEqual(emptyViewer.overview.isPluginOrInternalDir, true);
+    assert.strictEqual(fs.existsSync(path.join(pluginCwd, '.agents')), false);
+
+    const emptyWsRes = (
+      await pluginEmptyClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'workspaces' } },
+        123
+      )
+    ).result.structuredContent;
+    assert.strictEqual(emptyWsRes.workspaces.length, 0);
+    assert.strictEqual(emptyWsRes.activeRootDir, '');
+
+    const openBlockedRes = await pluginEmptyClient.sendRequest(
+      'tools/call',
+      {
+        name: 'acm_viewer_data',
+        arguments: {
+          action: 'open_workspace',
+          payload: { rootDir: pluginCwd },
+        },
+      },
+      124
+    );
+    assert.strictEqual(openBlockedRes.result.isError, true, 'open_workspace on pluginCwd must fail');
+
+    const openRepoBRes = (
+      await pluginEmptyClient.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: {
+            action: 'open_workspace',
+            payload: { rootDir: repoB },
+          },
+        },
+        125
+      )
+    ).result.structuredContent;
+    assert.strictEqual(path.resolve(openRepoBRes.activeRootDir), path.resolve(repoB));
+    assert.strictEqual(openRepoBRes.overview.initialized, true);
+    assert.strictEqual(openRepoBRes.workspaces.length, 1);
+
+    const pluginEmptyExit = await pluginEmptyClient.close();
+    assert.strictEqual(pluginEmptyExit, 0);
+
+    // 3-13c. Antigravity condition: no roots/list capability + plugin cwd + restart recovers persisted workspace
+    console.log('[Stage 4c] Verify persisted workspace auto-recovery without roots/list from plugin cwd');
+    const koProjDir = path.join(tempRoot, 'workspace', 'ko-project');
+    fs.mkdirSync(koProjDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(koProjDir, 'package.json'),
+      JSON.stringify({ name: 'ko-project', version: '1.0.0', scripts: {} }, null, 2)
+    );
+    const koInitRes = await runAcmInProcess(
+      ['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'],
+      koProjDir
+    );
+    assert.strictEqual(koInitRes.status, 0, `koProjDir init failed: ${koInitRes.stderr || koInitRes.stdout}`);
+
+    const persistedHomeDir = path.join(tempRoot, 'persisted-acm-home');
+    fs.mkdirSync(persistedHomeDir, { recursive: true });
+    const seedClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: persistedHomeDir,
+    });
+    await seedClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'seed-no-roots-client', version: '1.0' },
+      },
+      131
+    );
+    seedClient.sendNotification('notifications/initialized', {});
+    await seedClient.sendRequest(
+      'tools/call',
+      { name: 'acm_status', arguments: { rootDir: koProjDir } },
+      132
+    );
+    assert.strictEqual(await seedClient.close(), 0);
+
+    const restartClient = createInMemoryMcpClient({
+      rootDir: pluginCwd,
+      acmHome: persistedHomeDir,
+    });
+    await restartClient.sendRequest(
+      'initialize',
+      {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'restart-no-roots-client', version: '1.0' },
+      },
+      141
+    );
+    restartClient.sendNotification('notifications/initialized', {});
+
+    const recoveredViewer = (
+      await restartClient.sendRequest('tools/call', { name: 'acm_viewer', arguments: {} }, 142)
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(recoveredViewer.rootDir),
+      path.resolve(koProjDir),
+      'Restarted MCP server from plugin cwd must auto-recover koProjDir from ~/.acm/workspaces.json'
+    );
+    assert.strictEqual(recoveredViewer.overview.initialized, true);
+    assert.strictEqual(recoveredViewer.overview.isPluginOrInternalDir, false);
+    assert.strictEqual(recoveredViewer.overview.language, 'ko');
+
+    const recoveredOverview = (
+      await restartClient.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'overview' } },
+        143
+      )
+    ).result.structuredContent;
+    assert.strictEqual(
+      path.resolve(recoveredOverview.rootDir),
+      path.resolve(koProjDir),
+      'acm_viewer_data overview without rootDir must resolve persisted workspace instead of pluginCwd'
+    );
+
+    const recoveredHtmlRes = await restartClient.sendRequest(
+      'resources/read',
+      { uri: 'ui://acm/viewer.html' },
+      144
+    );
+    const recoveredHtml = recoveredHtmlRes.result.contents[0].text;
+    assert.ok(recoveredHtml.includes('"lang":"ko"'), 'resources/read should use recovered Korean workspace lang');
+    assert.ok(recoveredHtml.includes('"copyMap"'), 'resources/read should embed copyMap');
+
+    assert.strictEqual(await restartClient.close(), 0);
+    console.log('[PASS] IDE plugin cwd exclusion and uninitialized write guards verified.');
+
     // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)
     console.log('[Stage 5] Verify multi-IDE MCP config and Antigravity plugin sync (--sync-plugin)');
     const ideHome = path.join(tempRoot, 'ide-home');
@@ -1056,7 +1385,6 @@ async function runTests() {
     fs.mkdirSync(path.join(ideProj, '.vscode'), { recursive: true });
     fs.mkdirSync(emptyIdeHome, { recursive: true });
 
-    const { syncExistingIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
     const notInstalledRes = syncExistingIdePlugins({
       homeDir: emptyIdeHome,
       rootDir: ideProj,
@@ -1084,10 +1412,10 @@ async function runTests() {
       'utf-8'
     );
 
-    const syncAgyRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
+    const syncAgyRes = runCliSpawn(
+      ['mcp', '--sync-plugin', '--ide=antigravity', '--json', `--root=${ideProj}`],
+      ROOT_DIR,
+      { env: { ACM_IDE_HOME: ideHome } }
     );
     assert.strictEqual(syncAgyRes.status, 0, syncAgyRes.stderr || syncAgyRes.stdout);
     const syncAgyJson = JSON.parse(syncAgyRes.stdout);
@@ -1101,28 +1429,31 @@ async function runTests() {
       )
     );
     assert.strictEqual(pluginJson.name, 'agent-context-memory');
-    assert.strictEqual(pluginJson.version, '0.5.1');
+    assert.strictEqual(pluginJson.version, '0.6.0');
 
     // Dry-run dedupe must leave global mcp_config.json unchanged
-    const dryDedupeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--dry-run', '--json'],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(dryDedupeRes.status, 0);
+    const dryDedupeJson = syncIdePlugins({
+      rootDir: ROOT_DIR,
+      homeDir: ideHome,
+      ide: 'antigravity',
+      dedupeGlobal: true,
+      dryRun: true,
+    });
+    assert.strictEqual(dryDedupeJson.ok, true);
     assert.ok(
       JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8')).mcpServers['agent-context-memory'],
       '--dry-run must not mutate global mcp_config.json'
     );
 
     // Real dedupe creates backup, removes agent-context-memory, and preserves figma
-    const realDedupeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=antigravity', '--dedupe-global', '--json'],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(realDedupeRes.status, 0);
-    const dedupeJson = JSON.parse(realDedupeRes.stdout);
+    const dedupeJson = syncIdePlugins({
+      rootDir: ROOT_DIR,
+      homeDir: ideHome,
+      ide: 'antigravity',
+      dedupeGlobal: true,
+      dryRun: false,
+    });
+    assert.strictEqual(dedupeJson.ok, true);
     assert.strictEqual(dedupeJson.results[0].globalDedupeStatus, 'deduped');
     assert.ok(fs.existsSync(dedupeJson.results[0].globalBackupPath), 'Global backup missing after dedupe');
     const afterGlobal = JSON.parse(fs.readFileSync(globalGeminiMcpPath, 'utf-8'));
@@ -1152,7 +1483,7 @@ async function runTests() {
       env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
     });
     assert.strictEqual(existingSyncRes.skipped, false);
-    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.5.1');
+    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.6.0');
 
     // VS Code, Cursor, Claude, Windsurf non-destructive sync
     const vscodePath = path.join(ideProj, '.vscode', 'mcp.json');
@@ -1168,12 +1499,12 @@ async function runTests() {
       ),
       'utf-8'
     );
-    const multiIdeRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode,cursor,claude,windsurf', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(multiIdeRes.status, 0, multiIdeRes.stderr || multiIdeRes.stdout);
+    const multiIdeJson = syncIdePlugins({
+      rootDir: ideProj,
+      homeDir: ideHome,
+      ide: 'vscode,cursor,claude,windsurf',
+    });
+    assert.strictEqual(multiIdeJson.ok, true);
     const vscodeObj = JSON.parse(fs.readFileSync(vscodePath, 'utf-8'));
     assert.strictEqual(vscodeObj.servers['agent-context-memory'].type, 'stdio');
     assert.ok(vscodeObj.servers.other && Array.isArray(vscodeObj.inputs), 'VS Code existing keys lost');
@@ -1190,13 +1521,13 @@ async function runTests() {
     // Malformed JSONC/JSON must not be overwritten
     const badJson = '{ invalid json // comment\n';
     fs.writeFileSync(vscodePath, badJson, 'utf-8');
-    const badRes = spawnSync(
-      process.execPath,
-      [CLI_PATH, 'mcp', '--sync-plugin', '--ide=vscode', '--json', `--root=${ideProj}`],
-      { cwd: ROOT_DIR, encoding: 'utf-8', env: { ...process.env, ACM_IDE_HOME: ideHome } }
-    );
-    assert.strictEqual(badRes.status, 0);
-    assert.strictEqual(JSON.parse(badRes.stdout).results[0].status, 'parse_error');
+    const badSyncJson = syncIdePlugins({
+      rootDir: ideProj,
+      homeDir: ideHome,
+      ide: 'vscode',
+    });
+    assert.strictEqual(badSyncJson.ok, true);
+    assert.strictEqual(badSyncJson.results[0].status, 'parse_error');
     assert.strictEqual(fs.readFileSync(vscodePath, 'utf-8'), badJson, 'Malformed .vscode/mcp.json was overwritten');
 
     console.log('[PASS] Multi-IDE MCP & Antigravity plugin sync, dedupe backup, and parse protection verified.');

@@ -235,6 +235,7 @@ module.exports = {
   getAcmHomeDir,
   getCredentialsPath,
   getMachineConfigPath,
+  writeJsonAtomicSecure,
   loadCredentials,
   saveCredentials,
   getProviderCredentials,
