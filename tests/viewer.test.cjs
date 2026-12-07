@@ -1657,6 +1657,7 @@ async function runTests() {
         let currentSig = 'sqlite:1:aaa';
         let fetchCount = 0;
         let changeCount = 0;
+        let syncChecks = [];
         let shouldFail = false;
         let currentEpoch = 1;
         let scheduledTimers = new Map();
@@ -1680,10 +1681,16 @@ async function runTests() {
           async fetchOverview() {
             fetchCount += 1;
             if (shouldFail) throw new Error('network hiccup');
-            return { dataSignature: currentSig, generatedAt: '2026-12-07T09:30:10.000Z' };
+            return {
+              dataSignature: currentSig,
+              generatedAt: `2026-12-07T09:30:${String(10 + fetchCount).padStart(2, '0')}.000Z`,
+            };
           },
           async onSignatureChanged() {
             changeCount += 1;
+          },
+          onSyncChecked(ov, meta) {
+            syncChecks.push({ generatedAt: ov && ov.generatedAt, ...(meta || {}) });
           },
         });
 
@@ -1707,29 +1714,37 @@ async function runTests() {
         assert.strictEqual(hiddenRes.reason, 'hidden');
         assert.strictEqual(fetchCount, 0);
 
-        // Same signature triggers fetch once, zero onSignatureChanged
+        // Same signature triggers fetch once, zero onSignatureChanged, still invokes onSyncChecked
         mockDoc.visibilityState = 'visible';
         mockNow = 12000;
         mockWin.emit('focus');
         await new Promise((r) => setTimeout(r, 10));
         assert.strictEqual(fetchCount, 1);
         assert.strictEqual(changeCount, 0);
+        assert.strictEqual(syncChecks.length, 1);
+        assert.strictEqual(syncChecks[0].changed, false);
+        assert.strictEqual(syncChecks[0].generatedAt, '2026-12-07T09:30:11.000Z');
 
         // Immediate visibilitychange within minTriggerGapMs is throttled
         mockNow = 12200;
         mockDoc.emit('visibilitychange');
         await new Promise((r) => setTimeout(r, 10));
         assert.strictEqual(fetchCount, 1, 'Focus + visibilitychange burst must be throttled');
+        assert.strictEqual(syncChecks.length, 1);
 
-        // Changed signature triggers onSignatureChanged
+        // Changed signature triggers onSignatureChanged and onSyncChecked
         mockNow = 15000;
         currentSig = 'sqlite:1:bbb';
         const changedRes = await ctrl.checkNow({ reason: 'poll' });
         assert.strictEqual(changedRes.changed, true);
         assert.strictEqual(changeCount, 1);
+        assert.strictEqual(syncChecks.length, 2);
+        assert.strictEqual(syncChecks[1].changed, true);
+        assert.strictEqual(syncChecks[1].generatedAt, '2026-12-07T09:30:12.000Z');
 
         // Stale epoch discard
         let resolveStale;
+        let staleSyncCount = 0;
         const staleCtrl = createAutoRefreshController({
           canPoll: () => true,
           getEpoch: () => currentEpoch,
@@ -1742,6 +1757,9 @@ async function runTests() {
           onSignatureChanged: () => {
             changeCount += 100;
           },
+          onSyncChecked: () => {
+            staleSyncCount += 1;
+          },
         });
         staleCtrl.setSignature('sqlite:1:bbb');
         const stalePromise = staleCtrl.checkNow({ reason: 'poll' });
@@ -1751,17 +1769,30 @@ async function runTests() {
         assert.strictEqual(staleOut.skipped, true);
         assert.strictEqual(staleOut.reason, 'stale-epoch');
         assert.strictEqual(changeCount, 1);
+        assert.strictEqual(staleSyncCount, 0, 'Stale-epoch discard must not invoke onSyncChecked');
 
         // Quiet error backoff & recovery
         shouldFail = true;
         const errRes = await ctrl.checkNow({ reason: 'poll' });
         assert.strictEqual(errRes.error, true);
         assert.strictEqual(ctrl.getState().consecutiveErrors, 1);
+        assert.strictEqual(syncChecks.length, 2, 'Network error must not invoke onSyncChecked');
         shouldFail = false;
         currentSig = 'sqlite:1:ddd';
         const okRes = await ctrl.checkNow({ reason: 'poll' });
         assert.strictEqual(okRes.changed, true);
         assert.strictEqual(ctrl.getState().consecutiveErrors, 0);
+        assert.strictEqual(syncChecks.length, 3);
+        assert.strictEqual(syncChecks[2].changed, true);
+        assert.strictEqual(syncChecks[2].generatedAt, '2026-12-07T09:30:14.000Z');
+
+        // Subsequent unchanged-signature poll must still deliver updated generatedAt via onSyncChecked
+        const unchangedRes = await ctrl.checkNow({ reason: 'poll' });
+        assert.strictEqual(unchangedRes.changed, false);
+        assert.strictEqual(changeCount, 2);
+        assert.strictEqual(syncChecks.length, 4);
+        assert.strictEqual(syncChecks[3].changed, false);
+        assert.strictEqual(syncChecks[3].generatedAt, '2026-12-07T09:30:15.000Z');
 
         ctrl.stop();
         assert.strictEqual(winListeners.get('focus').size, 0);
@@ -1798,6 +1829,11 @@ async function runTests() {
         assert.ok(
           viewerAppSrc.includes('overview.viewer.autoRefreshIntervalSec'),
           'App must derive auto-refresh interval from overview.viewer.autoRefreshIntervalSec'
+        );
+        assert.ok(
+          viewerAppSrc.includes('onSyncChecked') &&
+            viewerAppSrc.includes('setLastSyncedAt((nextOv && nextOv.generatedAt) || new Date().toISOString())'),
+          'App must update lastSyncedAt via onSyncChecked when auto-refresh runs'
         );
         assert.ok(!cssSrc.includes('.header-sync-time'), 'Header sync time styles must be removed');
         assert.ok(

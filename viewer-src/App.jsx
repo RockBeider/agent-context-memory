@@ -370,6 +370,10 @@ export function App({ initialConfig }) {
           selectedUidRef.current
         );
       },
+      onSyncChecked: (nextOv, meta) => {
+        if (meta && meta.changed) return;
+        setLastSyncedAt((nextOv && nextOv.generatedAt) || new Date().toISOString());
+      },
     });
 
     if (lastKnownSigRef.current) {
