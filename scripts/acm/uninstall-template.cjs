@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { ACM_MANIFEST } = require('./acm-manifest.cjs');
+const { ACM_MANIFEST, isSelfAcmRepository } = require('./acm-manifest.cjs');
 const { resolveMetaPath } = require('./storage/config.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
 const { loadClack } = require('./sync-agent-rules.cjs');
@@ -542,7 +542,11 @@ function rollbackHooksJson(targetDir, options, stats, tr, context) {
   const hooksPath = path.resolve(targetDir, hooksRel);
 
   if (!fs.existsSync(hooksPath)) {
-    console.log(tr('uninstall.hooksMissing', { file: hooksRel }));
+    const noAcmHooks =
+      meta && meta.hooks && Array.isArray(meta.hooks.keys) && meta.hooks.keys.length === 0;
+    if (!noAcmHooks) {
+      console.log(tr('uninstall.hooksMissing', { file: hooksRel }));
+    }
     return;
   }
 
@@ -651,6 +655,10 @@ function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
     );
   } else {
     const ideFiles = (ACM_MANIFEST.ideFiles || []).map(normPosix);
+    const legacyIdeFiles =
+      ACM_MANIFEST.legacy && Array.isArray(ACM_MANIFEST.legacy.ideFiles)
+        ? ACM_MANIFEST.legacy.ideFiles.map(normPosix)
+        : [];
     const runtimeFiles = (ACM_MANIFEST.files || []).map((f) => normPosix(f.path));
     const legacyFiles = isLegacyInstall ? Array.from(legacyAgentFileSet) : [];
     const legacyScriptFiles =
@@ -660,6 +668,7 @@ function rollbackOwnedFiles(targetDir, options, stats, tr, context) {
     targetFiles = Array.from(
       new Set([
         ...ideFiles,
+        ...legacyIdeFiles,
         ...runtimeFiles,
         ...legacyV2ScriptFiles,
         ...legacyFiles,
@@ -945,6 +954,19 @@ async function uninstall(targetPath = '.', options = {}) {
   const lang = resolveLanguage(targetDir, options.lang);
   const tr = createTranslator(lang);
 
+  const selfCheck = isSelfAcmRepository(targetDir);
+  if (selfCheck.isSelf) {
+    if (!options.silent) {
+      console.error(tr('uninstall.selfRepoBlocked', { dir: targetDir }));
+    }
+    return {
+      success: false,
+      blocked: true,
+      reason: 'self_repository',
+      selfRepoReason: selfCheck.reason,
+    };
+  }
+
   let backupFormat = DEFAULT_BACKUP_FORMAT;
   if (options.backupFormat !== undefined && options.backupFormat !== null) {
     const normFmt = normalizeBackupFormat(options.backupFormat);
@@ -977,7 +999,7 @@ async function uninstall(targetPath = '.', options = {}) {
     throw new Error(tr('uninstall.invalidBackupRef', { ref: backupRemote }));
   }
 
-  const gitStatus = checkGitEnvironment(targetDir);
+  const gitStatus = checkGitEnvironment(targetDir, { requireVersion: false });
   const hasGit = Boolean(gitStatus.available && gitStatus.isRepo);
 
   if (
@@ -1257,6 +1279,9 @@ async function main() {
     });
     if (res && res.cancelled) {
       process.exit(0);
+    }
+    if (res && res.reason === 'self_repository') {
+      process.exit(1);
     }
   } catch (err) {
     console.error(t('cli.uninstallException', {}, resolveLanguage(targetArg, parsedLang)), err.message);

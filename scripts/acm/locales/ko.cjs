@@ -15,6 +15,7 @@ module.exports = {
     installException: '[오류] 설치 중 예외가 발생했습니다:',
     uninstallException: '[오류] 제거 중 예외가 발생했습니다:',
     unknownCommand: '[오류] 알 수 없는 명령어: "{{command}}"\n',
+    unsupportedAgent: '[오류] 지원하지 않는 에이전트입니다: "{{agent}}". 지원 값: {{supported}}',
     unsupportedStorage: '[오류] 지원하지 않는 저장소 방식입니다: "{{storage}}". 지원 방식: sqlite, markdown',
     unsupportedBackupFormat: '[오류] 지원하지 않는 백업 포맷입니다: "{{format}}". 지원 포맷: zip, tar.gz, dir',
     unsupportedBackupTarget: '[오류] 지원하지 않는 백업 저장 위치입니다: "{{target}}". 지원 위치: local, git, both',
@@ -74,6 +75,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --no-restore-backup         (init 전용) 백업 탐색 및 복원 프롬프트 생략
   --rule-file=<파일명>        규칙 파일 직접 지정 (쉼표 구분 다중 지정 가능)
   -r <파일명>                 --rule-file 의 축약형
+  --agent=<에이전트>          에이전트 프로파일 직접 지정: standard, claude, gemini, cline (쉼표 구분 다중 지정)
+  -a <에이전트>               --agent 의 축약형
 
 예시:
   npx agent-context-memory
@@ -113,6 +116,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --backup-remote=<이름>      : 백업용 Git 원격 저장소 재정의 (기본값: origin)
   --rule-file=<파일명>        : 규칙을 적용할 대상 파일 직접 지정 (쉼표 구분 다중 지정 가능)
   -r <파일명>                 : --rule-file 의 축약형
+  --agent=<에이전트>          : 에이전트 프로파일 직접 지정 (standard, claude, gemini, cline)
+  -a <에이전트>               : --agent 의 축약형
 
 예시:
   node scripts/acm/install-template.cjs .
@@ -162,7 +167,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     cancelled: '설치가 사용자에 의해 취소되었습니다.',
     cancelledCli: '\n[취소] 설치가 사용자에 의해 취소되었습니다.\n',
     specifiedRuleFiles: '지정된 규칙 파일: {{files}}',
+    specifiedAgents: '지정된 에이전트 프로파일: {{agents}} -> {{files}}',
     detectedRuleFiles: '기존 AI 에이전트 규칙 파일 {{count}}건 자동 감지: {{files}}',
+    detectedSingleAgent: '프로젝트 AI 에이전트 감지({{agents}}) -> {{files}} 에 포인터 적용',
+    detectedMultipleAgents: '복수 AI 에이전트 환경 감지({{files}}) — 적용 대상을 선택하세요.',
+    detectionUnreadable: '프로젝트 디렉터리를 탐색할 수 없어 적용 대상을 직접 선택합니다.',
     spinnerStart: '템플릿 파일 복제 및 거버넌스 규칙 동기화 중...',
     spinnerStop: '템플릿 자산 및 거버넌스 동기화 완료',
     summary:
@@ -178,6 +187,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     bannerLang: '  적용 언어 : {{lang}}',
     bannerStorage: '  저장소    : {{storage}}',
     bannerMode: '  옵션      : {{mode}}',
+    bannerAgent: '  에이전트  : {{agent}} (명시적 지정)',
     bannerRule: '  규칙 대상 : {{ruleFile}} (명시적 지정)',
     bannerComplete: '  Agent Context Memory 설치가 완료되었습니다.',
     nextStepsHeading: '다음 단계 가이드:',
@@ -220,6 +230,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     updateDone: '[ACM 업데이트] v{{to}} 업그레이드 완료: 신규 {{created}}건 / 갱신 {{overwritten}}건 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
   },
 
   uninstall: {
@@ -251,6 +262,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory 제거(Uninstall) 및 롤백 시작',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다.',
     bannerTarget: '  대상 경로 : {{dir}}',
     bannerMode: '  실행 모드 : {{mode}}',
     modeDryRun: '시뮬레이션 모드 (--dry-run)',
@@ -330,11 +342,17 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   },
 
   rules: {
-    optAgentsHint: '표준 가드레일 정본 (권장)',
-    optClaudeHint: 'Claude Code 전용',
-    optGeminiHint: 'Gemini CLI 전용',
-    optCursorHint: 'Cursor IDE 전용',
-    optWindsurfHint: 'Windsurf 전용',
+    optAgentsHint: '표준 공통 진입 규칙 (Antigravity, Codex, Cursor, Windsurf, Copilot 공통)',
+    optClaudeHint: 'Claude Code 전용 진입 파일',
+    optClaudeLocalHint: 'Claude Code 로컬 전용 (.gitignore 격리)',
+    optGeminiHint: 'Gemini CLI 전용 진입 파일',
+    optAntigravityLocalHint: 'Antigravity 로컬 전용 규칙 (.gitignore 격리, always_on)',
+    optCursorMdcHint: 'Cursor IDE 전용 규칙 (.mdc frontmatter)',
+    optCursorHint: 'Cursor IDE 구형식',
+    optWindsurfRulesHint: 'Windsurf 전용 규칙 (.windsurf/rules/)',
+    optWindsurfHint: 'Windsurf 구형식',
+    optCopilotHint: 'GitHub Copilot 전용 진입 파일',
+    optClineHint: 'Cline / Roo Code 전용 진입 파일',
     optCustomLabel: '직접 입력 (기타 규칙 파일명)',
     optCustomHint: '예: .github/copilot-instructions.md',
     detailNotExists: '파일이 존재하지 않음',
@@ -348,14 +366,20 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     detailRemovedEmpty: '거버넌스 외 내용이 없어 파일 삭제됨',
     detailCleaned: '거버넌스 블록 제거 및 사용자 내용 보존',
     fallbackNoRules: '\n  [안내] 대상 프로젝트에서 기존 AI 에이전트 규칙 파일이 감지되지 않았습니다.',
-    fallbackExamples: '  대표 에이전트 예시: Claude(CLAUDE.md), Gemini(GEMINI.md), Cursor(.cursorrules), 표준(AGENTS.md)',
+    fallbackMultiple: '\n  [안내] 복수의 AI 에이전트 환경({{files}})이 감지되었습니다. 적용할 규칙 파일을 확인하세요:',
+    fallbackUnreadable: '\n  [안내] 프로젝트 디렉터리를 탐색할 수 없습니다({{error}}). 적용할 규칙 파일을 선택하세요:',
+    fallbackExamples: '  대표 에이전트 예시: Claude(CLAUDE.md), Gemini(GEMINI.md), Cline(.clinerules), 표준(AGENTS.md)',
     fallbackPrompt: '  -> 사용할 규칙 파일명을 입력하세요 (기본값: AGENTS.md, 쉼표 구분 다중 지정 가능): ',
     clackNoRules: '대상 프로젝트에서 기존 AI 에이전트 규칙 파일이 감지되지 않았습니다.',
+    clackMultipleDetected: '복수의 AI 에이전트 환경({{files}})이 감지되었습니다. .agents/acm/ACM_GOVERNANCE.md 열람 규칙을 추가할 파일을 선택하세요:',
+    clackUnreadable: '프로젝트 파일을 자동 탐색할 수 없습니다({{error}}). .agents/acm/ACM_GOVERNANCE.md 열람 규칙을 추가할 파일을 선택하세요:',
     clackSelectPrompt: '사용할 AI 에이전트 규칙 파일을 선택하세요 (↑/↓ 이동, Space 선택, Enter 확인):',
     clackCustomPrompt: '직접 추가할 규칙 파일명을 입력하세요 (쉼표 구분 다중 지정 가능):',
     clackCustomRequired: '최소 1개 이상의 파일명을 입력해야 합니다.',
-    autoScanDetected: '  [자동 스캔] 기존 AI 에이전트 규칙 파일 {{count}}건 감지: {{files}}',
-    autoFallbackDefault: '  [자동 폴백] 감지된 규칙 파일이 없어 표준 정본 AGENTS.md로 자동 설정합니다.',
+    autoScanDetected: '  [자동 스캔] 대상 AI 에이전트 규칙 파일 {{count}}건 감지: {{files}}',
+    autoFallbackDefault: '  [자동 폴백] 감지된 에이전트 환경이 없어 AGENTS.md에 열람 포인터를 적용합니다.',
+    autoFallbackMultiple: '  [자동 폴백] 비대화형 환경에서 복수 에이전트({{files}})가 감지되어 안전을 위해 AGENTS.md에 포인터를 적용합니다 (--agent 또는 --rule-file로 명시 가능).',
+    autoFallbackUnreadable: '  [자동 폴백] 비대화형 환경에서 디렉터리를 탐색할 수 없어 AGENTS.md에 열람 포인터를 적용합니다.',
     ruleCreated: '  [규칙 생성] {{file}} (Agent Context Memory 거버넌스 주입)',
     ruleSynced: '  [규칙 동기화] {{file}} (기존 내용 보존 및 거버넌스 갱신)',
   },
@@ -845,7 +869,8 @@ ACM 메모리 DB CLI
   set <key> <value>           .agents/acm/config.json 설정 값 변경
                               변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
                               retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.markdownProjection
+                              retention.tombstoneRetentionDays, storage.markdownProjection,
+                              viewer.autoRefreshIntervalSec
   --json                      JSON 형식으로 출력
 `,
     statsHelp: `
@@ -932,6 +957,10 @@ ACM Stdio MCP 서버
     doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(npm run acm:commit)을 사용하십시오.',
     doneTaskImmutable: '[오류] 이미 완료된 태스크({{code}})는 뷰어에서 수정할 수 없습니다.',
     readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
+    uninitializedWorkspaceBlocked:
+      '[오류] ACM이 초기화되지 않은 디렉터리({{rootDir}})에서는 쓰기 작업을 수행할 수 없습니다. 프로젝트 폴더에서 "npx -y agent-context-memory init"을 먼저 실행하십시오.',
+    pluginWorkspaceBlocked:
+      '[오류] IDE 플러그인 또는 내부 설정 디렉터리({{rootDir}})는 ACM 워크스페이스로 열 수 없습니다.',
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',

@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 10/10 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 13/13 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -82,7 +82,8 @@ npx -y agent-context-memory
 npx -y agent-context-memory init --non-interactive --no-restore-backup
 npx -y agent-context-memory init --lang=ko --storage=sqlite --non-interactive --no-restore-backup
 
-# Target specific rule file(s) in a project folder
+# Target specific agent profile(s) or rule file(s) in a project folder
+npx -y agent-context-memory ./my-project --agent=claude
 npx -y agent-context-memory ./my-project --rule-file=CLAUDE.md,AGENTS.md
 
 # 2. Run right after setup
@@ -167,6 +168,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko
 | `--storage=<sqlite\|markdown>` | `init` | Select storage backend (`sqlite` default on Node `>= 22.13`) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | Enable or disable `.agents/acm/task/*.md` projection in SQLite mode (default: disabled) |
 | `--non-interactive` | `init` / `uninstall` / Git | Skip prompts safely (also via `ACM_NON_INTERACTIVE=1` or `CI=true`) |
+| `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated) |
 | `-r`, `--rule-file=<files>` | `init` / `uninstall` | Target specific agent rule file(s), comma-separated (e.g. `CLAUDE.md,AGENTS.md`) |
 | `--dry-run` | `uninstall` / DB / Git | Preview actions without modifying files or Git refs |
 | `--no-backup` | `uninstall` | Skip creating a `.acm-backup-*` archive during uninstall |
@@ -213,7 +215,7 @@ It will ask you 3 quick questions on screen:
 
 2. **Storage**: Choose **SQLite (Recommended)** so your memory stays fast and tidy in one database file.
 
-3. **AI Tool Rule File**: If asked, use the arrow keys and `Space` to pick your tool (`AGENTS.md` for Antigravity/Codex, `CLAUDE.md` for Claude Code, `.cursorrules` for Cursor), then press `Enter`.
+3. **AI Tool Detection / Selection**: ACM automatically probes your project for active AI tools (`CLAUDE.md`, `GEMINI.md`, `.clinerules`, or `AGENTS.md`-compatible tools like Antigravity/Codex/Cursor/Windsurf/Copilot). If multiple or none are found, use the arrow keys and `Space` to pick your target(s), then press `Enter`.
 
 > [!TIP]
 > **Prefer not to answer terminal prompts?** Just copy and paste this sentence into your AI chat instead:
@@ -314,9 +316,9 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Compact-First 1-Pane drilldown &amp; Wide 2-Pane Split layout<br/>
       &#8226; Live IDE dark/light theme &amp; CSS variable sync<br/>
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
-      &#8226; Task Hygiene banners, <code>Mark Done</code> / <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
+      &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
       &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>)<br/>
-      &#8226; Header version badge, <code>roots/list</code> workspace switcher &amp; Cloud Sync modal<br/>
+      &#8226; Header version badge, persistent workspace registry (<code>~/.acm/workspaces.json</code>) with <code>roots/list</code> &amp; manual open, dynamic language sync &amp; <code>dataSignature</code> auto-refresh<br/>
       &#8226; Concise text summary fallback for non-UI MCP clients
     </td>
     <td width="50%" valign="top">
@@ -327,7 +329,7 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Stops immediately on <code>Ctrl+C</code> (no background daemon)<br/>
       &#8226; Host/Origin validation + per-session CSRF token<br/>
       &#8226; Keyboard navigation (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
-      &#8226; Header version badge &amp; Cloud Sync modal (status, push/pull, <code>readOnly</code> guard)<br/>
+      &#8226; Header version badge, focus/visibility <code>dataSignature</code> auto-refresh (popover toggle &amp; live last-synced timestamp) &amp; <code>readOnly</code> guard<br/>
       &#8226; Task create/edit, Dry-Run Compact modal &amp; JSON/HTML export
     </td>
   </tr>
@@ -389,14 +391,17 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <h2 id="agents">4. Supported AI Coding Tools</h2>
 
-ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into your root rule files without altering your existing instructions, and connects to every MCP-capable coding agent.
+ACM keeps all governance, memory, and runtime assets isolated inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`). Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to `.agents/acm/ACM_GOVERNANCE.md` (which dynamically composes rules for your active storage, Git, and cloud configuration):
+
+- **Dedicated entry files** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Used when Claude Code, Gemini CLI, or Cline/Roo Code is detected (without generating an extra `AGENTS.md`).
+- **Standard shared entry (`AGENTS.md`)**: Used for tools that natively load `AGENTS.md` (Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode, and non-interactive fallback).
 
 <table>
   <tr>
     <td align="center" width="25%">
       <img src="https://svgl.app/library/antigravity.svg" alt="Antigravity IDE" width="44" height="44" /><br/><br/>
       <strong>Antigravity IDE</strong><br/>
-      <sub><code>AGENTS.md</code> / <code>GEMINI.md</code> + MCP App Side Pane + Hooks</sub>
+      <sub><code>AGENTS.md</code> Pointer + MCP App Side Pane</sub>
     </td>
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
@@ -454,12 +459,13 @@ ACM injects its marked governance block (`<!-- ACM_GOVERNANCE_START -->`) into y
 
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
-| **Antigravity IDE** | `AGENTS.md` / `GEMINI.md` | `.agents/acm/` workspace, `acm-task-memory-adr.md`, `hooks.json` (`acm-token-monitor`), subagents (`acm-git-release-sentinel`, `acm-context-compactor`), `acm-git-workflow` skill, and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` | Core rules injected automatically, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
-| **Cursor** | `.cursorrules` / `.cursor/rules/*.mdc` | Three-tier memory rules, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
-| **Windsurf** | `.windsurfrules` | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
-| **Codex / Copilot (VS Code)** | `AGENTS.md` / `.github/copilot-instructions.md` | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
-| **OpenCode** | `AGENTS.md` | Markdown rule contract, lightweight keyword search, and `acm` CLI / MCP workflow |
+| **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
+| **Claude Code** | `CLAUDE.md` (pointer) | Lightweight pointer without extra `AGENTS.md`, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
+| **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
+| **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
+| **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
+| **Gemini CLI / Cline** | `GEMINI.md` / `.clinerules` (pointer) | Dedicated entry pointer without extra `AGENTS.md`, lightweight keyword search, and `acm` CLI / MCP workflow |
+| **OpenCode** | `AGENTS.md` (pointer) | Markdown rule pointer, lightweight keyword search, and `acm` CLI / MCP workflow |
 
 </details>
 
@@ -516,7 +522,7 @@ flowchart TD
 
 | Tier | SQLite Store (Default) | Markdown Path (Projected / Legacy Mode) | Purpose |
 | :--- | :--- | :--- | :--- |
-| **L0 (Core Rules)** | `.agents/acm/config.json` | `AGENTS.md` (guardrails)<br>`.agents/rules/acm-task-memory-adr.md`<br>`.agents/acm/ACM_GOVERNANCE.md` | 6 short guardrails loaded upfront; full specs read only when triggered. |
+| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; config-composed rules &amp; full ADR/pattern specs live inside `.agents/acm/ACM_GOVERNANCE.md`. |
 | **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
 | **L2 (Long-Term Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
 | **L3 (Archive)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | Completed tasks with verified commit SHAs, orphan-branch sync logs, and optional yearly JSONL cold archives (`tasks-YYYY.jsonl`). |
@@ -863,7 +869,7 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 # Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection, online.includeCustomConfig, online.autoScrub, online.projectId
+# storage.markdownProjection, viewer.autoRefreshIntervalSec, online.includeCustomConfig, online.autoScrub, online.projectId
 
 # View store counts, schema version, DB size, and active retention policy
 npx agent-context-memory stats --json
@@ -1005,7 +1011,7 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 ```text
 agent-context-memory/
 ├── acm-template/               # Clean starter template installed into target projects (English default)
-│   ├── .agents/                # Safe samples (TSK-SAMPLE, P-00, LOG-00), acm/ workspace, rules/agents/skills, hooks
+│   ├── .agents/                # Isolated acm/ workspace (ACM_GOVERNANCE.md, safe samples TSK-SAMPLE / P-00 / LOG-00)
 │   └── locales/ko/             # Korean template overlay applied when --lang=ko is chosen
 ├── .agents/                    # ACM's own local workspace for developing this repo
 ├── bin/                        # Unified CLI entry point (agent-context-memory.js)
@@ -1014,6 +1020,8 @@ agent-context-memory/
 │   ├── i18n.cjs                # Zero-dependency EN/KO message resolver
 │   ├── locales/                # en.cjs (default) and ko.cjs message catalogs
 │   ├── acm-manifest.cjs        # Manifest v2 asset tracking for non-destructive install/uninstall
+│   ├── agent-profiles.cjs      # Agent profile auto-detection & entry rule file targeting
+│   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
@@ -1022,7 +1030,7 @@ agent-context-memory/
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
-│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown bridge, Git sync, Secret Scrubber
+│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)

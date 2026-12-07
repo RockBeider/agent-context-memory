@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { generateShortCode } = require('../storage/id-utils.cjs');
+const checkGitMod = require('../check-git.cjs');
 
 /**
  * SSH/HTTPS/인증정보가 포함된 Git 원격 URL을 `host/owner/repo` 소문자 형태로 정규화한다.
@@ -70,8 +71,18 @@ function isValidProjectId(id) {
 }
 
 function getGitOriginUrl(rootDir) {
+  if (typeof checkGitMod.readGitRemoteUrlFast === 'function') {
+    const fast = checkGitMod.readGitRemoteUrlFast(rootDir, 'origin');
+    if (fast !== undefined) {
+      return fast;
+    }
+  }
   try {
-    const res = spawnSync('git', ['remote', 'get-url', 'origin'], {
+    const gitBin =
+      typeof checkGitMod.resolveGitExecutable === 'function'
+        ? checkGitMod.resolveGitExecutable()
+        : 'git';
+    const res = spawnSync(gitBin, ['remote', 'get-url', 'origin'], {
       cwd: path.resolve(rootDir || process.cwd()),
       encoding: 'utf-8',
       shell: false,

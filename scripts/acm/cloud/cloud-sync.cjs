@@ -28,6 +28,7 @@ const {
   verifyPayloadChecksums,
 } = require('./bundle-engine.cjs');
 const { createOnlineProvider } = require('./provider-registry.cjs');
+const { syncRulesFromCurrentConfig } = require('../sync-agent-rules.cjs');
 
 const MAX_CONFLICT_RETRIES = 2;
 
@@ -224,7 +225,10 @@ async function setupCloudSync(rootDir = process.cwd(), options = {}) {
           options
         );
       }
-      saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      const saved = saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      try {
+        syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+      } catch (_) {}
     }
 
     return {
@@ -266,7 +270,10 @@ async function setupCloudSync(rootDir = process.cwd(), options = {}) {
 
     nextOnline.localFolder = { path: resolvedFolder };
     if (!dryRun) {
-      saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      const saved = saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      try {
+        syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+      } catch (_) {}
     }
 
     return {
@@ -286,7 +293,10 @@ async function setupCloudSync(rootDir = process.cwd(), options = {}) {
     await customProvider.testConnection();
   }
   if (!dryRun) {
-    saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+    const saved = saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+    try {
+      syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+    } catch (_) {}
   }
   return {
     ok: true,
@@ -722,7 +732,7 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
   const prevProvider = online.provider;
 
   if (!options.dryRun) {
-    saveConfig(resolvedRoot, {
+    const saved = saveConfig(resolvedRoot, {
       ...cfg,
       online: {
         ...online,
@@ -731,6 +741,9 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
         localFolder: { path: null },
       },
     });
+    try {
+      syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+    } catch (_) {}
     if (prevProjectId) {
       removeMachineProjectConfig(prevProjectId, options);
     }
