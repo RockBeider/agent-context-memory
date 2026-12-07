@@ -922,11 +922,12 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.5.1');
+    assert.strictEqual(distInfo.version, '0.6.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.5.1');
+    assert.strictEqual(sanitizedPkg.version, '0.6.0');
+    assert.strictEqual(sanitizedPkg.scripts['test:fast'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['build:viewer'], undefined);
@@ -936,7 +937,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.5.1 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.6.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -958,7 +959,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.5.1');
+    assert.strictEqual(dynInitAppVersion, '0.6.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -977,19 +978,19 @@ async function runTests() {
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
 
-    // 13. 버전 0.5.1 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.6.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.5.1');
-    assert.strictEqual(lockPkg.version, '0.5.1');
-    assert.strictEqual(lockPkg.packages[''].version, '0.5.1');
-    assert.strictEqual(ACM_MANIFEST.version, '0.5.1');
+    assert.strictEqual(rootPkg.version, '0.6.0');
+    assert.strictEqual(lockPkg.version, '0.6.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.6.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.6.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.5.1'));
+    assert.ok(bundleContent.includes('0.6.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
     ]) {
@@ -999,7 +1000,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.5.1 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.6.0 parity verified.');
 
     // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
     {
@@ -1043,10 +1044,10 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
     }
 
-    // 15. Phase 2: getViewerOverview v0.5.1 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    // 15. Phase 2: getViewerOverview v0.6.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
-      assert.strictEqual(ovMeta.acmVersion, '0.5.1');
+      assert.strictEqual(ovMeta.acmVersion, '0.6.0');
       assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
       assert.strictEqual(ovMeta.online.configured, false);
 
@@ -1116,7 +1117,7 @@ async function runTests() {
           fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch (_) {}
       }
-      console.log('[PASS] Phase 2 overview v0.5.1 meta, workspaces, and HTTP Cloud APIs verified.');
+      console.log('[PASS] Phase 2 overview v0.6.0 meta, workspaces, and HTTP Cloud APIs verified.');
     }
 
     // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증

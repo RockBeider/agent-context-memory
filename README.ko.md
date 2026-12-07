@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 10/10 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 13/13 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -316,9 +316,9 @@ npx agent-context-memory uninstall
       &#8226; Compact-First 1-Pane 드릴다운 &amp; Wide 2-Pane Split 레이아웃<br/>
       &#8226; IDE 다크/라이트 테마 &amp; CSS 변수 실시간 동기화<br/>
       &#8226; 4개 탭 (태스크, 패턴, ADR, 아카이브) + FTS 검색<br/>
-      &#8226; Task Hygiene 정리 배너, <code>완료 처리</code> / <code>삭제</code> 모달 &amp; <code>readOnly</code> 가드<br/>
+      &#8226; Task Hygiene 인라인 카드(<code>보류</code> / <code>삭제</code>), 원클릭 상태 필, <code>삭제</code> 확인 모달 &amp; <code>readOnly</code> 가드<br/>
       &#8226; <code>ui/message</code> 작업 위임 (<code>진행</code> / <code>재개</code> / <code>새 대화로 진행</code>)<br/>
-      &#8226; 상단 버전 배지, <code>roots/list</code> 워크스페이스 전환기 &amp; Cloud Sync 모달<br/>
+      &#8226; 상단 버전 배지, 영속 워크스페이스 레지스트리(<code>~/.acm/workspaces.json</code>)·<code>roots/list</code>·수동 경로 열기, 동적 언어 전환 &amp; <code>dataSignature</code> 자동 갱신<br/>
       &#8226; UI 미지원 MCP 클라이언트용 간결한 텍스트 요약 자동 폴백
     </td>
     <td width="50%" valign="top">
@@ -329,7 +329,7 @@ npx agent-context-memory uninstall
       &#8226; <code>Ctrl+C</code>로 즉시 종료 (백그라운드 데몬 없음)<br/>
       &#8226; Host/Origin 검증 + 세션별 CSRF 토큰 적용<br/>
       &#8226; 키보드 단축키 지원 (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
-      &#8226; 상단 버전 배지 &amp; Cloud Sync 모달 (상태 조회·Push/Pull, <code>readOnly</code> 가드)<br/>
+      &#8226; 상단 버전 배지, 포커스·가시 상태 <code>dataSignature</code> 자동 갱신(팝오버 토글·실시간 최종 갱신 시각) &amp; <code>readOnly</code> 가드<br/>
       &#8226; 태스크 생성/편집, Dry-Run Compact 모달 &amp; JSON/HTML 저장
     </td>
   </tr>
@@ -869,7 +869,7 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 # 변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection, online.includeCustomConfig, online.autoScrub, online.projectId
+# storage.markdownProjection, viewer.autoRefreshIntervalSec, online.includeCustomConfig, online.autoScrub, online.projectId
 
 # 저장소 레코드 수, 스키마 버전, DB 크기 및 보존 정책 확인
 npx agent-context-memory stats --json
@@ -1011,7 +1011,7 @@ npm run acm:cloud           # 온라인 멀티 PC 동기화 CLI 실행 (setup, s
 ```text
 agent-context-memory/
 ├── acm-template/               # 다른 프로젝트에 설치되는 깨끗한 템플릿 (영어 기본)
-│   ├── .agents/                # 예시 샘플(TSK-SAMPLE, P-00, LOG-00), acm/ 공간, 규칙·에이전트·스킬·훅
+│   ├── .agents/                # 격리된 acm/ 작업 공간 (ACM_GOVERNANCE.md, 예시 샘플 TSK-SAMPLE / P-00 / LOG-00)
 │   └── locales/ko/             # --lang=ko 선택 시 덧씌워지는 한국어 템플릿 오버레이
 ├── .agents/                    # 이 저장소 자체 개발에 사용하는 로컬 ACM 작업 공간
 ├── bin/                        # 통합 CLI 진입점 (agent-context-memory.js)
@@ -1020,6 +1020,8 @@ agent-context-memory/
 │   ├── i18n.cjs                # 외부 패키지 없는 영/한 메시지 처리기
 │   ├── locales/                # en.cjs (기본) 및 ko.cjs 문구 파일
 │   ├── acm-manifest.cjs        # 비파괴 설치/제거용 Manifest v2 자산 목록
+│   ├── agent-profiles.cjs      # 에이전트 프로파일 자동 탐색 및 진입 규칙 파일 선택
+│   ├── rule-composer.cjs       # 설치 설정 기반 모듈러 거버넌스 규칙·포인터 동적 조합기
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault & local-folder 제공자
@@ -1028,7 +1030,7 @@ agent-context-memory/
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)
 │   ├── ui-viewer.cjs           # 일회성 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)
 │   ├── viewer/                 # 공용 Read-Model, HTML 템플릿 및 오프라인 Preact UI 번들
-│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown 브리지, Git 동기화, Secret Scrubber
+│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, workspace-registry, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
 ├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, 동기화, 클라우드 동기화, MCP 자동 테스트
 ├── README.md                   # 영문 안내서 (기본)

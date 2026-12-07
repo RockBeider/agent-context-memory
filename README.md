@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 10/10 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 13/13 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -316,9 +316,9 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Compact-First 1-Pane drilldown &amp; Wide 2-Pane Split layout<br/>
       &#8226; Live IDE dark/light theme &amp; CSS variable sync<br/>
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
-      &#8226; Task Hygiene banners, <code>Mark Done</code> / <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
+      &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
       &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>)<br/>
-      &#8226; Header version badge, <code>roots/list</code> workspace switcher &amp; Cloud Sync modal<br/>
+      &#8226; Header version badge, persistent workspace registry (<code>~/.acm/workspaces.json</code>) with <code>roots/list</code> &amp; manual open, dynamic language sync &amp; <code>dataSignature</code> auto-refresh<br/>
       &#8226; Concise text summary fallback for non-UI MCP clients
     </td>
     <td width="50%" valign="top">
@@ -329,7 +329,7 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Stops immediately on <code>Ctrl+C</code> (no background daemon)<br/>
       &#8226; Host/Origin validation + per-session CSRF token<br/>
       &#8226; Keyboard navigation (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
-      &#8226; Header version badge &amp; Cloud Sync modal (status, push/pull, <code>readOnly</code> guard)<br/>
+      &#8226; Header version badge, focus/visibility <code>dataSignature</code> auto-refresh (popover toggle &amp; live last-synced timestamp) &amp; <code>readOnly</code> guard<br/>
       &#8226; Task create/edit, Dry-Run Compact modal &amp; JSON/HTML export
     </td>
   </tr>
@@ -869,7 +869,7 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 # Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection, online.includeCustomConfig, online.autoScrub, online.projectId
+# storage.markdownProjection, viewer.autoRefreshIntervalSec, online.includeCustomConfig, online.autoScrub, online.projectId
 
 # View store counts, schema version, DB size, and active retention policy
 npx agent-context-memory stats --json
@@ -1011,7 +1011,7 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 ```text
 agent-context-memory/
 ├── acm-template/               # Clean starter template installed into target projects (English default)
-│   ├── .agents/                # Safe samples (TSK-SAMPLE, P-00, LOG-00), acm/ workspace, rules/agents/skills, hooks
+│   ├── .agents/                # Isolated acm/ workspace (ACM_GOVERNANCE.md, safe samples TSK-SAMPLE / P-00 / LOG-00)
 │   └── locales/ko/             # Korean template overlay applied when --lang=ko is chosen
 ├── .agents/                    # ACM's own local workspace for developing this repo
 ├── bin/                        # Unified CLI entry point (agent-context-memory.js)
@@ -1020,6 +1020,8 @@ agent-context-memory/
 │   ├── i18n.cjs                # Zero-dependency EN/KO message resolver
 │   ├── locales/                # en.cjs (default) and ko.cjs message catalogs
 │   ├── acm-manifest.cjs        # Manifest v2 asset tracking for non-destructive install/uninstall
+│   ├── agent-profiles.cjs      # Agent profile auto-detection & entry rule file targeting
+│   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
@@ -1028,7 +1030,7 @@ agent-context-memory/
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
-│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, Markdown bridge, Git sync, Secret Scrubber
+│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
