@@ -869,7 +869,8 @@ ACM 메모리 DB CLI
   set <key> <value>           .agents/acm/config.json 설정 값 변경
                               변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
                               retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.markdownProjection
+                              retention.tombstoneRetentionDays, storage.markdownProjection,
+                              viewer.autoRefreshIntervalSec
   --json                      JSON 형식으로 출력
 `,
     statsHelp: `

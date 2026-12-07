@@ -6,9 +6,18 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
-const { loadConfig, normalizeRetentionConfig, validateRetentionValue } = require('../storage/config.cjs');
+const {
+  loadConfig,
+  normalizeRetentionConfig,
+  normalizeViewerConfig,
+  validateRetentionValue,
+  resolveConfigPath,
+  resolveDbPath,
+} = require('../storage/config.cjs');
+const { resolveTaskFiles, resolveMemoryFiles } = require('../storage/markdown-bridge.cjs');
 const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment } = require('../check-git.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
@@ -306,6 +315,73 @@ function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) 
 }
 
 /**
+ * Computes a lightweight mtimeMs:size signature string for a single file.
+ */
+function statFileSignature(filePath) {
+  if (!filePath) return 'missing';
+  try {
+    const stat = fs.statSync(filePath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch (_) {
+    return 'missing';
+  }
+}
+
+/**
+ * Computes a deterministic short signature reflecting SQLite (-wal/-shm) or Markdown storage metadata.
+ */
+function computeViewerDataSignature(rootDir = process.cwd(), { config = null, provider = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const cfg = config || loadConfig(resolvedRoot);
+  const effProvider = provider || (cfg && cfg.storage && cfg.storage.provider) || 'markdown';
+  const initialized = isAcmWorkspace(resolvedRoot);
+  const parts = [
+    `provider=${effProvider}`,
+    `init=${initialized ? '1' : '0'}`,
+    `config=${statFileSignature(resolveConfigPath(resolvedRoot))}`,
+  ];
+
+  if (effProvider === 'sqlite') {
+    const dbPath = resolveDbPath(resolvedRoot, cfg);
+    parts.push(
+      `db=${statFileSignature(dbPath)}`,
+      `wal=${statFileSignature(`${dbPath}-wal`)}`,
+      `shm=${statFileSignature(`${dbPath}-shm`)}`
+    );
+  } else {
+    const { taskFile, completedFile } = resolveTaskFiles(resolvedRoot);
+    const { changelogFile, patternsIndexFile, patternsDir } = resolveMemoryFiles(resolvedRoot);
+    parts.push(
+      `task=${statFileSignature(taskFile)}`,
+      `completed=${statFileSignature(completedFile)}`,
+      `changelog=${statFileSignature(changelogFile)}`,
+      `patternsIndex=${statFileSignature(patternsIndexFile)}`
+    );
+
+    let patternFiles = [];
+    try {
+      if (patternsDir && fs.existsSync(patternsDir) && fs.statSync(patternsDir).isDirectory()) {
+        patternFiles = fs
+          .readdirSync(patternsDir)
+          .filter((name) => /\.md$/i.test(name))
+          .sort((a, b) => a.localeCompare(b));
+      } else {
+        parts.push('patternsDir=missing');
+      }
+    } catch (_) {
+      parts.push('patternsDir=missing');
+    }
+
+    for (const fileName of patternFiles) {
+      parts.push(`pattern:${fileName}=${statFileSignature(path.join(patternsDir, fileName))}`);
+    }
+  }
+
+  const digest = crypto.createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 24);
+  return `${effProvider}:${initialized ? '1' : '0'}:${digest}`;
+}
+
+/**
  * Returns storage stats, retention policy, record counts, and Git metadata for the workspace.
  */
 function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
@@ -313,9 +389,12 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   const effLang = resolveLanguage(resolvedRoot, lang);
   const config = loadConfig(resolvedRoot);
   const retention = normalizeRetentionConfig(config.retention);
+  const viewerCfg = normalizeViewerConfig(config.viewer);
   const git = checkGitEnvironment(resolvedRoot);
   const onlineCfg = config && config.online && typeof config.online === 'object' ? config.online : {};
 
+  let overview = null;
+  let resolvedProvider = (config.storage && config.storage.provider) || 'markdown';
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     const stats = store.getStats();
@@ -324,18 +403,22 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
     const patArchived = Number(stats.patterns && stats.patterns.archived) || 0;
-    return {
+    resolvedProvider = stats.provider || resolvedProvider;
+    overview = {
       acmVersion: ACM_MANIFEST.version,
       rootDir: resolvedRoot,
       workspaceName: path.basename(resolvedRoot) || resolvedRoot,
       initialized: isAcmWorkspace(resolvedRoot),
       isPluginOrInternalDir: isIdeInternalOrPluginDir(resolvedRoot),
-      provider: stats.provider || (config.storage && config.storage.provider) || 'markdown',
+      provider: resolvedProvider,
       schemaVersion: String(stats.schemaVersion || ''),
       dbSizeBytes: Number(stats.dbSizeBytes) || 0,
       markdownProjection: Boolean(config.storage && config.storage.markdownProjection),
       language: effLang,
       retention,
+      viewer: {
+        autoRefreshIntervalSec: viewerCfg.autoRefreshIntervalSec,
+      },
       online: {
         configured: Boolean(onlineCfg.provider),
         provider: onlineCfg.provider || null,
@@ -374,6 +457,12 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   } finally {
     store.close();
   }
+  // Compute signature after store.close() so temporary read WAL/SHM activity is settled.
+  overview.dataSignature = computeViewerDataSignature(resolvedRoot, {
+    config,
+    provider: resolvedProvider,
+  });
+  return overview;
 }
 
 /**
@@ -830,6 +919,7 @@ module.exports = {
   isAcmWorkspace,
   isIdeInternalOrPluginDir,
   listViewerWorkspaces,
+  computeViewerDataSignature,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,

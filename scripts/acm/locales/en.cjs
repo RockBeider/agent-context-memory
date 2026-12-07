@@ -869,7 +869,8 @@ Subcommands:
   set <key> <value>           Update a setting in .agents/acm/config.json
                               Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
                               retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.markdownProjection
+                              retention.tombstoneRetentionDays, storage.markdownProjection,
+                              viewer.autoRefreshIntervalSec
   --json                      Output machine-readable JSON
 `,
     statsHelp: `

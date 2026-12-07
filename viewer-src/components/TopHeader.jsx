@@ -1,15 +1,14 @@
 /**
  * viewer-src/components/TopHeader.jsx
  *
- * 반응형 3단 상단 헤더 (CSS Grid 영역 배치):
+ * 반응형 2/3단 상단 헤더 (CSS Grid 영역 배치):
  * - Wide (>= 760px):
- *   1행: 브랜드(미니 로고 + ACM Local Viewer + 버전 + 저장소 배지) | 워크스페이스
- *   2행: 전체 검색창 | 직접 액션(Compact, Theme, Cloud[예정], + New Task, ...)
- *   3행: 언더라인 4탭 단독 배치
+ *   1행: 브랜드(미니 로고 + ACM Local Viewer) | 워크스페이스 | 우측 액션(+ 새 태스크, ...)
+ *   2행: 언더라인 4탭 | 전체 검색창
  * - Compact (< 760px, IDE 사이드 패널):
- *   1행: 브랜드(미니 로고 + ACM Memory + 버전) | Cloud[예정], + New, ...
+ *   1행: 브랜드(미니 로고 + ACM Memory) | 워크스페이스(고정) | 우측 액션(+ 새 작업, ...)
  *   2행: 전체 검색창
- *   3행: 언더라인 4탭 | 워크스페이스 전환기
+ *   3행: 언더라인 4탭
  */
 
 import { useEffect, useRef } from 'preact/hooks';
@@ -27,7 +26,7 @@ import {
   Moon,
   X,
 } from 'lucide-preact';
-import { fmt, fmtBytes } from '../utils.js';
+import { fmt, fmtBytes, formatSyncTime } from '../utils.js';
 
 function MiniAcmLogo() {
   return (
@@ -58,6 +57,9 @@ export function TopHeader({
   query,
   theme,
   moreOpen,
+  autoRefresh = true,
+  autoRefreshIntervalSec = 15,
+  lastSyncedAt = null,
   searchInputRef,
   onSelectTab,
   onQueryChange,
@@ -68,6 +70,7 @@ export function TopHeader({
   onToggleMore,
   onCloseMore,
   onRefresh,
+  onToggleAutoRefresh,
   onOpenCompact,
   onExportJson,
   onExportHtml,
@@ -110,13 +113,6 @@ export function TopHeader({
       ? `sqlite (${fmtBytes(overview.dbSizeBytes)})`
       : overview.provider
     : '-';
-  const storageBadgeText = overview
-    ? overview.provider === 'sqlite'
-      ? fmt(copy.storageSqliteBadge || 'SQLite · {size}', {
-          size: fmtBytes(overview.dbSizeBytes),
-        })
-      : copy.storageMarkdownBadge || 'Markdown'
-    : '';
   const retentionText = fmt(copy.retentionLabel, {
     days: ret.doneTaskFtsDays !== undefined ? ret.doneTaskFtsDays : 90,
     limit: ret.doneTaskProjectionLimit !== undefined ? ret.doneTaskProjectionLimit : 50,
@@ -137,6 +133,38 @@ export function TopHeader({
       (wsList.find((w) => w.active) && wsList.find((w) => w.active).name) ||
       '';
   const cloudSoonLabel = copy.cloudComingSoonShort || 'Soon';
+  const syncTimeText = formatSyncTime(lastSyncedAt || (overview && overview.generatedAt));
+  const isKo =
+    copy.refresh === '새로고침' ||
+    (overview && overview.initialized && overview.language === 'ko') ||
+    (!copy.refresh && config && config.lang === 'ko');
+  const lastUpdatedLabel =
+    copy.lastSyncedLabel &&
+    copy.lastSyncedLabel !== '동기화' &&
+    copy.lastSyncedLabel !== 'Synced'
+      ? copy.lastSyncedLabel
+      : isKo
+        ? '최종 갱신'
+        : 'Last Updated';
+  const autoRefreshLabel = copy.autoRefresh || (isKo ? '자동 갱신' : 'Auto-Refresh');
+  const autoRefreshIntervalTpl =
+    copy.autoRefreshInterval &&
+    copy.autoRefreshInterval !== '{sec}초' &&
+    copy.autoRefreshInterval !== '{sec}s'
+      ? copy.autoRefreshInterval
+      : isKo
+        ? '{sec}초마다 갱신'
+        : 'every {sec}s';
+  const autoRefreshIntervalText = fmt(autoRefreshIntervalTpl, {
+    sec: autoRefreshIntervalSec,
+  });
+  const metaAutoRefreshText = syncTimeText
+    ? `${syncTimeText} (${autoRefreshIntervalText})`
+    : autoRefreshIntervalText;
+  const autoRefreshTurnOnLabel =
+    copy.autoRefreshTurnOn || (isKo ? '자동 갱신 켜기' : 'Turn on Auto-Refresh');
+  const autoRefreshTurnOffLabel =
+    copy.autoRefreshTurnOff || (isKo ? '자동 갱신 끄기' : 'Turn off Auto-Refresh');
 
   return (
     <header class="top-header">
@@ -145,20 +173,12 @@ export function TopHeader({
           <MiniAcmLogo />
           <span class="brand-title-wide">{copy.appTitle}</span>
           <span class="brand-title-compact">{copy.appTitleCompact || 'ACM Memory'}</span>
-          <span class="meta-ver">v{acmVer}</span>
-          {storageBadgeText && (
-            <>
-              <span class="meta-sep header-wide-meta" aria-hidden="true">/</span>
-              <span class="meta-storage header-wide-meta">{storageBadgeText}</span>
-            </>
-          )}
-          {config.readOnly && <span class="mode-badge warn">{copy.readOnlyBadge}</span>}
         </div>
       </div>
 
       <div class="header-area-ws">
         {(wsList.length > 1 || wsName) && (
-          <span class="meta-sep header-wide-meta" aria-hidden="true">/</span>
+          <span class="meta-sep" aria-hidden="true">/</span>
         )}
         {wsList.length > 1 ? (
           <select
@@ -212,45 +232,6 @@ export function TopHeader({
       </div>
 
       <div class="header-area-actions" ref={moreWrapRef}>
-        {config.mode !== 'snapshot' && (
-          <button
-            type="button"
-            id="cloudSyncBtn"
-            class="btn btn-sm btn-coming-soon"
-            disabled
-            aria-disabled="true"
-            title={copy.cloudComingSoon}
-          >
-            <Cloud size={13} class="icon" />
-            <span>{copy.cloudShort || 'Cloud'}</span>
-            <span class="soon-badge">{cloudSoonLabel}</span>
-          </button>
-        )}
-
-        {!config.readOnly && (
-          <button
-            type="button"
-            id="compactBtn"
-            class="btn btn-sm header-wide-action"
-            onClick={onOpenCompact}
-            title={copy.compact}
-          >
-            <Database size={13} class="icon" />
-            <span>{copy.compact}</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          id="themeToggleBtn"
-          class="btn btn-sm header-wide-action"
-          onClick={onToggleTheme}
-          title={theme === 'dark' ? copy.modeThemeLight || copy.theme : copy.modeThemeDark || copy.theme}
-        >
-          {theme === 'dark' ? <Sun size={13} class="icon" /> : <Moon size={13} class="icon" />}
-          <span>{copy.theme}</span>
-        </button>
-
         {!config.readOnly && (
           <button
             type="button"
@@ -308,6 +289,12 @@ export function TopHeader({
                 <span>Host</span>
                 <span class="popover-meta-val">{badgeText}</span>
               </div>
+              {config.mode !== 'snapshot' && (
+                <div class="popover-meta-row" id="metaAutoRefreshRow">
+                  <span>{lastUpdatedLabel}</span>
+                  <span class="popover-meta-val">{metaAutoRefreshText}</span>
+                </div>
+              )}
             </div>
 
             {config.mode !== 'snapshot' && (
@@ -339,17 +326,37 @@ export function TopHeader({
             )}
 
             {config.mode !== 'snapshot' && (
-              <button
-                type="button"
-                class="menu-item"
-                onClick={() => {
-                  onCloseMore();
-                  onRefresh();
-                }}
-              >
-                <RefreshCw size={14} class="icon" />
-                <span>{copy.refresh}</span>
-              </button>
+              <div class="menu-item-row">
+                <button
+                  type="button"
+                  id="refreshBtn"
+                  class="menu-item menu-item-inline"
+                  onClick={() => {
+                    onCloseMore();
+                    onRefresh();
+                  }}
+                >
+                  <RefreshCw size={14} class="icon" />
+                  <span>{copy.refresh}</span>
+                </button>
+                {onToggleAutoRefresh && (
+                  <button
+                    type="button"
+                    id="autoRefreshToggleBtn"
+                    role="switch"
+                    aria-checked={Boolean(autoRefresh)}
+                    aria-label={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
+                    title={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
+                    class={`menu-toggle-btn ${autoRefresh ? 'is-on' : 'is-off'}`}
+                    onClick={onToggleAutoRefresh}
+                  >
+                    <span class="menu-toggle-label">{autoRefreshLabel}</span>
+                    <span class="toggle-track" aria-hidden="true">
+                      <span class="toggle-thumb" />
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
 
             {!config.readOnly && (

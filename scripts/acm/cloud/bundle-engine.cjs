@@ -15,6 +15,7 @@ const {
   DEFAULT_CONFIG,
   normalizeRetentionConfig,
   normalizeOnlineConfig,
+  normalizeViewerConfig,
 } = require('../storage/config.cjs');
 const { scrubText, scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
@@ -173,6 +174,7 @@ function extractSharedConfig(config = {}) {
       autoScrub: online.autoScrub !== false,
       customConfigPaths: [...online.customConfigPaths],
     },
+    viewer: normalizeViewerConfig(config.viewer),
   };
 }
 
@@ -194,6 +196,7 @@ function mergePulledConfig(localConfig = {}, remoteSharedConfig = {}) {
       ...(localConfig.sync && typeof localConfig.sync === 'object' ? localConfig.sync : {}),
     },
     online: normalizeOnlineConfig(localConfig.online),
+    viewer: normalizeViewerConfig(localConfig.viewer),
   };
 
   if (typeof localConfig.author === 'string' && localConfig.author.trim()) {
@@ -243,6 +246,10 @@ function mergePulledConfig(localConfig = {}, remoteSharedConfig = {}) {
           new Set(remOnline.customConfigPaths.map(normPosix).filter(Boolean))
         );
       }
+    }
+
+    if (remoteSharedConfig.viewer && typeof remoteSharedConfig.viewer === 'object') {
+      base.viewer = normalizeViewerConfig(remoteSharedConfig.viewer);
     }
   } else if (localConfig.language) {
     base.language = localConfig.language;

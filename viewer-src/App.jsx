@@ -13,9 +13,23 @@ import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
-import { buildTaskRunPrompt, fmt, fmtBytes } from './utils.js';
+import { buildTaskRunPrompt, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
+const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
+const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+
+function getInitialAutoRefresh(mode) {
+  if (mode === 'snapshot') return false;
+  if (mode !== 'mcp-app') {
+    try {
+      const saved = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
+      if (saved === '0' || saved === 'false') return false;
+      if (saved === '1' || saved === 'true') return true;
+    } catch (_) {}
+  }
+  return true;
+}
 
 function getInitialTheme(mode) {
   let initial = '';
@@ -103,6 +117,22 @@ export function App({ initialConfig }) {
     loading: false,
     errorMsg: '',
   });
+  const [autoRefresh, setAutoRefresh] = useState(() => getInitialAutoRefresh(initialConfig.mode));
+  const [bridgeReady, setBridgeReady] = useState(initialConfig.mode !== 'mcp-app');
+  const [lastSyncedAt, setLastSyncedAt] = useState(() =>
+    config.snapshot && config.snapshot.overview ? config.snapshot.overview.generatedAt || null : null
+  );
+
+  const rawViewerIntervalSec = Number(
+    overview && overview.viewer && overview.viewer.autoRefreshIntervalSec
+  );
+  const autoRefreshIntervalSec =
+    Number.isInteger(rawViewerIntervalSec) &&
+    rawViewerIntervalSec >= 5 &&
+    rawViewerIntervalSec <= 300
+      ? rawViewerIntervalSec
+      : DEFAULT_AUTO_REFRESH_INTERVAL_SEC;
+  const autoRefreshIntervalMs = autoRefreshIntervalSec * 1000;
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
@@ -111,6 +141,50 @@ export function App({ initialConfig }) {
   rootDirRef.current = rootDir;
   const configRef = useRef(config);
   configRef.current = config;
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const statusFilterRef = useRef(statusFilter);
+  statusFilterRef.current = statusFilter;
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const selectedUidRef = useRef(selectedUid);
+  selectedUidRef.current = selectedUid;
+
+  const hasBlockingModal = Boolean(
+    taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
+  );
+  const isMutating = Boolean(statusUpdating || dispatching);
+
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
+  const bridgeReadyRef = useRef(bridgeReady);
+  bridgeReadyRef.current = bridgeReady;
+  const hasBlockingModalRef = useRef(hasBlockingModal);
+  hasBlockingModalRef.current = hasBlockingModal;
+  const isMutatingRef = useRef(isMutating);
+  isMutatingRef.current = isMutating;
+  const syncEpochRef = useRef(0);
+  const lastKnownSigRef = useRef(
+    config.snapshot && config.snapshot.overview && config.snapshot.overview.dataSignature
+      ? config.snapshot.overview.dataSignature
+      : ''
+  );
+  const autoRefreshCtrlRef = useRef(null);
+  const prevBlockingModalRef = useRef(hasBlockingModal);
+
+  const applyOverview = useCallback((nextOverview) => {
+    if (!nextOverview) return;
+    setOverview(nextOverview);
+    setLastSyncedAt(nextOverview.generatedAt || new Date().toISOString());
+    if (typeof nextOverview.dataSignature === 'string' && nextOverview.dataSignature) {
+      lastKnownSigRef.current = nextOverview.dataSignature;
+      if (autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.setSignature(nextOverview.dataSignature);
+      }
+    }
+  }, []);
+  const applyOverviewRef = useRef(applyOverview);
+  applyOverviewRef.current = applyOverview;
 
   const isUninitializedWorkspace = Boolean(overview && overview.initialized === false);
   const isPluginOrInternalDir = Boolean(overview && overview.isPluginOrInternalDir);
@@ -175,7 +249,7 @@ export function App({ initialConfig }) {
         if (sc.readOnly !== undefined) {
           setConfig((prev) => ({ ...prev, readOnly: Boolean(sc.readOnly) }));
         }
-        if (sc.overview) setOverview(sc.overview);
+        if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
         if (sc.status) setStatusFilter(sc.status);
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
@@ -222,6 +296,7 @@ export function App({ initialConfig }) {
   );
 
   const refreshAll = useCallback(async () => {
+    syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
       if (configRef.current.mode === 'mcp-app') {
@@ -235,12 +310,12 @@ export function App({ initialConfig }) {
         }
       }
       const ov = await transport.loadOverview();
-      if (ov) setOverview(ov);
+      if (ov) applyOverview(ov);
       await loadList(tab, statusFilter, query);
     } catch (err) {
       setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
-  }, [transport, loadList, tab, statusFilter, query]);
+  }, [transport, loadList, tab, statusFilter, query, applyOverview]);
 
   // 초기 마운트 연결 및 로드
   useEffect(() => {
@@ -248,6 +323,8 @@ export function App({ initialConfig }) {
       mcpBridge
         .connect()
         .then(async () => {
+          bridgeReadyRef.current = true;
+          setBridgeReady(true);
           if (!mcpBridge.hasInitialToolResult()) {
             const wsRes = await transport.loadWorkspaces().catch(() => null);
             if (wsRes && Array.isArray(wsRes.workspaces)) {
@@ -267,6 +344,62 @@ export function App({ initialConfig }) {
     refreshAll();
     return undefined;
   }, [initialConfig.mode, mcpBridge]);
+
+  // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
+  useEffect(() => {
+    if (config.mode === 'snapshot') return undefined;
+
+    const ctrl = createAutoRefreshController({
+      intervalMs: autoRefreshIntervalMs,
+      minTriggerGapMs: 1000,
+      maxBackoffMs: 60000,
+      canPoll: () =>
+        configRef.current.mode !== 'snapshot' &&
+        autoRefreshRef.current &&
+        bridgeReadyRef.current &&
+        !hasBlockingModalRef.current &&
+        !isMutatingRef.current,
+      fetchOverview: () => transport.loadOverview(),
+      getEpoch: () => syncEpochRef.current,
+      onSignatureChanged: async (nextOv) => {
+        applyOverviewRef.current(nextOv);
+        await loadList(
+          tabRef.current,
+          statusFilterRef.current,
+          queryRef.current,
+          selectedUidRef.current
+        );
+      },
+    });
+
+    if (lastKnownSigRef.current) {
+      ctrl.setSignature(lastKnownSigRef.current);
+    }
+    autoRefreshCtrlRef.current = ctrl;
+    ctrl.start();
+
+    return () => {
+      ctrl.stop();
+      if (autoRefreshCtrlRef.current === ctrl) {
+        autoRefreshCtrlRef.current = null;
+      }
+    };
+  }, [config.mode, transport, loadList, autoRefreshIntervalMs]);
+
+  // 편집/확인 모달이 닫히면 대기 중이던 변경 여부를 즉시 확인
+  useEffect(() => {
+    const wasBlocking = prevBlockingModalRef.current;
+    prevBlockingModalRef.current = hasBlockingModal;
+    if (
+      wasBlocking &&
+      !hasBlockingModal &&
+      autoRefreshRef.current &&
+      bridgeReadyRef.current &&
+      autoRefreshCtrlRef.current
+    ) {
+      autoRefreshCtrlRef.current.checkNow({ reason: 'modal-close' });
+    }
+  }, [hasBlockingModal]);
 
   // 탭/필터/검색어 변경 시 디바운스 로드 (초기 마운트 이후)
   const didMountRef = useRef(false);
@@ -471,7 +604,7 @@ export function App({ initialConfig }) {
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null });
     setBanner({ msg: '', isErr: false, actionItem: null });
-    if (res.overview) setOverview(res.overview);
+    if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid);
@@ -492,7 +625,7 @@ export function App({ initialConfig }) {
         idOrCode: item.code,
         status: nextStatus,
       });
-      if (res.overview) setOverview(res.overview);
+      if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, res.task ? res.task.uid : item.uid);
     } catch (err) {
       const msg =
@@ -567,7 +700,7 @@ export function App({ initialConfig }) {
           loading: false,
           errorMsg: '',
         });
-        if (res.overview) setOverview(res.overview);
+        if (res.overview) applyOverview(res.overview);
         setMobileDetailOpen(false);
         await loadList(tab, statusFilter, query, null);
         setBanner({
@@ -585,7 +718,7 @@ export function App({ initialConfig }) {
           loading: false,
           errorMsg: '',
         });
-        if (res.overview) setOverview(res.overview);
+        if (res.overview) applyOverview(res.overview);
         await loadList(tab, statusFilter, query, res.task ? res.task.uid : task.uid);
         setBanner({
           msg: fmt(copy.taskCompletedBanner, { code: task.code }),
@@ -647,6 +780,11 @@ export function App({ initialConfig }) {
 
   async function handleSwitchWorkspace(nextRootDir) {
     if (!nextRootDir || nextRootDir === rootDirRef.current) return;
+    syncEpochRef.current += 1;
+    lastKnownSigRef.current = '';
+    if (autoRefreshCtrlRef.current) {
+      autoRefreshCtrlRef.current.resetSignature();
+    }
     rootDirRef.current = nextRootDir;
     setRootDir(nextRootDir);
     setSelectedUid(null);
@@ -661,6 +799,11 @@ export function App({ initialConfig }) {
     setWsPicker((prev) => ({ ...prev, loading: true, errorMsg: '' }));
     try {
       const res = await transport.openWorkspace(trimmed);
+      syncEpochRef.current += 1;
+      lastKnownSigRef.current = '';
+      if (autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.resetSignature();
+      }
       if (res && res.activeRootDir) {
         rootDirRef.current = res.activeRootDir;
         setRootDir(res.activeRootDir);
@@ -669,7 +812,7 @@ export function App({ initialConfig }) {
         setWorkspaces(res.workspaces);
       }
       if (res && res.overview) {
-        setOverview(res.overview);
+        applyOverview(res.overview);
       }
       setSelectedUid(null);
       setMobileDetailOpen(false);
@@ -715,6 +858,22 @@ export function App({ initialConfig }) {
     }
   }
 
+  const handleToggleAutoRefresh = useCallback(() => {
+    setAutoRefresh((prev) => {
+      const next = !prev;
+      autoRefreshRef.current = next;
+      if (initialConfig.mode !== 'mcp-app') {
+        try {
+          window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
+        } catch (_) {}
+      }
+      if (next && bridgeReadyRef.current && autoRefreshCtrlRef.current) {
+        autoRefreshCtrlRef.current.checkNow({ reason: 'toggle' });
+      }
+      return next;
+    });
+  }, [initialConfig.mode]);
+
   const workspaceNotice =
     !banner.msg && isUninitializedWorkspace
       ? isPluginOrInternalDir
@@ -734,6 +893,9 @@ export function App({ initialConfig }) {
         query={query}
         theme={theme}
         moreOpen={moreOpen}
+        autoRefresh={autoRefresh}
+        autoRefreshIntervalSec={autoRefreshIntervalSec}
+        lastSyncedAt={lastSyncedAt}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
           setTab(nextTab);
@@ -763,6 +925,7 @@ export function App({ initialConfig }) {
         onToggleMore={() => setMoreOpen((v) => !v)}
         onCloseMore={() => setMoreOpen(false)}
         onRefresh={refreshAll}
+        onToggleAutoRefresh={handleToggleAutoRefresh}
         onOpenCompact={handleOpenCompact}
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}

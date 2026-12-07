@@ -16,6 +16,10 @@ const RETENTION_KEYS = [
   'tombstoneRetentionDays',
 ];
 
+const MIN_VIEWER_REFRESH_SEC = 5;
+const MAX_VIEWER_REFRESH_SEC = 300;
+const DEFAULT_VIEWER_REFRESH_SEC = 15;
+
 const DEFAULT_CONFIG = {
   version: 1,
   storage: {
@@ -50,6 +54,9 @@ const DEFAULT_CONFIG = {
     localFolder: {
       path: null,
     },
+  },
+  viewer: {
+    autoRefreshIntervalSec: DEFAULT_VIEWER_REFRESH_SEC,
   },
 };
 
@@ -154,6 +161,47 @@ function normalizeRetentionConfig(rawRetention) {
     normalized[key] = check.valid ? check.value : DEFAULT_CONFIG.retention[key];
   }
   return normalized;
+}
+
+/**
+ * Validates the viewer auto-refresh polling interval in seconds (integer in [5, 300]).
+ */
+function validateViewerRefreshIntervalSec(rawValue) {
+  if (rawValue === null || rawValue === undefined || typeof rawValue === 'boolean') {
+    return { valid: false, value: null, error: 'Invalid integer value for viewer.autoRefreshIntervalSec' };
+  }
+  const str = typeof rawValue === 'string' ? rawValue.trim() : String(rawValue);
+  if (!/^[0-9]+$/.test(str)) {
+    return {
+      valid: false,
+      value: null,
+      error: `Invalid integer value for viewer.autoRefreshIntervalSec: ${rawValue}`,
+    };
+  }
+  const num = Number(str);
+  if (
+    !Number.isSafeInteger(num) ||
+    num < MIN_VIEWER_REFRESH_SEC ||
+    num > MAX_VIEWER_REFRESH_SEC
+  ) {
+    return {
+      valid: false,
+      value: null,
+      error: `viewer.autoRefreshIntervalSec must be an integer between ${MIN_VIEWER_REFRESH_SEC} and ${MAX_VIEWER_REFRESH_SEC}`,
+    };
+  }
+  return { valid: true, value: num, error: null };
+}
+
+/**
+ * Normalizes the viewer config object, falling back to DEFAULT_VIEWER_REFRESH_SEC on missing/invalid fields.
+ */
+function normalizeViewerConfig(rawViewer) {
+  const src = isPlainObject(rawViewer) ? rawViewer : {};
+  const check = validateViewerRefreshIntervalSec(src.autoRefreshIntervalSec);
+  return {
+    autoRefreshIntervalSec: check.valid ? check.value : DEFAULT_VIEWER_REFRESH_SEC,
+  };
 }
 
 const SQLITE_WARNING_FILTER_INSTALLED = Symbol.for('acm.sqliteWarningFilterInstalled');
@@ -342,6 +390,7 @@ function loadConfig(rootDir) {
     const merged = deepMerge(DEFAULT_CONFIG, parsed);
     merged.retention = normalizeRetentionConfig(merged.retention);
     merged.online = normalizeOnlineConfig(merged.online);
+    merged.viewer = normalizeViewerConfig(merged.viewer);
     if (
       isLegacyConfig &&
       (!parsed || !parsed.storage || !parsed.storage.dbPath) &&
@@ -411,6 +460,7 @@ function saveConfig(rootDir, config = {}) {
       shareCompletedTasks: Boolean(merged.sync.shareCompletedTasks),
     },
     online: normalizeOnlineConfig(merged.online),
+    viewer: normalizeViewerConfig(merged.viewer),
   };
 
   const explicitLang = normalizeLanguage(config.language || merged.language);
@@ -469,8 +519,13 @@ function resolveDefaultAuthor(config) {
 module.exports = {
   DEFAULT_CONFIG,
   RETENTION_KEYS,
+  MIN_VIEWER_REFRESH_SEC,
+  MAX_VIEWER_REFRESH_SEC,
+  DEFAULT_VIEWER_REFRESH_SEC,
   validateRetentionValue,
   normalizeRetentionConfig,
+  validateViewerRefreshIntervalSec,
+  normalizeViewerConfig,
   normalizeOnlineConfig,
   suppressSqliteExperimentalWarning,
   loadNodeSqlite,

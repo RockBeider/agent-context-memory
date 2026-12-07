@@ -18,6 +18,7 @@ const {
   resolveMetaPath,
   RETENTION_KEYS,
   validateRetentionValue,
+  validateViewerRefreshIntervalSec,
 } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { generateShortCode, toDisplayStatus } = require('./storage/id-utils.cjs');
@@ -1405,6 +1406,7 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  online.projectId           : ${(cfg.online && cfg.online.projectId) || 'auto'}`,
       `  online.includeCustomConfig : ${Boolean(cfg.online && cfg.online.includeCustomConfig)}`,
       `  online.autoScrub           : ${cfg.online ? cfg.online.autoScrub !== false : true}`,
+      `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
     ];
     emitOutput(flags, cfg, lines);
     return 0;
@@ -1536,6 +1538,27 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       flags,
       { ok: true, key, value: boolVal, config: saved },
       tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'viewer.autoRefreshIntervalSec') {
+    const check = validateViewerRefreshIntervalSec(rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      viewer: {
+        ...(cfg.viewer || {}),
+        autoRefreshIntervalSec: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(check.value) })
     );
     return 0;
   }

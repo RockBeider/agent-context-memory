@@ -151,3 +151,185 @@ export function buildTaskRunPrompt(task, lang = 'en') {
   );
   return lines.join('\n');
 }
+
+/**
+ * ISO 타임스탬프 또는 Date 값을 로컬 HH:MM:SS 시계 문자열로 포맷한다.
+ */
+export function formatSyncTime(value) {
+  if (!value) return '';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+/**
+ * window.focus, visibilitychange 및 가시 상태·모달 닫힘 조건부 경량 폴링을 제어한다.
+ * dataSignature 불변 시 콜백을 호출하지 않아 불필요한 리렌더링을 방지한다.
+ */
+export function createAutoRefreshController(options = {}) {
+  const {
+    intervalMs = 15000,
+    minTriggerGapMs = 1000,
+    maxBackoffMs = 60000,
+    canPoll = () => true,
+    fetchOverview = async () => null,
+    onSignatureChanged = null,
+    onSyncChecked = null,
+    getEpoch = () => 0,
+    now = () => Date.now(),
+    win = typeof window !== 'undefined' ? window : null,
+    doc = typeof document !== 'undefined' ? document : null,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout,
+  } = options;
+
+  let started = false;
+  let inFlight = false;
+  let lastSignature = '';
+  let lastTriggerAt = 0;
+  let consecutiveErrors = 0;
+  let timerId = null;
+
+  function clearTimer() {
+    if (timerId !== null) {
+      clearTimeoutFn(timerId);
+      timerId = null;
+    }
+  }
+
+  function getNextDelay() {
+    if (consecutiveErrors <= 0) return intervalMs;
+    return Math.min(maxBackoffMs, intervalMs * Math.pow(2, consecutiveErrors));
+  }
+
+  function scheduleNext() {
+    clearTimer();
+    if (!started) return;
+    timerId = setTimeoutFn(() => {
+      timerId = null;
+      checkNow({ reason: 'poll' });
+    }, getNextDelay());
+  }
+
+  async function checkNow({ force = false, reason = 'poll' } = {}) {
+    if (inFlight) {
+      return { skipped: true, reason: 'in-flight' };
+    }
+    if (!force) {
+      if (typeof canPoll === 'function' && !canPoll()) {
+        if (started) scheduleNext();
+        return { skipped: true, reason: 'paused' };
+      }
+      if (doc && doc.visibilityState === 'hidden') {
+        if (started) scheduleNext();
+        return { skipped: true, reason: 'hidden' };
+      }
+      if (reason !== 'poll' && lastTriggerAt > 0 && now() - lastTriggerAt < minTriggerGapMs) {
+        return { skipped: true, reason: 'throttled' };
+      }
+    }
+
+    clearTimer();
+    lastTriggerAt = now();
+    inFlight = true;
+    const startEpoch = typeof getEpoch === 'function' ? getEpoch() : 0;
+
+    try {
+      const ov = await fetchOverview();
+      const endEpoch = typeof getEpoch === 'function' ? getEpoch() : 0;
+      if (endEpoch !== startEpoch) {
+        return { skipped: true, reason: 'stale-epoch' };
+      }
+      consecutiveErrors = 0;
+      if (!ov || typeof ov !== 'object') {
+        return { changed: false };
+      }
+      const nextSig = typeof ov.dataSignature === 'string' ? ov.dataSignature : '';
+      if (!nextSig) {
+        if (onSyncChecked) onSyncChecked(ov, { changed: false, reason });
+        return { changed: false };
+      }
+      if (!lastSignature) {
+        lastSignature = nextSig;
+        if (onSyncChecked) onSyncChecked(ov, { changed: false, initialized: true, reason });
+        return { changed: false, initialized: true, signature: nextSig };
+      }
+      if (nextSig === lastSignature) {
+        if (onSyncChecked) onSyncChecked(ov, { changed: false, reason });
+        return { changed: false, signature: nextSig };
+      }
+      lastSignature = nextSig;
+      if (onSignatureChanged) {
+        await onSignatureChanged(ov, { reason });
+      }
+      if (onSyncChecked) onSyncChecked(ov, { changed: true, reason });
+      return { changed: true, signature: nextSig };
+    } catch (_) {
+      consecutiveErrors += 1;
+      return { error: true, consecutiveErrors };
+    } finally {
+      inFlight = false;
+      if (started) scheduleNext();
+    }
+  }
+
+  function onFocus() {
+    if (!started) return;
+    consecutiveErrors = 0;
+    checkNow({ reason: 'focus' });
+  }
+
+  function onVisibilityChange() {
+    if (!started) return;
+    if (doc && doc.visibilityState === 'hidden') return;
+    consecutiveErrors = 0;
+    checkNow({ reason: 'visibility' });
+  }
+
+  return {
+    start() {
+      if (started) return;
+      started = true;
+      if (win && typeof win.addEventListener === 'function') {
+        win.addEventListener('focus', onFocus);
+      }
+      if (doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      scheduleNext();
+    },
+    stop() {
+      if (!started) return;
+      started = false;
+      clearTimer();
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('focus', onFocus);
+      }
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    },
+    checkNow,
+    setSignature(sig) {
+      if (typeof sig === 'string' && sig) {
+        lastSignature = sig;
+        consecutiveErrors = 0;
+      }
+    },
+    resetSignature() {
+      lastSignature = '';
+      consecutiveErrors = 0;
+    },
+    getState() {
+      return {
+        started,
+        inFlight,
+        lastSignature,
+        consecutiveErrors,
+      };
+    },
+  };
+}

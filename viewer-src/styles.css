@@ -160,13 +160,13 @@ button, input, select, textarea {
   border-bottom: 1px solid var(--border);
   padding: 10px 12px 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
-    "brand actions"
-    "search search"
-    "tabs ws";
+    "brand ws actions"
+    "search search search"
+    "tabs tabs tabs";
   align-items: center;
-  gap: 8px;
+  gap: 8px 6px;
   flex-shrink: 0;
   z-index: 20;
 }
@@ -181,11 +181,14 @@ button, input, select, textarea {
 
 .header-area-ws {
   grid-area: ws;
-  justify-self: end;
+  justify-self: start;
   display: flex;
   align-items: center;
+  gap: 6px;
   min-width: 0;
-  padding-bottom: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding-bottom: 0;
 }
 
 .header-area-search {
@@ -293,17 +296,17 @@ button, input, select, textarea {
 
 .ws-text {
   display: block;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 12px;
+  line-height: 22px;
   font-weight: 500;
   color: var(--subtle);
-  max-width: 120px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .ws-select {
-  max-width: 140px;
+  max-width: 100%;
   height: 22px;
   padding: 0 4px;
   border-radius: 5px;
@@ -626,6 +629,78 @@ button, input, select, textarea {
 
 .menu-item-label {
   flex: 1;
+}
+
+.menu-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.menu-item-inline {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.menu-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.menu-toggle-btn:hover {
+  background: var(--surface-elevated);
+  color: var(--fg);
+}
+
+.menu-toggle-btn.is-on {
+  color: var(--fg);
+}
+
+.toggle-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.menu-toggle-btn.is-on .toggle-track {
+  background: var(--primary);
+}
+
+.toggle-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.15s ease;
+}
+
+.menu-toggle-btn.is-on .toggle-thumb {
+  transform: translateX(12px);
 }
 
 .menu-divider {
@@ -1515,9 +1590,9 @@ button, input, select, textarea {
 
   .header-area-search {
     justify-self: end;
-    width: 100%;
-    min-width: 220px;
-    max-width: 340px;
+    width: clamp(330px, 38cqi, 510px);
+    min-width: 330px;
+    max-width: 510px;
     padding-bottom: 6px;
   }
 
