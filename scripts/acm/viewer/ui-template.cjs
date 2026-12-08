@@ -247,6 +247,13 @@ const UI_COPY = {
     autoRefreshTurnOn: 'Turn on Auto-Refresh',
     autoRefreshTurnOff: 'Turn off Auto-Refresh',
     lastSyncedLabel: 'Last Updated',
+    copyRunPrompt: 'Copy Run Prompt',
+    copyResumePrompt: 'Copy Resume Prompt',
+    runPromptCopied: 'Copied execution prompt for {code}. Paste it into a conversation to run.',
+    copyPromptFailed: 'Failed to copy execution prompt to clipboard.',
+    globalViewRunHint: 'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.',
+    openFileUnsupportedHint: 'This host surface does not support opening workspace files directly. Use Copy to copy the file path instead.',
+    openFileFailedHint: 'Could not open "{path}" in the side pane. Verify the file exists or use Copy instead.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -415,6 +422,13 @@ const UI_COPY = {
     autoRefreshTurnOn: '자동 갱신 켜기',
     autoRefreshTurnOff: '자동 갱신 끄기',
     lastSyncedLabel: '최종 갱신',
+    copyRunPrompt: '실행 프롬프트 복사',
+    copyResumePrompt: '재개 프롬프트 복사',
+    runPromptCopied: '태스크 {code} 실행 프롬프트를 복사했습니다. 대화창에 붙여넣어 실행하세요.',
+    copyPromptFailed: '실행 프롬프트를 클립보드에 복사하지 못했습니다.',
+    globalViewRunHint: '전역 사이드바 뷰에서는 대화 직접 전송과 파일 열기가 지원되지 않습니다. 프롬프트를 복사해 대화창에 붙여넣거나 대화 내 Side Panel에서 바로 실행하세요.',
+    openFileUnsupportedHint: '현재 호스트 표면에서는 워크스페이스 파일 직접 열기를 지원하지 않습니다. 복사 버튼으로 경로를 복사해 사용하세요.',
+    openFileFailedHint: '사이드 패널에서 "{path}" 파일을 열지 못했습니다. 파일 존재 여부를 확인하거나 복사 버튼을 사용하세요.',
   },
 };
 

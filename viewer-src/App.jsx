@@ -13,7 +13,7 @@ import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
-import { buildTaskRunPrompt, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
+import { buildTaskRunPrompt, copyToClipboard, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
@@ -108,6 +108,7 @@ export function App({ initialConfig }) {
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
   const [dispatching, setDispatching] = useState(false);
@@ -677,6 +678,56 @@ export function App({ initialConfig }) {
     }
   }
 
+  async function handleCopyRunPrompt(task) {
+    if (!task) return false;
+    const prompt = buildTaskRunPrompt(task, activeLang);
+    const ok = await copyToClipboard(prompt);
+    if (ok) {
+      setBanner({
+        msg: fmt(
+          copy.runPromptCopied ||
+            'Copied execution prompt for {code}. Paste it into a conversation to run.',
+          { code: task.code }
+        ),
+        isErr: false,
+        actionItem: null,
+      });
+    } else {
+      setBanner({
+        msg: copy.copyPromptFailed || 'Failed to copy execution prompt to clipboard.',
+        isErr: true,
+        actionItem: null,
+      });
+    }
+    return ok;
+  }
+
+  async function handleOpenWorkspaceFile(filePath) {
+    if (!mcpBridge || !rootDir || !filePath) return;
+    const res = await mcpBridge.openWorkspaceFile(rootDir, filePath);
+    if (res && res.ok) return;
+    if (res && res.reason === 'unsupported') {
+      setAuxPaneUnsupported(true);
+      setBanner({
+        msg:
+          copy.openFileUnsupportedHint ||
+          'This host surface does not support opening workspace files directly. Use Copy to copy the file path instead.',
+        isErr: true,
+        actionItem: null,
+      });
+      return;
+    }
+    setBanner({
+      msg: fmt(
+        copy.openFileFailedHint ||
+          'Could not open "{path}" in the side pane. Verify the file exists or use Copy instead.',
+        { path: filePath }
+      ),
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   function openConfirmModal(mode, task, suggestedCommitSha = '') {
     if (!task || effectiveReadOnlyRef.current) return;
     setConfirmModal({
@@ -1095,8 +1146,21 @@ export function App({ initialConfig }) {
           statusUpdating={statusUpdating}
           canRunTask={
             config.mode === 'mcp-app' &&
+            bridgeReady &&
             !effectiveReadOnly &&
             Boolean(hostCapabilities.message)
+          }
+          canCopyRunPrompt={
+            config.mode === 'mcp-app' &&
+            bridgeReady &&
+            !effectiveReadOnly &&
+            !hostCapabilities.message
+          }
+          canOpenWorkspaceFile={
+            config.mode === 'mcp-app' &&
+            bridgeReady &&
+            Boolean(hostCapabilities.message) &&
+            !auxPaneUnsupported
           }
           dispatching={dispatching}
           suggestion={selectedSuggestion}
@@ -1104,10 +1168,9 @@ export function App({ initialConfig }) {
           onEditTask={(t) => setTaskModal({ open: true, editingTask: t })}
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
+          onCopyRunPrompt={handleCopyRunPrompt}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
-          onOpenWorkspaceFile={(filePath) => {
-            if (mcpBridge) mcpBridge.openWorkspaceFile(rootDir, filePath);
-          }}
+          onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
 

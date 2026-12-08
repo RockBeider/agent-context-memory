@@ -44,8 +44,13 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
       const entry = pending.get(msg.id);
       pending.delete(msg.id);
       clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new Error(msg.error.message || 'MCP App RPC error'));
-      else entry.resolve(msg.result);
+      if (msg.error) {
+        const rpcErr = new Error(msg.error.message || 'MCP App RPC error');
+        if (msg.error.code !== undefined) rpcErr.code = msg.error.code;
+        entry.reject(rpcErr);
+      } else {
+        entry.resolve(msg.result);
+      }
       return;
     }
 
@@ -149,13 +154,24 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
       const text = res && res.content && res.content[0] && res.content[0].text;
       return text ? JSON.parse(text) : {};
     },
-    openWorkspaceFile(rootDir, relPath) {
-      if (!rootDir || !relPath) return;
+    async openWorkspaceFile(rootDir, relPath) {
+      if (!rootDir || !relPath) return { ok: false, reason: 'invalid_path' };
       const uri = toFileUri(rootDir, relPath);
-      request('com.google.antigravity/toggle-aux-pane', {
-        tabType: 'fileView',
-        uri,
-      }).catch(() => {});
+      try {
+        const res = await request('com.google.antigravity/toggle-aux-pane', {
+          tabType: 'fileView',
+          uri,
+        });
+        if (res && res.isError) {
+          return { ok: false, reason: 'host_error' };
+        }
+        return { ok: true };
+      } catch (err) {
+        const code = err && typeof err.code === 'number' ? err.code : null;
+        const msg = err && err.message ? String(err.message) : '';
+        const unsupported = code === -32601 || /method not found/i.test(msg);
+        return { ok: false, reason: unsupported ? 'unsupported' : 'error', error: msg };
+      }
     },
     async sendMessage(text, { target = 'current' } = {}) {
       const messageText = String(text || '').trim();

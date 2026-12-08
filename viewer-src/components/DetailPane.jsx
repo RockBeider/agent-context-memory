@@ -43,17 +43,21 @@ export function DetailPane({
   copy,
   statusUpdating,
   canRunTask,
+  canCopyRunPrompt = false,
+  canOpenWorkspaceFile = true,
   dispatching,
   suggestion,
   onBack,
   onEditTask,
   onQuickStatusChange,
   onRunTask,
+  onCopyRunPrompt,
   onRequestDelete,
   onOpenWorkspaceFile,
 }) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
+  const [copiedPromptCode, setCopiedPromptCode] = useState('');
 
   if (!item) {
     return (
@@ -70,10 +74,17 @@ export function DetailPane({
   const canDelete =
     !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
-  const canOpenFile = config.mode === 'mcp-app' && Boolean(rootDir);
+  const canOpenFile =
+    config.mode === 'mcp-app' && Boolean(rootDir) && canOpenWorkspaceFile !== false;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
     Boolean(canRunTask) &&
+    item.kind === 'task' &&
+    ['todo', 'paused', 'in_progress'].includes(item.status) &&
+    !item.archivedAt;
+  const showRunFallback =
+    !showRunActions &&
+    Boolean(canCopyRunPrompt) &&
     item.kind === 'task' &&
     ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
@@ -98,6 +109,16 @@ export function DetailPane({
     if (ok) {
       setCopiedFile(filePath);
       setTimeout(() => setCopiedFile((prev) => (prev === filePath ? '' : prev)), 1200);
+    }
+  }
+
+  async function handleCopyPrompt() {
+    if (!onCopyRunPrompt) return;
+    const ok = await onCopyRunPrompt(item);
+    if (ok) {
+      const code = item.code;
+      setCopiedPromptCode(code);
+      setTimeout(() => setCopiedPromptCode((prev) => (prev === code ? '' : prev)), 1500);
     }
   }
 
@@ -324,6 +345,38 @@ export function DetailPane({
                 <span>{copy.runTaskNewChat || 'Run in New Chat'}</span>
               </button>
             </div>
+          )}
+
+          {showRunFallback && (
+            <section
+              class="task-run-fallback"
+              role="region"
+              aria-label={copy.copyRunPrompt || 'Copy Run Prompt'}
+            >
+              <button
+                type="button"
+                class="btn btn-primary-outline task-run-copy-btn"
+                disabled={statusUpdating}
+                onClick={handleCopyPrompt}
+              >
+                {copiedPromptCode === item.code ? (
+                  <Check size={13} class="icon" />
+                ) : (
+                  <Copy size={13} class="icon" />
+                )}
+                <span>
+                  {copiedPromptCode === item.code
+                    ? copy.copied || 'Copied'
+                    : isResumeState
+                      ? copy.copyResumePrompt || 'Copy Resume Prompt'
+                      : copy.copyRunPrompt || 'Copy Run Prompt'}
+                </span>
+              </button>
+              <p class="task-run-fallback-hint">
+                {copy.globalViewRunHint ||
+                  'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.'}
+              </p>
+            </section>
           )}
 
           {item.kind === 'task' && item.status === 'ready' && (

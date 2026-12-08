@@ -678,6 +678,13 @@ async function runTests() {
       'autoRefreshTurnOn',
       'autoRefreshTurnOff',
       'lastSyncedLabel',
+      'copyRunPrompt',
+      'copyResumePrompt',
+      'runPromptCopied',
+      'copyPromptFailed',
+      'globalViewRunHint',
+      'openFileUnsupportedHint',
+      'openFileFailedHint',
     ];
     assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
     for (const k of runCopyKeys) {
@@ -701,9 +708,12 @@ async function runTests() {
     assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
+    assert.ok(bundleMod.BUNDLE_JS.includes('globalViewRunHint'), 'Bundle missing globalViewRunHint fallback');
+    assert.ok(bundleMod.BUNDLE_JS.includes('openFileUnsupportedHint'), 'Bundle missing openFileUnsupportedHint');
     assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
     assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
     assert.ok(bundleMod.BUNDLE_CSS.includes('tone-ready'), 'CSS missing tone-ready');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-fallback'), 'CSS missing task-run-fallback');
 
     const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
@@ -711,6 +721,17 @@ async function runTests() {
     assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
     assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
+    assert.ok(
+      appSrc.includes('canCopyRunPrompt') &&
+        appSrc.includes('canOpenWorkspaceFile') &&
+        appSrc.includes('auxPaneUnsupported'),
+      'App.jsx missing global surface capability guards'
+    );
+    assert.ok(
+      detailPaneSrc.includes('showRunFallback') &&
+        detailPaneSrc.includes('canOpenWorkspaceFile'),
+      'DetailPane.jsx missing global fallback or file-open guard'
+    );
 
     const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
     assert.strictEqual(getStatusTone('ready'), 'ready');
@@ -879,6 +900,71 @@ async function runTests() {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(globalCaps)), {});
     assert.strictEqual(globalBridge.canSendMessage(), false);
     globalBridge.destroy();
+
+    // openWorkspaceFile outcome classification (ok, host_error, unsupported -32601, invalid_path)
+    const fileOpenHarness = loadEsmViewerModule('viewer-src/transport.js');
+    let nextAuxBehavior = 'ok';
+    fileOpenHarness.mockWindow.__onParentPost = (msg, emit) => {
+      queueMicrotask(() => {
+        if (msg.method === 'ui/initialize') {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: '2026-01-26', hostCapabilities: { message: {} } },
+          });
+          return;
+        }
+        if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+          if (nextAuxBehavior === 'host_error') {
+            emit({ jsonrpc: '2.0', id: msg.id, result: { isError: true } });
+            return;
+          }
+          if (nextAuxBehavior === 'unsupported') {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32601, message: 'Method not found' },
+            });
+            return;
+          }
+          emit({ jsonrpc: '2.0', id: msg.id, result: {} });
+        }
+      });
+    };
+    const fileOpenBridge = fileOpenHarness.exports.createMcpBridge({
+      config: { mode: 'mcp-app', readOnly: false },
+    });
+    await fileOpenBridge.connect();
+    const invalidFileRes = await fileOpenBridge.openWorkspaceFile('', 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(invalidFileRes)), {
+      ok: false,
+      reason: 'invalid_path',
+    });
+
+    const okFileRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(okFileRes)), { ok: true });
+    const auxReq = fileOpenHarness.postedMessages.find(
+      (m) => m.method === 'com.google.antigravity/toggle-aux-pane'
+    );
+    assert.ok(auxReq);
+    assert.strictEqual(auxReq.params.tabType, 'fileView');
+    assert.ok(String(auxReq.params.uri || '').startsWith('file:///'));
+
+    nextAuxBehavior = 'host_error';
+    const hostErrRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(hostErrRes)), {
+      ok: false,
+      reason: 'host_error',
+    });
+
+    nextAuxBehavior = 'unsupported';
+    const unsupportedRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(unsupportedRes)), {
+      ok: false,
+      reason: 'unsupported',
+      error: 'Method not found',
+    });
+    fileOpenBridge.destroy();
 
     const httpTransport = globalHarness.exports.createTransport({
       config: { mode: 'http', readOnly: false },
