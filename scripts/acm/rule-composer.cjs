@@ -17,7 +17,7 @@ const DEFAULT_RULE_PROFILE = Object.freeze({
   markdownProjection: false,
   hasGit: true,
   cloudEnabled: false,
-  runtimeRoot: '.agents/acm/runtime',
+  runtimeRoot: 'global',
 });
 
 const LEGACY_V051_EN = `# Context Memory & Execution Guardrails (STRICT)
@@ -77,7 +77,12 @@ function normalizeRuleProfile(raw = {}) {
   const markdownProjection = storageProvider === 'sqlite' ? Boolean(src.markdownProjection) : false;
   const hasGit = src.hasGit === undefined ? true : Boolean(src.hasGit);
   const cloudEnabled = Boolean(src.cloudEnabled);
-  const runtimeRoot = src.runtimeRoot === 'scripts/acm' ? 'scripts/acm' : '.agents/acm/runtime';
+  const runtimeRoot =
+    src.runtimeRoot === 'scripts/acm'
+      ? 'scripts/acm'
+      : src.runtimeRoot === '.agents/acm/runtime'
+        ? '.agents/acm/runtime'
+        : 'global';
   return {
     lang,
     storageProvider,
@@ -149,8 +154,7 @@ function resolveRuleProfileFromProject(targetDir, options = {}) {
     typeof opts.cloudEnabled === 'boolean'
       ? opts.cloudEnabled
       : Boolean(config && config.online && config.online.provider);
-  const runtimeRoot =
-    opts.runtimeRoot || (isAcmSelfRepository(resolved) ? 'scripts/acm' : '.agents/acm/runtime');
+  const runtimeRoot = opts.runtimeRoot || 'global';
 
   return normalizeRuleProfile({
     lang,
@@ -192,23 +196,33 @@ function buildEnglishLines(profile, options = {}) {
     line3,
   ];
 
+  const isGlobal = runtimeRoot === 'global';
+
   if (storageProvider === 'sqlite' && !markdownProjection) {
     lines.push(
-      `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the sole canonical store (\`storage.provider: sqlite\`, \`markdownProjection: false\`). Use \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) or MCP tools (\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`). Query via \`acm search\` / \`acm_search\` on demand (never dump all records); never hand-create or hand-edit Markdown memory files (generate snapshots on demand via \`acm export --format=md\` or \`acm view\` / \`acm ui\`).`
+      isGlobal
+        ? '4. [Storage & On-Demand Search] `.agents/acm/local/memory.db` is the sole canonical store (`storage.provider: sqlite`, `markdownProjection: false`). Use `acm` CLI (`acm <cmd>` or `npx -y agent-context-memory <cmd>`: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `sync`, `export`) or MCP tools (`acm_status`, `acm_search`, `acm_task_*`, `acm_pattern_*`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_cloud_sync`). Query via `acm search` / `acm_search` on demand (never dump all records); never hand-create or hand-edit Markdown memory files (generate snapshots on demand via `acm export --format=md` or `acm view` / `acm ui`).'
+        : `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the sole canonical store (\`storage.provider: sqlite\`, \`markdownProjection: false\`). Use \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) or MCP tools (\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`). Query via \`acm search\` / \`acm_search\` on demand (never dump all records); never hand-create or hand-edit Markdown memory files (generate snapshots on demand via \`acm export --format=md\` or \`acm view\` / \`acm ui\`).`
     );
   } else if (storageProvider === 'sqlite' && markdownProjection) {
     lines.push(
-      `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the canonical store with continuous Markdown task projection (\`markdownProjection: true\`). Perform all writes and on-demand searches via \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) or MCP tools (\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`); treat \`.agents/acm/task/task.md\` and \`task-completed.md\` as auto-projected read-only views (never hand-edit).`
+      isGlobal
+        ? '4. [Storage & On-Demand Search] `.agents/acm/local/memory.db` is the canonical store with continuous Markdown task projection (`markdownProjection: true`). Perform all writes and on-demand searches via `acm` CLI (`acm <cmd>` or `npx -y agent-context-memory <cmd>`) or MCP tools (`acm_search`, `acm_task_*`, `acm_pattern_*`, `acm_adr_add`, `acm_viewer`, `acm_cloud_sync`); treat `.agents/acm/task/task.md` and `task-completed.md` as auto-projected read-only views (never hand-edit).'
+        : `4. [Storage & On-Demand Search] \`.agents/acm/local/memory.db\` is the canonical store with continuous Markdown task projection (\`markdownProjection: true\`). Perform all writes and on-demand searches via \`acm\` CLI (\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) or MCP tools (\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`); treat \`.agents/acm/task/task.md\` and \`task-completed.md\` as auto-projected read-only views (never hand-edit).`
     );
   } else {
     lines.push(
-      `4. [Storage & On-Demand Search] Canonical Markdown stores (\`storage.provider: markdown\`): \`.agents/acm/task/task.md\` (<=5KB cap; temporary overflow allowed for queued \`[Ready]\` tasks) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, and \`.agents/acm/memory/project-changelog.md\`. Issue IDs via \`npm run acm --\` (\`node ${runtimeRoot}/acm-db-cli.cjs\`) or MCP tools. Never read all files under \`patterns/\`: keyword-search the summary column of \`patterns-index.md\` and read ONLY matched \`P-*\` files (skip on \`/skip\`). Never read \`project-changelog.md\` routinely: only on global infrastructure changes, regression tracing, or large merges, read top \`ADR Index Map\` (lines 1-35) or keyword-search to pinpoint \`LOG-*\`.`
+      isGlobal
+        ? '4. [Storage & On-Demand Search] Canonical Markdown stores (`storage.provider: markdown`): `.agents/acm/task/task.md` (<=5KB cap; temporary overflow allowed for queued `[Ready]` tasks) & `task-completed.md`, `.agents/acm/memory/patterns-index.md` & `patterns/`, and `.agents/acm/memory/project-changelog.md`. Issue IDs via `acm` CLI (`acm <cmd>` or `npx -y agent-context-memory <cmd>`) or MCP tools. Never read all files under `patterns/`: keyword-search the summary column of `patterns-index.md` and read ONLY matched `P-*` files (skip on `/skip`). Never read `project-changelog.md` routinely: only on global infrastructure changes, regression tracing, or large merges, read top `ADR Index Map` (lines 1-35) or keyword-search to pinpoint `LOG-*`.'
+        : `4. [Storage & On-Demand Search] Canonical Markdown stores (\`storage.provider: markdown\`): \`.agents/acm/task/task.md\` (<=5KB cap; temporary overflow allowed for queued \`[Ready]\` tasks) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, and \`.agents/acm/memory/project-changelog.md\`. Issue IDs via \`npm run acm --\` (\`node ${runtimeRoot}/acm-db-cli.cjs\`) or MCP tools. Never read all files under \`patterns/\`: keyword-search the summary column of \`patterns-index.md\` and read ONLY matched \`P-*\` files (skip on \`/skip\`). Never read \`project-changelog.md\` routinely: only on global infrastructure changes, regression tracing, or large merges, read top \`ADR Index Map\` (lines 1-35) or keyword-search to pinpoint \`LOG-*\`.`
     );
   }
 
   if (hasGit) {
     lines.push(
-      `5. [Git Commit Gate & Isolation] Plan approval does NOT authorize Git commits—execute \`npm run acm:commit\` (\`node ${runtimeRoot}/group-status.cjs --all\`, supports parent \`.git\` monorepos) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which atomically commits \`[Ready]\` tasks and marks/archives them completed. In host projects, \`.agents/\` ACM files are \`.gitignore\`-isolated; never attempt a secondary Git commit for them. Run \`npm run acm:audit-push\` before pushing.`
+      isGlobal
+        ? '5. [Git Commit Gate & Isolation] Plan approval does NOT authorize Git commits—execute `acm commit` (`npx -y agent-context-memory commit`, supports parent `.git` monorepos) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which atomically commits `[Ready]` tasks and marks/archives them completed. In host projects, `.agents/` ACM files are `.gitignore`-isolated; never attempt a secondary Git commit for them. Run `acm audit-push` (`npx -y agent-context-memory audit-push`) before pushing.'
+        : `5. [Git Commit Gate & Isolation] Plan approval does NOT authorize Git commits—execute \`npm run acm:commit\` (\`node ${runtimeRoot}/group-status.cjs --all\`, supports parent \`.git\` monorepos) ONCE **only on explicit user commit instruction** (e.g. "commit", "apply"), which atomically commits \`[Ready]\` tasks and marks/archives them completed. In host projects, \`.agents/\` ACM files are \`.gitignore\`-isolated; never attempt a secondary Git commit for them. Run \`npm run acm:audit-push\` before pushing.`
     );
   } else {
     lines.push(
@@ -218,7 +232,9 @@ function buildEnglishLines(profile, options = {}) {
 
   if (cloudEnabled) {
     lines.push(
-      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
+      isGlobal
+        ? '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
+        : '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
     );
   }
 
@@ -239,23 +255,33 @@ function buildKoreanLines(profile, options = {}) {
     line3,
   ];
 
+  const isGlobal = runtimeRoot === 'global';
+
   if (storageProvider === 'sqlite' && !markdownProjection) {
     lines.push(
-      `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 유일한 단일 정본(\`storage.provider: sqlite\`, \`markdownProjection: false\`)이다. \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) 또는 MCP 도구(\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`)만 사용하며 \`acm search\`/\`acm_search\` 온디맨드 검색을 원칙으로 한다(전체 통조회 및 Markdown 파일 수기 생성·편집 금지; 필요 시 \`acm export --format=md\` 또는 \`acm view\`/\`acm ui\` 활용).`
+      isGlobal
+        ? '4. [저장소 & 온디맨드 검색] `.agents/acm/local/memory.db`가 유일한 단일 정본(`storage.provider: sqlite`, `markdownProjection: false`)이다. `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `sync`, `export`) 또는 MCP 도구(`acm_status`, `acm_search`, `acm_task_*`, `acm_pattern_*`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_cloud_sync`)만 사용하며 `acm search`/`acm_search` 온디맨드 검색을 원칙으로 한다(전체 통조회 및 Markdown 파일 수기 생성·편집 금지; 필요 시 `acm export --format=md` 또는 `acm view`/`acm ui` 활용).'
+        : `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 유일한 단일 정본(\`storage.provider: sqlite\`, \`markdownProjection: false\`)이다. \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`: \`id\`, \`task\`, \`pattern\`, \`adr\`, \`search\`, \`compact\`, \`config\`, \`stats\`, \`sync\`, \`export\`) 또는 MCP 도구(\`acm_status\`, \`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_sync\`, \`acm_compact\`, \`acm_viewer\`, \`acm_cloud_sync\`)만 사용하며 \`acm search\`/\`acm_search\` 온디맨드 검색을 원칙으로 한다(전체 통조회 및 Markdown 파일 수기 생성·편집 금지; 필요 시 \`acm export --format=md\` 또는 \`acm view\`/\`acm ui\` 활용).`
     );
   } else if (storageProvider === 'sqlite' && markdownProjection) {
     lines.push(
-      `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 정본이며 상시 Markdown 태스크 투영(\`markdownProjection: true\`)이 활성화되어 있다. 모든 쓰기·검색은 \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) 또는 MCP 도구(\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`)로 수행하고 \`.agents/acm/task/task.md\` 및 \`task-completed.md\`는 자동 투영 읽기 전용 뷰로만 취급한다(수기 편집 금지).`
+      isGlobal
+        ? '4. [저장소 & 온디맨드 검색] `.agents/acm/local/memory.db`가 정본이며 상시 Markdown 태스크 투영(`markdownProjection: true`)이 활성화되어 있다. 모든 쓰기·검색은 `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`) 또는 MCP 도구(`acm_search`, `acm_task_*`, `acm_pattern_*`, `acm_adr_add`, `acm_viewer`, `acm_cloud_sync`)로 수행하고 `.agents/acm/task/task.md` 및 `task-completed.md`는 자동 투영 읽기 전용 뷰로만 취급한다(수기 편집 금지).'
+        : `4. [저장소 & 온디맨드 검색] \`.agents/acm/local/memory.db\`가 정본이며 상시 Markdown 태스크 투영(\`markdownProjection: true\`)이 활성화되어 있다. 모든 쓰기·검색은 \`acm\` CLI(\`npm run acm -- <cmd>\` 또는 \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\`) 또는 MCP 도구(\`acm_search\`, \`acm_task_*\`, \`acm_pattern_*\`, \`acm_adr_add\`, \`acm_viewer\`, \`acm_cloud_sync\`)로 수행하고 \`.agents/acm/task/task.md\` 및 \`task-completed.md\`는 자동 투영 읽기 전용 뷰로만 취급한다(수기 편집 금지).`
     );
   } else {
     lines.push(
-      `4. [저장소 & 온디맨드 검색] 정본 Markdown 저장소(\`storage.provider: markdown\`): \`.agents/acm/task/task.md\`(5KB 상한, 다중 \`[커밋 대기]\` 누적 시 일시 초과 허용) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, \`.agents/acm/memory/project-changelog.md\`. ID 발급은 \`npm run acm --\`(\`node ${runtimeRoot}/acm-db-cli.cjs\`) 또는 MCP 도구를 사용한다. \`patterns/\` 전수 통조회를 금지하고 \`patterns-index.md\` 요약열 키워드 검색 후 매칭된 \`P-*\` 파일만 열람한다(\`/스킵\` 시 생략). \`project-changelog.md\`는 평소 조회 금지이며 전역 인프라 수정·회귀 역추적·대규모 머지 시에만 상단 \`ADR Index Map\`(1~35라인) 또는 키워드 검색으로 \`LOG-*\`를 특정해 열람한다.`
+      isGlobal
+        ? '4. [저장소 & 온디맨드 검색] 정본 Markdown 저장소(`storage.provider: markdown`): `.agents/acm/task/task.md`(5KB 상한, 다중 `[커밋 대기]` 누적 시 일시 초과 허용) & `task-completed.md`, `.agents/acm/memory/patterns-index.md` & `patterns/`, `.agents/acm/memory/project-changelog.md`. ID 발급은 `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`) 또는 MCP 도구를 사용한다. `patterns/` 전수 통조회를 금지하고 `patterns-index.md` 요약열 키워드 검색 후 매칭된 `P-*` 파일만 열람한다(`/스킵` 시 생략). `project-changelog.md`는 평소 조회 금지이며 전역 인프라 수정·회귀 역추적·대규모 머지 시에만 상단 `ADR Index Map`(1~35라인) 또는 키워드 검색으로 `LOG-*`를 특정해 열람한다.'
+        : `4. [저장소 & 온디맨드 검색] 정본 Markdown 저장소(\`storage.provider: markdown\`): \`.agents/acm/task/task.md\`(5KB 상한, 다중 \`[커밋 대기]\` 누적 시 일시 초과 허용) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, \`.agents/acm/memory/project-changelog.md\`. ID 발급은 \`npm run acm --\`(\`node ${runtimeRoot}/acm-db-cli.cjs\`) 또는 MCP 도구를 사용한다. \`patterns/\` 전수 통조회를 금지하고 \`patterns-index.md\` 요약열 키워드 검색 후 매칭된 \`P-*\` 파일만 열람한다(\`/스킵\` 시 생략). \`project-changelog.md\`는 평소 조회 금지이며 전역 인프라 수정·회귀 역추적·대규모 머지 시에만 상단 \`ADR Index Map\`(1~35라인) 또는 키워드 검색으로 \`LOG-*\`를 특정해 열람한다.`
     );
   }
 
   if (hasGit) {
     lines.push(
-      `5. [Git 커밋 게이트 & 격리] 계획서 승인만으로 Git 커밋을 실행하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`npm run acm:commit\`(\`node ${runtimeRoot}/group-status.cjs --all\`, 모노레포 상위 \`.git\` 지원)을 단 1회 실행해 \`[커밋 대기]\` 태스크를 원자 커밋·완료 이관한다. 호스트 프로젝트의 \`.agents/\` ACM 파일은 \`.gitignore\` 격리 대상이므로 Git 2차 커밋 시도를 금지한다. 푸시 전 \`npm run acm:audit-push\` 실행을 권장한다.`
+      isGlobal
+        ? '5. [Git 커밋 게이트 & 격리] 계획서 승인만으로 Git 커밋을 실행하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** `acm commit`(`npx -y agent-context-memory commit`, 모노레포 상위 `.git` 지원)을 단 1회 실행해 `[커밋 대기]` 태스크를 원자 커밋·완료 이관한다. 호스트 프로젝트의 `.agents/` ACM 파일은 `.gitignore` 격리 대상이므로 Git 2차 커밋 시도를 금지한다. 푸시 전 `acm audit-push`(`npx -y agent-context-memory audit-push`) 실행을 권장한다.'
+        : `5. [Git 커밋 게이트 & 격리] 계획서 승인만으로 Git 커밋을 실행하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`npm run acm:commit\`(\`node ${runtimeRoot}/group-status.cjs --all\`, 모노레포 상위 \`.git\` 지원)을 단 1회 실행해 \`[커밋 대기]\` 태스크를 원자 커밋·완료 이관한다. 호스트 프로젝트의 \`.agents/\` ACM 파일은 \`.gitignore\` 격리 대상이므로 Git 2차 커밋 시도를 금지한다. 푸시 전 \`npm run acm:audit-push\` 실행을 권장한다.`
     );
   } else {
     lines.push(
@@ -265,7 +291,9 @@ function buildKoreanLines(profile, options = {}) {
 
   if (cloudEnabled) {
     lines.push(
-      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
+      isGlobal
+        ? '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
+        : '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
     );
   }
 
@@ -297,7 +325,7 @@ function getAllValidGovernanceBodies() {
   ];
   const gitModes = [true, false];
   const cloudModes = [false, true];
-  const runtimeRoots = ['.agents/acm/runtime', 'scripts/acm'];
+  const runtimeRoots = ['global', '.agents/acm/runtime', 'scripts/acm'];
 
   for (const lang of langs) {
     bodies.add(composeGovernancePointer(lang));

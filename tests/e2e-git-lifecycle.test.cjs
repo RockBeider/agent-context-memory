@@ -20,6 +20,7 @@ const {
   runGitFast,
   runGroupStatusDirect,
   runAcmInProcess,
+  runCliSpawn,
 } = require('./helpers/test-env.cjs');
 const { install: runInstallApi, runPostInstall } = require('../scripts/acm/install-template.cjs');
 
@@ -127,22 +128,16 @@ async function runTests() {
     assert.ok(koUninstallRes.stdout.includes('제거 및 롤백이 완료되었습니다'), 'Korean uninstall output missing');
     assert.ok(!fs.existsSync(path.join(koDir, 'AGENTS.md')), 'Korean AGENTS.md should be cleanly removed via EXACT_MATCH drift check');
 
-    // Verify postinstall respects ACM_LANG=ko (pure sqlite default + opt-in --markdown-projection check)
-    const koPostRes = await runPostInstall({
-      CI: '',
-      GITHUB_ACTIONS: '',
-      INIT_CWD: koDir,
-      npm_command: 'install',
-      npm_config_global: '',
-      ACM_SKIP_POSTINSTALL: '',
-      ACM_LANG: 'ko',
+    // Verify explicit init respects ACM_LANG=ko environment variable (pure sqlite default + opt-in --markdown-projection check)
+    const koEnvInitRes = await runAcmInProcess(['init', '--non-interactive'], koDir, {
+      env: { ACM_LANG: 'ko' },
     });
-    assert.strictEqual(koPostRes.skipped, false, 'Korean postinstall failed');
+    assert.strictEqual(koEnvInitRes.status, 0, 'Korean ACM_LANG init failed');
     assert.ok(
       fs.readFileSync(path.join(koDir, 'AGENTS.md'), 'utf-8').includes('[활성화 가드]'),
-      'postinstall with ACM_LANG=ko did not install Korean AGENTS.md'
+      'init with ACM_LANG=ko did not install Korean AGENTS.md'
     );
-    assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task.md')), 'Korean postinstall should not create task.md by default');
+    assert.ok(!fs.existsSync(path.join(koDir, '.agents', 'acm', 'task', 'task.md')), 'Korean sqlite init should not create task.md by default');
 
     // Opt-in --markdown-projection with --lang=ko copies Korean task.md template
     const koOptInRes = await runAcmInProcess(
@@ -173,24 +168,13 @@ async function runTests() {
     await runInstallApi(hookAndStatusDir, { nonInteractive: true, noRestoreBackup: true, lang: 'en' });
     fs.writeFileSync(path.join(hookAndStatusDir, 'README.md'), '# Hook Test Dirty\n', 'utf-8');
 
-    const gsNonInt = spawnSync(
-      process.execPath,
-      [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--non-interactive'],
-      { cwd: hookAndStatusDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
-    );
-    assert.strictEqual(gsNonInt.status, 0, `group-status --non-interactive failed: ${gsNonInt.stderr || gsNonInt.stdout}`);
+    const gsNonInt = runCliSpawn(['status', '--non-interactive'], hookAndStatusDir);
+    assert.strictEqual(gsNonInt.status, 0, `acm status --non-interactive failed: ${gsNonInt.stderr || gsNonInt.stdout}`);
 
-    const gsEnvNonInt = spawnSync(
-      process.execPath,
-      [path.join(hookAndStatusDir, '.agents', 'acm', 'runtime', 'group-status.cjs')],
-      {
-        cwd: hookAndStatusDir,
-        env: { ...process.env, ...FAST_GIT_ENV, ACM_NON_INTERACTIVE: '1' },
-        encoding: 'utf-8',
-        shell: false,
-      }
-    );
-    assert.strictEqual(gsEnvNonInt.status, 0, `group-status ACM_NON_INTERACTIVE=1 failed: ${gsEnvNonInt.stderr || gsEnvNonInt.stdout}`);
+    const gsEnvNonInt = runCliSpawn(['status'], hookAndStatusDir, {
+      env: { ACM_NON_INTERACTIVE: '1' },
+    });
+    assert.strictEqual(gsEnvNonInt.status, 0, `acm status ACM_NON_INTERACTIVE=1 failed: ${gsEnvNonInt.stderr || gsEnvNonInt.stdout}`);
 
     // Self-repo hooks.json command works from nested a/b/c subdir and detects sqlite-only vs markdown mode
     assert.ok(!fs.existsSync(path.join(hookAndStatusDir, '.agents', 'hooks.json')), 'Host init must not create .agents/hooks.json');
@@ -317,12 +301,8 @@ async function runTests() {
     assert.strictEqual(addSubTask.status, 0, addSubTask.stderr || addSubTask.stdout);
     const subTaskCode = JSON.parse(addSubTask.stdout).task.code;
 
-    const subCommit = spawnSync(
-      process.execPath,
-      [path.join(webDir, '.agents', 'acm', 'runtime', 'group-status.cjs'), '--all'],
-      { cwd: webDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
-    );
-    assert.strictEqual(subCommit.status, 0, `Parent .git group-status --all failed: ${subCommit.stderr || subCommit.stdout}`);
+    const subCommit = runCliSpawn(['commit', '--all'], webDir);
+    assert.strictEqual(subCommit.status, 0, `Parent .git acm commit --all failed: ${subCommit.stderr || subCommit.stdout}`);
     const lastCommitFiles = runGitFast(parentGitRepo, ['log', '-1', '--name-only', '--pretty=format:']);
     assert.ok(
       lastCommitFiles.includes('apps/web/src/feature.js'),
@@ -335,41 +315,29 @@ async function runTests() {
     assert.strictEqual(subTaskAfter.status, 'done');
     assert.ok(subTaskAfter.commitSha, 'commitSha missing for parent .git commit');
 
-    // Verify smart-pull --resolve detects MERGE_HEAD in parent .git
+    // Verify acm resolve detects MERGE_HEAD in parent .git
     const headSha = runGitFast(parentGitRepo, ['rev-parse', 'HEAD']);
     const mergeHeadFile = path.join(parentGitRepo, '.git', 'MERGE_HEAD');
     fs.writeFileSync(mergeHeadFile, `${headSha}\n`, 'utf-8');
     try {
-      const resolveRes = spawnSync(
-        process.execPath,
-        [path.join(webDir, '.agents', 'acm', 'runtime', 'smart-pull.cjs'), '--resolve', '--dry-run'],
-        { cwd: webDir, encoding: 'utf-8', shell: false }
-      );
+      const resolveRes = runCliSpawn(['resolve', '--dry-run'], webDir);
       assert.strictEqual(resolveRes.status, 0, resolveRes.stderr || resolveRes.stdout);
       assert.ok(
         resolveRes.stdout.includes('already resolved') || resolveRes.stdout.includes('Quality Gates'),
-        `smart-pull --resolve failed to detect parent .git/MERGE_HEAD: ${resolveRes.stdout}`
+        `acm resolve failed to detect parent .git/MERGE_HEAD: ${resolveRes.stdout}`
       );
     } finally {
       if (fs.existsSync(mergeHeadFile)) fs.unlinkSync(mergeHeadFile);
     }
 
-    // Verify audit-push works cleanly and detects temp script under subproject
-    const subAuditPass = spawnSync(
-      process.execPath,
-      [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
-      { cwd: webDir, encoding: 'utf-8', shell: false }
-    );
+    // Verify acm audit-push works cleanly and detects temp script under subproject
+    const subAuditPass = runCliSpawn(['audit-push'], webDir);
     assert.strictEqual(subAuditPass.status, 0, `audit-push under parent .git failed: ${subAuditPass.stderr || subAuditPass.stdout}`);
 
     fs.mkdirSync(path.join(webDir, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(webDir, 'scripts', 'temp-debug.cjs'), 'console.log("temp");\n', 'utf-8');
     runGitFast(parentGitRepo, ['add', 'apps/web/scripts/temp-debug.cjs']);
-    const subAuditBlock = spawnSync(
-      process.execPath,
-      [path.join(webDir, '.agents', 'acm', 'runtime', 'audit-push.cjs')],
-      { cwd: webDir, encoding: 'utf-8', shell: false }
-    );
+    const subAuditBlock = runCliSpawn(['audit-push'], webDir);
     assert.strictEqual(subAuditBlock.status, 1, 'audit-push must block staged subproject scripts/temp-*.cjs');
     runGitFast(parentGitRepo, ['reset', 'HEAD', '--', 'apps/web/scripts/temp-debug.cjs']);
     fs.rmSync(path.join(webDir, 'scripts'), { recursive: true, force: true });

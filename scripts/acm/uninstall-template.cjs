@@ -753,18 +753,28 @@ function rollbackPackageJson(targetDir, options, stats, tr) {
     return;
   }
 
-  const acmScripts = ACM_MANIFEST.packageJson.scripts;
+  const acmScripts = ACM_MANIFEST.packageJson.scripts || {};
+  const legacyRuntimeScripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.runtimeScripts) || {};
   const legacyV2Scripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.v2Scripts) || {};
   const legacyScripts = (ACM_MANIFEST.legacy && ACM_MANIFEST.legacy.scripts) || {};
+  const allAcmKeys = Array.from(
+    new Set([
+      ...Object.keys(acmScripts),
+      ...Object.keys(legacyRuntimeScripts),
+      ...Object.keys(legacyV2Scripts),
+    ])
+  );
   let removedCount = 0;
 
-  for (const [key, expectedCmd] of Object.entries(acmScripts)) {
+  for (const key of allAcmKeys) {
     if (pkg.scripts[key]) {
       const currentCmd = String(pkg.scripts[key]).trim();
-      const matchesCurrent = currentCmd === String(expectedCmd).trim();
+      const matchesCurrent = Boolean(acmScripts[key]) && currentCmd === String(acmScripts[key]).trim();
+      const matchesLegacyRuntime =
+        Boolean(legacyRuntimeScripts[key]) && currentCmd === String(legacyRuntimeScripts[key]).trim();
       const matchesLegacyV2 =
         Boolean(legacyV2Scripts[key]) && currentCmd === String(legacyV2Scripts[key]).trim();
-      if (matchesCurrent || matchesLegacyV2) {
+      if (matchesCurrent || matchesLegacyRuntime || matchesLegacyV2) {
         if (options.dryRun) {
           console.log(tr('uninstall.dryScriptRemove', { key }));
         } else {

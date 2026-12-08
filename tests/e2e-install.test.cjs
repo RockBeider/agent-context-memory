@@ -53,15 +53,11 @@ async function runTests() {
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'skills')), 'Host init should not create .agents/skills');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'hooks.json')), 'Host init should not create .agents/hooks.json');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), '.agents/acm/ACM_GOVERNANCE.md missing');
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'i18n.cjs')), '.agents/acm/runtime/i18n.cjs missing');
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'locales', 'en.cjs')), '.agents/acm/runtime/locales/en.cjs missing');
-    for (const fileMeta of ACM_MANIFEST.files) {
-      const hostScriptPath = path.join(tempDir, fileMeta.path);
-      assert.ok(fs.existsSync(hostScriptPath), `Host missing manifest script: ${fileMeta.path}`);
-      const expectedScript = normalizeEol(fs.readFileSync(path.join(ROOT_DIR, fileMeta.src || fileMeta.path), 'utf-8'));
-      const actualScript = normalizeEol(fs.readFileSync(hostScriptPath, 'utf-8'));
-      assert.strictEqual(actualScript, expectedScript, `Host copied script mismatch: ${fileMeta.path}`);
-    }
+    assert.ok(
+      !fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime')),
+      'Global-engine init must NOT copy .agents/acm/runtime/ into host project'
+    );
+    assert.strictEqual(ACM_MANIFEST.files.length, 0, 'ACM_MANIFEST.files must be empty in global-engine mode');
     assert.ok(!fs.existsSync(path.join(tempDir, 'rules')), 'Legacy rules/ folder created at host root');
     assert.ok(!fs.existsSync(path.join(tempDir, 'locales')), 'Template locales/ leaked into host root');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'locales')), 'Template locales/ leaked into host .agents');
@@ -73,9 +69,12 @@ async function runTests() {
     assert.ok(!rootAgentsContent.includes('[3-Tier Memory & Immutable IDs]'), 'Default AGENTS.md should contain pointer only, not full rules');
     const rootGovContent = fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
     assert.ok(rootGovContent.includes('[3-Tier Memory & Immutable IDs]'), '.agents/acm/ACM_GOVERNANCE.md missing composed governance block');
+    assert.ok(rootGovContent.includes('acm commit'), '.agents/acm/ACM_GOVERNANCE.md missing global acm commit command');
 
     const metaObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.strictEqual(metaObj.schemaVersion, 2, 'meta.json schemaVersion should be 2');
+    assert.strictEqual(metaObj.schemaVersion, 3, 'meta.json schemaVersion should be 3');
+    assert.strictEqual(metaObj.runtimeMode, 'global', 'meta.json runtimeMode should be global');
+    assert.strictEqual(metaObj.runtimeRoot, null, 'meta.json runtimeRoot should be null');
     assert.strictEqual(metaObj.language, 'en', 'meta.json language should default to en');
     assert.strictEqual(metaObj.storageProvider, 'sqlite', 'meta.json storageProvider should default to sqlite');
     assert.strictEqual(metaObj.ruleMode, 'pointer', 'meta.json ruleMode should be pointer');
@@ -84,15 +83,13 @@ async function runTests() {
     assert.ok(Array.isArray(metaObj.skippedExistingFiles), 'meta.json skippedExistingFiles missing');
     assert.strictEqual(metaObj.hooks && metaObj.hooks.createdFile, false, 'meta.json hooks.createdFile should be false');
     assert.deepStrictEqual(metaObj.hooks && metaObj.hooks.keys, [], 'meta.json hooks.keys should be empty');
-    assert.ok(Array.isArray(metaObj.packageScripts) && metaObj.packageScripts.includes('acm:commit'), 'meta.json packageScripts missing acm:commit');
-    assert.ok(metaObj.packageScripts.includes('acm'), 'meta.json packageScripts missing acm');
-    assert.ok(metaObj.packageScripts.includes('acm:mcp'), 'meta.json packageScripts missing acm:mcp');
-    assert.ok(metaObj.packageScripts.includes('acm:view'), 'meta.json packageScripts missing acm:view');
-    assert.ok(metaObj.packageScripts.includes('acm:ui'), 'meta.json packageScripts missing acm:ui');
+    assert.deepStrictEqual(metaObj.packageScripts, [], 'meta.json packageScripts should be empty in global-engine mode');
 
     const cfgObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'config.json'), 'utf-8'));
     assert.strictEqual(cfgObj.storage.provider, 'sqlite', '.agents/acm/config.json storage.provider should default to sqlite');
     assert.strictEqual(cfgObj.storage.markdownProjection, false, '.agents/acm/config.json storage.markdownProjection should default to false');
+    assert.strictEqual(cfgObj.mirror.enabled, true, '.agents/acm/config.json mirror.enabled should default to true');
+    assert.strictEqual(cfgObj.mirror.autoScrub, false, '.agents/acm/config.json mirror.autoScrub should default to false');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'local', 'memory.db')), '.agents/acm/local/memory.db missing');
 
     const gitignoreContent = fs.readFileSync(path.join(tempDir, '.gitignore'), 'utf-8');
@@ -103,27 +100,17 @@ async function runTests() {
     assert.ok(gitignoreContent.includes('/.acm-backup-*'), '/.acm-backup-* missing in .gitignore');
     assert.ok(!/^\/\.acm-backup-\*\/$/m.test(gitignoreContent), 'Legacy /.acm-backup-*/ should be replaced by /.acm-backup-*');
 
-    const injectedPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8'));
-    assert.strictEqual(injectedPkg.scripts['acm'], 'node .agents/acm/runtime/acm-db-cli.cjs', 'acm script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:mcp'], 'node .agents/acm/runtime/mcp-server.cjs', 'acm:mcp script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:view'], 'node .agents/acm/runtime/cli-viewer.cjs', 'acm:view script missing');
-    assert.strictEqual(injectedPkg.scripts['acm:ui'], 'node .agents/acm/runtime/ui-viewer.cjs', 'acm:ui script missing');
-    assert.ok(injectedPkg.scripts['acm:status'], 'acm:status script missing');
-    assert.ok(injectedPkg.scripts['acm:commit'], 'acm:commit script missing');
+    const hostPkgAfterInit = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8'));
+    assert.deepStrictEqual(hostPkgAfterInit.scripts, {}, 'Host package.json scripts must remain unpolluted after init');
 
     assert.ok(!fs.existsSync(path.join(tempDir, 'scripts', 'acm')), 'Host scripts/acm/ must not be created');
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs')), 'Host .agents/acm/runtime/acm-db-cli.cjs missing');
     const gitStatusAfterInit = runGitFast(tempDir, ['status', '--porcelain']);
-    assert.ok(!gitStatusAfterInit.includes('.agents/acm/runtime'), 'Runtime scripts leaked into git status');
-    assert.ok(!gitStatusAfterInit.includes('scripts/acm'), 'Legacy scripts/acm leaked into git status');
+    assert.ok(!gitStatusAfterInit.includes('.agents/acm'), '.agents/acm leaked into git status');
+    assert.ok(!gitStatusAfterInit.includes('package.json'), 'Host package.json was mutated by init');
 
-    const localDbCliRes = spawnSync(
-      process.execPath,
-      [path.join(tempDir, '.agents', 'acm', 'runtime', 'acm-db-cli.cjs'), 'stats', '--json'],
-      { cwd: tempDir, encoding: 'utf-8', shell: false, env: { ...process.env, ...FAST_GIT_ENV } }
-    );
-    assert.strictEqual(localDbCliRes.status, 0, `Host local acm-db-cli.cjs stats failed: ${localDbCliRes.stderr || localDbCliRes.stdout}`);
-    const localStats = JSON.parse(localDbCliRes.stdout);
+    const globalDbCliRes = runCliSpawn(['stats', '--json'], tempDir);
+    assert.strictEqual(globalDbCliRes.status, 0, `Global CLI stats failed: ${globalDbCliRes.stderr || globalDbCliRes.stdout}`);
+    const localStats = JSON.parse(globalDbCliRes.stdout);
     assert.strictEqual(localStats.ok, true, 'Host local acm-db-cli.cjs stats returned ok != true');
     console.log('[PASS] English default init, locale overlay isolation, .gitignore, and package.json scripts verified.');
 
@@ -165,10 +152,10 @@ async function runTests() {
         status: 'ready',
         purpose: 'Introduce Agent Context Memory governance and automation scripts.',
         results: [
-          '`AGENTS.md`: Injected ACM governance guardrails',
-          '`package.json`: Added ACM scripts',
+          '`AGENTS.md`: Injected ACM governance pointer',
+          '`.gitignore`: Ignored .agents/acm/ workspace',
         ],
-        targets: ['package.json', 'AGENTS.md', '.gitignore'],
+        targets: ['AGENTS.md', '.gitignore'],
       }),
     });
     assert.strictEqual(addTsk1Res.status, 0, `task add TSK-1 failed: ${addTsk1Res.stderr || addTsk1Res.stdout}`);
@@ -228,81 +215,28 @@ async function runTests() {
     assert.strictEqual(pkgAfterUninstall.scripts && pkgAfterUninstall.scripts['acm:commit'], undefined, 'acm:commit script was not removed');
     console.log('[PASS] Uninstall --force rollback verified.');
 
-    // 4-8. npm postinstall auto-initialization and 4 safety guards
-    console.log('[Stage 6] npm postinstall hook and safety guards verification');
+    // 4-8. Standard npm hygiene: postinstall hook is removed and runPostInstall never mutates host files
+    console.log('[Stage 6] Standard npm hygiene (no postinstall auto-mutation) verification');
+    const rootPkgJson = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
+    assert.strictEqual(rootPkgJson.scripts.postinstall, undefined, 'package.json must not define a postinstall script');
+
     const { runPostInstall } = require('../scripts/acm/install-template.cjs');
-
-    const selfGuardRes = await runPostInstall({ INIT_CWD: ROOT_DIR });
-    assert.strictEqual(selfGuardRes.skipped, true, 'Self-repo postinstall guard failed');
-
-    const execGuardRes = await runPostInstall({
-      CI: '',
-      GITHUB_ACTIONS: '',
-      INIT_CWD: tempDir,
-      npm_command: 'exec',
-    });
-    assert.strictEqual(execGuardRes.skipped, true, 'npx exec guard failed');
-    assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under npm_command=exec');
-
-    const ciGuardRes = await runPostInstall({
-      CI: 'true',
-      INIT_CWD: tempDir,
-      npm_command: 'install',
-    });
-    assert.strictEqual(ciGuardRes.skipped, true, 'CI=true guard failed');
-    assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under CI=true');
-
-    const npmCiGuardRes = await runPostInstall({
-      CI: '',
-      GITHUB_ACTIONS: '',
-      INIT_CWD: tempDir,
-      npm_command: 'ci',
-    });
-    assert.strictEqual(npmCiGuardRes.skipped, true, 'npm ci guard failed');
-    assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'postinstall ran under npm_command=ci');
-
     const beforePostinstallPkg = fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8');
-    const postInstallRes = spawnSync(
-      process.execPath,
-      [path.join(ROOT_DIR, 'scripts', 'acm', 'install-template.cjs'), '--postinstall'],
-      {
-        cwd: ROOT_DIR,
-        env: {
-          ...process.env,
-          CI: '',
-          GITHUB_ACTIONS: '',
-          INIT_CWD: tempDir,
-          npm_command: 'install',
-          npm_config_global: '',
-          ACM_SKIP_POSTINSTALL: '',
-          ACM_LANG: '',
-        },
-        encoding: 'utf-8',
-      }
-    );
-    assert.strictEqual(postInstallRes.status, 0, `postinstall failed: ${postInstallRes.stderr || postInstallRes.stdout}`);
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'local', 'memory.db')), 'postinstall missing memory.db');
-    assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'Default postinstall should not create task.md');
-    const postCfg = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'config.json'), 'utf-8'));
-    assert.strictEqual(postCfg.storage.provider, 'sqlite');
-    assert.strictEqual(postCfg.storage.markdownProjection, false);
-    assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), 'postinstall missing ACM_GOVERNANCE.md');
-    assert.ok(fs.existsSync(path.join(tempDir, 'AGENTS.md')), 'postinstall missing AGENTS.md');
-    assert.ok(
-      fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8').includes('[Activation Guard]'),
-      'Default postinstall should initialize English AGENTS.md'
-    );
-    const afterPostinstallPkg = fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8');
-    assert.strictEqual(afterPostinstallPkg, beforePostinstallPkg, 'postinstall mutated host package.json');
-
-    const alreadyInstalledRes = await runPostInstall({
+    const stubRes = await runPostInstall({
       CI: '',
       GITHUB_ACTIONS: '',
       INIT_CWD: tempDir,
       npm_command: 'install',
     });
-    assert.strictEqual(alreadyInstalledRes.skipped, true, 'Already-installed guard failed');
-    console.log('[PASS] postinstall guards, English default init, and host package.json protection verified.');
+    assert.strictEqual(stubRes.skipped, true, 'runPostInstall stub must always skip');
+    assert.ok(!fs.existsSync(path.join(tempDir, '.agents')), 'runPostInstall must never create .agents in host');
+    assert.ok(!fs.existsSync(path.join(tempDir, 'AGENTS.md')), 'runPostInstall must never create AGENTS.md in host');
+    assert.strictEqual(
+      fs.readFileSync(path.join(tempDir, 'package.json'), 'utf-8'),
+      beforePostinstallPkg,
+      'runPostInstall mutated host package.json'
+    );
+    console.log('[PASS] Standard npm hygiene (zero postinstall host mutation) verified.');
 
     // 4-10. Custom rule file rollback (.acm-meta.json) and shared/directory matching commits
     console.log('[Stage 8] Custom rule rollback and shared/root-isolated task commit verification');

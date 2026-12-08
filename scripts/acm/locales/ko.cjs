@@ -19,19 +19,20 @@ module.exports = {
     unsupportedStorage: '[오류] 지원하지 않는 저장소 방식입니다: "{{storage}}". 지원 방식: sqlite, markdown',
     unsupportedBackupFormat: '[오류] 지원하지 않는 백업 포맷입니다: "{{format}}". 지원 포맷: zip, tar.gz, dir',
     unsupportedBackupTarget: '[오류] 지원하지 않는 백업 저장 위치입니다: "{{target}}". 지원 위치: local, git, both',
+    legacyRuntimeUpdateHint: '[ACM 안내] 이 프로젝트에 구버전 로컬 런타임이 남아 있습니다. "npx agent-context-memory update"를 실행하면 경량 글로벌 모드로 이관됩니다.',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 사용법:
+  acm [명령어] [옵션]
   npx agent-context-memory [명령어] [옵션]
-  npm run acm -- [DB 명령어] [옵션]  (또는: node .agents/acm/runtime/acm-db-cli.cjs [DB 명령어])
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
-  update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 런타임 스크립트(.agents/acm/runtime/**)를 비파괴 업그레이드
+  update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 프로젝트 설정·레거시 자산을 비파괴 업그레이드
   uninstall [경로] [옵션]  지정된 경로(기본값: '.')에서 ACM 자산 및 주입 내용 안전 롤백/제거 (별칭: remove)
   check-git               현재 환경의 Git 설치 유무 및 연동 상태 진단
   status [옵션]           작업 단위 Git 상태 점검 (group-status)
@@ -218,19 +219,40 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gitignoreAppended: '  [동기화] .gitignore ({{entries}} 등록 추가)',
     nextCd: '대상 프로젝트 이동: cd "{{dir}}"',
     nextTask: '작업 기억 정본 확인: .agents/acm/task/task.md',
-    nextDbTip: '로컬 메모리 DB 관리: npm run acm -- task list / npm run acm -- search "<검색어>" (Markdown 내보내기: npm run acm -- export --format=md)',
+    nextDbTip: '로컬 메모리 DB 관리: acm task list / acm search "<검색어>" (Markdown 내보내기: acm export --format=md)',
     nextRules: '거버넌스 규칙 점검: {{files}} 및 .agents/acm/ACM_GOVERNANCE.md',
-    nextGitStatus: '작업 단위 커밋 상태 확인: npm run acm:status',
+    nextGitStatus: '작업 단위 커밋 상태 확인: acm status',
     nextNonGitNote: '[주의] Git 미설치 환경이므로 Git 커밋 도구는 제한 모드입니다.',
     postinstallStart: '\n[ACM postinstall] 호스트 프로젝트 감지에 따른 자동 초기화를 시작합니다...',
     postinstallWarn: '[ACM postinstall 경고] 자동 초기화 중 예외가 발생하여 건너뜁니다: {{message}}',
     postinstallUpgradeStart: '\n[ACM postinstall] 호스트 ACM 런타임 비파괴 자동 업그레이드를 시작합니다 ({{from}} -> {{to}})...',
     postinstallUpgradeDone: '[ACM postinstall] 런타임 업그레이드 완료: 갱신 {{overwritten}}건 / 신규 {{created}}건 / 보존 {{skipped}}건.',
-    updateStart: '[ACM 업데이트] {{dir}} 런타임 스크립트 업그레이드 중 ({{from}} -> {{to}})...',
-    updateDone: '[ACM 업데이트] v{{to}} 업그레이드 완료: 신규 {{created}}건 / 갱신 {{overwritten}}건 / 보존 {{skipped}}건.',
+    updateStart: '[ACM 업데이트] {{dir}} 프로젝트 ACM 설정 업그레이드 중 ({{from}} -> {{to}})...',
+    updateDone: '[ACM 업데이트] v{{to}} (글로벌 엔진 모드) 업그레이드 완료: 구 런타임 {{removedRuntime}}건 정리 / 구 스크립트 {{removedScripts}}건 제거 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
     selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
+    updateCancelled: '[취소] ACM 업데이트를 취소했습니다. 기존 프로젝트 파일은 그대로 유지됩니다.',
+    mirrorPromptMessage: '외부 섀도 미러 백업 정책(~/.acm/mirrors/)을 선택하세요:',
+    mirrorOptionRawLabel: '외부 미러 자동 백업 사용 - 원문 그대로 보관 (권장)',
+    mirrorOptionRawHint: '폴더 삭제 시 100% 원문 복구 및 전 프로젝트 통합 검색 지원',
+    mirrorOptionScrubLabel: '외부 미러 자동 백업 사용 - 비밀번호·API 키 자동 가림',
+    mirrorOptionScrubHint: '미러 사본에서 인증 키 문자열을 자동 마스킹',
+    mirrorOptionDisabledLabel: '외부 미러 사용 안 함',
+    mirrorOptionDisabledHint: '현재 프로젝트 폴더 내부에만 메모리 저장',
+    mirrorPromptFallback: '\n[ACM 업데이트] 외부 섀도 미러 백업 정책 (~/.acm/mirrors/):\n  1) 사용 - 원문 그대로 보관 (권장)\n  2) 사용 - 비밀번호·API 키 자동 가림\n  3) 외부 미러 사용 안 함\n선택 [1-3, 기본값 1]: ',
+    updateCleanupPreviewHeader: '\n[ACM 업데이트] 구버전 로컬 런타임 이관 요약 (기존 데이터 및 [보존] 파일은 100% 유지됩니다):',
+    updateCleanupPreviewRuntime: '  - 구 로컬 복사 런타임 파일 정리 : {{count}}개 파일',
+    updateCleanupPreviewPkg: '  - package.json 내 미수정 구 스크립트 정리 : {{keys}}',
+    updateCleanupPreviewMcp: '  - 로컬 경로 MCP/Hook 설정 글로벌(npx) 자동 전환 : {{files}}',
+    updateCleanupPreviewV1: '  - 초기 v1 .agents/ 구조를 .agents/acm/ 구조로 승격 이관',
+    updateCleanupConfirmMessage: '위 레거시 정리 및 글로벌 모드 전환을 일괄 적용할까요?',
+    updateCleanupConfirmFallback: '위 레거시 정리 및 글로벌 모드 전환을 일괄 적용할까요? [Y/n]: ',
+    legacyRuntimePruned: '  [정리] .agents/acm/runtime/ 하위 구 로컬 런타임 파일 {{count}}개를 제거했습니다.',
+    legacyPkgPruned: '  [정리] package.json 내 미수정 구 ACM 스크립트 {{count}}개를 제거했습니다.',
+    localMcpMigrated: '  [전환] {{file}} 내 로컬 런타임 참조를 표준 글로벌/npx 명령으로 전환했습니다 (백업 생성됨).',
+    customRuleLegacyPathHint: '  [안내] 사용자 수정 규칙 파일 {{file}} ({{line}}행)에 구 로컬 런타임 경로 참조가 남아 있습니다. "acm <cmd>" 형식으로 변경을 권장합니다.',
+    v1Promoted: '  [이관] 초기 v1 .agents/ 메모리 자산을 격리된 .agents/acm/ 경로로 승격 이관했습니다.',
   },
 
   uninstall: {

@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { fileURLToPath } = require('url');
-const { ACM_MANIFEST } = require('./acm-manifest.cjs');
+const { ACM_MANIFEST, detectLegacyHostInstallation } = require('./acm-manifest.cjs');
 const { composeMcpInstructions } = require('./rule-composer.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const {
@@ -665,10 +665,12 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
   const resolvedRoot = path.resolve(rootDir);
   const newRuntimeScript = path.join(resolvedRoot, '.agents', 'acm', 'runtime', 'mcp-server.cjs');
   const legacyV2Script = path.join(resolvedRoot, 'scripts', 'acm', 'mcp-server.cjs');
-  const chosenScript =
-    !fs.existsSync(newRuntimeScript) && fs.existsSync(legacyV2Script)
+  const bundleMcpScript = path.resolve(__dirname, 'mcp-server.cjs');
+  const chosenScript = fs.existsSync(newRuntimeScript)
+    ? newRuntimeScript
+    : fs.existsSync(legacyV2Script)
       ? legacyV2Script
-      : newRuntimeScript;
+      : bundleMcpScript;
   const localScriptPath = chosenScript.replace(/\\/g, '/');
   return {
     recommendedNpx: {
@@ -679,6 +681,14 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
           env: {
             ACM_ROOT_DIR: resolvedRoot.replace(/\\/g, '/'),
           },
+        },
+      },
+    },
+    globalCli: {
+      mcpServers: {
+        'agent-context-memory': {
+          command: 'acm',
+          args: ['mcp'],
         },
       },
     },
@@ -1214,6 +1224,16 @@ function executeToolCall(name, rawArgs, ctx) {
           },
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
+        const legacyCheck = detectLegacyHostInstallation(effectiveRootDir);
+        if (legacyCheck.upgradeRecommended) {
+          payload.legacyRuntime = {
+            upgradeRecommended: true,
+            hasLegacyRuntimeDir: legacyCheck.hasLegacyRuntimeDir,
+            hasLegacyV2Dir: legacyCheck.hasLegacyV2Dir,
+            hasLegacyV1: legacyCheck.hasLegacyV1,
+            command: 'npx agent-context-memory update',
+          };
+        }
         if (stats.provider === 'sqlite' && typeof store.getLastSyncCommit === 'function') {
           payload.lastSyncCommit = store.getLastSyncCommit() || null;
           payload.lastOnlineSync =

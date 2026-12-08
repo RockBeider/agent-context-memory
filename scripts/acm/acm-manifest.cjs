@@ -91,6 +91,20 @@ const RUNTIME_RELATIVE_FILES = [
   'cloud/cloud-sync.cjs',
 ];
 
+const LEGACY_RUNTIME_SCRIPTS = {
+  acm: 'node .agents/acm/runtime/acm-db-cli.cjs',
+  'acm:mcp': 'node .agents/acm/runtime/mcp-server.cjs',
+  'acm:view': 'node .agents/acm/runtime/cli-viewer.cjs',
+  'acm:ui': 'node .agents/acm/runtime/ui-viewer.cjs',
+  'acm:status': 'node .agents/acm/runtime/group-status.cjs --dry-run',
+  'acm:summary': 'node .agents/acm/runtime/group-status.cjs --compact',
+  'acm:commit': 'node .agents/acm/runtime/group-status.cjs --all',
+  'acm:pull': 'node .agents/acm/runtime/smart-pull.cjs',
+  'acm:resolve': 'node .agents/acm/runtime/smart-pull.cjs --resolve',
+  'acm:audit-push': 'node .agents/acm/runtime/audit-push.cjs',
+  'acm:cloud': 'node .agents/acm/runtime/cloud-cli.cjs',
+};
+
 const LEGACY_V2_SCRIPTS = {
   acm: 'node scripts/acm/acm-db-cli.cjs',
   'acm:mcp': 'node scripts/acm/mcp-server.cjs',
@@ -107,10 +121,13 @@ const LEGACY_V2_SCRIPTS = {
 
 const ACM_MANIFEST = {
   version: resolveAcmVersion(),
+  schemaVersion: 3,
 
   runtime: {
+    mode: 'global',
     sourceDir: 'scripts/acm',
-    targetDir: '.agents/acm/runtime',
+    targetDir: null,
+    legacyRuntimeDir: '.agents/acm/runtime',
     legacyV2Dir: 'scripts/acm',
   },
 
@@ -118,18 +135,13 @@ const ACM_MANIFEST = {
   directories: [
     {
       path: '.agents/acm',
-      description: 'Agent Context Memory isolated governance, task, memory, runtime, and local DB workspace',
+      description: 'Agent Context Memory isolated governance, task, memory, and local DB workspace',
       backupRequired: true,
     },
   ],
 
-  // 2. ACM-deployed individual files (copied from package scripts/acm/ into isolated .agents/acm/runtime/)
-  files: RUNTIME_RELATIVE_FILES.map((rel) => ({
-    src: `scripts/acm/${rel}`,
-    path: `.agents/acm/runtime/${rel}`,
-    legacyPath: `scripts/acm/${rel}`,
-    parentDirCleanup: true,
-  })),
+  // 2. ACM-deployed individual runtime files (empty in v0.7+ global-engine architecture)
+  files: [],
 
   // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories (empty: isolated inside .agents/acm/)
   ideFiles: [],
@@ -176,26 +188,17 @@ const ACM_MANIFEST = {
     },
   },
 
-  // 5. package.json injected scripts spec
+  // 5. package.json injected scripts spec (empty in global-engine mode; host package.json stays unpolluted)
   packageJson: {
-    scripts: {
-      acm: 'node .agents/acm/runtime/acm-db-cli.cjs',
-      'acm:mcp': 'node .agents/acm/runtime/mcp-server.cjs',
-      'acm:view': 'node .agents/acm/runtime/cli-viewer.cjs',
-      'acm:ui': 'node .agents/acm/runtime/ui-viewer.cjs',
-      'acm:status': 'node .agents/acm/runtime/group-status.cjs --dry-run',
-      'acm:summary': 'node .agents/acm/runtime/group-status.cjs --compact',
-      'acm:commit': 'node .agents/acm/runtime/group-status.cjs --all',
-      'acm:pull': 'node .agents/acm/runtime/smart-pull.cjs',
-      'acm:resolve': 'node .agents/acm/runtime/smart-pull.cjs --resolve',
-      'acm:audit-push': 'node .agents/acm/runtime/audit-push.cjs',
-      'acm:cloud': 'node .agents/acm/runtime/cloud-cli.cjs',
-    },
+    scripts: {},
   },
 
-  // 6. Legacy v1, v2 (scripts/acm/), and pre-v0.5.2 IDE discovery assets for non-destructive migration & rollback
+  // 6. Legacy v1, early v2 (scripts/acm/), and v2.1 (.agents/acm/runtime/) assets for non-destructive migration & rollback
   legacy: {
     directories: ['.agents/task', '.agents/memory', '.agents/local'],
+    runtimeDir: '.agents/acm/runtime',
+    runtimeScriptFiles: RUNTIME_RELATIVE_FILES.map((rel) => `.agents/acm/runtime/${rel}`),
+    runtimeScripts: LEGACY_RUNTIME_SCRIPTS,
     ideFiles: [
       '.agents/rules/acm-task-memory-adr.md',
       '.agents/agents/acm-context-compactor.md',
@@ -361,7 +364,107 @@ function isSelfAcmRepository(targetDir) {
   return { isSelf: false, reason: null };
 }
 
+/**
+ * Inspects a host project directory for pre-global legacy runtime installations (v1, scripts/acm/, or .agents/acm/runtime/).
+ *
+ * @param {string} targetDir
+ * @returns {{
+ *   isSelf: boolean,
+ *   isInitialized: boolean,
+ *   hasLegacyRuntimeDir: boolean,
+ *   hasLegacyV2Dir: boolean,
+ *   hasLegacyV1: boolean,
+ *   hasLegacyPackageScripts: boolean,
+ *   schemaVersion: number|null,
+ *   upgradeRecommended: boolean
+ * }}
+ */
+function detectLegacyHostInstallation(targetDir) {
+  const empty = {
+    isSelf: false,
+    isInitialized: false,
+    hasLegacyRuntimeDir: false,
+    hasLegacyV2Dir: false,
+    hasLegacyV1: false,
+    hasLegacyPackageScripts: false,
+    schemaVersion: null,
+    upgradeRecommended: false,
+  };
+  if (!targetDir) return empty;
+  const resolvedTarget = path.resolve(targetDir);
+  if (!fs.existsSync(resolvedTarget)) return empty;
+
+  if (isSelfAcmRepository(resolvedTarget).isSelf) {
+    return { ...empty, isSelf: true };
+  }
+
+  const hasV2Gov = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'ACM_GOVERNANCE.md'));
+  const metaPath = path.join(resolvedTarget, '.agents', 'acm', 'meta.json');
+  const legacyMetaPath = path.join(resolvedTarget, '.agents', '.acm-meta.json');
+  const hasConfig = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'config.json'));
+  const hasLegacyV1 =
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'MEMORY_GOVERNANCE.md')) ||
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'task', 'task.md')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm-manifest.cjs'));
+
+  const hasLegacyRuntimeDir = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'runtime'));
+  const hasLegacyV2Dir =
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'acm-manifest.cjs')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'group-status.cjs')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'acm-db-cli.cjs'));
+
+  let schemaVersion = null;
+  const readMeta = fs.existsSync(metaPath) ? metaPath : fs.existsSync(legacyMetaPath) ? legacyMetaPath : null;
+  if (readMeta) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(readMeta, 'utf-8'));
+      if (parsed && Number.isInteger(parsed.schemaVersion)) {
+        schemaVersion = parsed.schemaVersion;
+      }
+    } catch (_) {}
+  }
+
+  let hasLegacyPackageScripts = false;
+  const pkgPath = path.join(resolvedTarget, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg && pkg.scripts && typeof pkg.scripts === 'object') {
+        const legacyValues = new Set([
+          ...Object.values(LEGACY_RUNTIME_SCRIPTS),
+          ...Object.values(LEGACY_V2_SCRIPTS),
+          ...Object.values(ACM_MANIFEST.legacy.scripts),
+        ]);
+        hasLegacyPackageScripts = Object.values(pkg.scripts).some(
+          (val) => typeof val === 'string' && legacyValues.has(val.trim())
+        );
+      }
+    } catch (_) {}
+  }
+
+  const isInitialized = Boolean(hasV2Gov || readMeta || hasConfig || hasLegacyV1);
+  const upgradeRecommended =
+    isInitialized &&
+    (hasLegacyRuntimeDir ||
+      hasLegacyV2Dir ||
+      hasLegacyV1 ||
+      hasLegacyPackageScripts ||
+      (schemaVersion !== null && schemaVersion < ACM_MANIFEST.schemaVersion));
+
+  return {
+    isSelf: false,
+    isInitialized,
+    hasLegacyRuntimeDir,
+    hasLegacyV2Dir,
+    hasLegacyV1,
+    hasLegacyPackageScripts,
+    schemaVersion,
+    upgradeRecommended,
+  };
+}
+
 module.exports = {
+  RUNTIME_RELATIVE_FILES,
   ACM_MANIFEST,
   CMS_MANIFEST: ACM_MANIFEST,
   getGovernancePointerSnippet,
@@ -370,4 +473,5 @@ module.exports = {
   getGitignoreEntries,
   buildGitignoreTemplate,
   isSelfAcmRepository,
+  detectLegacyHostInstallation,
 };

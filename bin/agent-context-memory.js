@@ -30,6 +30,7 @@ try {
 function parseCliArgs(argv = []) {
   const positionals = [];
   let force = false;
+  let yes = false;
   let nonInteractive = false;
   let dryRun = false;
   let noBackup = false;
@@ -43,13 +44,25 @@ function parseCliArgs(argv = []) {
   let agent = null;
   let storage = null;
   let markdownProjection;
+  let mirror;
+  let scrub;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '');
     if (arg === '-f' || arg === '--force') {
       force = true;
+    } else if (arg === '-y' || arg === '--yes') {
+      yes = true;
     } else if (arg === '--non-interactive') {
       nonInteractive = true;
+    } else if (arg === '--mirror') {
+      mirror = true;
+    } else if (arg === '--no-mirror') {
+      mirror = false;
+    } else if (arg === '--scrub') {
+      scrub = true;
+    } else if (arg === '--no-scrub') {
+      scrub = false;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--no-backup') {
@@ -155,6 +168,7 @@ function parseCliArgs(argv = []) {
 
   return {
     force,
+    yes,
     nonInteractive,
     dryRun,
     noBackup,
@@ -168,121 +182,47 @@ function parseCliArgs(argv = []) {
     agent,
     storage,
     markdownProjection,
+    mirror,
+    scrub,
     targetDir: positionals[0] || '.',
   };
 }
 
-function parseSemver(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replace(/^v/i, '');
-  const match = trimmed.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
-  if (!match) return null;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ? match[4].split('.') : [],
-  };
-}
-
-function compareSemver(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return null;
-
-  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
-  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
-  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
-
-  const preA = pa.prerelease;
-  const preB = pb.prerelease;
-  if (preA.length === 0 && preB.length === 0) return 0;
-  if (preA.length === 0) return 1;
-  if (preB.length === 0) return -1;
-
-  const len = Math.max(preA.length, preB.length);
-  for (let i = 0; i < len; i++) {
-    if (i >= preA.length) return -1;
-    if (i >= preB.length) return 1;
-    const idA = preA[i];
-    const idB = preB[i];
-    if (idA === idB) continue;
-    const numA = /^\d+$/.test(idA);
-    const numB = /^\d+$/.test(idB);
-    if (numA && numB) {
-      return Number(idA) > Number(idB) ? 1 : -1;
-    }
-    if (numA !== numB) {
-      return numA ? -1 : 1;
-    }
-    return idA < idB ? -1 : 1;
-  }
-  return 0;
-}
-
-function readHostManifestVersion(manifestPath) {
-  if (!manifestPath || !fs.existsSync(manifestPath)) return null;
-  try {
-    const content = fs.readFileSync(manifestPath, 'utf-8');
-    const match = content.match(
-      /const\s+fallback\s*=\s*['"]([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)['"]/
-    );
-    return match && match[1] ? match[1] : null;
-  } catch (_) {
-    return null;
-  }
+/**
+ * Resolves engine script path directly from the active global/npx package bundle (Single Canonical Engine).
+ */
+function resolveEngineScript(scriptName) {
+  const bundleScript = path.resolve(__dirname, '../scripts/acm', scriptName);
+  return fs.existsSync(bundleScript) ? bundleScript : null;
 }
 
 /**
- * Resolves engine script path across 3 generations:
- * 1) Isolated .agents/acm/runtime/ (current v2)
- * 2) Legacy scripts/acm/ (prior v2)
- * 3) Legacy scripts/ (v1, only when scripts/acm-manifest.cjs exists)
- * Falls back to package bundle whenever no host script exists or package bundle is strictly newer.
+ * Emits a non-blocking one-line upgrade hint when a pre-global legacy runtime is detected in cwd.
  */
-function resolveEngineScript(scriptName, options = {}) {
-  const cwd = options.cwd || process.cwd();
-  const bundleScript = path.resolve(__dirname, '../scripts/acm', scriptName);
-  const hasBundle = fs.existsSync(bundleScript);
-
-  const candidates = [
-    {
-      script: path.resolve(cwd, '.agents', 'acm', 'runtime', scriptName),
-      manifest: path.resolve(cwd, '.agents', 'acm', 'runtime', 'acm-manifest.cjs'),
-      requireManifest: false,
-    },
-    {
-      script: path.resolve(cwd, 'scripts', 'acm', scriptName),
-      manifest: path.resolve(cwd, 'scripts', 'acm', 'acm-manifest.cjs'),
-      requireManifest: false,
-    },
-    {
-      script: path.resolve(cwd, 'scripts', scriptName),
-      manifest: path.resolve(cwd, 'scripts', 'acm-manifest.cjs'),
-      requireManifest: true,
-    },
-  ];
-
-  for (const cand of candidates) {
-    if (cand.requireManifest && !fs.existsSync(cand.manifest)) {
-      continue;
-    }
-    if (fs.existsSync(cand.script)) {
-      const hostVersion = readHostManifestVersion(cand.manifest);
-      if (hostVersion && hasBundle) {
-        const cmp = compareSemver(pkgVersion, hostVersion);
-        if (cmp !== null && cmp > 0) {
-          return bundleScript;
-        }
-      }
-      return cand.script;
-    }
+function maybePrintLegacyRuntimeNotice(command, rawArgs = [], explicitLang = null) {
+  if (process.env.ACM_SILENCE_LEGACY_HINT === '1') return;
+  if (
+    command === 'init' ||
+    command === 'update' ||
+    command === 'uninstall' ||
+    command === 'remove' ||
+    command === 'mcp' ||
+    command === 'help' ||
+    command === 'version'
+  ) {
+    return;
   }
-
-  if (hasBundle) {
-    return bundleScript;
+  if (Array.isArray(rawArgs) && rawArgs.some((a) => a === '--json')) {
+    return;
   }
-  return null;
+  try {
+    const { detectLegacyHostInstallation } = require('../scripts/acm/acm-manifest.cjs');
+    const legacy = detectLegacyHostInstallation(process.cwd());
+    if (legacy.upgradeRecommended) {
+      const tr = createTranslator(resolveLanguage(process.cwd(), explicitLang));
+      console.error(tr('cli.legacyRuntimeUpdateHint'));
+    }
+  } catch (_) {}
 }
 
 /**
@@ -374,6 +314,12 @@ function isImplicitInitInvocation(firstArg) {
     firstArg === '--storage' ||
     firstArg === '--markdown-projection' ||
     firstArg === '--no-markdown-projection' ||
+    firstArg === '--mirror' ||
+    firstArg === '--no-mirror' ||
+    firstArg === '--scrub' ||
+    firstArg === '--no-scrub' ||
+    firstArg === '-y' ||
+    firstArg === '--yes' ||
     firstArg === '--non-interactive' ||
     firstArg === '--restore-backup' ||
     firstArg === '--no-restore-backup' ||
@@ -450,6 +396,8 @@ async function main() {
   const commandArgs = isImplicitInit ? args : args.slice(1);
   const effectiveLang = parsedLang ? normalizeLanguage(parsedLang) : null;
 
+  maybePrintLegacyRuntimeNotice(command, commandArgs, effectiveLang);
+
   switch (command) {
     case 'init': {
       const parsed = parseCliArgs(commandArgs);
@@ -469,10 +417,12 @@ async function main() {
           force: parsed.force,
           ruleFile: parsed.ruleFile,
           agent: parsed.agent,
-          nonInteractive: parsed.nonInteractive,
+          nonInteractive: parsed.nonInteractive || parsed.yes,
           lang: effectiveLang,
           storage,
           markdownProjection: parsed.markdownProjection,
+          mirror: parsed.mirror,
+          scrub: parsed.scrub,
           restoreBackup: parsed.restoreBackup,
           noRestoreBackup: parsed.noRestoreBackup,
           backupBranch: parsed.backupBranch,
@@ -494,13 +444,30 @@ async function main() {
 
     case 'update': {
       const parsed = parseCliArgs(commandArgs);
+      let updateStorage = null;
+      if (parsed.storage !== null) {
+        const { normalizeStorageProvider } = require('../scripts/acm/storage/config.cjs');
+        updateStorage = normalizeStorageProvider(parsed.storage);
+        if (!updateStorage) {
+          const tr = createTranslator(resolveLanguage(parsed.targetDir, effectiveLang));
+          console.error(tr('cli.unsupportedStorage', { storage: parsed.storage }));
+          process.exit(1);
+        }
+      }
       try {
         const { upgradeInstalledRuntime } = require('../scripts/acm/install-template.cjs');
-        const result = upgradeInstalledRuntime(parsed.targetDir, {
+        const result = await upgradeInstalledRuntime(parsed.targetDir, {
           force: parsed.force,
+          nonInteractive: parsed.nonInteractive || parsed.yes,
+          mirror: parsed.mirror,
+          scrub: parsed.scrub,
+          storage: updateStorage,
           lang: effectiveLang,
           silent: false,
         });
+        if (result && result.cancelled) {
+          process.exit(0);
+        }
         if (result && result.reason === 'self_repository') {
           process.exit(1);
         }

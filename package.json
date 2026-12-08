@@ -51,7 +51,6 @@
     "test:serial": "node tests/run-tests.cjs --serial",
     "build:viewer": "node scripts/build-viewer.cjs",
     "prepublishOnly": "npm test",
-    "postinstall": "node scripts/acm/install-template.cjs --postinstall",
     "init": "node bin/agent-context-memory.js init",
     "check-git": "node scripts/acm/check-git.cjs",
     "acm": "node scripts/acm/acm-db-cli.cjs",

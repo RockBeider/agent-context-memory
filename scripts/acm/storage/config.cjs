@@ -58,6 +58,12 @@ const DEFAULT_CONFIG = {
   viewer: {
     autoRefreshIntervalSec: DEFAULT_VIEWER_REFRESH_SEC,
   },
+  mirror: {
+    enabled: true,
+    dir: null,
+    autoScrub: false,
+    maxHistory: 3,
+  },
 };
 
 const SENSITIVE_ONLINE_KEYS = new Set([
@@ -201,6 +207,26 @@ function normalizeViewerConfig(rawViewer) {
   const check = validateViewerRefreshIntervalSec(src.autoRefreshIntervalSec);
   return {
     autoRefreshIntervalSec: check.valid ? check.value : DEFAULT_VIEWER_REFRESH_SEC,
+  };
+}
+
+/**
+ * Normalizes the shadow mirror configuration object (~/.acm/mirrors/<projectId>/).
+ */
+function normalizeMirrorConfig(rawMirror) {
+  const src = isPlainObject(rawMirror) ? rawMirror : {};
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.mirror.enabled;
+  const dir = typeof src.dir === 'string' && src.dir.trim() ? src.dir.trim() : null;
+  const autoScrub = typeof src.autoScrub === 'boolean' ? src.autoScrub : DEFAULT_CONFIG.mirror.autoScrub;
+  const maxHistory =
+    Number.isInteger(src.maxHistory) && src.maxHistory >= 1 && src.maxHistory <= 20
+      ? src.maxHistory
+      : DEFAULT_CONFIG.mirror.maxHistory;
+  return {
+    enabled,
+    dir,
+    autoScrub,
+    maxHistory,
   };
 }
 
@@ -391,6 +417,7 @@ function loadConfig(rootDir) {
     merged.retention = normalizeRetentionConfig(merged.retention);
     merged.online = normalizeOnlineConfig(merged.online);
     merged.viewer = normalizeViewerConfig(merged.viewer);
+    merged.mirror = normalizeMirrorConfig(merged.mirror);
     if (
       isLegacyConfig &&
       (!parsed || !parsed.storage || !parsed.storage.dbPath) &&
@@ -461,6 +488,7 @@ function saveConfig(rootDir, config = {}) {
     },
     online: normalizeOnlineConfig(merged.online),
     viewer: normalizeViewerConfig(merged.viewer),
+    mirror: normalizeMirrorConfig(merged.mirror),
   };
 
   const explicitLang = normalizeLanguage(config.language || merged.language);
@@ -526,6 +554,7 @@ module.exports = {
   normalizeRetentionConfig,
   validateViewerRefreshIntervalSec,
   normalizeViewerConfig,
+  normalizeMirrorConfig,
   normalizeOnlineConfig,
   suppressSqliteExperimentalWarning,
   loadNodeSqlite,

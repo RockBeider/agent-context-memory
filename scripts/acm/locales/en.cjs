@@ -19,19 +19,20 @@ module.exports = {
     unsupportedStorage: '[Error] Unsupported storage provider: "{{storage}}". Supported providers: sqlite, markdown',
     unsupportedBackupFormat: '[Error] Unsupported backup format: "{{format}}". Supported formats: zip, tar.gz, dir',
     unsupportedBackupTarget: '[Error] Unsupported backup target: "{{target}}". Supported targets: local, git, both',
+    legacyRuntimeUpdateHint: '[ACM Notice] Legacy local runtime detected in this project. Run "npx agent-context-memory update" to migrate to lightweight global mode.',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 Usage:
+  acm [command] [options]
   npx agent-context-memory [command] [options]
-  npm run acm -- [db-command] [options]  (or: node .agents/acm/runtime/acm-db-cli.cjs [db-command])
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
-  update [path] [options]     Non-destructively upgrade ACM runtime scripts (.agents/acm/runtime/**) while preserving data & [KEEP] files
+  update [path] [options]     Non-destructively migrate/update ACM project setup while preserving data & [KEEP] files
   uninstall [path] [options]  Safely remove and roll back ACM assets & injected rules (alias: remove)
   check-git                   Diagnose Git installation and repository status
   status [options]            Inspect task-centric Git status (group-status)
@@ -218,19 +219,40 @@ Examples:
     gitignoreAppended: '  [SYNC] .gitignore (appended {{entries}})',
     nextCd: 'Move to project: cd "{{dir}}"',
     nextTask: 'Check working memory: .agents/acm/task/task.md',
-    nextDbTip: 'Manage local memory DB: npm run acm -- task list / npm run acm -- search "<query>" (export MD: npm run acm -- export --format=md)',
+    nextDbTip: 'Manage local memory DB: acm task list / acm search "<query>" (export MD: acm export --format=md)',
     nextRules: 'Inspect governance rules: {{files}} and .agents/acm/ACM_GOVERNANCE.md',
-    nextGitStatus: 'Check task-centric commit status: npm run acm:status',
+    nextGitStatus: 'Check task-centric commit status: acm status',
     nextNonGitNote: '[Note] Git is unavailable; commit tools run in limited mode.',
     postinstallStart: '\n[ACM postinstall] Host project detected; starting automatic initialization...',
     postinstallWarn: '[ACM postinstall Warn] Skipping auto-init due to exception: {{message}}',
     postinstallUpgradeStart: '\n[ACM postinstall] Upgrading host ACM runtime ({{from}} -> {{to}}) non-destructively...',
     postinstallUpgradeDone: '[ACM postinstall] Runtime upgrade complete: {{overwritten}} updated / {{created}} created / {{skipped}} preserved.',
-    updateStart: '[ACM Update] Upgrading runtime scripts in {{dir}} ({{from}} -> {{to}})...',
-    updateDone: '[ACM Update] Runtime upgraded to v{{to}}: {{created}} created / {{overwritten}} updated / {{skipped}} preserved.',
+    updateStart: '[ACM Update] Updating ACM project configuration in {{dir}} ({{from}} -> {{to}})...',
+    updateDone: '[ACM Update] Upgraded to v{{to}} (Global Engine Mode): {{removedRuntime}} legacy runtime file(s) pruned / {{removedScripts}} legacy script(s) cleaned / {{skipped}} preserved.',
     updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
     updateException: '[Error] Exception during runtime update:',
     selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files.',
+    updateCancelled: '[Cancelled] ACM update cancelled; existing project files were left untouched.',
+    mirrorPromptMessage: 'Select external shadow mirror backup policy (~/.acm/mirrors/):',
+    mirrorOptionRawLabel: 'Enable shadow mirror - keep full original content (Recommended)',
+    mirrorOptionRawHint: '100% lossless local recovery & cross-project search',
+    mirrorOptionScrubLabel: 'Enable shadow mirror - auto-redact API keys & passwords',
+    mirrorOptionScrubHint: 'Redacts secret tokens in mirror copies',
+    mirrorOptionDisabledLabel: 'Disable external shadow mirror',
+    mirrorOptionDisabledHint: 'Store memory only inside this project folder',
+    mirrorPromptFallback: '\n[ACM Update] External shadow mirror policy (~/.acm/mirrors/):\n  1) Enable - keep full original content (Recommended)\n  2) Enable - auto-redact API keys & passwords\n  3) Disable external shadow mirror\nSelect [1-3, default 1]: ',
+    updateCleanupPreviewHeader: '\n[ACM Update] Legacy local runtime migration summary (data & [KEEP] files stay 100% intact):',
+    updateCleanupPreviewRuntime: '  - Prune legacy copied runtime files : {{count}} file(s)',
+    updateCleanupPreviewPkg: '  - Clean unmodified legacy package.json scripts : {{keys}}',
+    updateCleanupPreviewMcp: '  - Migrate local MCP/hook path(s) to global/npx : {{files}}',
+    updateCleanupPreviewV1: '  - Promote legacy v1 .agents/ layout into .agents/acm/',
+    updateCleanupConfirmMessage: 'Apply these legacy cleanup and global-mode migration changes now?',
+    updateCleanupConfirmFallback: 'Apply these legacy cleanup and global-mode migration changes now? [Y/n]: ',
+    legacyRuntimePruned: '  [CLEAN] Removed {{count}} legacy copied runtime file(s) from .agents/acm/runtime/.',
+    legacyPkgPruned: '  [CLEAN] Removed {{count}} unmodified legacy ACM script(s) from package.json.',
+    localMcpMigrated: '  [MIGRATE] Switched local runtime path in {{file}} to standard global/npx command (backup created).',
+    customRuleLegacyPathHint: '  [Notice] Custom rule file {{file}} (line {{line}}) still references legacy local runtime path; consider updating it to "acm <cmd>".',
+    v1Promoted: '  [MIGRATE] Promoted legacy v1 .agents/ memory layout into isolated .agents/acm/.',
   },
 
   uninstall: {

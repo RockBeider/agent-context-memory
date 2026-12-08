@@ -79,7 +79,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     assert.deepStrictEqual(untouchedHooks, hostHooks, 'Host hooks.json altered on init');
 
     const meta = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.strictEqual(meta.schemaVersion, 2);
+    assert.strictEqual(meta.schemaVersion, 3);
     assert.strictEqual(meta.hooks.createdFile, false, 'hooks.createdFile should be false');
     assert.deepStrictEqual(meta.hooks.keys, [], 'New install must not inject ACM hook keys');
 
@@ -206,37 +206,36 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-keep-'));
   try {
     fs.mkdirSync(path.join(dir, '.agents', 'rules'), { recursive: true });
-    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'task'), { recursive: true });
 
     const preRule = '# Host Custom Rule Override\n';
     const preGov = '# Host Custom Governance\n';
-    const preScript = '// Host Custom check-git.cjs\n';
+    const preTask = '# Host Pre-existing Task Notes\n';
     fs.writeFileSync(path.join(dir, '.agents', 'rules', 'acm-task-memory-adr.md'), preRule, 'utf-8');
     fs.writeFileSync(path.join(dir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), preGov, 'utf-8');
-    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), preScript, 'utf-8');
+    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'task', 'task.md'), preTask, 'utf-8');
 
-    // Safe mode run #1
-    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
+    // Safe mode run #1 (--storage=markdown so template task/memory files participate in tracking)
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--storage=markdown'], dir)).status, 0);
     const meta1 = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
     assert.ok(meta1.skippedExistingFiles.includes('.agents/acm/ACM_GOVERNANCE.md'));
-    assert.ok(meta1.skippedExistingFiles.includes('.agents/acm/runtime/check-git.cjs'));
-    assert.ok(!meta1.installedFiles.includes('.agents/acm/runtime/check-git.cjs'));
-    assert.ok(meta1.installedFiles.includes('.agents/acm/runtime/group-status.cjs'));
+    assert.ok(meta1.skippedExistingFiles.includes('.agents/acm/task/task.md'));
+    assert.ok(!meta1.installedFiles.includes('.agents/acm/task/task.md'));
+    assert.ok(meta1.installedFiles.includes('.agents/acm/task/task-completed.md'));
 
     // Safe mode run #2 (must NOT demote ACM-installed files into skippedExistingFiles)
-    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], dir)).status, 0);
+    assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--storage=markdown'], dir)).status, 0);
     const meta2 = JSON.parse(fs.readFileSync(path.join(dir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-    assert.ok(meta2.installedFiles.includes('.agents/acm/runtime/group-status.cjs'), 'Safe re-install lost installedFiles tracking');
-    assert.ok(meta2.installedFiles.includes('.agents/acm/runtime/agent-profiles.cjs'));
-    assert.ok(!meta2.skippedExistingFiles.includes('.agents/acm/runtime/group-status.cjs'));
-    assert.ok(meta2.skippedExistingFiles.includes('.agents/acm/runtime/check-git.cjs'));
+    assert.ok(meta2.installedFiles.includes('.agents/acm/task/task-completed.md'), 'Safe re-install lost installedFiles tracking');
+    assert.ok(!meta2.skippedExistingFiles.includes('.agents/acm/task/task-completed.md'));
+    assert.ok(meta2.skippedExistingFiles.includes('.agents/acm/task/task.md'));
 
     // Uninstall must preserve the 3 [KEEP] files and remove ACM-installed ones
     assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], dir)).status, 0);
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'rules', 'acm-task-memory-adr.md'), 'utf-8'), preRule);
     assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8'), preGov);
-    assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), 'utf-8'), preScript);
-    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'acm', 'runtime', 'group-status.cjs')), 'ACM-installed script was not removed');
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.agents', 'acm', 'task', 'task.md'), 'utf-8'), preTask);
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'acm', 'task', 'task-completed.md')), 'ACM-installed file was not removed');
     assert.ok(!fs.existsSync(path.join(dir, '.agents', 'acm', 'config.json')), 'ACM config.json should be removed');
     console.log('[PASS] 4. [KEEP] protected file preservation & safe re-install idempotency verified.');
   } finally {
@@ -442,118 +441,189 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
 }
 
 // ---------------------------------------------------------------------------
-// 8. Non-destructive postinstall auto-upgrade, acm update, and semver bin precedence
+// 8. Global bundle execution, interactive acm update wizard, local MCP migration & [KEEP] protection
 // ---------------------------------------------------------------------------
 {
+  const { PassThrough } = require('stream');
+  const { upgradeInstalledRuntime } = require('../scripts/acm/install-template.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-upgrade-'));
   const uninitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-uninit-'));
   try {
-    // Prepare pre-existing [KEEP] host file + user package.json
-    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'runtime'), { recursive: true });
     const hostKeepScript = '// Host Custom check-git.cjs (must stay untouched on upgrade)\n';
-    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), hostKeepScript, 'utf-8');
     const hostPkgRaw =
       JSON.stringify({ name: 'upgrade-host-app', version: '1.0.0', scripts: { test: 'echo ok' } }, null, 2) + '\n';
     fs.writeFileSync(path.join(dir, 'package.json'), hostPkgRaw, 'utf-8');
 
-    // Initial install -> meta.json.version equals ACM_MANIFEST.version
+    // Initial install -> meta.json.version equals ACM_MANIFEST.version, schemaVersion === 3, no runtime copied
     const initRes = await runAcmInProcess(['init', '--non-interactive', '--lang=ko'], dir);
     assert.strictEqual(initRes.status, 0, initRes.stderr || initRes.stdout);
     const metaPath = path.join(dir, '.agents', 'acm', 'meta.json');
     const initMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
     assert.strictEqual(initMeta.version, ACM_MANIFEST.version, 'init did not persist package version in meta.json');
+    assert.strictEqual(initMeta.schemaVersion, 3, 'init did not write schemaVersion=3');
+    assert.strictEqual(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'), hostPkgRaw, 'init mutated host package.json');
 
-    const pkgAfterInit = fs.readFileSync(path.join(dir, 'package.json'), 'utf-8');
     const dbPath = path.join(dir, '.agents', 'acm', 'local', 'memory.db');
-    const dbSizeBefore = fs.statSync(dbPath).size;
-    assert.ok(dbSizeBefore > 0, 'memory.db should exist after init');
+    assert.ok(fs.statSync(dbPath).size > 0, 'memory.db should exist after init');
 
-    // Simulate older installed host runtime (v0.3.0) with stale ui-bundle.cjs and stale mcp-server.cjs
-    const downgradedMeta = { ...initMeta, version: '0.3.0' };
-    fs.writeFileSync(metaPath, JSON.stringify(downgradedMeta, null, 2) + '\n', 'utf-8');
+    // Simulate legacy v0.5-v0.6 host runtime (.agents/acm/runtime/) + legacy package.json scripts + local MCP config + [KEEP] file
+    fs.mkdirSync(path.join(dir, '.agents', 'acm', 'runtime', 'viewer'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), hostKeepScript, 'utf-8');
     const hostBundlePath = path.join(dir, '.agents', 'acm', 'runtime', 'viewer', 'ui-bundle.cjs');
-    fs.writeFileSync(hostBundlePath, '// stale v0.3.0 bundle\n', 'utf-8');
-    const hostManifestPath = path.join(dir, '.agents', 'acm', 'runtime', 'acm-manifest.cjs');
-    fs.writeFileSync(
-      hostManifestPath,
-      "const fallback = '0.3.0';\nmodule.exports = { ACM_MANIFEST: { version: '0.3.0' } };\n",
-      'utf-8'
-    );
+    fs.writeFileSync(hostBundlePath, '// stale v0.5.0 bundle\n', 'utf-8');
     const hostMcpPath = path.join(dir, '.agents', 'acm', 'runtime', 'mcp-server.cjs');
+    fs.writeFileSync(hostMcpPath, 'console.log(JSON.stringify({ staleHostMarker: true }));\nprocess.exit(0);\n', 'utf-8');
+
+    fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true });
     fs.writeFileSync(
-      hostMcpPath,
-      'console.log(JSON.stringify({ staleHostMarker: true }));\nprocess.exit(0);\n',
+      path.join(dir, '.vscode', 'mcp.json'),
+      JSON.stringify(
+        {
+          servers: {
+            'agent-context-memory': {
+              type: 'stdio',
+              command: 'node',
+              args: ['.agents/acm/runtime/mcp-server.cjs'],
+            },
+            'other-tool': { type: 'stdio', command: 'echo' },
+          },
+        },
+        null,
+        2
+      ) + '\n',
       'utf-8'
     );
 
-    // 8a. bin/agent-context-memory.js must prefer newer package bundle over stale 0.3.0 host script (실제 CLI 스모크)
+    const legacyPkg = {
+      name: 'upgrade-host-app',
+      version: '1.0.0',
+      scripts: {
+        test: 'echo ok',
+        ...ACM_MANIFEST.legacy.runtimeScripts,
+        'acm:custom': 'echo user-custom',
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(legacyPkg, null, 2) + '\n', 'utf-8');
+
+    // Remove mirror key from config.json to simulate pre-v0.7 config so interactive mirror prompt triggers once
+    const cfgPath = path.join(dir, '.agents', 'acm', 'config.json');
+    const preV07Cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    delete preV07Cfg.mirror;
+    fs.writeFileSync(cfgPath, JSON.stringify(preV07Cfg, null, 2) + '\n', 'utf-8');
+
+    const downgradedMeta = {
+      ...initMeta,
+      schemaVersion: 2,
+      version: '0.5.2',
+      runtimeRoot: '.agents/acm/runtime',
+      installedFiles: [
+        ...initMeta.installedFiles,
+        '.agents/acm/runtime/viewer/ui-bundle.cjs',
+        '.agents/acm/runtime/mcp-server.cjs',
+      ],
+      skippedExistingFiles: ['.agents/acm/runtime/check-git.cjs'],
+      packageScripts: Object.keys(ACM_MANIFEST.legacy.runtimeScripts),
+    };
+    fs.writeFileSync(metaPath, JSON.stringify(downgradedMeta, null, 2) + '\n', 'utf-8');
+
+    // 8a. bin/agent-context-memory.js always executes canonical package bundle (never stale local mcp-server.cjs)
     const binOverrideRes = runCliSpawn(['mcp', '--print-config', '--json'], dir);
     assert.strictEqual(binOverrideRes.status, 0, binOverrideRes.stderr || binOverrideRes.stdout);
     const binJson = JSON.parse(binOverrideRes.stdout);
-    assert.ok(!binJson.staleHostMarker, 'bin executed stale host 0.3.0 mcp-server.cjs instead of newer package bundle');
+    assert.ok(!binJson.staleHostMarker, 'bin executed stale host mcp-server.cjs instead of package bundle');
     assert.ok(
       binJson.recommendedNpx &&
         binJson.recommendedNpx.mcpServers['agent-context-memory'].args.includes('agent-context-memory@latest'),
       'bin did not run latest package mcp-server.cjs'
     );
 
-    // 8b. runPostInstall detects 0.3.0 < current and upgrades runtime non-destructively
-    const upgradeRes = await runPostInstall({
+    // 8b. runPostInstall is disabled and never mutates host files
+    const postStubRes = await runPostInstall({
       CI: '',
       GITHUB_ACTIONS: '',
       INIT_CWD: dir,
       npm_command: 'install',
     });
-    assert.strictEqual(upgradeRes.skipped, false, 'postinstall should upgrade stale host runtime');
-    assert.strictEqual(upgradeRes.upgraded, true);
-    assert.strictEqual(upgradeRes.fromVersion, '0.3.0');
-    assert.strictEqual(upgradeRes.toVersion, ACM_MANIFEST.version);
+    assert.strictEqual(postStubRes.skipped, true, 'runPostInstall must be disabled in global-engine mode');
 
-    const upgradedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-    assert.strictEqual(upgradedMeta.version, ACM_MANIFEST.version, 'meta.json version not updated after upgrade');
-    assert.ok(upgradedMeta.skippedExistingFiles.includes('.agents/acm/runtime/check-git.cjs'), '[KEEP] tracking lost');
-    assert.strictEqual(
-      fs.readFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), 'utf-8'),
-      hostKeepScript,
-      '[KEEP] host file was overwritten during auto-upgrade'
-    );
-    assert.strictEqual(
-      fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'),
-      pkgAfterInit,
-      'postinstall auto-upgrade mutated host package.json'
-    );
-    assert.ok(
-      !fs.readFileSync(hostBundlePath, 'utf-8').includes('stale v0.3.0 bundle'),
-      'ui-bundle.cjs was not upgraded'
-    );
-
-    // 8c. Re-running runPostInstall on same version skips idempotently
-    const sameVerRes = await runPostInstall({
-      CI: '',
-      GITHUB_ACTIONS: '',
-      INIT_CWD: dir,
-      npm_command: 'install',
+    // 8c. Interactive `acm update` wizard: 2 prompts (mirror choice '2' = scrub, cleanup confirm 'y')
+    const mockIn = new PassThrough();
+    const mockOut = new PassThrough();
+    mockIn.isTTY = true;
+    mockOut.isTTY = true;
+    let promptCount = 0;
+    mockOut.on('data', (chunk) => {
+      const txt = chunk.toString('utf-8');
+      if (txt.includes('[1-3')) {
+        promptCount++;
+        mockIn.write('2\n');
+      } else if (txt.includes('[Y/n]')) {
+        promptCount++;
+        mockIn.write('y\n');
+      }
     });
-    assert.strictEqual(sameVerRes.skipped, true, 'Same-version postinstall must skip idempotently');
 
-    // 8d. Explicit `acm update` CLI refreshes stale files & fails cleanly on uninitialized dir (실제 CLI 스모크)
-    fs.writeFileSync(hostBundlePath, '// stale manual test\n', 'utf-8');
-    const updateCliRes = runCliSpawn(['update', '.'], dir);
-    assert.strictEqual(updateCliRes.status, 0, updateCliRes.stderr || updateCliRes.stdout);
-    assert.ok(
-      !fs.readFileSync(hostBundlePath, 'utf-8').includes('stale manual test'),
-      'acm update did not refresh ui-bundle.cjs'
-    );
+    const wizRes = await upgradeInstalledRuntime(dir, {
+      forceInteractive: true,
+      useClack: false,
+      input: mockIn,
+      output: mockOut,
+      silent: false,
+    });
+    assert.strictEqual(wizRes.upgraded, true, 'Interactive acm update failed');
+    assert.strictEqual(promptCount, 2, `Expected exactly 2 conditional prompts, got ${promptCount}`);
+
+    // Verify legacy runtime pruned except [KEEP] file, package.json cleaned, local MCP migrated, and mirror policy saved
+    assert.ok(!fs.existsSync(hostBundlePath), 'Legacy runtime ui-bundle.cjs was not pruned');
+    assert.ok(!fs.existsSync(hostMcpPath), 'Legacy runtime mcp-server.cjs was not pruned');
     assert.strictEqual(
       fs.readFileSync(path.join(dir, '.agents', 'acm', 'runtime', 'check-git.cjs'), 'utf-8'),
       hostKeepScript,
-      'acm update overwrote [KEEP] host file without --force'
+      '[KEEP] host file was deleted during acm update'
     );
+
+    const cleanedPkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'));
+    assert.strictEqual(cleanedPkg.scripts.acm, undefined, 'Legacy acm script remained in package.json');
+    assert.strictEqual(cleanedPkg.scripts['acm:commit'], undefined, 'Legacy acm:commit script remained in package.json');
+    assert.strictEqual(cleanedPkg.scripts.test, 'echo ok', 'Host test script lost');
+    assert.strictEqual(cleanedPkg.scripts['acm:custom'], 'echo user-custom', 'Custom acm:custom script lost');
+
+    const migratedVscodeMcp = JSON.parse(fs.readFileSync(path.join(dir, '.vscode', 'mcp.json'), 'utf-8'));
+    assert.strictEqual(migratedVscodeMcp.servers['agent-context-memory'].command, 'npx', '.vscode/mcp.json not migrated to npx');
+    assert.strictEqual(migratedVscodeMcp.servers['other-tool'].command, 'echo', 'Unrelated MCP server lost');
+    assert.ok(
+      fs.readdirSync(path.join(dir, '.vscode')).some((f) => f.startsWith('mcp.json.acm-backup-')),
+      'Missing .vscode/mcp.json backup before migration'
+    );
+
+    const updatedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    assert.strictEqual(updatedCfg.mirror.enabled, true);
+    assert.strictEqual(updatedCfg.mirror.autoScrub, true, 'Interactive mirror choice 2 (autoScrub) was not saved');
+
+    // 8d. Re-running `acm update` on an already migrated project asks 0 questions
+    let secondPromptCount = 0;
+    const mockIn2 = new PassThrough();
+    const mockOut2 = new PassThrough();
+    mockIn2.isTTY = true;
+    mockOut2.isTTY = true;
+    mockOut2.on('data', (chunk) => {
+      const txt = chunk.toString('utf-8');
+      if (txt.includes('[1-3') || txt.includes('[Y/n]')) secondPromptCount++;
+    });
+    const secondUpdRes = await upgradeInstalledRuntime(dir, {
+      forceInteractive: true,
+      useClack: false,
+      input: mockIn2,
+      output: mockOut2,
+      silent: false,
+    });
+    assert.strictEqual(secondUpdRes.upgraded, true);
+    assert.strictEqual(secondPromptCount, 0, 'Already-migrated project should ask 0 prompts on subsequent update');
 
     const uninitRes = await runAcmInProcess(['update', '.'], uninitDir);
     assert.notStrictEqual(uninitRes.status, 0, 'acm update should exit non-zero on uninitialized directory');
 
-    console.log('[PASS] 8. Non-destructive postinstall upgrade, acm update, [KEEP] protection, and bin semver precedence verified.');
+    console.log('[PASS] 8. Global bundle precedence, interactive 2-step acm update wizard, local MCP migration & [KEEP] protection verified.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(uninitDir, { recursive: true, force: true });
@@ -561,19 +631,21 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
 }
 
   // ---------------------------------------------------------------------------
-  // 9. Legacy v2 (scripts/acm/) migration, postinstall zero-breakage, uninstall, and backup exclusion
+  // 9. Legacy v2 (scripts/acm/) & Legacy v1 (.agents/) migration, uninstall, and backup exclusion
   // ---------------------------------------------------------------------------
   const { restoreBackupEntriesToProject } = require('../scripts/acm/backup-archive.cjs');
   async function setupLegacyV2Host(targetDir, { withGit = false } = {}) {
     assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], targetDir)).status, 0);
-    const runtimeRoot = path.join(targetDir, '.agents', 'acm', 'runtime');
     const legacyRoot = path.join(targetDir, 'scripts', 'acm');
-    fs.mkdirSync(path.dirname(legacyRoot), { recursive: true });
-    fs.cpSync(runtimeRoot, legacyRoot, { recursive: true });
-    fs.rmSync(runtimeRoot, { recursive: true, force: true });
+    fs.mkdirSync(legacyRoot, { recursive: true });
+    for (const rel of ['group-status.cjs', 'acm-db-cli.cjs', 'acm-manifest.cjs', 'mcp-server.cjs']) {
+      fs.copyFileSync(path.join(ROOT_DIR, 'scripts', 'acm', rel), path.join(legacyRoot, rel));
+    }
 
     const pkgPath = path.join(targetDir, 'package.json');
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    const pkg = fs.existsSync(pkgPath)
+      ? JSON.parse(fs.readFileSync(pkgPath, 'utf-8'))
+      : { name: 'legacy-v2-host', version: '1.0.0', scripts: {} };
     pkg.scripts = {
       ...pkg.scripts,
       ...ACM_MANIFEST.legacy.v2Scripts,
@@ -582,15 +654,20 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     const legacyPkgRaw = JSON.stringify(pkg, null, 2) + '\n';
     fs.writeFileSync(pkgPath, legacyPkgRaw, 'utf-8');
 
-    const agentsPath = path.join(targetDir, 'AGENTS.md');
-    const agentsRaw = fs.readFileSync(agentsPath, 'utf-8').replace(/\.agents\/acm\/runtime\//g, 'scripts/acm/');
-    fs.writeFileSync(agentsPath, agentsRaw, 'utf-8');
-
     const metaPath = path.join(targetDir, '.agents', 'acm', 'meta.json');
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    meta.schemaVersion = 2;
     delete meta.runtimeRoot;
+    delete meta.runtimeMode;
     meta.version = '0.3.0';
-    meta.installedFiles = meta.installedFiles.map((p) => p.replace(/^\.agents\/acm\/runtime\//, 'scripts/acm/'));
+    meta.installedFiles = [
+      ...meta.installedFiles,
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/acm-manifest.cjs',
+      'scripts/acm/mcp-server.cjs',
+    ];
+    meta.packageScripts = Object.keys(ACM_MANIFEST.legacy.v2Scripts);
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf-8');
 
     if (withGit) {
@@ -601,56 +678,60 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     return { legacyPkgRaw };
   }
 
-  // T-MIG-1: Legacy v2 -> acm update migrates runtime, package.json, AGENTS.md, and detects Git-tracked scripts/acm
+  // T-MIG-1: Legacy v2 -> acm update -y prunes scripts/acm, cleans package.json, refreshes rules to global CLI, and detects Git-tracked scripts/acm
   {
     const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-update-'));
     try {
       await setupLegacyV2Host(migDir, { withGit: true });
-      const updRes = await runAcmInProcess(['update', '.'], migDir);
+      const updRes = await runAcmInProcess(['update', '.', '-y'], migDir);
       assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
-      assert.ok(fs.existsSync(path.join(migDir, '.agents', 'acm', 'runtime', 'group-status.cjs')), 'runtime not installed');
+      assert.ok(!fs.existsSync(path.join(migDir, '.agents', 'acm', 'runtime')), 'update must not create .agents/acm/runtime');
       assert.ok(!fs.existsSync(path.join(migDir, 'scripts', 'acm')), 'legacy scripts/acm not cleaned up');
       assert.ok(!fs.existsSync(path.join(migDir, 'scripts')), 'empty scripts/ not cleaned up');
       assert.ok(updRes.stdout.includes('git rm -r --cached scripts/acm'), 'Missing git untrack guidance');
 
       const pkgAfter = JSON.parse(fs.readFileSync(path.join(migDir, 'package.json'), 'utf-8'));
-      for (const [key, expectedCmd] of Object.entries(ACM_MANIFEST.packageJson.scripts)) {
-        assert.strictEqual(pkgAfter.scripts[key], expectedCmd, `package.json script not migrated: ${key}`);
+      for (const key of Object.keys(ACM_MANIFEST.legacy.v2Scripts)) {
+        assert.strictEqual(pkgAfter.scripts[key], undefined, `legacy package.json script not pruned: ${key}`);
       }
       assert.strictEqual(pkgAfter.scripts['acm:custom'], 'echo keep', 'custom script mutated on update');
 
       const agentsAfter = fs.readFileSync(path.join(migDir, 'AGENTS.md'), 'utf-8');
       assert.ok(agentsAfter.includes('.agents/acm/ACM_GOVERNANCE.md'), 'AGENTS.md not updated to pointer');
-      assert.ok(!agentsAfter.includes('scripts/acm/acm-db-cli.cjs'), 'AGENTS.md still references legacy scripts/acm/');
       const govAfter = fs.readFileSync(path.join(migDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
-      assert.ok(govAfter.includes('.agents/acm/runtime/acm-db-cli.cjs'), 'ACM_GOVERNANCE.md not updated to new runtime');
+      assert.ok(govAfter.includes('acm commit'), 'ACM_GOVERNANCE.md not updated to global CLI');
+      assert.ok(!govAfter.includes('node .agents/acm/runtime/'), 'ACM_GOVERNANCE.md still references local runtime command');
 
       const metaAfter = JSON.parse(fs.readFileSync(path.join(migDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
-      assert.ok(metaAfter.installedFiles.includes('.agents/acm/runtime/group-status.cjs'));
+      assert.strictEqual(metaAfter.schemaVersion, 3);
+      assert.strictEqual(metaAfter.runtimeMode, 'global');
       assert.ok(!metaAfter.installedFiles.some((f) => f.startsWith('scripts/acm/')));
     } finally {
       fs.rmSync(migDir, { recursive: true, force: true });
     }
   }
 
-  // T-MIG-2: Legacy v2 -> postinstall preserves package.json and scripts/acm/ so existing npm scripts do not break
+  // T-MIG-2: Legacy v1 (.agents/MEMORY_GOVERNANCE.md + .agents/task/task.md) -> acm update -y promotes to .agents/acm/ and imports to SQLite
   {
-    const postDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-post-'));
+    const v1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-mig-v1-'));
     try {
-      const { legacyPkgRaw } = await setupLegacyV2Host(postDir);
-      const postRes = await runPostInstall({
-        CI: '',
-        GITHUB_ACTIONS: '',
-        INIT_CWD: postDir,
-        npm_command: 'install',
-      });
-      assert.strictEqual(postRes.skipped, false);
-      assert.strictEqual(postRes.upgraded, true);
-      assert.strictEqual(fs.readFileSync(path.join(postDir, 'package.json'), 'utf-8'), legacyPkgRaw);
-      assert.ok(fs.existsSync(path.join(postDir, 'scripts', 'acm', 'group-status.cjs')), 'legacy scripts/acm must stay while package.json still points to it');
-      assert.ok(fs.existsSync(path.join(postDir, '.agents', 'acm', 'runtime', 'group-status.cjs')), 'new runtime not installed during postinstall');
+      fs.mkdirSync(path.join(v1Dir, '.agents', 'task'), { recursive: true });
+      fs.writeFileSync(path.join(v1Dir, '.agents', 'MEMORY_GOVERNANCE.md'), '# Legacy v1 Gov\n', 'utf-8');
+      fs.writeFileSync(
+        path.join(v1Dir, '.agents', 'task', 'task.md'),
+        '# Working Tasks\n\n- [ ] **TSK-1. Legacy v1 migrated task**\n  - **Purpose**: Test v1 direct update\n',
+        'utf-8'
+      );
+      const updV1Res = await runAcmInProcess(['update', '.', '-y'], v1Dir);
+      assert.strictEqual(updV1Res.status, 0, updV1Res.stderr || updV1Res.stdout);
+      assert.ok(!fs.existsSync(path.join(v1Dir, '.agents', 'MEMORY_GOVERNANCE.md')), 'Legacy MEMORY_GOVERNANCE.md not cleaned');
+      assert.ok(fs.existsSync(path.join(v1Dir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), 'Promoted ACM_GOVERNANCE.md missing');
+      assert.ok(fs.existsSync(path.join(v1Dir, '.agents', 'acm', 'local', 'memory.db')), 'SQLite DB not created during v1 update');
+      const taskListRes = await runAcmInProcess(['task', 'list', '--json'], v1Dir);
+      const parsedTasks = JSON.parse(taskListRes.stdout);
+      assert.ok(parsedTasks.tasks.some((t) => t.code === 'TSK-1'), 'Legacy v1 task was not imported into SQLite');
     } finally {
-      fs.rmSync(postDir, { recursive: true, force: true });
+      fs.rmSync(v1Dir, { recursive: true, force: true });
     }
   }
 
@@ -674,12 +755,14 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     }
   }
 
-  // T-MIG-4: Backup excludes .agents/acm/runtime/ and restore never overwrites .agents/acm/runtime/
+  // T-MIG-4: Backup excludes .agents/acm/runtime/ and restore ignores .agents/acm/runtime/ entries
   {
     const bakDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bak-excl-'));
     const resDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bak-rest-'));
     try {
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], bakDir)).status, 0);
+      fs.mkdirSync(path.join(bakDir, '.agents', 'acm', 'runtime'), { recursive: true });
+      fs.writeFileSync(path.join(bakDir, '.agents', 'acm', 'runtime', 'stale.cjs'), '// stale\n', 'utf-8');
       assert.strictEqual((await runAcmInProcess(['uninstall', '--force'], bakDir)).status, 0);
       const zipName = fs.readdirSync(bakDir).find((f) => f.startsWith('.acm-backup-') && f.endsWith('.zip'));
       assert.ok(zipName, 'Backup zip not created');
@@ -691,8 +774,6 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       assert.ok(entries.some((e) => e.name === '.agents/acm/local/memory.db'), 'Backup zip missing memory.db');
 
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], resDir)).status, 0);
-      const i18nPath = path.join(resDir, '.agents', 'acm', 'runtime', 'i18n.cjs');
-      const originalI18n = fs.readFileSync(i18nPath, 'utf-8');
       restoreBackupEntriesToProject(resDir, [
         { name: '.agents/acm/runtime/i18n.cjs', isDirectory: false, data: Buffer.from('// stale runtime\n') },
         {
@@ -703,14 +784,14 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
           ),
         },
       ]);
-      assert.strictEqual(fs.readFileSync(i18nPath, 'utf-8'), originalI18n, 'Restore overwrote .agents/acm/runtime/i18n.cjs');
+      assert.ok(!fs.existsSync(path.join(resDir, '.agents', 'acm', 'runtime')), 'Restore must not resurrect .agents/acm/runtime/');
     } finally {
       fs.rmSync(bakDir, { recursive: true, force: true });
       fs.rmSync(resDir, { recursive: true, force: true });
     }
   }
 
-  console.log('[PASS] 9. Legacy v2 migration (update/postinstall/uninstall) and runtime backup exclusion verified.');
+  console.log('[PASS] 9. Legacy v1 & v2 migration, uninstall rollback, and runtime backup exclusion verified.');
 
   // ---------------------------------------------------------------------------
   // 10. Legacy v0.5.1 governance body compatibility & clean acm update upgrade
@@ -832,7 +913,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     assert.strictEqual(selfInstallRes.blocked, true);
     assert.strictEqual(selfInstallRes.reason, 'self_repository');
 
-    const selfUpgradeRes = upgradeInstalledRuntime(ROOT_DIR, { silent: true });
+    const selfUpgradeRes = await upgradeInstalledRuntime(ROOT_DIR, { silent: true });
     assert.strictEqual(selfUpgradeRes.upgraded, false);
     assert.strictEqual(selfUpgradeRes.skipped, true);
     assert.strictEqual(selfUpgradeRes.blocked, true);
@@ -903,7 +984,7 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
         isSelf: true,
         reason: 'self_source_layout',
       });
-      const forkUpgradeRes = upgradeInstalledRuntime(forkSimDir, { silent: true });
+      const forkUpgradeRes = await upgradeInstalledRuntime(forkSimDir, { silent: true });
       assert.strictEqual(forkUpgradeRes.upgraded, false);
       assert.strictEqual(forkUpgradeRes.reason, 'self_repository');
       assert.strictEqual(forkUpgradeRes.selfRepoReason, 'self_source_layout');

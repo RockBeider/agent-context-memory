@@ -231,11 +231,18 @@ async function runTests() {
 
     const hostSnippets = buildMcpConfigSnippets(tempRoot);
     assert.ok(
+      hostSnippets.globalCli &&
+        hostSnippets.globalCli.mcpServers &&
+        hostSnippets.globalCli.mcpServers['agent-context-memory'] &&
+        hostSnippets.globalCli.mcpServers['agent-context-memory'].command === 'acm',
+      'Invalid globalCli config snippet for host project'
+    );
+    assert.ok(
       hostSnippets.localNodeScript &&
         hostSnippets.localNodeScript.mcpServers &&
         hostSnippets.localNodeScript.mcpServers['agent-context-memory'] &&
-        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/.agents/acm/runtime/mcp-server.cjs'),
-      'Invalid localNodeScript config snippet for host project (expected .agents/acm/runtime/mcp-server.cjs)'
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/scripts/acm/mcp-server.cjs'),
+      'Invalid localNodeScript config snippet for global-mode host project (expected package bundle scripts/acm/mcp-server.cjs)'
     );
     assert.ok(
       snippets.globalMultiWorkspace &&

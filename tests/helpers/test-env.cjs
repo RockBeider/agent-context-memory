@@ -360,13 +360,23 @@ function parseCliArgs(argv = []) {
   let agent = null;
   let storage = null;
   let markdownProjection;
+  let mirror;
+  let scrub;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || '');
     if (arg === '-f' || arg === '--force') {
       force = true;
-    } else if (arg === '--non-interactive') {
+    } else if (arg === '--non-interactive' || arg === '-y' || arg === '--yes') {
       nonInteractive = true;
+    } else if (arg === '--mirror') {
+      mirror = true;
+    } else if (arg === '--no-mirror') {
+      mirror = false;
+    } else if (arg === '--scrub') {
+      scrub = true;
+    } else if (arg === '--no-scrub') {
+      scrub = false;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--no-backup') {
@@ -485,6 +495,8 @@ function parseCliArgs(argv = []) {
     agent,
     storage,
     markdownProjection,
+    mirror,
+    scrub,
     targetDir: positionals[0] || '.',
   };
 }
@@ -591,6 +603,8 @@ async function runAcmInProcess(args = [], cwd = process.cwd(), options = {}) {
           lang: effectiveLang,
           storage,
           markdownProjection: parsed.markdownProjection,
+          mirror: parsed.mirror,
+          scrub: parsed.scrub,
           restoreBackup: parsed.restoreBackup,
           noRestoreBackup: parsed.noRestoreBackup,
           backupBranch: parsed.backupBranch,
@@ -612,13 +626,20 @@ async function runAcmInProcess(args = [], cwd = process.cwd(), options = {}) {
   if (command === 'update') {
     const parsed = parseCliArgs(commandArgs);
     const targetDir = path.resolve(resolvedCwd, parsed.targetDir);
-    const cap = await captureConsoleAndEnv({ ...FAST_GIT_ENV, ...(options.env || {}) }, () => {
+    const cap = await captureConsoleAndEnv({ ...FAST_GIT_ENV, ...(options.env || {}) }, async () => {
       try {
-        const result = upgradeInstalledRuntime(targetDir, {
+        const result = await upgradeInstalledRuntime(targetDir, {
           force: parsed.force,
+          nonInteractive: parsed.nonInteractive,
+          mirror: parsed.mirror,
+          scrub: parsed.scrub,
+          storage: parsed.storage ? normalizeStorageProvider(parsed.storage) : null,
           lang: effectiveLang,
           silent: false,
         });
+        if (result && result.cancelled) {
+          return 0;
+        }
         if (result && result.reason === 'self_repository') {
           return 1;
         }
