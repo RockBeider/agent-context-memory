@@ -108,11 +108,48 @@ export function TopHeader({
   ];
 
   const ret = (overview && overview.retention) || {};
+  const isExternalDb = Boolean(overview && overview.storage && overview.storage.isExternalDb);
+  const dbPathTitle = (overview && overview.storage && overview.storage.dbPath) || '';
   const storageText = overview
     ? overview.provider === 'sqlite'
-      ? `sqlite (${fmtBytes(overview.dbSizeBytes)})`
+      ? `sqlite (${isExternalDb ? `${copy.externalDbTag || 'external'} · ` : ''}${fmtBytes(overview.dbSizeBytes)})`
       : overview.provider
     : '-';
+  const mirrorInfo = (overview && overview.mirror) || null;
+  const mirrorEnabled = mirrorInfo ? mirrorInfo.enabled !== false : true;
+  const mirrorWarning = Boolean(
+    mirrorInfo && mirrorEnabled && mirrorInfo.exists && !mirrorInfo.healthy
+  );
+  const mirrorText = !mirrorInfo
+    ? '-'
+    : !mirrorEnabled
+      ? copy.mirrorStatusDisabled || 'Disabled'
+      : !mirrorInfo.exists
+        ? copy.mirrorStatusNone || 'Not synced'
+        : !mirrorInfo.healthy
+          ? copy.mirrorStatusUnhealthy || 'Check required'
+          : (mirrorInfo.historyCount || 0) > 0
+            ? fmt(copy.mirrorStatusActiveHist || 'Active ({count} hist)', {
+                count: mirrorInfo.historyCount,
+              })
+            : copy.mirrorStatusActive || 'Active';
+  const mirrorTitle = mirrorInfo
+    ? [mirrorInfo.projectId, mirrorInfo.mirrorDir || mirrorInfo.baseDir]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const globalInfo = (overview && overview.globalStore) || null;
+  const globalTotal =
+    globalInfo && globalInfo.patterns ? Number(globalInfo.patterns.total) || 0 : 0;
+  const globalActive =
+    globalInfo && globalInfo.patterns ? Number(globalInfo.patterns.active) || 0 : 0;
+  const globalText =
+    globalTotal > 0
+      ? fmt(copy.globalPatternsCount || '{active} active', {
+          active: globalActive,
+          total: globalTotal,
+        })
+      : '0';
   const retentionText = fmt(copy.retentionLabel, {
     days: ret.doneTaskFtsDays !== undefined ? ret.doneTaskFtsDays : 90,
     limit: ret.doneTaskProjectionLimit !== undefined ? ret.doneTaskProjectionLimit : 50,
@@ -275,7 +312,25 @@ export function TopHeader({
               )}
               <div class="popover-meta-row">
                 <span>{copy.storageLabel || 'Storage'}</span>
-                <span class="popover-meta-val">{storageText}</span>
+                <span class="popover-meta-val" title={dbPathTitle || undefined}>{storageText}</span>
+              </div>
+              <div class="popover-meta-row" id="metaMirrorRow">
+                <span>{copy.mirrorLabel || 'Mirror'}</span>
+                <span
+                  class={`popover-meta-val ${mirrorWarning ? 'is-warn' : ''}`}
+                  title={mirrorTitle || undefined}
+                >
+                  {mirrorText}
+                </span>
+              </div>
+              <div class="popover-meta-row" id="metaGlobalRow">
+                <span>{copy.globalPatternsLabel || 'Global'}</span>
+                <span
+                  class="popover-meta-val"
+                  title={(globalInfo && globalInfo.path) || undefined}
+                >
+                  {globalText}
+                </span>
               </div>
               <div class="popover-meta-row">
                 <span>{copy.cloudProvider || 'Cloud'}</span>

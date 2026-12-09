@@ -14,6 +14,12 @@ const { spawnSync } = require('child_process');
 
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
+const { openGlobalStore } = require('../scripts/acm/storage/global-store.cjs');
+const {
+  resolveMirrorProjectId,
+  resolveDefaultExternalDbPath,
+  syncToMirror,
+} = require('../scripts/acm/storage/shadow-mirror.cjs');
 const {
   getWorkspaceRegistryPath,
   loadRegisteredWorkspaces,
@@ -683,6 +689,7 @@ async function runTests() {
       'runPromptCopied',
       'copyPromptFailed',
       'globalViewRunHint',
+      'localViewRunHint',
       'openFileUnsupportedHint',
       'openFileFailedHint',
     ];
@@ -709,6 +716,7 @@ async function runTests() {
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
     assert.ok(bundleMod.BUNDLE_JS.includes('globalViewRunHint'), 'Bundle missing globalViewRunHint fallback');
+    assert.ok(bundleMod.BUNDLE_JS.includes('localViewRunHint'), 'Bundle missing localViewRunHint fallback');
     assert.ok(bundleMod.BUNDLE_JS.includes('openFileUnsupportedHint'), 'Bundle missing openFileUnsupportedHint');
     assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
     assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
@@ -723,14 +731,17 @@ async function runTests() {
     assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
     assert.ok(
       appSrc.includes('canCopyRunPrompt') &&
+        appSrc.includes("config.mode === 'http'") &&
+        appSrc.includes("config.mode === 'snapshot'") &&
         appSrc.includes('canOpenWorkspaceFile') &&
         appSrc.includes('auxPaneUnsupported'),
-      'App.jsx missing global surface capability guards'
+      'App.jsx missing global surface capability guards or local prompt copy support'
     );
     assert.ok(
       detailPaneSrc.includes('showRunFallback') &&
+        detailPaneSrc.includes('localViewRunHint') &&
         detailPaneSrc.includes('canOpenWorkspaceFile'),
-      'DetailPane.jsx missing global fallback or file-open guard'
+      'DetailPane.jsx missing global/local fallback or file-open guard'
     );
 
     const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
@@ -1953,6 +1964,278 @@ async function runTests() {
         } catch (_) {}
       }
       console.log('[PASS] dataSignature, auto-refresh controller, and simplified header layout verified.');
+    }
+
+    // 17. Phase 4: Shadow mirror overview, external DB, global store, cross-project viewer scopes & CLI/HTTP E2E
+    {
+      const phase4Root = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-phase4-'));
+      const phase4Home = path.join(phase4Root, 'acm-home');
+      const projA = path.join(phase4Root, 'proj-alpha');
+      const projB = path.join(phase4Root, 'proj-beta');
+      const isoTmp = path.join(phase4Root, 'isolated-tmp');
+      fs.mkdirSync(projA, { recursive: true });
+      fs.mkdirSync(projB, { recursive: true });
+      fs.mkdirSync(isoTmp, { recursive: true });
+
+      const prevAcmHome = process.env.ACM_HOME;
+      try {
+        // 17-1. Temporary workspace without ACM_HOME or mirror.dir must never touch host ~/.acm/
+        delete process.env.ACM_HOME;
+        saveConfig(isoTmp, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        const isoStore = createMemoryStore(isoTmp, { lang: 'en', skipProjection: true });
+        isoStore.close();
+        const isoOv = getViewerOverview(isoTmp, { lang: 'en' });
+        assert.strictEqual(isoOv.mirror.exists, false, 'os.tmpdir() without ACM_HOME must isolate mirror overview');
+        assert.strictEqual(isoOv.globalStore.exists, false, 'os.tmpdir() without ACM_HOME must isolate globalStore overview');
+        assert.strictEqual(
+          listViewerItems(isoTmp, { tab: 'patterns', scope: 'global' }).total,
+          0,
+          'os.tmpdir() without ACM_HOME must not expose host global patterns'
+        );
+
+        // 17-2. Configure isolated ACM_HOME with External DB (ProjA), Mirror (ProjB), and GlobalStore
+        process.env.ACM_HOME = phase4Home;
+        const extDbInfo = resolveDefaultExternalDbPath(projA, null, process.env);
+        saveConfig(projA, {
+          storage: { provider: 'sqlite', dbPath: extDbInfo.dbPath, markdownProjection: false },
+          mirror: { enabled: true, autoScrub: false, maxHistory: 3 },
+          language: 'en',
+        });
+        const storeA = createMemoryStore(projA, { lang: 'en', skipProjection: true });
+        let projPatA;
+        try {
+          projPatA = storeA.upsertPattern({
+            category: 'Storage',
+            title: 'Alpha Local Storage Pattern',
+            summary: 'Keep local project pattern isolated',
+            solution: 'Use scoped project store',
+            tags: ['phase4-needle', 'alpha'],
+          });
+          storeA.upsertTask({
+            title: 'Alpha Active Task',
+            status: 'in_progress',
+            purpose: 'Verify Phase 4 mirror and external DB overview',
+          });
+          syncToMirror(projA, storeA, { explicit: true, env: process.env });
+        } finally {
+          storeA.close();
+        }
+
+        saveConfig(projB, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          mirror: { enabled: true, autoScrub: false, maxHistory: 3 },
+          language: 'en',
+        });
+        const storeB = createMemoryStore(projB, { lang: 'en', skipProjection: true });
+        let mirrorPatB;
+        let mirrorTaskB;
+        try {
+          mirrorPatB = storeB.upsertPattern({
+            category: 'Resilience',
+            title: 'Beta Mirror Pattern',
+            summary: 'Cross-project phase4-needle pattern from beta mirror',
+            solution: 'Retry idempotently across boundaries',
+            tags: ['phase4-needle', 'beta'],
+          });
+          mirrorTaskB = storeB.upsertTask({
+            title: 'Beta Mirror Task',
+            status: 'todo',
+            purpose: 'Cross-project phase4-needle task lookup',
+          });
+          syncToMirror(projB, storeB, { explicit: true, env: process.env });
+        } finally {
+          storeB.close();
+        }
+
+        const gs = openGlobalStore({ env: process.env, lang: 'en' });
+        let globalPat;
+        let globalSecretPat;
+        try {
+          globalPat = gs.upsertPattern({
+            category: 'Concurrency',
+            title: 'Global Backoff Pattern',
+            summary: 'Shared phase4-needle global backoff recipe',
+            solution: 'Exponential backoff with jitter',
+            tags: ['phase4-needle', 'global'],
+          });
+          globalSecretPat = gs.upsertPattern({
+            category: 'Security',
+            title: 'Global Token Handling',
+            summary: 'Never commit ghp_abcdefghijklmnopqrstuvwxyz123456',
+            solution: 'Store tokens outside repo',
+            tags: ['secret'],
+          });
+        } finally {
+          gs.close();
+        }
+
+        // 17-3. Overview & dataSignature reflect external DB, mirror health, and globalStore counts
+        const ovA = getViewerOverview(projA, { lang: 'en' });
+        assert.strictEqual(ovA.storage.isExternalDb, true, 'Overview must report external DB');
+        assert.ok(fs.existsSync(ovA.storage.dbPath), 'External DB path must exist');
+        assert.strictEqual(ovA.mirror.enabled, true);
+        assert.strictEqual(ovA.mirror.exists, true);
+        assert.strictEqual(ovA.mirror.healthy, true);
+        assert.strictEqual(ovA.mirror.projectId, resolveMirrorProjectId(projA).projectId);
+        assert.strictEqual(ovA.globalStore.exists, true);
+        assert.ok(ovA.globalStore.patterns.total >= 2);
+        assert.strictEqual(ovA.counts.patterns.total, 1, 'Project pattern count must stay scoped to projA');
+
+        const sigBefore = computeViewerDataSignature(projA);
+        const gs2 = openGlobalStore({ env: process.env, lang: 'en' });
+        try {
+          gs2.upsertPattern({
+            category: 'CLI',
+            title: 'Signature Bump Global Pattern',
+            summary: 'Trigger signature update',
+            solution: 'Touch global memory.db',
+          });
+        } finally {
+          gs2.close();
+        }
+        const sigAfter = computeViewerDataSignature(projA);
+        assert.notStrictEqual(sigBefore, sigAfter, 'Adding global pattern must update dataSignature');
+
+        // 17-4. Scoped listViewerItems, searchViewerItems, getViewerItemDetail & offline snapshot
+        const listProj = listViewerItems(projA, { tab: 'patterns', scope: 'project' });
+        assert.strictEqual(listProj.total, 1);
+        assert.strictEqual(listProj.items[0].code, projPatA.code);
+        assert.strictEqual(listProj.items[0].source, 'project');
+
+        const listGlobal = listViewerItems(projA, { tab: 'patterns', scope: 'global' });
+        assert.ok(listGlobal.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(!listGlobal.items.some((p) => p.code === projPatA.code));
+
+        const listAll = listViewerItems(projA, { tab: 'patterns', scope: 'all' });
+        assert.ok(listAll.items.some((p) => p.code === projPatA.code && p.source === 'project'));
+        assert.ok(listAll.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(!listAll.items.some((p) => p.code === mirrorPatB.code));
+
+        const listCross = listViewerItems(projA, { tab: 'patterns', scope: 'all_projects' });
+        assert.ok(listCross.items.some((p) => p.code === projPatA.code && p.source === 'project'));
+        assert.ok(listCross.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(listCross.items.some((p) => p.code === mirrorPatB.code && p.source === 'mirror'));
+
+        const searchProj = searchViewerItems(projA, { query: 'phase4-needle', scope: 'project' });
+        assert.strictEqual(searchProj.items.length, 1);
+        assert.strictEqual(searchProj.items[0].code, projPatA.code);
+
+        const searchWithGlobal = searchViewerItems(projA, { query: 'phase4-needle', scope: 'all' });
+        assert.ok(searchWithGlobal.items.some((i) => i.code === projPatA.code && i.source === 'project'));
+        assert.ok(searchWithGlobal.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+
+        const searchCross = searchViewerItems(projA, { query: 'phase4-needle', scope: 'all_projects' });
+        assert.ok(searchCross.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+        assert.ok(searchCross.items.some((i) => i.code === mirrorTaskB.code && i.source === 'mirror'));
+
+        const detailAuto = getViewerItemDetail(projA, { idOrCode: globalPat.code, scope: 'auto' });
+        assert.ok(detailAuto && detailAuto.code === globalPat.code && detailAuto.source === 'global');
+
+        const snapWithGlobal = buildViewerSnapshot(projA, { scrubSecrets: true });
+        assert.ok(Array.isArray(snapWithGlobal.globalPatterns) && snapWithGlobal.globalPatterns.length >= 2);
+        const scrubbedGlobal = snapWithGlobal.globalPatterns.find((p) => p.code === globalSecretPat.code);
+        assert.ok(scrubbedGlobal && !scrubbedGlobal.summary.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'));
+
+        // 17-5. acm view CLI scope flags & output
+        const viewCrossJson = spawnSync(
+          process.execPath,
+          [CLI_PATH, 'view', '--tab=patterns', '--all-projects', '--json'],
+          {
+            cwd: projA,
+            encoding: 'utf-8',
+            env: { ...process.env, ACM_HOME: phase4Home, ACM_SILENCE_LEGACY_HINT: '1' },
+          }
+        );
+        assert.strictEqual(viewCrossJson.status, 0, viewCrossJson.stderr || viewCrossJson.stdout);
+        const parsedViewJson = JSON.parse(viewCrossJson.stdout);
+        assert.strictEqual(parsedViewJson.overview.storage.isExternalDb, true);
+        assert.strictEqual(parsedViewJson.overview.mirror.exists, true);
+        assert.ok(parsedViewJson.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+        assert.ok(parsedViewJson.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+
+        const viewCrossText = spawnSync(
+          process.execPath,
+          [CLI_PATH, 'view', '--search=phase4-needle', '--all-projects', '--no-color'],
+          {
+            cwd: projA,
+            encoding: 'utf-8',
+            env: { ...process.env, ACM_HOME: phase4Home, ACM_SILENCE_LEGACY_HINT: '1' },
+          }
+        );
+        assert.strictEqual(viewCrossText.status, 0, viewCrossText.stderr || viewCrossText.stdout);
+        assert.ok(viewCrossText.stdout.includes('Mirror: ok'));
+        assert.ok(viewCrossText.stdout.includes('[global]'));
+        assert.ok(viewCrossText.stdout.includes('[mirror:proj-beta]'));
+
+        // 17-6. acm ui HTTP API scope & overview endpoints
+        const srv = await startViewerServer(projA, { port: 0, lang: 'en' });
+        try {
+          const httpOv = await requestHttp(`${srv.url}/api/overview`);
+          assert.strictEqual(httpOv.status, 200);
+          assert.strictEqual(httpOv.json.storage.isExternalDb, true);
+          assert.strictEqual(httpOv.json.mirror.exists, true);
+          assert.strictEqual(httpOv.json.globalStore.exists, true);
+
+          const httpCrossItems = await requestHttp(`${srv.url}/api/items?tab=patterns&scope=all_projects`);
+          assert.strictEqual(httpCrossItems.status, 200);
+          assert.strictEqual(httpCrossItems.json.scope, 'all_projects');
+          assert.ok(httpCrossItems.json.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+          assert.ok(httpCrossItems.json.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+
+          const httpCrossSearch = await requestHttp(
+            `${srv.url}/api/search?q=phase4-needle&scope=all_projects`
+          );
+          assert.strictEqual(httpCrossSearch.status, 200);
+          assert.ok(httpCrossSearch.json.items.some((i) => i.code === mirrorTaskB.code && i.source === 'mirror'));
+        } finally {
+          await srv.close();
+        }
+
+        // 17-7. Phase 4 UI source & bundle symbol assertions + UI_COPY symmetry
+        assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
+        const recordListSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'RecordList.jsx'),
+          'utf-8'
+        );
+        const topHeaderP4Src = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'),
+          'utf-8'
+        );
+        const detailPaneP4Src = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'),
+          'utf-8'
+        );
+        assert.ok(
+          topHeaderP4Src.includes('id="metaMirrorRow"') && topHeaderP4Src.includes('id="metaGlobalRow"'),
+          'TopHeader popover must include mirror and global pattern rows'
+        );
+        assert.ok(
+          recordListSrc.includes('patternScopeOptions') &&
+            recordListSrc.includes('searchScopeOptions') &&
+            recordListSrc.includes('source-pill'),
+          'RecordList must include pattern/search scope filter chips and source badges'
+        );
+        assert.ok(
+          detailPaneP4Src.includes('isExternalSource') &&
+            detailPaneP4Src.includes('sourceExternalReadOnlyHint'),
+          'DetailPane must guard global/mirror records as read-only'
+        );
+        const p4Bundle = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('metaMirrorRow'), 'Bundle missing metaMirrorRow');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('metaGlobalRow'), 'Bundle missing metaGlobalRow');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('all_projects'), 'Bundle missing all_projects scope');
+        assert.ok(p4Bundle.BUNDLE_CSS.includes('source-pill'), 'Bundle CSS missing source-pill');
+      } finally {
+        if (prevAcmHome === undefined) {
+          delete process.env.ACM_HOME;
+        } else {
+          process.env.ACM_HOME = prevAcmHome;
+        }
+        try {
+          fs.rmSync(phase4Root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 4 viewer mirror overview, external DB, global/cross-project scopes, and CLI/HTTP E2E verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

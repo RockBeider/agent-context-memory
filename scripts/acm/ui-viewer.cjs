@@ -239,8 +239,9 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/items') {
         const tab = parsedUrl.searchParams.get('tab') || 'tasks';
         const status = parsedUrl.searchParams.get('status') || 'all';
+        const scope = parsedUrl.searchParams.get('scope') || 'project';
         const limit = parsedUrl.searchParams.get('limit') || '200';
-        const data = listViewerItems(resolvedRoot, { tab, status, limit, lang: effLang });
+        const data = listViewerItems(resolvedRoot, { tab, status, scope, limit, lang: effLang });
         sendJson(res, 200, data);
         return;
       }
@@ -248,8 +249,17 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/search') {
         const query = parsedUrl.searchParams.get('q') || '';
         const kind = parsedUrl.searchParams.get('kind') || 'all';
+        const scope = parsedUrl.searchParams.get('scope') || 'project';
+        const projectFilter = parsedUrl.searchParams.get('project') || null;
         const limit = parsedUrl.searchParams.get('limit') || '50';
-        const data = searchViewerItems(resolvedRoot, { query, kind, limit, lang: effLang });
+        const data = searchViewerItems(resolvedRoot, {
+          query,
+          kind,
+          scope,
+          projectFilter,
+          limit,
+          lang: effLang,
+        });
         sendJson(res, 200, data);
         return;
       }
@@ -257,7 +267,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/item') {
         const kind = parsedUrl.searchParams.get('kind') || '';
         const idOrCode = parsedUrl.searchParams.get('id') || '';
-        const item = getViewerItemDetail(resolvedRoot, { kind, idOrCode, lang: effLang });
+        const scope = parsedUrl.searchParams.get('scope') || 'auto';
+        const item = getViewerItemDetail(resolvedRoot, { kind, idOrCode, scope, lang: effLang });
         if (!item) {
           sendJson(res, 404, { ok: false, error: tr('dbCli.notFound', { id: idOrCode }) });
           return;

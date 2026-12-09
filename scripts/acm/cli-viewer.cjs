@@ -10,6 +10,7 @@ const {
   ALLOWED_VIEWER_TABS,
   ALLOWED_TASK_FILTERS,
   WRITABLE_TASK_STATUSES,
+  normalizeViewerScope,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -42,6 +43,11 @@ function parseViewArgs(argv = []) {
   const opts = {
     tab: 'tasks',
     status: 'all',
+    scope: '',
+    global: false,
+    includeGlobal: false,
+    allProjects: false,
+    project: '',
     search: '',
     id: '',
     limit: 50,
@@ -64,6 +70,20 @@ function parseViewArgs(argv = []) {
       opts.readOnly = true;
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--global') {
+      opts.global = true;
+    } else if (arg === '--include-global') {
+      opts.includeGlobal = true;
+    } else if (arg === '--all-projects') {
+      opts.allProjects = true;
+    } else if (arg.startsWith('--scope=')) {
+      opts.scope = arg.slice('--scope='.length);
+    } else if (arg === '--scope' && argv[i + 1]) {
+      opts.scope = String(argv[++i]);
+    } else if (arg.startsWith('--project=')) {
+      opts.project = arg.slice('--project='.length);
+    } else if (arg === '--project' && argv[i + 1]) {
+      opts.project = String(argv[++i]);
     } else if (arg.startsWith('--tab=')) {
       opts.tab = arg.slice('--tab='.length);
     } else if (arg === '--tab' && argv[i + 1]) {
@@ -100,6 +120,13 @@ function parseViewArgs(argv = []) {
   return opts;
 }
 
+function resolveViewScope(opts, lang = 'en') {
+  if (opts.allProjects) return 'all_projects';
+  if (opts.global) return 'global';
+  if (opts.includeGlobal) return 'all';
+  return normalizeViewerScope(opts.scope || 'project', lang);
+}
+
 function makeColorizer(noColor) {
   const useColor = !noColor && !process.env.NO_COLOR && Boolean(process.stdout.isTTY);
   if (!useColor) {
@@ -124,6 +151,11 @@ function formatDetailLines(item, lang, c) {
   const lines = [];
   lines.push(`${c.bold(item.code)} ${c.bold(item.title)}`);
   lines.push(`  Kind: ${item.kind} | Status: ${item.statusLabel || item.status} | Meta: ${item.meta || '-'}`);
+  if (item.source === 'global') {
+    lines.push('  Source  : global');
+  } else if (item.source === 'mirror') {
+    lines.push(`  Source  : mirror (${item.projectName || item.projectId || '-'})`);
+  }
   if (item.kind === 'task') {
     if (item.purpose) lines.push(`  Purpose : ${item.purpose}`);
     if (item.owner) lines.push(`  Owner   : ${item.owner}`);
@@ -161,11 +193,16 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
   const effLang = resolveLanguage(rootDir, lang);
   const translator = tr || createTranslator(effLang);
   const c = makeColorizer(opts.noColor);
+  const effScope = resolveViewScope(opts, effLang);
 
   const overview = getViewerOverview(rootDir, { lang: effLang });
 
   if (opts.id) {
-    const item = getViewerItemDetail(rootDir, { idOrCode: opts.id, lang: effLang });
+    const item = getViewerItemDetail(rootDir, {
+      idOrCode: opts.id,
+      scope: opts.global ? 'global' : 'auto',
+      lang: effLang,
+    });
     if (!item) {
       if (opts.json) {
         console.log(JSON.stringify({ ok: false, error: translator('dbCli.notFound', { id: opts.id }) }, null, 2));
@@ -188,6 +225,8 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
     result = searchViewerItems(rootDir, {
       query: opts.search,
       kind,
+      scope: effScope,
+      projectFilter: opts.project || null,
       limit: opts.limit,
       lang: effLang,
     });
@@ -195,6 +234,7 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
     result = listViewerItems(rootDir, {
       tab: opts.tab,
       status: opts.status,
+      scope: effScope,
       limit: opts.limit,
       lang: effLang,
     });
@@ -216,8 +256,26 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
     return 0;
   }
 
-  const sizeText = overview.provider === 'sqlite' ? ` (${formatBytes(overview.dbSizeBytes)})` : '';
+  const isExtDb = Boolean(overview.storage && overview.storage.isExternalDb);
+  const sizeText =
+    overview.provider === 'sqlite'
+      ? isExtDb
+        ? ` (external, ${formatBytes(overview.dbSizeBytes)})`
+        : ` (${formatBytes(overview.dbSizeBytes)})`
+      : '';
   const ret = overview.retention || {};
+  const m = overview.mirror || {};
+  const mirrorLabel =
+    m.enabled === false
+      ? 'disabled'
+      : !m.exists
+        ? 'none'
+        : !m.healthy
+          ? 'unhealthy'
+          : `ok(hist=${m.historyCount || 0})`;
+  const globalCount =
+    overview.globalStore && overview.globalStore.patterns ? Number(overview.globalStore.patterns.active) || 0 : 0;
+
   console.log(
     c.bold(
       `[ACM View] provider=${overview.provider}${sizeText} | tasks=${overview.counts.tasks.visible} (active=${overview.counts.tasks.active}, ready=${overview.counts.tasks.ready}) | patterns=${overview.counts.patterns.total} | adrs=${overview.counts.adrs.total} | archive=${overview.counts.archive}`
@@ -225,15 +283,16 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
   );
   console.log(
     c.dim(
-      `  Retention: doneTaskFtsDays=${ret.doneTaskFtsDays}, doneTaskProjectionLimit=${ret.doneTaskProjectionLimit}, syncLogMaxRows=${ret.syncLogMaxRows}`
+      `  Retention: doneTaskFtsDays=${ret.doneTaskFtsDays}, doneTaskProjectionLimit=${ret.doneTaskProjectionLimit}, syncLogMaxRows=${ret.syncLogMaxRows} | Mirror: ${mirrorLabel} | Global patterns: ${globalCount}`
     )
   );
   console.log('');
 
+  const scopeSuffix = result.scope && result.scope !== 'project' ? `, scope=${result.scope}` : '';
   if (opts.search) {
-    console.log(c.cyan(`Search "${opts.search}" (${result.items.length}/${result.total}):`));
+    console.log(c.cyan(`Search "${opts.search}"${scopeSuffix} (${result.items.length}/${result.total}):`));
   } else {
-    console.log(c.cyan(`Tab: ${result.tab} (status=${result.status}) - ${result.items.length}/${result.total} item(s):`));
+    console.log(c.cyan(`Tab: ${result.tab} (status=${result.status}${scopeSuffix}) - ${result.items.length}/${result.total} item(s):`));
   }
 
   if (result.items.length === 0) {
@@ -244,8 +303,14 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
   for (const item of result.items) {
     const codeCol = c.cyan(String(item.code || '').padEnd(11));
     const statusCol = `[${item.statusLabel || item.status || ''}]`.padEnd(15);
+    const sourceBadge =
+      item.source === 'global'
+        ? c.green('[global] ')
+        : item.source === 'mirror'
+          ? c.yellow(`[mirror:${item.projectName || item.projectId || ''}] `)
+          : '';
     const metaCol = c.dim(String(item.meta || ''));
-    console.log(`  ${codeCol} ${statusCol} ${item.title} ${metaCol}`);
+    console.log(`  ${codeCol} ${statusCol} ${sourceBadge}${item.title} ${metaCol}`);
   }
   if (overview.cleanupSuggestions && overview.cleanupSuggestions.length > 0) {
     console.log('');
@@ -542,6 +607,13 @@ async function runCliViewer(argv = process.argv.slice(2), rootDirOverride = null
     return 1;
   }
   opts.status = normStatus;
+
+  try {
+    resolveViewScope(opts, lang);
+  } catch (err) {
+    console.error(err.message);
+    return 1;
+  }
 
   const checkInteractive =
     typeof runtimeOptions.isInteractive === 'function'

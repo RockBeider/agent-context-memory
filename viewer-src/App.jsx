@@ -55,6 +55,16 @@ function getInitialTheme(mode) {
   return initial;
 }
 
+function resolveEffectiveScope(targetTab, targetQuery, pScope, sScope) {
+  if (String(targetQuery || '').trim()) {
+    return targetTab === 'archive' ? 'project' : sScope || 'project';
+  }
+  if (targetTab === 'patterns') {
+    return pScope || 'project';
+  }
+  return 'project';
+}
+
 export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
   const [hostLocale, setHostLocale] = useState('');
@@ -82,6 +92,8 @@ export function App({ initialConfig }) {
   }, [activeLang, copy.appTitle]);
   const [tab, setTab] = useState(config.initialTab || 'tasks');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [patternScope, setPatternScope] = useState('project');
+  const [searchScope, setSearchScope] = useState('project');
   const [query, setQuery] = useState('');
   const [items, setItems] = useState([]);
   const [selectedUid, setSelectedUid] = useState(null);
@@ -146,6 +158,10 @@ export function App({ initialConfig }) {
   tabRef.current = tab;
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
+  const patternScopeRef = useRef(patternScope);
+  patternScopeRef.current = patternScope;
+  const searchScopeRef = useRef(searchScope);
+  searchScopeRef.current = searchScope;
   const queryRef = useRef(query);
   queryRef.current = query;
   const selectedUidRef = useRef(selectedUid);
@@ -253,6 +269,13 @@ export function App({ initialConfig }) {
         if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
         if (sc.status) setStatusFilter(sc.status);
+        if (sc.scope) {
+          if (sc.query) {
+            setSearchScope(sc.scope === 'global' ? 'all' : sc.scope);
+          } else if ((sc.tab || tabRef.current) === 'patterns') {
+            setPatternScope(sc.scope);
+          }
+        }
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
         if (Array.isArray(sc.items)) {
           setItems(sc.items);
@@ -279,9 +302,17 @@ export function App({ initialConfig }) {
   }, [initialConfig, mcpBridge]);
 
   const loadList = useCallback(
-    async (targetTab, targetFilter, targetQuery, preserveSelectionUid) => {
+    async (targetTab, targetFilter, targetQuery, preserveSelectionUid, overrideScope) => {
       try {
-        const res = await transport.loadItems(targetTab, targetFilter, targetQuery);
+        const effScope =
+          overrideScope ||
+          resolveEffectiveScope(
+            targetTab,
+            targetQuery,
+            patternScopeRef.current,
+            searchScopeRef.current
+          );
+        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
         const list = res.items || [];
         setItems(list);
         setSelectedUid((prev) => {
@@ -312,11 +343,17 @@ export function App({ initialConfig }) {
       }
       const ov = await transport.loadOverview();
       if (ov) applyOverview(ov);
-      await loadList(tab, statusFilter, query);
+      await loadList(
+        tab,
+        statusFilter,
+        query,
+        undefined,
+        resolveEffectiveScope(tab, query, patternScope, searchScope)
+      );
     } catch (err) {
       setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
-  }, [transport, loadList, tab, statusFilter, query, applyOverview]);
+  }, [transport, loadList, tab, statusFilter, query, patternScope, searchScope, applyOverview]);
 
   // 초기 마운트 연결 및 로드
   useEffect(() => {
@@ -368,7 +405,13 @@ export function App({ initialConfig }) {
           tabRef.current,
           statusFilterRef.current,
           queryRef.current,
-          selectedUidRef.current
+          selectedUidRef.current,
+          resolveEffectiveScope(
+            tabRef.current,
+            queryRef.current,
+            patternScopeRef.current,
+            searchScopeRef.current
+          )
         );
       },
       onSyncChecked: (nextOv, meta) => {
@@ -415,12 +458,18 @@ export function App({ initialConfig }) {
     }
     const timer = setTimeout(
       () => {
-        loadList(tab, statusFilter, query);
+        loadList(
+          tab,
+          statusFilter,
+          query,
+          undefined,
+          resolveEffectiveScope(tab, query, patternScope, searchScope)
+        );
       },
       query ? 160 : 0
     );
     return () => clearTimeout(timer);
-  }, [tab, statusFilter, query, loadList]);
+  }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
 
   const selectedItem = useMemo(
     () => items.find((x) => x.uid === selectedUid) || items[0] || null,
@@ -612,7 +661,7 @@ export function App({ initialConfig }) {
     if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
-    await loadList('tasks', statusFilter, query, savedUid);
+    await loadList('tasks', statusFilter, query, savedUid, 'project');
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
@@ -1127,12 +1176,25 @@ export function App({ initialConfig }) {
           selectedUid={selectedUid}
           tab={tab}
           statusFilter={statusFilter}
+          patternScope={patternScope}
+          searchScope={searchScope}
+          mode={config.mode}
           query={query}
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
           onSelectFilter={(nextFilter) => {
             setStatusFilter(nextFilter);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
+          onSelectPatternScope={(nextScope) => {
+            setPatternScope(nextScope);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
+          onSelectSearchScope={(nextScope) => {
+            setSearchScope(nextScope);
             setSelectedUid(null);
             setMobileDetailOpen(false);
           }}
@@ -1151,10 +1213,13 @@ export function App({ initialConfig }) {
             Boolean(hostCapabilities.message)
           }
           canCopyRunPrompt={
-            config.mode === 'mcp-app' &&
-            bridgeReady &&
-            !effectiveReadOnly &&
-            !hostCapabilities.message
+            !isUninitializedWorkspace &&
+            (config.mode === 'http' ||
+              config.mode === 'snapshot' ||
+              (config.mode === 'mcp-app' &&
+                bridgeReady &&
+                !effectiveReadOnly &&
+                !hostCapabilities.message))
           }
           canOpenWorkspaceFile={
             config.mode === 'mcp-app' &&

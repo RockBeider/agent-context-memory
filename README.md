@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 13/13 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 15/15 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -51,13 +51,15 @@
 
 **Agent Context Memory (ACM)** eliminates external servers and heavy setup. Instead of pasting long chat transcripts or entire doc folders into every new session, it surfaces only your active tasks, learned patterns, and key architecture decisions (ADRs) within a tight token budget.
 
-- **Local SQLite + FTS5 + 6-Char Short IDs**: Persists tasks, patterns, and ADRs in `.agents/acm/local/memory.db` (`node:sqlite`, zero external DB services) with collision-free IDs (`TSK-XXXXXX`, `P-XXXXXX`, `LOG-XXXXXX`).
+- **Global Single-Engine Architecture (Zero Host Bloat)**: Host projects store only configuration, governance rules, and memory data inside `.agents/acm/` (`.gitignore`-isolated)—with zero runtime script copying, zero `postinstall` hooks, and zero `package.json` script injection. All commands run directly through the global `acm` CLI (`npx -y agent-context-memory`) and stdio MCP server.
 
-- **4-Channel Local Viewer & IDE MCP App**: Browse, search, edit, compact, and dispatch tasks directly inside your IDE side pane (`acm_viewer`), a one-shot local browser UI (`acm ui`), terminal static/TUI mode (`acm view`), or an offline HTML snapshot.
+- **Local SQLite + FTS5 + Optional External DB (`--external-db`)**: Persists tasks, patterns, and ADRs in `.agents/acm/local/memory.db` (`node:sqlite`, zero external DB services) with collision-free 6-char short IDs (`TSK-XXXXXX`, `P-XXXXXX`, `LOG-XXXXXX`), or stores the SQLite file outside the project folder via `--external-db`.
 
-- **Zero-Setup Stdio MCP Server (14 Tools)**: Connects over standard stdio JSON-RPC 2.0 (`acm mcp`) with multi-workspace `rootDir` isolation and `ui://acm/viewer.html`.
+- **Automatic External Shadow Mirror (`~/.acm/mirrors/`) & Folder-Deletion Recovery**: Every change in SQLite or Markdown automatically mirrors an atomic SHA-256 verified JSON snapshot to `~/.acm/mirrors/<projectId>/` with history rotation. Even if a project folder is accidentally deleted or reset, `acm init` discovers the matching shadow mirror and restores your memory cleanly.
 
-- **Isolated Host Runtime & Monorepo / Non-Git Support**: Installs runtime scripts into `.agents/acm/runtime/` (`.gitignore`-isolated, keeping host `scripts/` clean), commits `[Ready]` tasks individually even in subdirectories under a parent `.git` monorepo, guards against unsafe deletes with Task Hygiene, and works outside Git repositories without crashing.
+- **Global Common Patterns (`~/.acm/global/`) & Daemonless Cross-Project Search**: Promote reusable patterns across workspaces into `~/.acm/global/` and run daemonless cross-project FTS/BM25 search (`acm search --all-projects`) across the current workspace, global store, and all project mirrors.
+
+- **4-Channel Local Viewer & Zero-Setup MCP Server (14 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 14-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -72,7 +74,7 @@
 > [!TIP]
 > New to terminals or coding tools? Jump straight to the [Step-by-Step Guide for Non-Developers](#beginner-guide) right below.
 
-Set up ACM in any folder with a single command. During interactive setup, choose your **Language** (`en` default or `ko`) and **Storage** (`sqlite` recommended or `markdown`).
+Set up ACM in any folder with a single command. During interactive setup, choose your **Language** (`en` default or `ko`), **Storage** (`sqlite` recommended or `markdown`), and target agent rule file(s).
 
 ```bash
 # 1. Interactive setup: choose language, storage (SQLite recommended), and rule files
@@ -82,11 +84,14 @@ npx -y agent-context-memory
 npx -y agent-context-memory init --non-interactive --no-restore-backup
 npx -y agent-context-memory init --lang=ko --storage=sqlite --non-interactive --no-restore-backup
 
+# Store SQLite DB outside the project folder (default: ~/.acm/projects/<projectId>/memory.db)
+npx -y agent-context-memory init --external-db
+
 # Target specific agent profile(s) or rule file(s) in a project folder
 npx -y agent-context-memory ./my-project --agent=claude
 npx -y agent-context-memory ./my-project --rule-file=CLAUDE.md,AGENTS.md
 
-# 2. Run right after setup
+# 2. Run right after setup (or install globally with `npm i -g agent-context-memory` to use `acm` directly)
 npx agent-context-memory ui                     # launch one-shot local browser viewer
 npx agent-context-memory view                   # inspect memory in terminal
 npx agent-context-memory status                 # preview task file groupings (or Memory Viewer outside Git)
@@ -94,90 +99,92 @@ npx agent-context-memory mcp --print-config     # print MCP config JSON for your
 ```
 
 > [!NOTE]
-> **Node.js `>=22.13.0`** is required for built-in `node:sqlite`. Starting in **v0.3.1**, ACM selectively suppresses Node 22's `node:sqlite` `ExperimentalWarning` internally so `--json` CLI and stdio MCP output never breaks while other warnings still surface.
+> **Node.js `>=22.13.0`** is required for built-in `node:sqlite`. ACM selectively suppresses Node 22's `node:sqlite` `ExperimentalWarning` internally so `--json` CLI and stdio MCP output never breaks while other warnings still surface.
 >
-> Existing Markdown records under `.agents/acm/` (or legacy `.agents/`) are imported into `.agents/acm/local/memory.db` automatically on setup, and previous local or Git backups (`acm-backups`) are detected for optional restore (`--restore-backup`).
+> Existing Markdown records under `.agents/acm/` (or legacy `.agents/`) are imported into SQLite automatically on setup, and previous local backups, external shadow mirrors (`~/.acm/mirrors/`), or Git backups (`acm-backups`) are detected for optional restore (`--restore-backup`, `--restore-mirror`).
 
 <details>
-<summary><strong>Isolated Runtime, Non-Destructive Upgrades (<code>acm update</code>) &amp; Auto-Update (v0.5.0+)</strong></summary>
+<summary><strong>Global Engine Architecture, Legacy Migration (<code>acm update</code>) &amp; Shadow Mirror</strong></summary>
 
 <br/>
 
-- **Isolated Runtime (`.agents/acm/runtime/`)**: Host runtime files live inside `.agents/acm/runtime/` (covered by `/.agents/acm/` in `.gitignore`), keeping your repository's `scripts/` directory and Git history clean. Backup and restore (`uninstall`, `cloud pull`) automatically exclude and protect `.agents/acm/runtime/`.
-- **Non-Destructive Upgrade & Legacy Migration (`acm update`)**: Running `npx agent-context-memory update` upgrades `.agents/acm/runtime/` while preserving your tasks, memories, `[KEEP]` files, and customized rules. For projects originally set up on `v0.4.0` or earlier (`scripts/acm/`), `acm update` automatically migrates `package.json` scripts, legacy `scripts/acm/` files, and unmodified rule blocks, and refreshes any already-installed Antigravity plugin.
-- **Auto-Update, Bundle Priority & Hot Reload**: `npm postinstall` automatically upgrades `.agents/acm/runtime/` when a newer package version is installed (preserving legacy `scripts/acm/` paths untouched to respect the `package.json` immutability contract during `postinstall`—run `acm update` explicitly to migrate `package.json`). The `acm` CLI prefers the newer package bundle when it outpaces the host runtime, and long-lived `acm mcp` servers hot-reload `ui-bundle.cjs` without restarting.
+- **Zero Runtime Copying (`schemaVersion: 3`)**: Host projects never receive copied scripts in `.agents/acm/runtime/` or `scripts/acm/`, and `package.json` is never mutated. Execution runs directly from the global `acm` CLI (`npm i -g agent-context-memory` or `npx -y agent-context-memory`), keeping host repositories clean.
+- **Conditional Interactive Migration Wizard (`acm update`)**: Upgrading an existing v1, `scripts/acm/`, or `.agents/acm/runtime/` project via `npx agent-context-memory update` cleans legacy local runtime files, removes unmodified legacy `acm:*` entries from `package.json`, converts local MCP paths, seeds the initial shadow mirror, refreshes unmodified (`EXACT_MATCH`) rule blocks, and syncs installed Antigravity plugins—while preserving your tasks, memories, `[KEEP]` files, and customized rules (0–3 prompts only when needed; add `--non-interactive` for zero prompts).
+- **Automatic External Shadow Mirror**: Every write in SQLite or Markdown updates an atomic SHA-256 verified JSON mirror in `~/.acm/mirrors/<projectId>/` (`history/` keeps up to 3 previous snapshots by default). Uninstalling ACM preserves the shadow mirror unless `--purge-mirror` is confirmed, letting you recover cleanly with `acm init` if a project directory is lost.
 
 </details>
 
 <details>
-<summary><strong>Alternative Installs (<code>npm install</code>, Global CLI, Local Script &amp; Advanced Flags)</strong></summary>
+<summary><strong>Alternative Installs (Global CLI, Local Package Script &amp; Advanced Flags)</strong></summary>
 
 <br/>
 
 ```bash
-# Option B. Install as devDependency (runs postinstall setup automatically; macOS / Linux / Git Bash)
-npm install -D agent-context-memory
-ACM_LANG=ko npm install -D agent-context-memory
-ACM_SKIP_POSTINSTALL=1 npm install -D agent-context-memory
-
-# Option C. Global CLI ('acm')
+# Option B. Global CLI ('acm' — fastest daily workflow)
 npm install -g agent-context-memory
 acm
 acm --lang=ko
 acm ui
 acm view
 
-# Option D. Local installer script directly
-node scripts/acm/install-template.cjs /path/to/my-project --lang=ko --rule-file=CLAUDE.md,GEMINI.md
+# Option C. Run directly from a cloned package checkout
+node /path/to/agent-context-memory/bin/agent-context-memory.js init ./my-project --lang=ko --rule-file=CLAUDE.md,GEMINI.md
 
 # Advanced npx flags
 ACM_NON_INTERACTIVE=1 npx -y agent-context-memory init --lang=ko   # macOS / Linux / Git Bash
-npx -y agent-context-memory init --markdown-projection    # sync .agents/acm/task/*.md alongside SQLite
-npx -y agent-context-memory init --storage=markdown       # Markdown-only mode
-npx -y agent-context-memory init --restore-backup=latest  # restore from local or Git backup
-npx -y agent-context-memory --force                       # overwrite existing ACM template files
+npx -y agent-context-memory init --external-db                     # SQLite DB at ~/.acm/projects/<id>/memory.db
+npx -y agent-context-memory init --external-db="~/acm-dbs/app.db"  # Custom external SQLite DB path
+npx -y agent-context-memory init --markdown-projection             # Sync .agents/acm/task/*.md alongside SQLite
+npx -y agent-context-memory init --storage=markdown                # Markdown-only mode
+npx -y agent-context-memory init --restore-backup=latest           # Restore from mirror, local, or Git backup
+npx -y agent-context-memory init --restore-mirror                  # Restore directly from ~/.acm/mirrors/
+npx -y agent-context-memory init --no-mirror                       # Disable automatic external shadow mirror
+npx -y agent-context-memory --force                                # Overwrite existing ACM template files
 ```
 
 **Windows Terminal (PowerShell / CMD)** — use shell-native env var syntax instead of `VAR=...`:
 
 ```powershell
 # Windows PowerShell
-$env:ACM_LANG="ko"; npm install -D agent-context-memory
-$env:ACM_SKIP_POSTINSTALL="1"; npm install -D agent-context-memory
-$env:ACM_NON_INTERACTIVE="1"; npx -y agent-context-memory init --lang=ko
+$env:ACM_LANG="ko"; npx -y agent-context-memory init
+$env:ACM_NON_INTERACTIVE="1"; npx -y agent-context-memory init --lang=ko --storage=sqlite --no-restore-backup
 ```
 
 ```bat
 :: Windows Command Prompt (CMD)
-set ACM_LANG=ko && npm install -D agent-context-memory
-set ACM_SKIP_POSTINSTALL=1 && npm install -D agent-context-memory
-set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko
+set ACM_LANG=ko && npx -y agent-context-memory init
+set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storage=sqlite --no-restore-backup
 ```
 
 </details>
 
 <details>
-<summary><strong>Full <code>init</code> &amp; <code>uninstall</code> Option Reference</strong></summary>
+<summary><strong>Full <code>init</code>, <code>update</code> &amp; <code>uninstall</code> Option Reference</strong></summary>
 
 <br/>
 
 | Flag | Scope | Description |
 | :--- | :--- | :--- |
-| `-f`, `--force` | `init` / `uninstall` | Skip prompts; overwrite templates on `init` or strip modified rule blocks on `uninstall` |
+| `-f`, `--force` | `init` / `update` / `uninstall` | Skip prompts; overwrite templates on `init`, or strip modified rule blocks on `uninstall` |
 | `-l`, `--lang <en\|ko>` | All | Set installation and runtime language (`en` default or `ko`) |
 | `--storage=<sqlite\|markdown>` | `init` | Select storage backend (`sqlite` default on Node `>= 22.13`) |
+| `--external-db[=<path>]` | `init` / `update` | Store SQLite DB outside the project folder (default: `~/.acm/projects/<projectId>/memory.db`; non-destructive migration on `update`) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | Enable or disable `.agents/acm/task/*.md` projection in SQLite mode (default: disabled) |
-| `--non-interactive` | `init` / `uninstall` / Git | Skip prompts safely (also via `ACM_NON_INTERACTIVE=1` or `CI=true`) |
+| `--non-interactive` | `init` / `update` / `uninstall` / Git | Skip prompts safely (also via `ACM_NON_INTERACTIVE=1` or `CI=true`) |
 | `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated) |
 | `-r`, `--rule-file=<files>` | `init` / `uninstall` | Target specific agent rule file(s), comma-separated (e.g. `CLAUDE.md,AGENTS.md`) |
-| `--dry-run` | `uninstall` / DB / Git | Preview actions without modifying files or Git refs |
+| `--mirror` / `--no-mirror` | `init` / `update` | Enable or disable external shadow mirror (`~/.acm/mirrors/`, default: enabled) |
+| `--scrub` / `--no-scrub` | `init` / `update` / `mirror` / `sync` / `cloud` | Control Secret Scrubber redaction per command/channel (mirror default: `--no-scrub`; `sync`/`cloud` default: `--scrub`) |
+| `--restore-backup[=<ref>]` | `init` | Restore existing backup (`latest`, `local`, `mirror`, `git`, filename, or path) |
+| `--restore-mirror[=<id>]` | `init` | Restore directly from external shadow mirror (`~/.acm/mirrors/`) |
+| `--no-restore-backup` | `init` | Skip backup and shadow mirror discovery/restore prompts |
+| `--dry-run` | `uninstall` / `mirror` / DB / Git | Preview actions without modifying files or Git refs |
 | `--no-backup` | `uninstall` | Skip creating a `.acm-backup-*` archive during uninstall |
+| `--purge-mirror` / `--no-purge-mirror` | `uninstall` | Delete or explicitly preserve the external shadow mirror (`~/.acm/mirrors/<id>`) during uninstall (default: preserved) |
 | `--backup-format=<zip\|tar.gz\|dir>` | `uninstall` | Archive format for backups (default: `zip`) |
 | `--backup-target=<local\|git\|both>` | `uninstall` | Store backup locally, on Git orphan branch, or both (default: `local`) |
 | `--backup-branch=<branch>` | `init` / `uninstall` | Override backup Git orphan branch name (default: `acm-backups`) |
 | `--backup-remote=<remote>` | `init` / `uninstall` | Override Git remote for backup branch (default: `origin`) |
-| `--restore-backup[=<ref>]` | `init` | Restore existing backup (`latest`, `local`, `git`, filename, or path) |
-| `--no-restore-backup` | `init` | Skip backup discovery and restore prompts |
 
 </details>
 
@@ -193,7 +200,7 @@ If you build projects using AI assistants (Antigravity IDE, Cursor, Claude Code,
 
 ### Before You Start (1 Minute)
 
-- **No accounts, no external servers, no API keys**: Everything stays inside a single folder on your computer.
+- **No accounts, no external servers, no API keys**: Everything stays locally on your computer.
 
 - **Install Node.js (`v22.13` or newer)**: Visit [nodejs.org](https://nodejs.org) and install the latest LTS version just like any normal app.
 
@@ -234,7 +241,7 @@ Try talking to your AI just like this:
 
 - **Opening a brand new chat later**: `"Check my active ACM tasks and pick up where we left off."`
 
-- **Saving a helpful tip for next time**: `"Save the fix we just found as an ACM pattern so we don't hit this issue again."`
+- **Saving a helpful tip for next time**: `"Save the fix we just found as an ACM pattern (or global pattern for all my projects) so we don't hit this issue again."`
 
 <br/>
 
@@ -246,7 +253,7 @@ Whenever you want to see what your AI remembers in a clean screen instead of rea
 npx agent-context-memory ui
 ```
 
-Your web browser will open automatically. You can click the **Tasks**, **Patterns**, **ADRs**, and **Archive** tabs, search by keyword, or create and edit tasks like a regular web app. When you are done looking, go back to the terminal and press `Ctrl + C` to close it.
+Your web browser will open automatically. You can click the **Tasks**, **Patterns**, **ADRs**, and **Archive** tabs, switch pattern/search scopes (`Project`, `+ Global`, `Global`, `All Projects`), or create and edit tasks like a regular web app. When you are done looking, go back to the terminal and press `Ctrl + C` to close it.
 
 > [!NOTE]
 > If your IDE connects ACM over MCP (such as Antigravity IDE), you can simply tell your AI `"Open the ACM Viewer"` in chat to inspect everything right inside the side pane. [See the viewer preview below](#viewer).
@@ -257,12 +264,12 @@ Your web browser will open automatically. You can click the **Tasks**, **Pattern
 
 When the AI finishes coding, it deliberately pauses your task at **`Ready`** instead of immediately pushing or committing changes on its own. Review the result first, then wrap up in one sentence:
 
-- **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npm run acm:commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
+- **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
 
 - **If your folder does NOT use Git**: No problem at all. Tell your AI `"Mark this task done"`—ACM cleanly archives the task record without any Git errors.
 
 > [!TIP]
-> **Switching between office and home PCs?** ACM stays 100% local by default, and you can optionally link [Multi-PC Online Sync (`acm cloud`)](#cloud-sync) to carry over your tasks and memories across machines without touching your project's Git history.
+> **Worried about deleting a folder by mistake, or switching between office and home PCs?** ACM automatically keeps an external shadow mirror in `~/.acm/mirrors/` so running `acm init` in a recreated folder recovers your memory automatically. For multi-PC sync, you can optionally link [Multi-PC Online Sync (`acm cloud`)](#cloud-sync).
 
 <br/>
 
@@ -274,17 +281,18 @@ If you decide you no longer need ACM in a folder, run:
 npx agent-context-memory uninstall
 ```
 
-It offers to save a `.zip` backup of your notes first, then deletes only ACM's own files while leaving all of your code and custom AI instructions untouched.
+It offers to save a `.zip` backup of your notes first and preserves your external shadow mirror by default (pass `--purge-mirror` to delete it too), then removes only ACM's own files while leaving all of your code and custom AI instructions untouched.
 
 <br/>
 
-### Plain-Language Glossary (4 Terms Only)
+### Plain-Language Glossary (5 Terms Only)
 
 | Term | Plain-English Meaning |
 | :--- | :--- |
 | **Task** | A "to-do card" tracking what you are currently building (`Todo` -> `In Progress` -> `Ready` -> `Done`). |
-| **Pattern** | A "troubleshooting recipe" saved so your AI remembers how you fixed a tricky problem next time. |
+| **Pattern** | A "troubleshooting recipe" saved so your AI remembers how you fixed a tricky problem next time (project-local or `Global` across all projects). |
 | **ADR** | A short "big decision note" explaining why you chose a certain design or tool for your project. |
+| **Shadow Mirror** | An automatic safety snapshot stored outside your project folder (`~/.acm/mirrors/`) so your memory survives accidental folder deletion. |
 | **MCP** | A "plugin bridge" that lets your AI click dedicated ACM buttons directly instead of typing terminal commands. |
 
 <br/>
@@ -295,7 +303,7 @@ It offers to save a `.zip` backup of your notes first, then deletes only ACM's o
 
 <h2 id="viewer">3. Multi-Channel Local Viewer &amp; IDE MCP App</h2>
 
-Inspect and manage your entire project memory without digging through hidden `.agents/acm/` files or raw SQLite rows. All four channels share a unified Read-Model (`scripts/acm/viewer/read-model.cjs`) and an offline Preact UI bundle with zero external CDN dependencies.
+Inspect and manage your entire project memory—plus shadow mirror health, external DB status, and cross-project/global patterns—without digging through hidden `.agents/acm/` files or raw SQLite rows. All four channels share a unified Read-Model (`scripts/acm/viewer/read-model.cjs`) and an offline Preact UI bundle with zero external CDN dependencies.
 
 <p align="center">
   <picture>
@@ -316,40 +324,39 @@ Inspect and manage your entire project memory without digging through hidden `.a
       &#8226; Compact-First 1-Pane drilldown &amp; Wide 2-Pane Split layout<br/>
       &#8226; Live IDE dark/light theme &amp; CSS variable sync<br/>
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
+      &#8226; Pattern &amp; search scope filters (<code>Project</code> / <code>+ Global</code> / <code>Global</code> / <code>All Projects</code>) with read-only external/mirror source badges<br/>
+      &#8226; More popover diagnostics: Storage (with <code>external</code> DB tag), Shadow Mirror health, and Global Pattern count<br/>
       &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
-      &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>)<br/>
-      &#8226; Header version badge, persistent workspace registry (<code>~/.acm/workspaces.json</code>) with <code>roots/list</code> &amp; manual open, dynamic language sync &amp; <code>dataSignature</code> auto-refresh<br/>
-      &#8226; Concise text summary fallback for non-UI MCP clients
+      &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>) &amp; persistent workspace registry (<code>~/.acm/workspaces.json</code>) + <code>dataSignature</code> auto-refresh
     </td>
     <td width="50%" valign="top">
       <strong>One-Shot Local Browser UI</strong><br/>
-      <code>acm ui</code> &middot; <code>npm run acm:ui</code><br/><br/>
+      <code>acm ui</code> &middot; <code>npx agent-context-memory ui</code><br/><br/>
       Starts a daemonless Node <code>http</code> loopback server and opens your default browser automatically.<br/><br/>
       &#8226; Binds to <code>http://127.0.0.1:43821</code> (auto-fallback to <code>43840</code>)<br/>
       &#8226; Stops immediately on <code>Ctrl+C</code> (no background daemon)<br/>
       &#8226; Host/Origin validation + per-session CSRF token<br/>
-      &#8226; Keyboard navigation (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>)<br/>
-      &#8226; Header version badge, focus/visibility <code>dataSignature</code> auto-refresh (popover toggle &amp; live last-synced timestamp) &amp; <code>readOnly</code> guard<br/>
-      &#8226; Task create/edit, Dry-Run Compact modal &amp; JSON/HTML export
+      &#8226; Pattern scope &amp; cross-project search chips with read-only source isolation<br/>
+      &#8226; More popover Mirror health, Global count, external DB indicator, and focus/visibility <code>dataSignature</code> auto-refresh<br/>
+      &#8226; Keyboard navigation (<code>/</code>, <code>j</code>/<code>k</code>, <code>Esc</code>), Task create/edit, Dry-Run Compact modal &amp; JSON/HTML export
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>Terminal Viewer (Static / TUI)</strong><br/>
-      <code>acm view</code> &middot; <code>npm run acm:view</code><br/><br/>
+      <code>acm view</code> &middot; <code>npx agent-context-memory view</code><br/><br/>
       Prints structured text or <code>--json</code> by default, or launches an interactive terminal UI with <code>-i</code>.<br/><br/>
-      &#8226; Filter by tab, status, search query, or short ID<br/>
-      &#8226; Auto-falls back to static text in non-TTY / CI shells<br/>
-      &#8226; Graceful static fallback when host lacks <code>@clack/prompts</code><br/>
-      &#8226; Supports <code>--read-only</code> and <code>--no-color</code>
+      &#8226; Filter by tab, status, scope (<code>--global</code>, <code>--include-global</code>, <code>--all-projects</code>), project, search, or short ID<br/>
+      &#8226; Displays external DB indicator, mirror status, global pattern count &amp; <code>[global]</code>/<code>[mirror:...]</code> source badges<br/>
+      &#8226; Auto-falls back to static text in non-TTY / CI shells or when <code>@clack/prompts</code> is unavailable
     </td>
     <td width="50%" valign="top">
       <strong>Offline HTML Snapshot</strong><br/>
       <code>acm export --format=html --out=...</code><br/><br/>
       Generates a standalone, read-only single-file HTML report for archiving or sharing with teammates.<br/><br/>
       &#8226; Self-contained Preact bundle with zero network calls<br/>
-      &#8226; Automatic Secret Scrubber redaction by default<br/>
-      &#8226; Opt out with <code>--no-scrub</code> only when needed
+      &#8226; Includes workspace tabs plus scrubbed <code>globalPatterns</code> (supports <code>Project</code> / <code>+ Global</code> / <code>Global</code> offline filtering)<br/>
+      &#8226; Automatic Secret Scrubber redaction by default (opt out with <code>--no-scrub</code> only when needed)
     </td>
   </tr>
 </table>
@@ -359,13 +366,15 @@ Inspect and manage your entire project memory without digging through hidden `.a
 ```bash
 # Terminal viewer (static text by default; add -i for interactive TUI)
 npx agent-context-memory view --tab=tasks --status=ready
-npx agent-context-memory view --tab=patterns --search="sqlite" --limit=20
+npx agent-context-memory view --tab=patterns --include-global
+npx agent-context-memory view --tab=patterns --all-projects --json
+npx agent-context-memory view --search="sqlite" --all-projects --project=my-app
 npx agent-context-memory view --id=K7M2
 npx agent-context-memory view -i --read-only
 
 # One-shot loopback browser UI (stops cleanly with Ctrl+C)
 npx agent-context-memory ui
-npx agent-context-memory ui --tab=adrs --port=43825 --no-open
+npx agent-context-memory ui --tab=patterns --port=43825 --no-open
 
 # Standalone read-only HTML snapshot
 npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.html
@@ -378,7 +387,7 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 | Command | Supported Flags |
 | :--- | :--- |
-| `acm view` | `--tab=<tasks\|patterns\|adrs\|archive>`, `--status=<all\|active\|todo\|in_progress\|ready\|paused\|done>`, `--search=<query>` / `-q <query>`, `--id=<code\|uid>`, `--limit=<N>` (default `50`), `-i` / `--interactive`, `--read-only`, `--no-color`, `--json`, `-l` / `--lang <en\|ko>` |
+| `acm view` | `--tab=<tasks\|patterns\|adrs\|archive>`, `--status=<all\|active\|todo\|in_progress\|ready\|paused\|done>`, `--scope=<project\|global\|all\|all-projects>`, `--global`, `--include-global`, `--all-projects`, `--project=<idOrName>`, `--search=<query>` / `-q <query>`, `--id=<code\|uid>`, `--limit=<N>` (default `50`), `-i` / `--interactive`, `--read-only`, `--no-color`, `--json`, `-l` / `--lang <en\|ko>` |
 | `acm ui` | `--port=<N>` (default `43821`, auto-fallback to `43840`), `--no-open`, `--read-only`, `--tab=<tasks\|patterns\|adrs\|archive>`, `-l` / `--lang <en\|ko>` |
 
 </details>
@@ -391,7 +400,7 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <h2 id="agents">4. Supported AI Coding Tools</h2>
 
-ACM keeps all governance, memory, and runtime assets isolated inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`). Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to `.agents/acm/ACM_GOVERNANCE.md` (which dynamically composes rules for your active storage, Git, and cloud configuration):
+ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to `.agents/acm/ACM_GOVERNANCE.md` (which dynamically composes rules for your active storage, Git, and cloud configuration):
 
 - **Dedicated entry files** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Used when Claude Code, Gemini CLI, or Cline/Roo Code is detected (without generating an extra `AGENTS.md`).
 - **Standard shared entry (`AGENTS.md`)**: Used for tools that natively load `AGENTS.md` (Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode, and non-interactive fallback).
@@ -460,7 +469,7 @@ ACM keeps all governance, memory, and runtime assets isolated inside **`.agents/
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (pointer) | Lightweight pointer without extra `AGENTS.md`, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus `.agents/acm/runtime/group-status.cjs` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` (pointer) | Lightweight pointer without extra `AGENTS.md`, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
 | **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
@@ -475,9 +484,9 @@ ACM keeps all governance, memory, and runtime assets isolated inside **`.agents/
 
 <br/>
 
-<h2 id="architecture">5. Architecture, Lifecycle &amp; Task Hygiene</h2>
+<h2 id="architecture">5. Architecture, Lifecycle &amp; Global Memory Engine</h2>
 
-ACM separates active work (L1), reusable knowledge (L2), and finished history (L3). By default, **`.agents/acm/local/memory.db`** (`node:sqlite` + FTS5 BM25) is the sole canonical store (`storage.markdownProjection: false`).
+ACM separates active work (L1), reusable knowledge (L2), and finished history (L3). By default, **`.agents/acm/local/memory.db`** (`node:sqlite` + FTS5 BM25) is the project's canonical store (`storage.markdownProjection: false`), while external options under `~/.acm/` (`ACM_HOME`) provide zero-daemon shadow mirroring, global cross-project patterns, and optional out-of-repo DB storage.
 
 <p align="center">
   <picture>
@@ -496,7 +505,7 @@ flowchart TD
   InProgress <--> Paused["[Paused]"]
   InProgress --> Ready["[Ready] Purpose / Results / Targets Recorded"]
   Ready --> GitCheck{"Git Available?"}
-  GitCheck -- "Yes" --> Commit["npm run acm:commit (Conflict Check + Per-Task Commit + SHA)"]
+  GitCheck -- "Yes" --> Commit["acm commit (Conflict Check + Per-Task Commit + SHA)"]
   GitCheck -- "No" --> NonGit["Report Results & Archive After User Approval"]
   Commit --> Done["[x] Done (L3 Archive + Commit SHA)"]
   NonGit --> Done
@@ -504,7 +513,7 @@ flowchart TD
 
 <br/>
 
-### Task Hygiene & Safe State-Based Deletion
+### Task Hygiene &amp; Safe State-Based Deletion
 
 > [!IMPORTANT]
 > **State Guard & Non-Revert Guarantee**: Only `todo`, `paused`, and `done` tasks can be deleted. `in_progress` and `ready` tasks are strictly blocked (switch to `paused` or `todo` first). Deleting a task removes **only the ACM tracking record**—it never reverts code edits or Git commits.
@@ -515,17 +524,26 @@ flowchart TD
 
 - **Zero-Drift SQLite Default**: With `storage.markdownProjection: false`, ACM avoids duplicate Markdown drift. Export Markdown anytime via `acm export --format=md`, opt into live projection via `--markdown-projection` or `acm config set storage.markdownProjection true`, or use `--storage=markdown` / custom `registerProvider()` adapters.
 
+### External Shadow Mirror, Global Store &amp; Cross-Project Search
+
+- **External Shadow Mirror (`~/.acm/mirrors/<projectId>/`)**: Automatically writes SHA-256 verified atomic JSON snapshots (`snapshot.json`, `manifest.json`, and `history/` rotation up to `mirror.maxHistory`) whenever SQLite records change or Markdown files show a newer mtime. Protects against empty accidental overwrites, falls back to `history/` if `snapshot.json` is corrupted, and survives project folder deletion (`acm init --restore-mirror`).
+- **Global Common Patterns (`~/.acm/global/`)**: Stores reusable cross-project patterns (`scope: 'global'`) in `memory.db` (or atomic `patterns.json` fallback) with lazy read-only guards (never creating empty DBs or directories on read) and explicit `acm pattern promote` / `acm pattern delete --global` workflows. Global patterns are never leaked into project `acm sync` (`acm-memory`) team branches.
+- **Daemonless Cross-Project Search &amp; External DB (`--external-db`)**: `acm search --all-projects` and MCP `acm_search` (`searchScope: 'all'`) scan the live project store, `~/.acm/global/`, and `~/.acm/mirrors/*` in a single pass with unified scoring and `uid` deduplication (`project > global > mirror`)—zero background daemons required. `--external-db` or `acm config set storage.dbPath <path|default|external>` moves the project SQLite DB outside the repository (`~/.acm/projects/<projectId>/memory.db` by default) with non-destructive snapshot migration.
+- **3-Axis Secret Scrubber Policy**: Local external mirrors default to raw preservation (`mirror.autoScrub: false`) for full fidelity on local recovery, whereas team Git sync (`sync.autoScrub: true`) and online cloud sync (`online.autoScrub: true`) default to automatic secret redaction—each independently controllable via `--scrub` / `--no-scrub` or `acm config set`.
+
 <details>
-<summary><strong>Three-Tier Store Mapping (SQLite vs. Markdown)</strong></summary>
+<summary><strong>Three-Tier &amp; External Store Mapping (SQLite, External DB, Shadow Mirror &amp; Global Store)</strong></summary>
 
 <br/>
 
-| Tier | SQLite Store (Default) | Markdown Path (Projected / Legacy Mode) | Purpose |
+| Tier / Store | SQLite Store (Default) | Markdown / External Path | Purpose |
 | :--- | :--- | :--- | :--- |
 | **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; config-composed rules &amp; full ADR/pattern specs live inside `.agents/acm/ACM_GOVERNANCE.md`. |
-| **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
-| **L2 (Long-Term Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
+| **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**)<br>Optional `--external-db` (`~/.acm/projects/<id>/memory.db`) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
+| **L2 (Project Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Project reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
 | **L3 (Archive)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | Completed tasks with verified commit SHAs, orphan-branch sync logs, and optional yearly JSONL cold archives (`tasks-YYYY.jsonl`). |
+| **Global Store** | `~/.acm/global/memory.db` (`patterns.json` fallback) | `~/.acm/global/` (`ACM_HOME` supported) | Workspace-independent reusable patterns (`scope: 'global'`) shared across all projects on your machine. |
+| **Shadow Mirror** | `~/.acm/mirrors/<projectId>/snapshot.json` | `manifest.json` + `history/snapshot-*.json` | External SHA-256 verified recovery mirror and cross-project daemonless search index for each project. |
 
 </details>
 
@@ -580,15 +598,15 @@ npx agent-context-memory cloud list
 
 <br/>
 
-### `acm sync` vs. `acm cloud`
+### `acm mirror` vs. `acm sync` vs. `acm cloud`
 
-| Dimension | `acm sync` (Team Git Sync) | `acm cloud` (Multi-PC Online Sync) |
-| :--- | :--- | :--- |
-| **Primary Purpose** | Share team-wide patterns, ADRs, and finished work | Carry your personal/multi-PC workspace between machines |
-| **Storage Location** | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault or local cloud sync folder |
-| **Project Git Impact** | Pushes an isolated orphan branch to project `origin` | Zero impact on project Git history (works in Non-Git folders too) |
-| **Synced Data** | Shared patterns, ADRs, and `done` tasks only | Full memory (including `todo` / `in_progress` / `ready`), `config.json`, optional custom rules |
-| **Merge & Safety** | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber | Record-level LWW merge, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber |
+| Dimension | `acm mirror` (Local External Mirror) | `acm sync` (Team Git Sync) | `acm cloud` (Multi-PC Online Sync) |
+| :--- | :--- | :--- | :--- |
+| **Primary Purpose** | Protect against folder deletion &amp; index cross-project search locally | Share team-wide patterns, ADRs, and finished work | Carry your personal/multi-PC workspace between machines |
+| **Storage Location** | `~/.acm/mirrors/<projectId>/` (or `mirror.dir`) | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault or local cloud sync folder |
+| **Project Git Impact** | Zero impact (works outside Git; external to project) | Pushes an isolated orphan branch to project `origin` | Zero impact on project Git history (works in Non-Git folders too) |
+| **Synced Data** | Full project snapshot (`tasks`, `patterns`, `adrs`, `configSnapshot`) | Shared project patterns, ADRs, and `done` tasks only (excludes `global`) | Full memory (including `todo` / `in_progress` / `ready`), `config.json`, optional custom rules |
+| **Safety &amp; Scrubber** | SHA-256 + `history/` rotation + empty-overwrite guard; default raw (`mirror.autoScrub: false`, `--scrub` opt-in) | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber (`sync.autoScrub: true`) | Record-level LWW merge, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber (`online.autoScrub: true`) |
 
 <details>
 <summary><strong>Security, Backup &amp; Conflict Guarantees</strong></summary>
@@ -596,8 +614,8 @@ npx agent-context-memory cloud list
 <br/>
 
 - **Strict Private Vault Enforcement**: `github-vault` rejects any public target repository before uploading so private context never leaks publicly.
-- **Out-of-Repo Credential & Path Isolation**: Tokens (`~/.acm/credentials.json`, `0600`) and per-machine sync folder paths (`~/.acm/machine.json`) stay outside project directories (`ACM_HOME` override supported) and are flagged if accidentally staged (`acm audit`).
-- **Outbound Secret Scrubber On by Default**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before upload unless `--no-scrub` is explicitly passed.
+- **Out-of-Repo Credential & Path Isolation**: Tokens (`~/.acm/credentials.json`, `0600`), per-machine sync folder paths (`~/.acm/machine.json`), global patterns (`~/.acm/global/`), shadow mirrors (`~/.acm/mirrors/`), and default external DBs (`~/.acm/projects/`) stay outside project directories (`ACM_HOME` override supported) and accidental staging is flagged by `acm audit`.
+- **Outbound Secret Scrubber Policies**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before `acm sync` and `acm cloud` uploads (`--no-scrub` to disable), while local external shadow mirrors preserve raw records by default (`--scrub` or `mirror.autoScrub: true` to redact).
 - **Pre-Pull Backups & Root Rule Guard**: `acm cloud pull` creates `.acm-backup-cloud-*.zip` before applying remote changes (`--no-backup` to skip) and protects Git-tracked root rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`) from accidental overwrite unless `--apply-root-rules` is passed.
 - **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
 
@@ -614,7 +632,7 @@ npx agent-context-memory cloud list
 Expose 14 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
 
 ```bash
-# Print ready-to-paste client configs (recommendedNpx, localNodeScript, globalMultiWorkspace, vscodeProject)
+# Print ready-to-paste client configs (recommendedNpx, globalCli, globalMultiWorkspace, vscodeProject, localNodeScript)
 npx agent-context-memory mcp --print-config
 npx agent-context-memory mcp --print-config --json
 
@@ -644,18 +662,18 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 > **Multi-Workspace Sessions**: Omit fixed `ACM_ROOT_DIR` / `--root` and pass `rootDir` on individual MCP tool calls (or let MCP `roots/list`-capable hosts auto-select the active workspace for `acm_viewer`). For VS Code (`.vscode/mcp.json`), run `acm mcp --sync-plugin --ide=vscode` to merge the `servers` schema with `type: "stdio"`.
 
 <details>
-<summary><strong>Alternative MCP Configs (Fast Local Script, Global Multi-Workspace &amp; VS Code)</strong></summary>
+<summary><strong>Alternative MCP Configs (Global CLI, Global Multi-Workspace &amp; VS Code)</strong></summary>
 
 <br/>
 
-**Fast Local Script (`localNodeScript`)** — runs the installed host script directly with Node (zero `npx` startup overhead):
+**Global CLI (`globalCli`)** — instant startup with zero `npx` resolution overhead after `npm install -g agent-context-memory`:
 
 ```json
 {
   "mcpServers": {
     "agent-context-memory": {
-      "command": "node",
-      "args": ["/path/to/your/project/.agents/acm/runtime/mcp-server.cjs", "--root=/path/to/your/project"]
+      "command": "acm",
+      "args": ["mcp"]
     }
   }
 }
@@ -703,11 +721,11 @@ Safely merges `agent-context-memory` into existing IDE configs without overwriti
 | `--scope=<scope>` | `project` \| `global` | Overrides scope (`vscode` &amp; `claude` default `project`; `cursor` defaults `global`; `windsurf` is `global` only) |
 | `--dedupe-global` | Flag (`antigravity` only) | Backs up and removes duplicate `agent-context-memory` from `~/.gemini/config/mcp_config.json` |
 | `--dry-run` / `--json` | Flags | Preview target paths and merged JSON without writing / output structured JSON |
-| `ACM_SKIP_PLUGIN_SYNC=1` | Env var | Skips automatic sync of existing Antigravity plugins during `postinstall` and `acm update` (auto-skipped in CI) |
+| `ACM_SKIP_PLUGIN_SYNC=1` | Env var | Skips automatic sync of existing Antigravity plugins during `acm update` (auto-skipped in CI) |
 
 | IDE | `project` Scope Path | `global` Scope Path | Notes |
 | :--- | :--- | :--- | :--- |
-| **Antigravity IDE** | — | `~/.gemini/config/plugins/agent-context-memory/{plugin.json,mcp_config.json}` | Refreshed automatically on `acm update` / `postinstall` when already installed |
+| **Antigravity IDE** | — | `~/.gemini/config/plugins/agent-context-memory/{plugin.json,mcp_config.json}` | Refreshed automatically on `acm update` when already installed |
 | **VS Code** | `.vscode/mcp.json` | OS User `Code/User/mcp.json` | Uses `servers` schema with `"type": "stdio"` |
 | **Cursor** | `.cursor/mcp.json` | `~/.cursor/mcp.json` | Default scope: `global` |
 | **Claude Code** | `.mcp.json` | `~/.claude.json` | Default scope: `project` |
@@ -723,19 +741,19 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
-| `acm_status` | `rootDir` | Inspect storage provider, record counts, active tasks, cleanup suggestions, Git state, and sync status |
-| `acm_search` | `query` (req), `kind`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search with kind filter (`all\|task\|pattern\|adr`) and token budget packing |
+| `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, cleanup suggestions, Git state, and sync status |
+| `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*` with token budget packing |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
 | `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true` |
 | `acm_task_complete` | `idOrCode` (req), `commitSha`, `rootDir` | Mark a task `done` with an optional commit SHA and archive it |
 | `acm_task_delete` | `idOrCode` (req), `confirm`, `rootDir` | Delete `todo`/`paused`/`done` tracking record only; returns `requiresConfirmation` preview when `confirm` is omitted |
-| `acm_pattern_save` | `title` (req), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope`, `rootDir` | Save or update a learned pattern (`P-XXXXXX`) with optional `supersedes` version chaining |
-| `acm_pattern_get` | `idOrCode` (req), `rootDir` | Fetch a full pattern record by UID, code, or 3–5 char prefix |
+| `acm_pattern_save` | `title` (req), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope` (`shared\|local\|global`), `rootDir` | Save or update a learned pattern (`P-XXXXXX`) in project store or `~/.acm/global/` (`scope: 'global'`) with `supersedes` chaining |
+| `acm_pattern_get` | `idOrCode` (req), `scope` (`auto\|project\|global`), `rootDir` | Fetch a full pattern record by UID, code, or 3–5 char prefix (defaults to `auto`: project first, then `~/.acm/global/`) |
 | `acm_adr_add` | `title` (req), `date`, `summary`, `relatedArea`, `relatedTaskCode`, `branch`, `context`, `decision`, `impact`, `author`, `scope`, `rootDir` | Record a macro Architecture Decision Record (`LOG-XXXXXX`) |
-| `acm_sync` | `direction`, `dryRun`, `branch`, `remote`, `autoScrub`, `rootDir` | Sync shared memories with Git orphan branch `acm-memory` (with outbound Secret Scrubber) |
+| `acm_sync` | `direction`, `dryRun`, `branch`, `remote`, `autoScrub`, `rootDir` | Sync shared project memories with Git orphan branch `acm-memory` (excludes global patterns; outbound Secret Scrubber enabled) |
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
-| `acm_viewer` | `tab`, `status`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
-| `acm_viewer_data` | `action` (req), `tab`, `status`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, task actions, and compact inside `acm_viewer` |
+| `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
+| `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
 | `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `local-folder`) |
 
 <br/>
@@ -746,7 +764,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 
 <h2 id="cli-reference">8. Complete CLI Reference</h2>
 
-All DB commands support `--json` for machine-readable output and `--stdin` to pipe JSON payloads cleanly without shell quoting problems.
+All DB commands support `--json` for machine-readable output and `--stdin` to pipe JSON payloads cleanly without shell quoting problems. Commands below work identically via `acm <cmd>` (global CLI) or `npx agent-context-memory <cmd>`.
 
 ```bash
 # Daily essentials
@@ -758,7 +776,7 @@ npx agent-context-memory audit                                # pre-push check (
 npx agent-context-memory task list                            # list active tasks (+ Task Hygiene suggestions)
 npx agent-context-memory task add "Implement OAuth" --status=in_progress --owner=agent-1
 npx agent-context-memory task delete K7M2 --yes               # todo/paused/done only; never reverts code/Git
-npx agent-context-memory search "atomic commit" --budget=1500 --json
+npx agent-context-memory search "atomic commit" --all-projects --budget=1500 --json
 ```
 
 <br/>
@@ -769,17 +787,20 @@ npx agent-context-memory search "atomic commit" --budget=1500 --json
 <br/>
 
 ```bash
-# Install templates and initialize
+# Install templates and initialize (auto-discovers local, shadow mirror, or Git backups)
 npx agent-context-memory init [path] [options]
+npx agent-context-memory init --external-db --lang=ko
+npx agent-context-memory init --restore-mirror
 
-# Non-destructively upgrade host runtime (.agents/acm/runtime/) while keeping user data & [KEEP] files;
-# migrates legacy scripts/acm/ + package.json scripts + unmodified rule blocks and refreshes existing Antigravity plugin
-# (npm postinstall also upgrades runtime automatically while leaving legacy package.json untouched until `acm update` runs)
-npx agent-context-memory update [path] [--force]
+# Non-destructively upgrade/migrate project to global engine mode while preserving user data,
+# [KEEP] files & custom rules; cleans v1 / scripts/acm/ / .agents/acm/runtime/ & unmodified package.json scripts,
+# updates local MCP configs, seeds shadow mirror, and refreshes existing Antigravity plugin
+npx agent-context-memory update [path] [--external-db[=<path>]] [--mirror|--no-mirror] [--non-interactive] [--force]
 
-# Back up and safely remove ACM files (alias: remove)
+# Back up and safely remove ACM files (alias: remove; shadow mirror preserved unless --purge-mirror)
 npx agent-context-memory uninstall [path] [options]
 npx -y agent-context-memory uninstall --non-interactive --backup-target=local
+npx -y agent-context-memory uninstall --non-interactive --purge-mirror
 
 # Check Git installation and repository status
 npx agent-context-memory check-git
@@ -805,7 +826,7 @@ npx agent-context-memory audit
 </details>
 
 <details>
-<summary><strong>8.2 Local DB Commands (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
+<summary><strong>8.2 Local, Global &amp; Cross-Project DB Commands (<code>id</code>, <code>task</code>, <code>pattern</code>, <code>adr</code>, <code>search</code>, <code>--stdin</code>)</strong></summary>
 
 <br/>
 
@@ -832,28 +853,40 @@ npx agent-context-memory task lease K7M2 --owner=agent-1 --release
 echo '{"title":"Fix Windows paths","status":"in_progress","targets":["scripts/acm/"]}' | \
   npx agent-context-memory task add --stdin --json
 
-# Patterns & ADRs
+# Project & Global Patterns (~/.acm/global/)
 npx agent-context-memory pattern list --category="git" --include-superseded
-npx agent-context-memory pattern show M3N8
+npx agent-context-memory pattern list --global --json
+npx agent-context-memory pattern list --include-global
+npx agent-context-memory pattern list --all-projects
+npx agent-context-memory pattern show M3N8                          # auto: project first, fallback to global
+npx agent-context-memory pattern show M3N8 --global
 npx agent-context-memory pattern add "Git Pager Fix" \
   --category="git" --summary="Force GIT_PAGER=cat in child processes" \
   --symptom="Subprocess hangs on long git diff" --solution="Pass GIT_PAGER=cat in env" \
   --file="scripts/acm/group-status.cjs" --tag="git,pager" --supersedes=P-M3N8Q2
+npx agent-context-memory pattern add "Global Retry Pattern" --global --category="network" --solution="Exponential backoff"
+npx agent-context-memory pattern promote M3N8                       # copy project pattern into ~/.acm/global/
+npx agent-context-memory pattern delete M3N8 --global --yes         # safe delete in ~/.acm/global/
 
+# ADRs
 npx agent-context-memory adr list --limit=20
 npx agent-context-memory adr show R9A4
 npx agent-context-memory adr add "Adopt Local SQLite" \
   --date=2026-11-30 --summary="Use built-in node:sqlite + FTS5 as canonical store" \
   --task=TSK-K7M29A --area="scripts/acm/storage/" --branch=main
 
-# Token-budgeted FTS5 BM25 search
+# Token-budgeted FTS5 BM25 & Daemonless Cross-Project Search
 npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1500 --json
+npx agent-context-memory search "retry backoff" --global
+npx agent-context-memory search "retry backoff" --include-global
+npx agent-context-memory search "oauth" --all-projects --project=my-app
+npx agent-context-memory search "oauth" --scope=all
 ```
 
 </details>
 
 <details>
-<summary><strong>8.3 Maintenance, Retention, Migration, Export/Import &amp; Team Sync (<code>compact</code>, <code>config</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
+<summary><strong>8.3 Maintenance, Shadow Mirror, External DB, Migration &amp; Team Sync (<code>compact</code>, <code>config</code>, <code>mirror</code>, <code>stats</code>, <code>sync</code>)</strong></summary>
 
 <br/>
 
@@ -863,15 +896,26 @@ npx agent-context-memory compact --dry-run
 npx agent-context-memory compact --days=90 --sync-log-max=100 --export-archive
 npx agent-context-memory compact --no-vacuum
 
-# Inspect and update retention or projection settings (.agents/acm/config.json)
+# Inspect and update config (.agents/acm/config.json) including external DB & mirror policies
 npx agent-context-memory config show
 npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
+npx agent-context-memory config set storage.dbPath external         # non-destructively move DB to ~/.acm/projects/<id>/memory.db
+npx agent-context-memory config set storage.dbPath default          # non-destructively move DB back to .agents/acm/local/memory.db
 # Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
-# storage.markdownProjection, viewer.autoRefreshIntervalSec, online.includeCustomConfig, online.autoScrub, online.projectId
+# storage.dbPath, storage.markdownProjection, sync.autoScrub,
+# mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
+# viewer.autoRefreshIntervalSec
 
-# View store counts, schema version, DB size, and active retention policy
+# External shadow mirror management (~/.acm/mirrors/)
+npx agent-context-memory mirror status
+npx agent-context-memory mirror list
+npx agent-context-memory mirror sync [--scrub|--no-scrub]
+npx agent-context-memory mirror restore [projectId] --strategy=merge --dry-run
+npx agent-context-memory mirror purge [projectId] --yes
+
+# View store counts, external DB path, globalStore counts, schema version, and retention policy
 npx agent-context-memory stats --json
 
 # Migrate storage backends or export/import snapshots
@@ -882,8 +926,8 @@ npx agent-context-memory export --format=json --out=.agents/acm/backup.json --in
 npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.html
 npx agent-context-memory import .agents/acm/backup.json --strategy=merge   # merge | skip | replace
 
-# Share patterns, ADRs, and done tasks via isolated Git orphan branch 'acm-memory'
-# Uses GIT_INDEX_FILE plumbing + outbound Secret Scrubber
+# Share project patterns, ADRs, and done tasks via isolated Git orphan branch 'acm-memory'
+# Uses GIT_INDEX_FILE plumbing + outbound Secret Scrubber (excludes global-scoped patterns)
 npx agent-context-memory sync --status
 npx agent-context-memory sync --pull
 npx agent-context-memory sync --push --dry-run
@@ -892,10 +936,10 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 ```
 
 > [!NOTE]
-> `acm sync` is **manual-only** and is not triggered automatically by `acm:commit` or `acm:pull`, preventing unintended `acm-memory` branch creation on shared repositories. In-progress personal tasks (`todo`/`in_progress`/`ready`) and `local`-scoped records are excluded; only shared patterns, ADRs, and completed tasks are synced.
+> `acm sync` is **manual-only** and is not triggered automatically by `acm commit` or `acm pull`, preventing unintended `acm-memory` branch creation on shared repositories. Personal in-progress tasks (`todo`/`in_progress`/`ready`), `local`-scoped records, and `~/.acm/global/` patterns are excluded; only shared project patterns, ADRs, and completed tasks are synced.
 >
 > **Recommended team workflow**:
-> - Before starting work (after `acm:pull`): `npx agent-context-memory sync --pull` to pull teammates' latest patterns and ADRs
+> - Before starting work (after `acm pull`): `npx agent-context-memory sync --pull` to pull teammates' latest patterns and ADRs
 > - After committing/pushing code: `npx agent-context-memory sync --push` to share completed tasks and newly distilled patterns/ADRs
 
 </details>
@@ -938,7 +982,7 @@ npx agent-context-memory cloud logout --provider=github-vault
 | `--folder=<path>` | `setup`, `list` | Local OneDrive / Google Drive / iCloud / Dropbox folder path |
 | `--project-id=<id>` | `setup` | Override auto-derived project identifier |
 | `--include-custom-config` / `--no-custom-config` | `setup`, `push` | Include or exclude non-builtin rules, skills, and agents (default: disabled) |
-| `--no-scrub` | `setup`, `push` | Disable outbound Secret Scrubber (default: enabled) |
+| `--scrub` / `--no-scrub` | `setup`, `push` | Enable (default) or disable outbound Secret Scrubber |
 | `--strategy=<merge\|replace>` | `pull` | Record-level LWW merge (default) or replace local records |
 | `--apply-root-rules`, `--no-backup` | `pull` | Overwrite Git-tracked root rule files / skip pre-pull `.acm-backup-cloud-*.zip` |
 | `--force` | `push` | Force overwrite remote snapshot without merging remote changes first |
@@ -947,24 +991,32 @@ npx agent-context-memory cloud logout --provider=github-vault
 </details>
 
 <details>
-<summary><strong>8.5 Shortcut Scripts Added to <code>package.json</code> (11 Scripts)</strong></summary>
+<summary><strong>8.5 Global CLI Execution &amp; Legacy <code>package.json</code> Script Cleanup</strong></summary>
 
 <br/>
 
+ACM does **not** inject `acm:*` scripts into your project's `package.json`. Install globally once (`npm install -g agent-context-memory`) or invoke via `npx agent-context-memory`:
+
 ```bash
-npm run acm -- stats        # Run local DB/memory CLI (id, task, pattern, adr, search, compact, config, stats, sync)
-npm run acm -- task list    # List active working-memory tasks
-npm run acm:mcp             # Start stdio JSON-RPC 2.0 MCP server
-npm run acm:view            # Open terminal viewer (static text or -i interactive TUI with fallback)
-npm run acm:ui              # Launch one-shot loopback browser viewer
-npm run acm:status          # Preview task groupings & commit messages (--dry-run)
-npm run acm:summary         # One-line summary to save agent tokens (--compact)
-npm run acm:commit          # Commit all [Ready] tasks atomically & archive them (--all)
-npm run acm:pull            # Safe remote pull with 3-Way hybrid merge
-npm run acm:resolve         # Verify conflict resolution & complete merge commit
-npm run acm:audit-push      # Pre-push check for temp files, DB leaks, and conflict markers
-npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list, push, pull, unlink, logout)
+acm stats                   # Store counts, external DB path, globalStore & retention policy
+acm task list               # List active working-memory tasks
+acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
+acm search "query" --all-projects  # Daemonless cross-project search
+acm mirror status           # Inspect external shadow mirror status & history
+acm mcp                     # Start stdio JSON-RPC 2.0 MCP server (14 tools)
+acm view                    # Open terminal viewer (static text or -i interactive TUI)
+acm ui                      # Launch one-shot loopback browser viewer
+acm status                  # Preview task groupings & commit messages
+acm status --compact        # One-line summary to save agent tokens
+acm commit                  # Commit all [Ready] tasks atomically & archive them
+acm pull                    # Safe remote pull with 3-Way hybrid merge
+acm resolve                 # Verify conflict resolution & complete merge commit
+acm audit                   # Pre-push check for temp files, DB leaks, and conflict markers
+acm cloud status            # Online multi-PC sync CLI (setup, status, list, push, pull, unlink, logout)
 ```
+
+> [!NOTE]
+> Upgrading an older installation that injected `acm:*` scripts into `package.json`? Run `npx agent-context-memory update` to clean up unmodified legacy `acm:*` scripts and `.agents/acm/runtime/` / `scripts/acm/` automatically.
 
 </details>
 
@@ -976,28 +1028,30 @@ npm run acm:cloud           # Run online multi-PC sync CLI (setup, status, list,
 
 <h2 id="why-acm">9. Why ACM? &amp; Comparison</h2>
 
-- **Save Tokens While Bridging Sessions**: Active work in `task.md` stays under 5KB, while `acm search` (FTS5 BM25) and the 35-line `ADR Index Map` load only matching snippets within your token budget.
+- **Save Tokens While Bridging Sessions**: Active work stays concise under L1, while `acm search` (FTS5 BM25) and the 35-line `ADR Index Map` load only matching snippets within your token budget.
 
-- **Visual Inspection Without Context Switching**: Browse tasks, patterns, ADRs, and archives right inside your IDE side pane (`acm_viewer`), local browser (`acm ui`), or terminal (`acm view`).
+- **Visual Inspection Without Context Switching**: Browse tasks, project/global/mirror patterns, ADRs, archives, and shadow mirror health right inside your IDE side pane (`acm_viewer`), local browser (`acm ui`), or terminal (`acm view`).
 
-- **Clean Per-Task Commits Instead of `git add .`**: `.agents/acm/runtime/group-status.cjs` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
+- **Clean Per-Task Commits Instead of `git add .`**: `acm commit` checks for conflict markers (`git diff --cached --check`), commits each `[Ready]` task individually, and archives it with its commit SHA.
+
+- **Survives Folder Deletion &amp; Shares Patterns Across Projects**: External shadow mirrors (`~/.acm/mirrors/`) protect against accidental directory loss, `--external-db` keeps SQLite out of the repo tree when desired, and `~/.acm/global/` + `--all-projects` reuse proven fixes across every project with zero background daemons.
 
 - **No More Premature "Done" or Unsafe Deletes**: Work pauses at `[Ready]` until tested and explicitly committed, while Task Hygiene blocks deletion of `in_progress` / `ready` tasks and guarantees code/Git are never reverted.
-
-- **Collision-Free Short IDs & Safe Uninstall**: Auto-generated 6-char IDs (`TSK-K7M29A`, `P-M3N8Q2`, `LOG-R9A4C1`) avoid multi-machine collisions, template samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) are ignored by parsers, and `uninstall` backs up `.agents/acm` while removing only manifest-tracked files in `.agents/acm/meta.json` (v2).
 
 <br/>
 
 | Area | Typical Workflow | With Agent Context Memory (ACM) |
 | :--- | :--- | :--- |
 | **Across Sessions** | Context disappears when a chat ends | Tasks, patterns, and ADRs persist locally in SQLite/Markdown and carry into the next session |
-| **Visibility & UI** | Digging through raw Markdown or SQLite tables | 4-channel viewer: IDE MCP App side pane, local browser UI, terminal TUI/static view, HTML export |
+| **Visibility &amp; UI** | Digging through raw Markdown or SQLite tables | 4-channel viewer: IDE MCP App side pane, local browser UI, terminal TUI/static view, HTML export (with mirror &amp; scope views) |
 | **Token Usage** | Re-reads long docs or chat logs every turn | Tiny core guardrails + token-budgeted FTS5 search load only relevant records |
-| **Task Tracking** | Agents forget to update or archive task lists | `npm run acm:commit` commits and archives finished tasks with commit SHAs automatically |
+| **Folder Deletion Recovery** | Deleting a project folder erases local AI notes | Automatic `~/.acm/mirrors/` SHA-256 shadow mirror lets `acm init` recover memory cleanly |
+| **Cross-Project Reuse** | Same fixes re-solved in every repository | `~/.acm/global/` global patterns + daemonless `--all-projects` search across all project mirrors |
+| **Task Tracking** | Agents forget to update or archive task lists | `acm commit` commits and archives finished tasks with commit SHAs automatically |
 | **Commit Hygiene** | `git add .` mixes unrelated files together | Commits only `[Ready]` tasks separately after verifying no leftover conflict markers |
 | **Safe Cleanup** | Manual deletes risk losing active work or custom rules | Task Hygiene guards active states; manifest-tracked `uninstall` backs up and removes only ACM assets |
 | **Non-Git Folders** | Git-only scripts fail with errors | Auto-detects non-Git folders and switches cleanly to Memory Viewer + user-confirmed archive |
-| **Monorepo &amp; Repo Hygiene** | ACM scripts pollute `scripts/` or fail in subpackages under a parent `.git` | Runtime isolates inside `.agents/acm/runtime/` (`.gitignore`); Git commands resolve parent `.git` monorepo roots cleanly |
+| **Monorepo &amp; Repo Hygiene** | Scripts pollute `scripts/` or `package.json`, or fail under parent `.git` | Global single engine leaves zero runtime scripts in host projects; Git commands resolve parent `.git` monorepo roots cleanly |
 | **Multi-PC Sync** | Manual file copies or committing personal AI notes into project Git | Opt-in `acm cloud` syncs across PCs via a private GitHub vault or cloud folder without touching project Git |
 
 <br/>
@@ -1014,15 +1068,15 @@ agent-context-memory/
 │   ├── .agents/                # Isolated acm/ workspace (ACM_GOVERNANCE.md, safe samples TSK-SAMPLE / P-00 / LOG-00)
 │   └── locales/ko/             # Korean template overlay applied when --lang=ko is chosen
 ├── .agents/                    # ACM's own local workspace for developing this repo
-├── bin/                        # Unified CLI entry point (agent-context-memory.js)
+├── bin/                        # Unified global CLI entry point (agent-context-memory.js)
 ├── docs/                       # Architecture analysis and dark/light SVG visual assets (docs/assets/)
-├── scripts/acm/                # Runtime scripts, installer/uninstaller, i18n, DB CLI, MCP server, viewer, cloud, storage
+├── scripts/acm/                # Global engine scripts, installer/uninstaller, i18n, DB CLI, MCP server, viewer, cloud, storage
 │   ├── i18n.cjs                # Zero-dependency EN/KO message resolver
 │   ├── locales/                # en.cjs (default) and ko.cjs message catalogs
-│   ├── acm-manifest.cjs        # Manifest v2 asset tracking for non-destructive install/uninstall
+│   ├── acm-manifest.cjs        # Manifest v3 asset & legacy-migration tracking for non-destructive install/update/uninstall
 │   ├── agent-profiles.cjs      # Agent profile auto-detection & entry rule file targeting
 │   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
-│   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, compact, config, stats)
+│   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
@@ -1030,9 +1084,9 @@ agent-context-memory/
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
-│   └── storage/                # MemoryStore, node:sqlite FTS5, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
+│   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
-├── tests/                      # Automated tests for Git, Non-Git, SQLite, CLI, viewer, sync, cloud sync, and MCP
+├── tests/                      # 15 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

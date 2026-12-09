@@ -69,22 +69,32 @@ export function DetailPane({
     );
   }
 
+  const isExternalSource = item.source === 'global' || item.source === 'mirror';
   const canEdit =
-    !config.readOnly && item.kind === 'task' && item.status !== 'done' && !item.archivedAt;
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    item.status !== 'done' &&
+    !item.archivedAt;
   const canDelete =
-    !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
   const canOpenFile =
-    config.mode === 'mcp-app' && Boolean(rootDir) && canOpenWorkspaceFile !== false;
+    config.mode === 'mcp-app' && Boolean(rootDir) && !isExternalSource && canOpenWorkspaceFile !== false;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
     Boolean(canRunTask) &&
+    !isExternalSource &&
     item.kind === 'task' &&
     ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
   const showRunFallback =
     !showRunActions &&
     Boolean(canCopyRunPrompt) &&
+    !isExternalSource &&
     item.kind === 'task' &&
     ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
@@ -123,6 +133,13 @@ export function DetailPane({
   }
 
   const props = [];
+  if (isExternalSource) {
+    const sourceVal =
+      item.source === 'global'
+        ? copy.sourceGlobalBadge || 'Global'
+        : `${copy.sourceMirrorBadge || 'Mirror'}: ${item.projectName || item.projectId || ''}`;
+    props.push({ k: copy.sourceLabel || 'Source', v: sourceVal });
+  }
   if (item.commitSha) props.push({ k: copy.commitSha, v: item.commitSha.slice(0, 7) });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
@@ -150,6 +167,17 @@ export function DetailPane({
             <span class={`status-dot tone-${tone}`} />
             <span>{item.statusLabel || item.status}</span>
           </span>
+          {item.source === 'global' && (
+            <span class="source-pill source-global">{copy.sourceGlobalBadge || 'Global'}</span>
+          )}
+          {item.source === 'mirror' && (
+            <span
+              class="source-pill source-mirror"
+              title={item.projectPath || item.projectId || ''}
+            >
+              {item.projectName || item.projectId || copy.sourceMirrorBadge || 'Mirror'}
+            </span>
+          )}
           <button type="button" class="btn btn-sm btn-ghost copy-id-btn" onClick={handleCopyId} title={copy.copyId}>
             {copiedId ? <Check size={12} class="icon" /> : <Copy size={12} class="icon" />}
             <span>{copiedId ? copy.copied : copy.copyId}</span>
@@ -373,10 +401,17 @@ export function DetailPane({
                 </span>
               </button>
               <p class="task-run-fallback-hint">
-                {copy.globalViewRunHint ||
-                  'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.'}
+                {config.mode === 'mcp-app'
+                  ? copy.globalViewRunHint ||
+                    'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.'
+                  : copy.localViewRunHint ||
+                    'Copy this prompt and paste it into your AI agent conversation to run or resume the task.'}
               </p>
             </section>
+          )}
+
+          {isExternalSource && copy.sourceExternalReadOnlyHint && (
+            <div class="detail-commit-hint">{copy.sourceExternalReadOnlyHint}</div>
           )}
 
           {item.kind === 'task' && item.status === 'ready' && (

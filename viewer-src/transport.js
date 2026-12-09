@@ -227,19 +227,43 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return null;
     },
 
-    async loadItems(tab, statusFilter, query) {
+    async loadItems(tab, statusFilter, query, scope = 'project') {
+      const normScope = String(scope || 'project').trim().toLowerCase() || 'project';
       if (config.mode === 'snapshot') {
-        const snap = config.snapshot || { tabs: {} };
+        const snap = config.snapshot || { tabs: {}, globalPatterns: [] };
+        const globalPatterns = Array.isArray(snap.globalPatterns) ? snap.globalPatterns : [];
+        const dedupeByUid = (arr) => {
+          const seen = new Set();
+          const out = [];
+          for (const it of arr) {
+            const key = it && (it.uid || it.code);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            out.push(it);
+          }
+          return out;
+        };
         const q = String(query || '').trim().toLowerCase();
         if (q) {
-          const pool =
-            tab === 'archive'
-              ? snap.tabs.archive || []
-              : [
-                  ...(snap.tabs.tasks || []),
-                  ...(snap.tabs.patterns || []),
-                  ...(snap.tabs.adrs || []),
-                ];
+          let pool;
+          if (tab === 'archive') {
+            pool = snap.tabs.archive || [];
+          } else if (normScope === 'global') {
+            pool = globalPatterns;
+          } else if (normScope === 'all' || normScope === 'all_projects') {
+            pool = dedupeByUid([
+              ...(snap.tabs.tasks || []),
+              ...(snap.tabs.patterns || []),
+              ...(snap.tabs.adrs || []),
+              ...globalPatterns,
+            ]);
+          } else {
+            pool = [
+              ...(snap.tabs.tasks || []),
+              ...(snap.tabs.patterns || []),
+              ...(snap.tabs.adrs || []),
+            ];
+          }
           const tokens = q.split(/\s+/).filter(Boolean);
           const matched = pool.filter((it) => {
             const hay = [
@@ -263,7 +287,18 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           return { items: matched, total: matched.length };
         }
 
-        let list = (snap.tabs && snap.tabs[tab]) || [];
+        let list;
+        if (tab === 'patterns') {
+          if (normScope === 'global') {
+            list = globalPatterns;
+          } else if (normScope === 'all' || normScope === 'all_projects') {
+            list = dedupeByUid([...(snap.tabs && snap.tabs.patterns ? snap.tabs.patterns : []), ...globalPatterns]);
+          } else {
+            list = (snap.tabs && snap.tabs.patterns) || [];
+          }
+        } else {
+          list = (snap.tabs && snap.tabs[tab]) || [];
+        }
         if (tab === 'tasks' && statusFilter !== 'all') {
           list =
             statusFilter === 'active'
@@ -277,12 +312,14 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         const q = String(query || '').trim();
         if (q) {
           const kindParam = tab === 'archive' ? 'archive' : 'all';
+          const scopeParam = tab === 'archive' ? 'project' : normScope;
           return apiGet(
-            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}`
+            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}`
           );
         }
+        const scopeQuery = tab === 'patterns' ? `&scope=${encodeURIComponent(normScope)}` : '';
         return apiGet(
-          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}`
+          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}`
         );
       }
 
@@ -293,6 +330,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             action: 'search',
             query: q,
             kind: tab === 'archive' ? 'archive' : 'all',
+            scope: tab === 'archive' ? 'project' : normScope,
             rootDir: getRootDir() || undefined,
           });
         }
@@ -300,6 +338,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           action: 'items',
           tab,
           status: statusFilter,
+          scope: tab === 'patterns' ? normScope : 'project',
           rootDir: getRootDir() || undefined,
         });
       }

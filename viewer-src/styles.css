@@ -603,6 +603,10 @@ button, input, select, textarea {
   color: var(--fg);
 }
 
+.popover-meta-val.is-warn {
+  color: var(--tone-warn-fg);
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -968,6 +972,36 @@ button, input, select, textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.record-line-1-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 120px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source-pill.source-global {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+}
+
+.source-pill.source-mirror {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
 }
 
 .code-chip {

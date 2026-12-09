@@ -55,7 +55,20 @@ function RecordRow({ item, isSelected, copy, onSelect }) {
       }}
     >
       <div class="record-line-1">
-        <span class="code-chip">{item.code}</span>
+        <div class="record-line-1-left">
+          <span class="code-chip">{item.code}</span>
+          {item.source === 'global' && (
+            <span class="source-pill source-global">{copy.sourceGlobalBadge || 'Global'}</span>
+          )}
+          {item.source === 'mirror' && (
+            <span
+              class="source-pill source-mirror"
+              title={item.projectPath || item.projectId || ''}
+            >
+              {item.projectName || item.projectId || copy.sourceMirrorBadge || 'Mirror'}
+            </span>
+          )}
+        </div>
         <span class={`status-pill tone-${tone}`}>
           <span class={`status-dot tone-${tone}`} />
           <span>{item.statusLabel || item.status}</span>
@@ -72,13 +85,21 @@ export function RecordList({
   selectedUid,
   tab,
   statusFilter,
+  patternScope = 'project',
+  searchScope = 'project',
+  mode = 'http',
   query,
   copy,
   listScrollRef,
   onSelect,
   onSelectFilter,
+  onSelectPatternScope,
+  onSelectSearchScope,
 }) {
-  const showFilters = tab === 'tasks' && !String(query || '').trim();
+  const hasQuery = Boolean(String(query || '').trim());
+  const showFilters = tab === 'tasks' && !hasQuery;
+  const showPatternScopeFilters = tab === 'patterns' && !hasQuery;
+  const showSearchScopeFilters = hasQuery && tab !== 'archive';
   const shouldGroup =
     showFilters && (statusFilter === 'all' || statusFilter === 'active');
 
@@ -88,6 +109,21 @@ export function RecordList({
     { id: 'active', label: copy.filterActive },
     { id: 'ready', label: copy.filterReady },
     { id: 'done', label: copy.filterDone },
+  ];
+  const patternScopeOptions = [
+    { id: 'project', label: copy.scopeProject || 'Project' },
+    { id: 'all', label: copy.scopeProjectGlobal || '+ Global' },
+    { id: 'global', label: copy.scopeGlobal || 'Global' },
+    ...(mode !== 'snapshot'
+      ? [{ id: 'all_projects', label: copy.scopeAllProjects || 'All Projects' }]
+      : []),
+  ];
+  const searchScopeOptions = [
+    { id: 'project', label: copy.scopeThisProject || 'This Project' },
+    { id: 'all', label: copy.scopeProjectGlobal || '+ Global' },
+    ...(mode !== 'snapshot'
+      ? [{ id: 'all_projects', label: copy.scopeAllProjects || 'All Projects' }]
+      : []),
   ];
 
   const footerText = [
@@ -109,6 +145,36 @@ export function RecordList({
               onClick={() => onSelectFilter && onSelectFilter(f.id)}
             >
               {f.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {showPatternScopeFilters && (
+        <div class="list-filter-bar" role="group" aria-label="Pattern Scope">
+          {patternScopeOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              class={`filter-chip ${patternScope === opt.id ? 'active' : ''}`}
+              onClick={() => onSelectPatternScope && onSelectPatternScope(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {showSearchScopeFilters && (
+        <div class="list-filter-bar" role="group" aria-label="Search Scope">
+          {searchScopeOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              class={`filter-chip ${searchScope === opt.id ? 'active' : ''}`}
+              onClick={() => onSelectSearchScope && onSelectSearchScope(opt.id)}
+            >
+              {opt.label}
             </button>
           ))}
         </div>
