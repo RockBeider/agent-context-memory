@@ -74,13 +74,14 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
 
   window.addEventListener('message', handleMessage);
 
-  function request(method, params) {
+  function request(method, params, opts) {
+    const timeoutMs = (opts && Number(opts.timeoutMs)) || 15000;
     return new Promise((resolve, reject) => {
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`MCP App bridge timeout: ${method}`));
-      }, 15000);
+      }, timeoutMs);
       pending.set(id, { resolve, reject, timer });
       window.parent.postMessage({ jsonrpc: '2.0', id, method, params: params || {} }, '*');
     });
@@ -139,8 +140,8 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
       }
       return initRes;
     },
-    async callServerTool(name, args) {
-      const res = await request('tools/call', { name, arguments: args || {} });
+    async callServerTool(name, args, opts) {
+      const res = await request('tools/call', { name, arguments: args || {} }, opts);
       if (res && res.isError) {
         const txt = res.content && res.content[0] && res.content[0].text;
         let errMsg = txt || 'Tool call failed';
@@ -300,10 +301,24 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           list = (snap.tabs && snap.tabs[tab]) || [];
         }
         if (tab === 'tasks' && statusFilter !== 'all') {
-          list =
-            statusFilter === 'active'
-              ? list.filter((x) => x.status !== 'done')
-              : list.filter((x) => x.status === statusFilter);
+          if (statusFilter === 'active') {
+            const activeParents = new Set();
+            for (const x of list) {
+              if (x && x.status !== 'done') {
+                if (x.subtaskSummary && x.subtaskSummary.total > 0) activeParents.add(x.uid);
+                if (x.parentUid) activeParents.add(x.parentUid);
+              }
+            }
+            list = list
+              .filter((x) => {
+                if (!x) return false;
+                if (x.status !== 'done') return true;
+                return activeParents.has(x.uid) || (x.parentUid && activeParents.has(x.parentUid));
+              })
+              .map((x) => (x.status === 'done' ? { ...x, isGroupContext: true } : x));
+          } else {
+            list = list.filter((x) => x.status === statusFilter);
+          }
         }
         return { items: list, total: list.length };
       }
@@ -344,6 +359,26 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       }
 
       return { items: [], total: 0 };
+    },
+
+    async loadDetail(kind, idOrCode) {
+      if (config.mode === 'snapshot') return null;
+      if (config.mode === 'http') {
+        const res = await apiGet(
+          `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}`
+        );
+        return res && res.item ? res.item : null;
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        const res = await mcpBridge.callServerTool('acm_viewer_data', {
+          action: 'detail',
+          kind: kind || '',
+          idOrCode: idOrCode || '',
+          rootDir: getRootDir() || undefined,
+        });
+        return res && res.item ? res.item : null;
+      }
+      return null;
     },
 
     async saveTask(payload) {
@@ -404,6 +439,36 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           payload: opts,
           rootDir: getRootDir() || undefined,
         });
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async previewTaskCommit(payload) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/commit-preview', payload, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool(
+          'acm_viewer_data',
+          { action: 'task_commit_preview', payload, rootDir: getRootDir() || undefined },
+          { timeoutMs: 30000 }
+        );
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async commitTask(payload) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/commit', payload, getSessionToken());
+      }
+      if (config.mode === 'mcp-app' && mcpBridge) {
+        return mcpBridge.callServerTool(
+          'acm_viewer_data',
+          { action: 'task_commit', payload, rootDir: getRootDir() || undefined },
+          { timeoutMs: 60000 }
+        );
       }
       throw new Error('Read-only mode');
     },

@@ -21,6 +21,8 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -311,6 +313,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         (pathname === '/api/tasks' ||
           pathname === '/api/tasks/delete' ||
           pathname === '/api/tasks/complete' ||
+          pathname === '/api/tasks/commit-preview' ||
+          pathname === '/api/tasks/commit' ||
           pathname === '/api/compact' ||
           pathname === '/api/cloud/push' ||
           pathname === '/api/cloud/pull')
@@ -346,6 +350,16 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         }
         if (pathname === '/api/tasks/complete') {
           const out = completeViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/commit-preview') {
+          const out = previewViewerTaskCommit(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/commit') {
+          const out = commitViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
           return;
         }

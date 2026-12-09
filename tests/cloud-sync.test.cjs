@@ -887,6 +887,69 @@ async function main() {
     assert.strictEqual(unlinkRes.ok, true);
     assert.strictEqual(loadConfig(cliDir).online.provider, null);
 
+    // ------------------------------------------------------------------
+    // 5. Task parentUid & groupName LWW merge & cross-mode alignment
+    // ------------------------------------------------------------------
+    const { mergeSnapshots } = require('../scripts/acm/cloud/merge-engine.cjs');
+    const localCrossSnap = {
+      schemaVersion: 'markdown',
+      tasks: [
+        {
+          uid: 'TSK-PAR111',
+          code: 'TSK-PAR111',
+          title: 'Parent',
+          status: 'in_progress',
+          groupName: 'GrpA',
+          parentUid: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          uid: 'TSK-SUB111',
+          code: 'TSK-SUB111',
+          title: 'Child',
+          status: 'todo',
+          groupName: 'GrpA',
+          parentUid: 'TSK-PAR111',
+          parentCode: 'TSK-PAR111',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      patterns: [],
+      adrs: [],
+    };
+    const remoteSqlSnap = {
+      schemaVersion: '3',
+      tasks: [
+        {
+          uid: '01ULIDPAR11111111111111111',
+          code: 'TSK-PAR111',
+          title: 'Parent',
+          status: 'in_progress',
+          groupName: 'GrpA',
+          parentUid: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          uid: '01ULIDSUB11111111111111111',
+          code: 'TSK-SUB111',
+          title: 'Child',
+          status: 'in_progress',
+          groupName: 'GrpB',
+          parentUid: '01ULIDPAR11111111111111111',
+          updatedAt: '2026-12-02T00:00:00.000Z',
+        },
+      ],
+      patterns: [],
+      adrs: [],
+    };
+    const mergedHier = mergeSnapshots(localCrossSnap, remoteSqlSnap, {
+      storageProvider: 'markdown',
+    });
+    const mergedSub = mergedHier.tasks.find((t) => t.code === 'TSK-SUB111');
+    assert.ok(mergedSub);
+    assert.strictEqual(mergedSub.groupName, 'GrpB');
+    assert.strictEqual(mergedSub.parentUid, '01ULIDPAR11111111111111111');
+
     console.log('[PASS] All cloud-sync test assertions passed.');
   } finally {
     await mockGh.close();

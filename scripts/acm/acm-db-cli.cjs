@@ -75,6 +75,7 @@ const VALUE_FLAGS = new Set([
   'title',
   'purpose',
   'group',
+  'parent',
   'owner',
   'sha',
   'ttl',
@@ -369,14 +370,30 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       const tasks = store.listTasks({
         status: flags.status,
         includeDone,
+        parentCode: flags.parent,
+        groupName: flags.group,
       });
       const allTasksForHygiene = store.listTasks({ includeDone: true });
       const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
+
+      const summaryMap = new Map();
+      for (const item of allTasksForHygiene) {
+        if (!item || !item.parentUid) continue;
+        const entry = summaryMap.get(item.parentUid) || { total: 0, done: 0 };
+        entry.total += 1;
+        if (item.status === 'done') entry.done += 1;
+        summaryMap.set(item.parentUid, entry);
+      }
+
       if (flags.json) {
+        const enrichedTasks = tasks.map((t) => {
+          const sum = summaryMap.get(t.uid);
+          return sum ? { ...t, subtaskSummary: sum } : t;
+        });
         emitOutput(flags, {
           provider: store.providerName,
-          count: tasks.length,
-          tasks,
+          count: enrichedTasks.length,
+          tasks: enrichedTasks,
           cleanupSuggestions,
         });
         return 0;
@@ -386,10 +403,42 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       );
       if (tasks.length === 0) {
         console.log(`  ${tr('dbCli.noResults')}`);
+      } else if (!flags.parent) {
+        const presentUids = new Set(tasks.map((t) => t.uid));
+        const childrenByParent = new Map();
+        for (const t of tasks) {
+          if (t.parentUid && presentUids.has(t.parentUid)) {
+            if (!childrenByParent.has(t.parentUid)) childrenByParent.set(t.parentUid, []);
+            childrenByParent.get(t.parentUid).push(t);
+          }
+        }
+        for (const list of childrenByParent.values()) {
+          list.sort((a, b) => {
+            const ta = Date.parse(a.createdAt || '') || 0;
+            const tb = Date.parse(b.createdAt || '') || 0;
+            if (ta !== tb) return ta - tb;
+            return String(a.code || '').localeCompare(String(b.code || ''));
+          });
+        }
+        for (const task of tasks) {
+          if (task.parentUid && presentUids.has(task.parentUid)) continue;
+          const displayStatus = toDisplayStatus(task.status, lang);
+          const sum = summaryMap.get(task.uid);
+          const progSuffix = sum ? ` [${sum.done}/${sum.total}]` : '';
+          const groupPrefix = task.groupName ? `[${task.groupName}] ` : '';
+          const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
+          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
+          const subs = childrenByParent.get(task.uid) || [];
+          for (const subTask of subs) {
+            const subStatus = toDisplayStatus(subTask.status, lang);
+            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
+          }
+        }
       } else {
         for (const task of tasks) {
           const displayStatus = toDisplayStatus(task.status, lang);
-          console.log(`- [${displayStatus}] ${task.code}: ${task.title}`);
+          const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
+          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}`);
         }
       }
       for (const line of buildCleanupSuggestionLines(cleanupSuggestions, lang, tr)) {
@@ -409,16 +458,39 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
-      emitOutput(flags, task, [
+      const subtasks = store
+        .listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid })
+        .sort((a, b) => {
+          const ta = Date.parse(a.createdAt || '') || 0;
+          const tb = Date.parse(b.createdAt || '') || 0;
+          if (ta !== tb) return ta - tb;
+          return String(a.code || '').localeCompare(String(b.code || ''));
+        });
+      const doneSubCount = subtasks.filter((s) => s.status === 'done').length;
+      const subtaskSummary =
+        subtasks.length > 0 ? { total: subtasks.length, done: doneSubCount } : null;
+      const jsonPayload = subtaskSummary
+        ? { ...task, subtaskSummary, subtasks }
+        : task;
+      const lines = [
         `${task.code}: ${task.title} [${toDisplayStatus(task.status, lang)}]`,
         `  UID       : ${task.uid}`,
+        `  Group     : ${task.groupName || '-'}`,
+        `  Parent    : ${task.parentCode || '-'}`,
         `  Owner     : ${task.owner || '-'}`,
         `  Purpose   : ${task.purpose || '-'}`,
         `  Results   : ${task.results.length ? task.results.join(' | ') : '-'}`,
         `  Targets   : ${task.targets.length ? task.targets.join(', ') : '-'}`,
         `  Lease     : ${task.leaseOwner ? `${task.leaseOwner} (${task.leaseExpiresAt})` : '-'}`,
         `  CommitSHA : ${task.commitSha || '-'}`,
-      ]);
+      ];
+      if (subtasks.length > 0) {
+        lines.push(`  Subtasks  : ${doneSubCount}/${subtasks.length}`);
+        for (const s of subtasks) {
+          lines.push(`    - [${toDisplayStatus(s.status, lang)}] ${s.code}: ${s.title}`);
+        }
+      }
+      emitOutput(flags, jsonPayload, lines);
       return 0;
     }
 
@@ -444,6 +516,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         ...(results.length > 0 || stdinData.results !== undefined ? { results } : {}),
         ...(targets.length > 0 || stdinData.targets !== undefined ? { targets } : {}),
         ...(flags.group !== undefined ? { groupName: flags.group } : {}),
+        ...(flags.parent !== undefined ? { parentCode: flags.parent } : {}),
         ...(flags.owner !== undefined ? { owner: flags.owner } : {}),
       };
 
@@ -486,6 +559,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         ...(flags.results.length > 0 ? { results: flags.results } : {}),
         ...(flags.targets.length > 0 ? { targets: flags.targets } : {}),
         ...(flags.group !== undefined ? { groupName: flags.group } : {}),
+        ...(flags.parent !== undefined ? { parentCode: flags.parent } : {}),
         ...(flags.owner !== undefined ? { owner: flags.owner } : {}),
       };
 
@@ -548,6 +622,22 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       }
 
       const notice = getTaskDeleteNonRevertNotice(lang);
+      const childSubtasks = store.listTasks({ includeDone: true, includeArchived: true, parentUid: target.uid });
+      const activeChildren = childSubtasks.filter((c) => !isTaskDeletable(c));
+      if (activeChildren.length > 0) {
+        emitError(
+          flags,
+          tr('storage.taskDeleteActiveSubtasksBlocked', {
+            code: target.code,
+            children: activeChildren.map((c) => c.code).join(', '),
+          })
+        );
+        return 1;
+      }
+      const detachNotice =
+        childSubtasks.length > 0
+          ? tr('dbCli.taskDeleteDetachNotice', { count: childSubtasks.length })
+          : null;
       const doneWarning =
         target.status === 'done'
           ? tr('storage.taskDeleteDoneWarning', {
@@ -570,8 +660,10 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
                   title: target.title,
                   status: target.status,
                   commitSha: target.commitSha || null,
+                  subtaskCount: childSubtasks.length,
                 },
                 notice,
+                detachNotice,
                 warning: doneWarning,
                 error: tr('dbCli.taskDeleteNeedsYes', {
                   code: target.code,
@@ -603,6 +695,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           })
         );
         console.log(`  ${notice}`);
+        if (detachNotice) {
+          console.log(`  ${detachNotice}`);
+        }
         if (doneWarning) {
           console.log(`  ${doneWarning}`);
         }

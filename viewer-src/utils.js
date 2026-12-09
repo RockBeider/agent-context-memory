@@ -102,6 +102,221 @@ export function groupTasksByStatus(items, copy) {
   return groups;
 }
 
+export function compareSubtasksDesc(a, b) {
+  const ca = Date.parse((a && a.createdAt) || '') || 0;
+  const cb = Date.parse((b && b.createdAt) || '') || 0;
+  if (cb !== ca) return cb - ca;
+  const ua = String((a && a.uid) || '');
+  const ub = String((b && b.uid) || '');
+  if (ub !== ua) return ub.localeCompare(ua);
+  return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+}
+
+export function compareSubtasksAsc(a, b) {
+  return compareSubtasksDesc(a, b);
+}
+
+export function getEffectiveGroupStatus(tasks = []) {
+  let bestIdx = TASK_GROUP_ORDER.length;
+  let bestStatus = 'todo';
+  for (const t of tasks) {
+    const st = String((t && t.status) || 'todo').toLowerCase();
+    const idx = TASK_GROUP_ORDER.indexOf(st);
+    const rank = idx === -1 ? TASK_GROUP_ORDER.length - 1 : idx;
+    if (rank < bestIdx) {
+      bestIdx = rank;
+      bestStatus = idx === -1 ? 'todo' : st;
+    }
+  }
+  return bestStatus;
+}
+
+function summarizeGroupTasks(list = []) {
+  let done = 0;
+  for (const t of list) {
+    if (String((t && t.status) || '').toLowerCase() === 'done') {
+      done += 1;
+    }
+  }
+  return {
+    total: list.length,
+    done,
+    allDone: list.length > 0 && done === list.length,
+  };
+}
+
+/**
+ * 뷰어 Tasks 탭의 트리(부모-서브태스크 + groupName 보조 그룹) 및 플랫 표시 구조를 생성한다.
+ */
+export function buildTaskDisplayGroups(
+  items = [],
+  { viewMode = 'grouped', statusFilter = 'all', copy = {} } = {}
+) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+
+  const allowTree =
+    viewMode === 'grouped' &&
+    (statusFilter === 'all' || statusFilter === 'active' || statusFilter === 'done');
+
+  if (!allowTree) {
+    if (statusFilter === 'all' || statusFilter === 'active') {
+      return groupTasksByStatus(list, copy).map((grp) => ({
+        ...grp,
+        entries: grp.items.map((item) => ({ type: 'task', key: item.uid, item })),
+      }));
+    }
+    return [
+      {
+        status: statusFilter,
+        label: getTaskGroupLabel(statusFilter, copy),
+        items: list,
+        entries: list.map((item) => ({ type: 'task', key: item.uid, item })),
+      },
+    ];
+  }
+
+  const byUid = new Map();
+  for (const item of list) {
+    if (item && item.uid) byUid.set(item.uid, item);
+  }
+
+  const childrenByParentUid = new Map();
+  for (const item of list) {
+    if (item && item.parentUid && byUid.has(item.parentUid)) {
+      if (!childrenByParentUid.has(item.parentUid)) {
+        childrenByParentUid.set(item.parentUid, []);
+      }
+      childrenByParentUid.get(item.parentUid).push(item);
+    }
+  }
+  for (const subs of childrenByParentUid.values()) {
+    subs.sort(compareSubtasksDesc);
+  }
+
+  const groupNameBuckets = new Map();
+  for (const item of list) {
+    if (!item) continue;
+    const hasVisibleParent = Boolean(item.parentUid && byUid.has(item.parentUid));
+    const hasChildren = childrenByParentUid.has(item.uid);
+    const grpName = String(item.groupName || '').trim();
+    if (!hasVisibleParent && !hasChildren && !item.parentUid && grpName) {
+      const key = grpName.toLowerCase();
+      if (!groupNameBuckets.has(key)) groupNameBuckets.set(key, []);
+      groupNameBuckets.get(key).push(item);
+    }
+  }
+
+  const entries = [];
+  const emittedGroupKeys = new Set();
+
+  for (const item of list) {
+    if (!item) continue;
+    if (item.parentUid && byUid.has(item.parentUid)) {
+      continue;
+    }
+    if (childrenByParentUid.has(item.uid)) {
+      const children = childrenByParentUid.get(item.uid);
+      entries.push({
+        type: 'parent',
+        key: item.uid,
+        item,
+        children,
+        summary: summarizeGroupTasks(children),
+        effectiveStatus: getEffectiveGroupStatus([item, ...children]),
+      });
+      continue;
+    }
+    const grpName = String(item.groupName || '').trim();
+    const grpKey = grpName.toLowerCase();
+    if (!item.parentUid && grpName && (groupNameBuckets.get(grpKey) || []).length >= 2) {
+      if (emittedGroupKeys.has(grpKey)) continue;
+      emittedGroupKeys.add(grpKey);
+      const members = groupNameBuckets.get(grpKey).slice().sort(compareSubtasksDesc);
+      entries.push({
+        type: 'group',
+        key: `grp:${grpKey}`,
+        groupName: grpName,
+        children: members,
+        summary: summarizeGroupTasks(members),
+        effectiveStatus: getEffectiveGroupStatus(members),
+      });
+      continue;
+    }
+    const rawStatus = String(item.status || 'todo').toLowerCase();
+    entries.push({
+      type: 'task',
+      key: item.uid,
+      item,
+      effectiveStatus: TASK_GROUP_ORDER.includes(rawStatus) ? rawStatus : 'todo',
+    });
+  }
+
+  const buckets = new Map();
+  for (const status of TASK_GROUP_ORDER) {
+    buckets.set(status, []);
+  }
+  for (const entry of entries) {
+    const key = buckets.has(entry.effectiveStatus) ? entry.effectiveStatus : 'todo';
+    buckets.get(key).push(entry);
+  }
+
+  const groups = [];
+  for (const [status, bucketEntries] of buckets.entries()) {
+    if (bucketEntries.length === 0) continue;
+    const flatItems = [];
+    for (const entry of bucketEntries) {
+      if (entry.type === 'parent') {
+        flatItems.push(entry.item, ...entry.children);
+      } else if (entry.type === 'group') {
+        flatItems.push(...entry.children);
+      } else {
+        flatItems.push(entry.item);
+      }
+    }
+    groups.push({
+      status,
+      label: getTaskGroupLabel(status, copy),
+      items: flatItems,
+      entries: bucketEntries,
+    });
+  }
+  return groups;
+}
+
+export function isGroupCollapsed(entry, collapsedMap = {}, selectedUid = null) {
+  if (!entry || (entry.type !== 'parent' && entry.type !== 'group')) return false;
+  if (selectedUid && Array.isArray(entry.children) && entry.children.some((c) => c.uid === selectedUid)) {
+    return false;
+  }
+  if (collapsedMap && Object.prototype.hasOwnProperty.call(collapsedMap, entry.key)) {
+    return Boolean(collapsedMap[entry.key]);
+  }
+  return entry.effectiveStatus === 'done';
+}
+
+export function flattenVisibleTaskUids(displayGroups = [], collapsedMap = {}, selectedUid = null) {
+  const uids = [];
+  for (const grp of displayGroups) {
+    const entries = grp.entries || [];
+    for (const entry of entries) {
+      if (entry.type === 'parent') {
+        uids.push(entry.item.uid);
+        if (!isGroupCollapsed(entry, collapsedMap, selectedUid)) {
+          for (const c of entry.children) uids.push(c.uid);
+        }
+      } else if (entry.type === 'group') {
+        if (!isGroupCollapsed(entry, collapsedMap, selectedUid)) {
+          for (const c of entry.children) uids.push(c.uid);
+        }
+      } else if (entry.item) {
+        uids.push(entry.item.uid);
+      }
+    }
+  }
+  return uids;
+}
+
 /**
  * 태스크 상태·목적·대상 영역과 거버넌스 지시를 포함한 에이전트 실행 프롬프트를 생성한다.
  */
@@ -113,6 +328,8 @@ export function buildTaskRunPrompt(task, lang = 'en') {
   const code = String((task && task.code) || '').trim();
   const title = String((task && task.title) || '').trim();
   const purpose = String((task && task.purpose) || '').trim();
+  const parentCode = String((task && task.parentCode) || '').trim();
+  const parentTitle = String((task && task.parentTitle) || '').trim();
   const targets = Array.isArray(task && task.targets)
     ? task.targets.map((x) => String(x || '').trim()).filter(Boolean)
     : [];
@@ -124,6 +341,9 @@ export function buildTaskRunPrompt(task, lang = 'en') {
         ? `보류 중인 ACM 태스크 ${code} ("${title}") 작업을 재개해줘.`
         : `ACM 태스크 ${code} ("${title}") 작업을 진행해줘.`;
     const lines = [headline];
+    if (parentCode) {
+      lines.push(`- 상위 태스크: ${parentCode}${parentTitle ? ` (${parentTitle})` : ''}`);
+    }
     if (purpose) lines.push(`- 목적: ${purpose}`);
     if (targets.length > 0) lines.push(`- 대상 영역: ${targets.join(', ')}`);
     lines.push(
@@ -141,6 +361,9 @@ export function buildTaskRunPrompt(task, lang = 'en') {
       ? `Resume paused ACM task ${code} ("${title}").`
       : `Proceed with ACM task ${code} ("${title}").`;
   const lines = [headline];
+  if (parentCode) {
+    lines.push(`- Parent Task: ${parentCode}${parentTitle ? ` (${parentTitle})` : ''}`);
+  }
   if (purpose) lines.push(`- Purpose: ${purpose}`);
   if (targets.length > 0) lines.push(`- Targets: ${targets.join(', ')}`);
   lines.push(

@@ -41,6 +41,8 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
   isAcmWorkspace,
   isIdeInternalOrPluginDir,
@@ -155,6 +157,14 @@ const TOOLS = [
           type: 'boolean',
           description: 'Whether to include completed tasks when status is omitted (default: false).',
         },
+        parentCode: {
+          type: 'string',
+          description: 'Optional parent task UID, code (e.g. TSK-K7M29A), or prefix to filter subtasks.',
+        },
+        groupName: {
+          type: 'string',
+          description: 'Optional logical groupName filter.',
+        },
         rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
@@ -163,7 +173,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true.',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -198,9 +208,18 @@ const TOOLS = [
           type: 'string',
           description: 'Logical group heading for the task.',
         },
+        parentCode: {
+          type: 'string',
+          description:
+            'Optional parent task UID, code (e.g. TSK-K7M29A), or prefix for 1-level subtask grouping. Pass "" or "none" to detach.',
+        },
         owner: {
           type: 'string',
           description: 'Agent or developer owner identifier.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -308,6 +327,10 @@ const TOOLS = [
           type: 'string',
           description: 'Author or agent identifier.',
         },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
         scope: {
           type: 'string',
           enum: ['shared', 'local', 'global'],
@@ -330,6 +353,10 @@ const TOOLS = [
         idOrCode: {
           type: 'string',
           description: 'Pattern UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -388,6 +415,10 @@ const TOOLS = [
         author: {
           type: 'string',
           description: 'Author or agent identifier.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -489,6 +520,10 @@ const TOOLS = [
           type: 'string',
           description: 'Optional search query to pre-filter records.',
         },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
         scope: {
           type: 'string',
           enum: ['project', 'global', 'all', 'all_projects', 'all-projects'],
@@ -519,7 +554,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -533,6 +568,8 @@ const TOOLS = [
             'task_upsert',
             'task_delete',
             'task_complete',
+            'task_commit_preview',
+            'task_commit',
             'compact',
             'workspaces',
             'open_workspace',
@@ -549,6 +586,10 @@ const TOOLS = [
         status: {
           type: 'string',
           description: 'Task status filter for items action.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -1213,6 +1254,18 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'task_complete':
         data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
+      case 'task_commit_preview':
+        if (payload.readOnly === true) {
+          throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+        }
+        data = previewViewerTaskCommit(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_commit':
+        if (payload.readOnly === true) {
+          throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+        }
+        data = commitViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
       case 'compact':
         data = runViewerCompact(effectiveRootDir, payload, { lang: effectiveLang });
         break;
@@ -1326,6 +1379,8 @@ function executeToolCall(name, rawArgs, ctx) {
           status: task.status,
           owner: task.owner || '',
           groupName: task.groupName || '',
+          parentUid: task.parentUid || null,
+          parentCode: task.parentCode || null,
         }));
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
@@ -1407,6 +1462,8 @@ function executeToolCall(name, rawArgs, ctx) {
         const tasks = store.listTasks({
           status: args.status,
           includeDone: Boolean(args.includeDone),
+          parentCode: args.parentCode,
+          groupName: args.groupName,
         });
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
@@ -1434,6 +1491,8 @@ function executeToolCall(name, rawArgs, ctx) {
           'results',
           'targets',
           'groupName',
+          'parentCode',
+          'parentUid',
           'owner',
           'scope',
         ]);

@@ -903,4 +903,134 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
   }
 }
 
+// ---------------------------------------------------------------------------
+// 11. Parent-subtask 1-level hierarchy, validation, detach, snapshot, hygiene
+// ---------------------------------------------------------------------------
+{
+  const hierSqlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hier-sql-'));
+  const hierMdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hier-md-'));
+  let sqlStore = null;
+  let sqlRestore = null;
+  let mdStore = null;
+  try {
+    sqlStore = new SqliteProvider(hierSqlDir).open();
+    const parent = sqlStore.upsertTask({
+      title: 'Feature Auth Refactor',
+      status: 'in_progress',
+      groupName: 'Auth',
+    });
+    const phase1 = sqlStore.upsertTask({
+      title: 'Feature Auth Refactor Phase 1',
+      status: 'todo',
+      parentCode: parent.code,
+      groupName: 'Auth',
+    });
+    const phase2 = sqlStore.upsertTask({
+      title: 'Feature Auth Refactor Phase 2',
+      status: 'in_progress',
+      parentUid: parent.uid,
+      groupName: 'Auth',
+    });
+
+    assert.strictEqual(phase1.parentUid, parent.uid);
+    assert.strictEqual(phase1.parentCode, parent.code);
+    assert.strictEqual(phase2.parentUid, parent.uid);
+    assert.strictEqual(phase2.parentCode, parent.code);
+
+    // Filter by parentCode & groupName
+    assert.strictEqual(sqlStore.listTasks({ parentCode: parent.code }).length, 2);
+    assert.strictEqual(sqlStore.listTasks({ groupName: 'auth' }).length, 3);
+
+    // 4 validation rules
+    assert.throws(
+      () => sqlStore.upsertTask({ title: 'Bad parent', parentCode: 'TSK-ZZZZZZ' }, { lang: 'en' }),
+      /not found/i
+    );
+    assert.throws(
+      () => sqlStore.upsertTask({ uid: parent.uid, parentCode: parent.code }, { lang: 'en' }),
+      /cannot reference itself/i
+    );
+    assert.throws(
+      () => sqlStore.upsertTask({ title: '2-level nest', parentCode: phase1.code }, { lang: 'en' }),
+      /1-level/i
+    );
+    const otherParent = sqlStore.upsertTask({ title: 'Other Root', status: 'todo' });
+    assert.throws(
+      () => sqlStore.upsertTask({ uid: parent.uid, parentCode: otherParent.code }, { lang: 'en' }),
+      /already has active subtasks/i
+    );
+
+    // Detach via 'none' and re-attach
+    const detached = sqlStore.upsertTask({ uid: phase1.uid, parentCode: 'none' });
+    assert.strictEqual(detached.parentUid, null);
+    assert.strictEqual(detached.parentCode, null);
+    const reattached = sqlStore.upsertTask({ uid: phase1.uid, parentCode: parent.code });
+    assert.strictEqual(reattached.parentUid, parent.uid);
+
+    // Hygiene must NOT flag parent or sibling phases as duplicate_or_superseded
+    sqlStore.completeTask(phase1.code, 'sha1111');
+    const allForHyg = sqlStore.listTasks({ includeDone: true });
+    const hygSugs = detectTaskCleanupSuggestions(allForHyg, { lang: 'en' });
+    assert.ok(
+      !hygSugs.some(
+        (s) =>
+          s.reasonCode === 'duplicate_or_superseded' &&
+          (s.code === parent.code || s.code === phase2.code)
+      ),
+      'Parent or sibling subtask must not be flagged as duplicate_or_superseded'
+    );
+
+    // Active subtask blocks parent deletion
+    sqlStore.upsertTask({ uid: parent.uid, status: 'paused' });
+    assert.throws(
+      () => sqlStore.deleteTask(parent.code, { lang: 'en' }),
+      /subtask\(s\) are active/i
+    );
+
+    // Snapshot round-trip (reverse order: child before parent)
+    const snap = sqlStore.exportSnapshot();
+    const reversedSnap = { ...snap, tasks: [...snap.tasks].reverse() };
+    const restoreDir = path.join(hierSqlDir, 'restore');
+    sqlRestore = new SqliteProvider(restoreDir).open();
+    sqlRestore.importSnapshot(reversedSnap, 'replace');
+    const restoredP2 = sqlRestore.getTask(phase2.code);
+    assert.strictEqual(restoredP2.parentUid, parent.uid);
+    assert.strictEqual(restoredP2.parentCode, parent.code);
+
+    // Pause active child, delete parent -> detaches children safely
+    sqlStore.upsertTask({ uid: phase2.uid, status: 'paused' });
+    const delParentRes = sqlStore.deleteTask(parent.code, { lang: 'en' });
+    assert.ok(delParentRes.detachedSubtaskCodes.includes(phase2.code));
+    const p2After = sqlStore.getTask(phase2.code);
+    assert.strictEqual(p2After.parentUid, null);
+    assert.strictEqual(p2After.parentCode, null);
+
+    // MarkdownProvider round-trip & SQLite snapshot import
+    const { MarkdownProvider } = require('../scripts/acm/storage/markdown-provider.cjs');
+    mdStore = new MarkdownProvider(hierMdDir, { lang: 'ko' }).open();
+    mdStore.importSnapshot(snap, 'replace');
+    const mdP2 = mdStore.getTask(phase2.code);
+    assert.strictEqual(mdP2.parentCode, parent.code);
+    assert.strictEqual(mdStore.listTasks({ includeDone: true, parentCode: parent.code }).length, 2);
+
+    mdStore.upsertTask({ code: parent.code, status: 'paused' });
+    assert.throws(
+      () => mdStore.deleteTask(parent.code, { lang: 'ko' }),
+      /하위 서브태스크/i
+    );
+    mdStore.upsertTask({ code: phase2.code, status: 'paused' });
+    const mdDel = mdStore.deleteTask(parent.code, { lang: 'ko' });
+    assert.ok(mdDel.detachedSubtaskCodes.includes(phase2.code));
+    assert.strictEqual(mdStore.getTask(phase2.code).parentCode, null);
+
+    console.log('[PASS] 11. Parent-subtask hierarchy, validation, detach, snapshot, and hygiene verified.');
+  } finally {
+    if (sqlStore) sqlStore.close();
+    if (sqlRestore) sqlRestore.close();
+    if (mdStore) mdStore.close();
+    fs.rmSync(hierSqlDir, { recursive: true, force: true });
+    fs.rmSync(hierMdDir, { recursive: true, force: true });
+  }
+}
+
 console.log('=== All SQLite storage unit & integration tests passed (0 errors) ===\n');

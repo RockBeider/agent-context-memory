@@ -12,12 +12,33 @@ import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
+import { CommitModal } from './components/CommitModal.jsx';
 import { createMcpBridge, createTransport } from './transport.js';
-import { buildTaskRunPrompt, copyToClipboard, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
+import {
+  buildTaskDisplayGroups,
+  buildTaskRunPrompt,
+  compareSubtasksDesc,
+  copyToClipboard,
+  createAutoRefreshController,
+  flattenVisibleTaskUids,
+  fmt,
+  fmtBytes,
+} from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
+const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+
+function getInitialTaskViewMode(mode) {
+  if (mode !== 'mcp-app') {
+    try {
+      const saved = window.localStorage.getItem(TASK_VIEW_MODE_STORAGE_KEY);
+      if (saved === 'flat' || saved === 'grouped') return saved;
+    } catch (_) {}
+  }
+  return 'grouped';
+}
 
 function getInitialAutoRefresh(mode) {
   if (mode === 'snapshot') return false;
@@ -92,10 +113,16 @@ export function App({ initialConfig }) {
   }, [activeLang, copy.appTitle]);
   const [tab, setTab] = useState(config.initialTab || 'tasks');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [taskViewMode, setTaskViewMode] = useState(() =>
+    getInitialTaskViewMode(initialConfig.mode)
+  );
+  const [collapsedGroups, setCollapsedGroups] = useState({});
   const [patternScope, setPatternScope] = useState('project');
   const [searchScope, setSearchScope] = useState('project');
   const [query, setQuery] = useState('');
   const [items, setItems] = useState([]);
+  const [projectTasksCache, setProjectTasksCache] = useState([]);
+  const [selectedDetail, setSelectedDetail] = useState(null);
   const [selectedUid, setSelectedUid] = useState(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -103,7 +130,11 @@ export function App({ initialConfig }) {
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const [taskModal, setTaskModal] = useState({ open: false, editingTask: null });
+  const [taskModal, setTaskModal] = useState({
+    open: false,
+    editingTask: null,
+    defaultParentUid: '',
+  });
   const [compactModal, setCompactModal] = useState({
     open: false,
     loading: false,
@@ -116,6 +147,15 @@ export function App({ initialConfig }) {
     task: null,
     suggestedCommitSha: '',
     loading: false,
+    errorMsg: '',
+  });
+  const [commitModal, setCommitModal] = useState({
+    open: false,
+    mode: 'single',
+    task: null,
+    preview: null,
+    loadingPreview: false,
+    committing: false,
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
@@ -206,6 +246,12 @@ export function App({ initialConfig }) {
   const isUninitializedWorkspace = Boolean(overview && overview.initialized === false);
   const isPluginOrInternalDir = Boolean(overview && overview.isPluginOrInternalDir);
   const effectiveReadOnly = Boolean(config.readOnly || isUninitializedWorkspace);
+  const gitRepoReady = Boolean(overview && overview.git && overview.git.available && overview.git.isRepo);
+  const canCommitReady = Boolean(
+    !effectiveReadOnly && config.mode !== 'snapshot' && !isUninitializedWorkspace && gitRepoReady
+  );
+  const readyTaskCount =
+    Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
   const effectiveConfig = useMemo(
@@ -279,6 +325,9 @@ export function App({ initialConfig }) {
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
         if (Array.isArray(sc.items)) {
           setItems(sc.items);
+          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query) {
+            setProjectTasksCache(sc.items);
+          }
           setSelectedUid((prev) =>
             sc.items.some((x) => x.uid === prev)
               ? prev
@@ -315,6 +364,13 @@ export function App({ initialConfig }) {
         const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
         const list = res.items || [];
         setItems(list);
+        if (
+          targetTab === 'tasks' &&
+          !String(targetQuery || '').trim() &&
+          (targetFilter === 'all' || targetFilter === 'active')
+        ) {
+          setProjectTasksCache(list);
+        }
         setSelectedUid((prev) => {
           const preferred = preserveSelectionUid || prev;
           if (preferred && list.some((x) => x.uid === preferred)) return preferred;
@@ -471,10 +527,165 @@ export function App({ initialConfig }) {
     return () => clearTimeout(timer);
   }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
 
-  const selectedItem = useMemo(
+  const rawSelectedItem = useMemo(
     () => items.find((x) => x.uid === selectedUid) || items[0] || null,
     [items, selectedUid]
   );
+
+  useEffect(() => {
+    if (
+      !rawSelectedItem ||
+      rawSelectedItem.kind !== 'task' ||
+      config.mode === 'snapshot' ||
+      rawSelectedItem.source === 'global' ||
+      rawSelectedItem.source === 'mirror'
+    ) {
+      setSelectedDetail(null);
+      return undefined;
+    }
+    const needsDetail =
+      Boolean(rawSelectedItem.parentUid) ||
+      Boolean(rawSelectedItem.subtaskSummary && rawSelectedItem.subtaskSummary.total > 0);
+    if (!needsDetail) {
+      setSelectedDetail(null);
+      return undefined;
+    }
+    let cancelled = false;
+    transport
+      .loadDetail('task', rawSelectedItem.uid || rawSelectedItem.code)
+      .then((detail) => {
+        if (!cancelled && detail) {
+          setSelectedDetail(detail);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSelectedItem, config.mode, transport]);
+
+  const selectedItem = useMemo(() => {
+    if (!rawSelectedItem) return null;
+    if (rawSelectedItem.kind !== 'task') return rawSelectedItem;
+
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    const detailMatches =
+      selectedDetail && selectedDetail.uid === rawSelectedItem.uid ? selectedDetail : null;
+
+    let parentTask = detailMatches && detailMatches.parentTask ? detailMatches.parentTask : null;
+    if (!parentTask && rawSelectedItem.parentUid) {
+      const p = pool.find((x) => x.uid === rawSelectedItem.parentUid);
+      if (p) {
+        parentTask = {
+          uid: p.uid,
+          code: p.code,
+          title: p.title,
+          status: p.status,
+          statusLabel: p.statusLabel,
+        };
+      }
+    }
+
+    let subtasks = detailMatches && Array.isArray(detailMatches.subtasks) ? detailMatches.subtasks : null;
+    if (!subtasks) {
+      subtasks = pool
+        .filter((x) => x.parentUid === rawSelectedItem.uid)
+        .slice()
+        .sort(compareSubtasksDesc);
+    }
+
+    return {
+      ...rawSelectedItem,
+      parentTask,
+      subtasks,
+      subtaskSummary:
+        (detailMatches && detailMatches.subtaskSummary) || rawSelectedItem.subtaskSummary || null,
+    };
+  }, [rawSelectedItem, selectedDetail, items, projectTasksCache]);
+
+  const displayGroups = useMemo(() => {
+    if (tab !== 'tasks' || String(query || '').trim()) return null;
+    return buildTaskDisplayGroups(items, {
+      viewMode: taskViewMode,
+      statusFilter,
+      copy,
+    });
+  }, [tab, query, items, taskViewMode, statusFilter, copy]);
+
+  const visibleNavUids = useMemo(() => {
+    if (displayGroups) {
+      return flattenVisibleTaskUids(displayGroups, collapsedGroups, selectedUid);
+    }
+    return items.map((x) => x.uid);
+  }, [displayGroups, collapsedGroups, selectedUid, items]);
+
+  const parentCandidates = useMemo(() => {
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    return pool.filter(
+      (x) => x && x.kind === 'task' && !x.parentUid && x.status !== 'done'
+    );
+  }, [projectTasksCache, items]);
+
+  const existingGroups = useMemo(() => {
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    const seen = new Set();
+    const out = [];
+    for (const x of pool) {
+      const g = x && x.groupName ? String(x.groupName).trim() : '';
+      if (!g) continue;
+      const key = g.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(g);
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }, [projectTasksCache, items]);
+
+  const openTaskModalWithRefresh = useCallback(
+    (modalState) => {
+      setTaskModal({
+        open: true,
+        editingTask: (modalState && modalState.editingTask) || null,
+        defaultParentUid: (modalState && modalState.defaultParentUid) || '',
+      });
+      if (
+        configRef.current.mode !== 'snapshot' &&
+        (tabRef.current !== 'tasks' ||
+          Boolean(String(queryRef.current || '').trim()) ||
+          !['all', 'active'].includes(statusFilterRef.current))
+      ) {
+        transport
+          .loadItems('tasks', 'all', '', 'project')
+          .then((res) => {
+            if (res && Array.isArray(res.items)) {
+              setProjectTasksCache(res.items);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [transport]
+  );
+
+  const handleSelectTaskViewMode = useCallback(
+    (nextMode) => {
+      const norm = nextMode === 'flat' ? 'flat' : 'grouped';
+      setTaskViewMode(norm);
+      if (initialConfig.mode !== 'mcp-app') {
+        try {
+          window.localStorage.setItem(TASK_VIEW_MODE_STORAGE_KEY, norm);
+        } catch (_) {}
+      }
+    },
+    [initialConfig.mode]
+  );
+
+  const handleToggleGroup = useCallback((groupKey, currentlyCollapsed) => {
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !currentlyCollapsed,
+    }));
+  }, []);
 
   const cleanupSuggestions = useMemo(
     () =>
@@ -530,6 +741,22 @@ export function App({ initialConfig }) {
     setMobileDetailOpen(true);
   }, []);
 
+  const handleSelectTaskFromDetail = useCallback(
+    (targetUid) => {
+      if (!targetUid) return;
+      if (items.some((x) => x.uid === targetUid)) {
+        handleSelectRecord(targetUid);
+        return;
+      }
+      setTab('tasks');
+      setStatusFilter('all');
+      setQuery('');
+      setSelectedUid(targetUid);
+      setMobileDetailOpen(true);
+    },
+    [items, handleSelectRecord]
+  );
+
   const handleBackToList = useCallback(() => {
     setMobileDetailOpen(false);
     requestAnimationFrame(() => {
@@ -564,7 +791,7 @@ export function App({ initialConfig }) {
 
       if (e.key === 'Escape') {
         if (taskModal.open) {
-          setTaskModal({ open: false, editingTask: null });
+          setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
           return;
         }
         if (compactModal.open) {
@@ -615,19 +842,19 @@ export function App({ initialConfig }) {
         }
       } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
-        setTaskModal({ open: true, editingTask: null });
+        openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
       } else if (e.key === 'j' || e.key === 'ArrowDown') {
-        if (items.length === 0) return;
+        if (visibleNavUids.length === 0) return;
         e.preventDefault();
-        const idx = items.findIndex((x) => x.uid === selectedUid);
-        const nextIdx = idx < 0 ? 0 : Math.min(items.length - 1, idx + 1);
-        setSelectedUid(items[nextIdx].uid);
+        const idx = visibleNavUids.indexOf(selectedUid);
+        const nextIdx = idx < 0 ? 0 : Math.min(visibleNavUids.length - 1, idx + 1);
+        setSelectedUid(visibleNavUids[nextIdx]);
       } else if (e.key === 'k' || e.key === 'ArrowUp') {
-        if (items.length === 0) return;
+        if (visibleNavUids.length === 0) return;
         e.preventDefault();
-        const idx = items.findIndex((x) => x.uid === selectedUid);
+        const idx = visibleNavUids.indexOf(selectedUid);
         const nextIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedUid(items[nextIdx].uid);
+        setSelectedUid(visibleNavUids[nextIdx]);
       } else if (e.key === 'Enter' && selectedItem && !mobileDetailOpen) {
         handleSelectRecord(selectedItem.uid);
       }
@@ -647,8 +874,10 @@ export function App({ initialConfig }) {
     query,
     effectiveReadOnly,
     items,
+    visibleNavUids,
     selectedUid,
     selectedItem,
+    openTaskModalWithRefresh,
     handleBackToList,
     handleSelectRecord,
   ]);
@@ -656,12 +885,18 @@ export function App({ initialConfig }) {
   async function handleSaveTask(payload) {
     if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
-    setTaskModal({ open: false, editingTask: null });
+    setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
     setBanner({ msg: '', isErr: false, actionItem: null });
     if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid, 'project');
+    if (savedUid && rawSelectedItem && rawSelectedItem.uid === savedUid) {
+      transport
+        .loadDetail('task', savedUid)
+        .then((d) => d && setSelectedDetail(d))
+        .catch(() => {});
+    }
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
@@ -834,6 +1069,73 @@ export function App({ initialConfig }) {
       setConfirmModal((prev) => ({
         ...prev,
         loading: false,
+        errorMsg: err && err.message ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function openCommitModal(mode, task = null) {
+    if (effectiveReadOnlyRef.current) return;
+    setCommitModal({
+      open: true,
+      mode,
+      task,
+      preview: null,
+      loadingPreview: true,
+      committing: false,
+      errorMsg: '',
+    });
+    try {
+      const res = await transport.previewTaskCommit({
+        mode,
+        idOrCode: task ? task.uid || task.code : undefined,
+      });
+      setCommitModal((prev) => ({ ...prev, preview: res, loadingPreview: false }));
+    } catch (err) {
+      setCommitModal((prev) => ({
+        ...prev,
+        loadingPreview: false,
+        errorMsg: err && err.message ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function handleConfirmCommit({ customMessage } = {}) {
+    if (commitModal.committing || commitModal.loadingPreview) return;
+    const { mode, task } = commitModal;
+    setCommitModal((prev) => ({ ...prev, committing: true, errorMsg: '' }));
+    try {
+      const res = await transport.commitTask({
+        mode,
+        idOrCode: task ? task.uid || task.code : undefined,
+        customMessage,
+        confirm: true,
+      });
+      setCommitModal({
+        open: false,
+        mode: 'single',
+        task: null,
+        preview: null,
+        loadingPreview: false,
+        committing: false,
+        errorMsg: '',
+      });
+      if (res.overview) applyOverview(res.overview);
+      await loadList(tab, statusFilter, query, null);
+      const committed = Array.isArray(res.committed) ? res.committed : [];
+      const first = committed[0] || {};
+      setBanner({
+        msg:
+          mode === 'all'
+            ? fmt(copy.commitSuccessAll, { count: committed.length })
+            : fmt(copy.commitSuccessSingle, { code: first.code || '', sha: first.sha || '' }),
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      setCommitModal((prev) => ({
+        ...prev,
+        committing: false,
         errorMsg: err && err.message ? err.message : String(err),
       }));
     }
@@ -1017,7 +1319,7 @@ export function App({ initialConfig }) {
           setMobileDetailOpen(false);
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
-        onOpenNewTask={() => setTaskModal({ open: true, editingTask: null })}
+        onOpenNewTask={() => openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' })}
         onOpenWorkspaceModal={() =>
           setWsPicker({
             open: true,
@@ -1056,7 +1358,7 @@ export function App({ initialConfig }) {
                     onClick={() => {
                       const target = banner.actionItem;
                       setBanner({ msg: '', isErr: false, actionItem: null });
-                      setTaskModal({ open: true, editingTask: target });
+                      openTaskModalWithRefresh({ editingTask: target, defaultParentUid: '' });
                     }}
                   >
                     {copy.openEditor || copy.editTask}
@@ -1176,6 +1478,9 @@ export function App({ initialConfig }) {
           selectedUid={selectedUid}
           tab={tab}
           statusFilter={statusFilter}
+          taskViewMode={taskViewMode}
+          displayGroups={displayGroups}
+          collapsedGroups={collapsedGroups}
           patternScope={patternScope}
           searchScope={searchScope}
           mode={config.mode}
@@ -1188,6 +1493,11 @@ export function App({ initialConfig }) {
             setSelectedUid(null);
             setMobileDetailOpen(false);
           }}
+          onSelectTaskViewMode={handleSelectTaskViewMode}
+          canCommitAllReady={canCommitReady}
+          readyCount={readyTaskCount}
+          onRequestCommitAll={() => openCommitModal('all')}
+          onToggleGroup={handleToggleGroup}
           onSelectPatternScope={(nextScope) => {
             setPatternScope(nextScope);
             setSelectedUid(null);
@@ -1230,11 +1540,21 @@ export function App({ initialConfig }) {
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}
-          onEditTask={(t) => setTaskModal({ open: true, editingTask: t })}
+          onEditTask={(t) => openTaskModalWithRefresh({ editingTask: t, defaultParentUid: '' })}
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
           onCopyRunPrompt={handleCopyRunPrompt}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
+          onRequestComplete={(t) => openConfirmModal('complete', t)}
+          canCommitTask={canCommitReady}
+          onRequestCommit={(t) => openCommitModal('single', t)}
+          onSelectTask={handleSelectTaskFromDetail}
+          onAddSubtask={(parentItem) =>
+            openTaskModalWithRefresh({
+              editingTask: null,
+              defaultParentUid: parentItem ? parentItem.uid : '',
+            })
+          }
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
@@ -1248,8 +1568,11 @@ export function App({ initialConfig }) {
       <TaskModal
         open={taskModal.open}
         editingTask={taskModal.editingTask}
+        defaultParentUid={taskModal.defaultParentUid}
+        parentCandidates={parentCandidates}
+        existingGroups={existingGroups}
         copy={copy}
-        onClose={() => setTaskModal({ open: false, editingTask: null })}
+        onClose={() => setTaskModal({ open: false, editingTask: null, defaultParentUid: '' })}
         onSave={handleSaveTask}
       />
 
@@ -1279,6 +1602,25 @@ export function App({ initialConfig }) {
           )
         }
         onConfirm={handleConfirmAction}
+      />
+
+      <CommitModal
+        open={commitModal.open}
+        mode={commitModal.mode}
+        task={commitModal.task}
+        preview={commitModal.preview}
+        loadingPreview={commitModal.loadingPreview}
+        committing={commitModal.committing}
+        errorMsg={commitModal.errorMsg}
+        copy={copy}
+        onClose={() =>
+          setCommitModal((prev) => (prev.committing ? prev : { ...prev, open: false, errorMsg: '' }))
+        }
+        onConfirm={handleConfirmCommit}
+        onFallbackComplete={(t) => {
+          setCommitModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
+          openConfirmModal('complete', t);
+        }}
       />
 
       {wsPicker.open && (

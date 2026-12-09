@@ -46,7 +46,7 @@
      - `- **Targets**:` All modified file or directory paths (in backticks)
 3. **Execution Gate**:
    - **Single-Task One-Stop Execution**: Execute all sub-steps within a single `TSK` under its initial plan approval without intermediate pauses, verify, and report concisely (use IDE walkthrough artifacts where supported; never create stray `walkthrough.md` files in the repository root).
-   - **Multi-Phase Gate**: Only multi-`TSK` plans require per-phase verification reports and approval between phases.
+   - **Multi-Phase Gate**: Only multi-`TSK` plans require per-phase verification reports and approval between phases. When splitting a large task across multiple phases, create a parent task first and link each phase subtask via `--parent <parentCode>` (`parentCode` in MCP / `Parent` in Markdown; 1-level hierarchy) so progress aggregates under one group.
    - **Task-Only Command (`/task`, `/태스크`)**: Skip codebase exploration and formal plans ONLY when viewing, adding, or updating task records; code implementation follows the standard execution gate.
 4. **Explicit Commit Approval Gate & Auto-Archiving**:
    - **Commit on Explicit Approval ONLY**: Plan approval does NOT authorize Git commits. After updating the task to `ready` and reporting verification, run `acm commit` (`npx -y agent-context-memory commit`, supporting parent `.git` monorepos) ONCE **only upon explicit user commit instruction** (e.g. "commit", "apply").

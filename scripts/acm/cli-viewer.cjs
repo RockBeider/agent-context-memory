@@ -157,6 +157,10 @@ function formatDetailLines(item, lang, c) {
     lines.push(`  Source  : mirror (${item.projectName || item.projectId || '-'})`);
   }
   if (item.kind === 'task') {
+    if (item.groupName) lines.push(`  Group   : ${item.groupName}`);
+    if (item.parentCode) {
+      lines.push(`  Parent  : ${item.parentCode}${item.parentTitle ? ` (${item.parentTitle})` : ''}`);
+    }
     if (item.purpose) lines.push(`  Purpose : ${item.purpose}`);
     if (item.owner) lines.push(`  Owner   : ${item.owner}`);
     if (item.commitSha) lines.push(`  Commit  : ${item.commitSha}`);
@@ -166,6 +170,13 @@ function formatDetailLines(item, lang, c) {
     }
     if (item.targets && item.targets.length > 0) {
       lines.push(`  Targets : ${item.targets.join(', ')}`);
+    }
+    if (Array.isArray(item.subtasks) && item.subtasks.length > 0) {
+      const doneCnt = item.subtasks.filter((s) => s.status === 'done').length;
+      lines.push(`  Subtasks: ${doneCnt}/${item.subtasks.length}`);
+      for (const s of item.subtasks) {
+        lines.push(`    - ${s.code} [${s.statusLabel || s.status}] ${s.title}`);
+      }
     }
   } else if (item.kind === 'pattern') {
     if (item.category) lines.push(`  Category: ${item.category}`);
@@ -300,17 +311,56 @@ function renderStaticView(rootDir, opts, { lang, tr } = {}) {
     return 0;
   }
 
-  for (const item of result.items) {
-    const codeCol = c.cyan(String(item.code || '').padEnd(11));
-    const statusCol = `[${item.statusLabel || item.status || ''}]`.padEnd(15);
-    const sourceBadge =
-      item.source === 'global'
-        ? c.green('[global] ')
-        : item.source === 'mirror'
-          ? c.yellow(`[mirror:${item.projectName || item.projectId || ''}] `)
+  if (!opts.search && result.tab === 'tasks') {
+    const presentUids = new Set(result.items.map((x) => x.uid));
+    const childrenByParent = new Map();
+    for (const item of result.items) {
+      if (item.parentUid && presentUids.has(item.parentUid)) {
+        if (!childrenByParent.has(item.parentUid)) childrenByParent.set(item.parentUid, []);
+        childrenByParent.get(item.parentUid).push(item);
+      }
+    }
+    for (const list of childrenByParent.values()) {
+      list.sort((a, b) => {
+        const ta = Date.parse(a.createdAt || '') || 0;
+        const tb = Date.parse(b.createdAt || '') || 0;
+        if (ta !== tb) return ta - tb;
+        return String(a.code || '').localeCompare(String(b.code || ''));
+      });
+    }
+    for (const item of result.items) {
+      if (item.parentUid && presentUids.has(item.parentUid)) continue;
+      const codeCol = c.cyan(String(item.code || '').padEnd(11));
+      const statusCol = `[${item.statusLabel || item.status || ''}]`.padEnd(15);
+      const progBadge =
+        item.subtaskSummary && item.subtaskSummary.total > 0
+          ? c.green(`[${item.subtaskSummary.done}/${item.subtaskSummary.total}] `)
           : '';
-    const metaCol = c.dim(String(item.meta || ''));
-    console.log(`  ${codeCol} ${statusCol} ${sourceBadge}${item.title} ${metaCol}`);
+      const groupBadge = item.groupName ? c.dim(`[${item.groupName}] `) : '';
+      const parentBadge = item.parentCode ? c.dim(`(↑ ${item.parentCode}) `) : '';
+      const metaCol = c.dim(String(item.meta || ''));
+      console.log(`  ${codeCol} ${statusCol} ${progBadge}${groupBadge}${parentBadge}${item.title} ${metaCol}`);
+      const subs = childrenByParent.get(item.uid) || [];
+      for (const sub of subs) {
+        const subCodeCol = c.cyan(String(sub.code || '').padEnd(11));
+        const subStatusCol = `[${sub.statusLabel || sub.status || ''}]`.padEnd(15);
+        const subMetaCol = c.dim(String(sub.meta || ''));
+        console.log(`    └─ ${subCodeCol} ${subStatusCol} ${sub.title} ${subMetaCol}`);
+      }
+    }
+  } else {
+    for (const item of result.items) {
+      const codeCol = c.cyan(String(item.code || '').padEnd(11));
+      const statusCol = `[${item.statusLabel || item.status || ''}]`.padEnd(15);
+      const sourceBadge =
+        item.source === 'global'
+          ? c.green('[global] ')
+          : item.source === 'mirror'
+            ? c.yellow(`[mirror:${item.projectName || item.projectId || ''}] `)
+            : '';
+      const metaCol = c.dim(String(item.meta || ''));
+      console.log(`  ${codeCol} ${statusCol} ${sourceBadge}${item.title} ${metaCol}`);
+    }
   }
   if (overview.cleanupSuggestions && overview.cleanupSuggestions.length > 0) {
     console.log('');

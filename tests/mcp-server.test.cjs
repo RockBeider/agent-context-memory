@@ -828,6 +828,61 @@ async function runTests() {
     );
     assert.ok(Array.isArray(statusWithSug.cleanupSuggestions));
     assert.ok(statusWithSug.cleanupSuggestions.some((s) => s.code === mcpEmptyPaused.code && s.reasonCode === 'empty_paused'));
+
+    // 3-11b2. Parent-subtask via acm_task_upsert, acm_task_list, and acm_status
+    const mcpParentTask = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: { title: 'MCP Parent Group', status: 'in_progress', groupName: 'McpGroup' },
+        },
+        4801
+      )
+    ).task;
+    const mcpChildTask = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: {
+            title: 'MCP Child Phase 1',
+            status: 'todo',
+            parentCode: mcpParentTask.code,
+            groupName: 'McpGroup',
+          },
+        },
+        4802
+      )
+    ).task;
+    assert.strictEqual(mcpChildTask.parentCode, mcpParentTask.code);
+    assert.strictEqual(mcpChildTask.parentUid, mcpParentTask.uid);
+
+    const mcpChildList = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_list', arguments: { parentCode: mcpParentTask.code, groupName: 'McpGroup' } },
+        4803
+      )
+    );
+    assert.strictEqual(mcpChildList.count, 1);
+    assert.strictEqual(mcpChildList.tasks[0].code, mcpChildTask.code);
+
+    const mcpStatusHier = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, 4804)
+    );
+    const activeChildMeta = mcpStatusHier.activeTasks.find((t) => t.code === mcpChildTask.code);
+    assert.ok(activeChildMeta && activeChildMeta.parentCode === mcpParentTask.code);
+
+    const mcpChildDetached = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { idOrCode: mcpChildTask.code, parentCode: '' } },
+        4805
+      )
+    ).task;
+    assert.strictEqual(mcpChildDetached.parentCode, null);
+    assert.strictEqual(mcpChildDetached.parentUid, null);
     assert.ok(
       statusWithSug.cleanupSuggestions.some(
         (s) =>
@@ -1664,6 +1719,105 @@ async function runTests() {
     assert.strictEqual(fs.readFileSync(vscodePath, 'utf-8'), badJson, 'Malformed .vscode/mcp.json was overwritten');
 
     console.log('[PASS] Multi-IDE MCP & Antigravity plugin sync, dedupe backup, and parse protection verified.');
+
+    // Phase 6. acm_viewer_data task_commit_preview / task_commit (stdio JSON-RPC must stay clean)
+    {
+      const cDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-commit-'));
+      const cHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-commit-home-'));
+      const cGit = (args) => runGit(args, cDir);
+      let cProc = null;
+      try {
+        cGit(['init']);
+        cGit(['config', 'user.email', 'acm-test@example.com']);
+        cGit(['config', 'user.name', 'ACM Test']);
+        cGit(['config', 'commit.gpgsign', 'false']);
+        fs.writeFileSync(path.join(cDir, '.gitignore'), '.agents/\n');
+        const { saveConfig: saveCfg } = require('../scripts/acm/storage/config.cjs');
+        const { createMemoryStore: mkStore } = require('../scripts/acm/storage/memory-store.cjs');
+        saveCfg(cDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        fs.writeFileSync(path.join(cDir, 'seed.txt'), 'seed\n');
+        cGit(['add', '-A']);
+        cGit(['commit', '-m', 'init']);
+
+        const cs = mkStore(cDir, { lang: 'en', skipProjection: true });
+        let cReady;
+        try {
+          cReady = cs.upsertTask({
+            title: 'MCP ready commit task',
+            status: 'ready',
+            purpose: 'p',
+            results: ['r'],
+            targets: ['mcp-a.txt'],
+          });
+        } finally {
+          cs.close();
+        }
+        fs.writeFileSync(path.join(cDir, 'mcp-a.txt'), 'a\n');
+
+        cProc = spawn(process.execPath, [MCP_SERVER_PATH], {
+          cwd: cDir,
+          env: { ...process.env, ACM_HOME: cHome, ACM_ROOT_DIR: cDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const cClient = createMcpClient(cProc);
+        await cClient.sendRequest('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'commit-test', version: '1' } }, 9001);
+
+        const pvResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit_preview', payload: { mode: 'single', idOrCode: cReady.code }, rootDir: cDir } },
+          9002
+        );
+        assert.ok(!pvResp.result.isError, JSON.stringify(pvResp));
+        assert.strictEqual(pvResp.result.structuredContent.canCommit, true);
+        assert.ok(pvResp.result.structuredContent.files.some((f) => f.file === 'mcp-a.txt'));
+
+        const noConfirmResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code }, rootDir: cDir } },
+          9003
+        );
+        assert.strictEqual(noConfirmResp.result.isError, true, 'task_commit must require confirm');
+
+        const roResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code, confirm: true, readOnly: true }, rootDir: cDir } },
+          9004
+        );
+        assert.strictEqual(roResp.result.isError, true, 'task_commit must honor readOnly');
+
+        const commitResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code, confirm: true, customMessage: 'feat: mcp commit' }, rootDir: cDir } },
+          9005
+        );
+        assert.ok(!commitResp.result.isError, JSON.stringify(commitResp));
+        assert.strictEqual(commitResp.result.structuredContent.ok, true);
+        assert.strictEqual(commitResp.result.structuredContent.committed.length, 1);
+        assert.ok(commitResp.result.structuredContent.committed[0].sha);
+        const cLog = cGit(['log', '-1', '--pretty=%s']);
+        assert.strictEqual(String(cLog && cLog.stdout !== undefined ? cLog.stdout : cLog).trim(), 'feat: mcp commit');
+
+        const doneStore = mkStore(cDir, { lang: 'en', skipProjection: true });
+        try {
+          assert.strictEqual(doneStore.getTask(cReady.code).status, 'done');
+        } finally {
+          doneStore.close();
+        }
+        console.log('[PASS] acm_viewer_data task_commit_preview/task_commit verified over stdio.');
+      } finally {
+        if (cProc && cProc.exitCode === null) {
+          try {
+            cProc.stdin.end();
+            cProc.kill();
+          } catch (_) {}
+        }
+        for (const d of [cDir, cHome]) {
+          try {
+            fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          } catch (_) {}
+        }
+      }
+    }
 
     console.log('=== All stdio MCP Server E2E tests passed (0 errors) ===\n');
   } finally {

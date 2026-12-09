@@ -718,6 +718,14 @@ Examples:
     hygienePauseFirstHint:
       '(Status "{{status}}" cannot be deleted directly — switch to paused/todo first to delete.)',
     taskNotFound: 'Task not found: {{id}}',
+    parentTaskNotFound: 'Parent task not found or deleted: {{id}}',
+    parentSelfReference: 'Task {{code}} cannot reference itself as its parent.',
+    parentMaxDepthExceeded:
+      'Cannot nest under {{code}} because it is already a subtask (only 1-level parent-subtask hierarchy is allowed).',
+    parentHasChildrenCannotNest:
+      'Cannot set a parent on {{code}} because it already has active subtasks.',
+    taskDeleteActiveSubtasksBlocked:
+      'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
     leaseTaskNotFoundRelease: 'Task not found for lease release: {{id}}',
@@ -761,10 +769,10 @@ Common options:
 Usage: acm task <subcommand> [options]
 
 Subcommands:
-  list [--status=todo|in_progress|ready|done|paused] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
-  add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -867,6 +875,8 @@ Options:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
     taskDeleteConfirmHeader: '[Confirm Task Delete] {{code}}: {{title}} [{{status}}]',
+    taskDeleteDetachNotice:
+      'Note: {{count}} subtask(s) under this parent will NOT be deleted and will become standalone tasks.',
     taskDeleteConfirmPrompt: 'Delete this ACM task record? (y/N): ',
     taskDeleteNeedsYes:
       '[Confirmation Required] Re-run with --yes (-y) to confirm deleting {{code}} ({{title}}). Note: Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
@@ -1074,6 +1084,16 @@ Options:
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
+    commitConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to commit from the viewer.',
+    commitNonGitBlocked:
+      '[Error] Commit is unavailable because this workspace is not a Git repository.',
+    commitNotReady:
+      '[Error] Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitInProgress:
+      '[Error] Another commit is already running in this workspace. Please retry shortly.',
+    commitEmptyMessage: '[Error] Commit message must not be empty.',
+    commitFailed: '[Error] Commit failed: {{detail}}',
     nonTtyFallback: '[Notice] Non-interactive terminal detected; showing static view output instead of TUI.',
     clackUnavailableFallback:
       '[Notice] @clack/prompts is unavailable in this environment; showing static view output instead of interactive TUI.',

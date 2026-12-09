@@ -309,8 +309,8 @@ async function runTests() {
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
     assert.ok(
-      fs.statSync(bundlePath).size < 180 * 1024,
-      `ui-bundle.cjs must stay under 180KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 220 * 1024,
+      `ui-bundle.cjs must stay under 220KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -2236,6 +2236,270 @@ async function runTests() {
         } catch (_) {}
       }
       console.log('[PASS] Phase 4 viewer mirror overview, external DB, global/cross-project scopes, and CLI/HTTP E2E verified.');
+    }
+
+    // 18. Phase 5: Parent-subtask tree grouping, groupName, detail, upsert/delete, utils & bundle checks
+    {
+      const p5Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-p5-'));
+      try {
+        saveConfig(p5Dir, {
+          version: 1,
+          storage: { provider: 'sqlite', dbPath: '.agents/acm/local/memory.db', markdownProjection: false },
+          language: 'ko',
+        });
+        const p5Parent = upsertViewerTask(
+          p5Dir,
+          { title: '대규모 리팩토링', status: 'in_progress', groupName: 'Core' },
+          { lang: 'ko' }
+        ).task;
+        const p5Sub1 = upsertViewerTask(
+          p5Dir,
+          {
+            title: 'Phase 1 완료분',
+            status: 'ready',
+            purpose: 'P1 목적',
+            results: ['R1'],
+            targets: ['a.js'],
+            parentUid: p5Parent.uid,
+            groupName: 'Core',
+          },
+          { lang: 'ko' }
+        ).task;
+        const p5Sub2 = upsertViewerTask(
+          p5Dir,
+          {
+            title: 'Phase 2 진행분',
+            status: 'in_progress',
+            parentUid: p5Parent.uid,
+            groupName: 'Core',
+          },
+          { lang: 'ko' }
+        ).task;
+
+        // Complete sub1 so it is 'done' while group remains active
+        completeViewerTask(p5Dir, { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111' }, { lang: 'ko' });
+
+        // active filter preserves completed subtask as isGroupContext=true
+        const activeList = listViewerItems(p5Dir, { tab: 'tasks', status: 'active', lang: 'ko' });
+        const listedParent = activeList.items.find((i) => i.uid === p5Parent.uid);
+        const listedSub1 = activeList.items.find((i) => i.uid === p5Sub1.code || i.uid === p5Sub1.uid);
+        assert.ok(listedParent && listedParent.subtaskSummary);
+        assert.strictEqual(listedParent.subtaskSummary.total, 2);
+        assert.strictEqual(listedParent.subtaskSummary.done, 1);
+        assert.strictEqual(listedParent.subtaskSummary.allDone, false);
+        assert.ok(listedSub1 && listedSub1.isGroupContext === true);
+
+        // getViewerItemDetail includes subtasks & parentTask
+        const parentDetail = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Parent.code, lang: 'ko' });
+        assert.strictEqual(parentDetail.subtasks.length, 2);
+        const sub2Detail = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Sub2.code, lang: 'ko' });
+        assert.ok(sub2Detail.parentTask && sub2Detail.parentTask.code === p5Parent.code);
+
+        // Active subtask blocks parent deletion
+        upsertViewerTask(p5Dir, { idOrCode: p5Parent.code, status: 'paused' }, { lang: 'ko' });
+        assert.throws(
+          () => deleteViewerTask(p5Dir, { idOrCode: p5Parent.code, confirm: true }, { lang: 'ko' }),
+          /서브태스크/i
+        );
+        // Pause sub2 and delete parent -> detaches sub2
+        upsertViewerTask(p5Dir, { idOrCode: p5Sub2.code, status: 'paused' }, { lang: 'ko' });
+        const delRes = deleteViewerTask(p5Dir, { idOrCode: p5Parent.code, confirm: true }, { lang: 'ko' });
+        assert.ok(delRes.detachedSubtaskCodes.includes(p5Sub2.code));
+        const sub2After = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Sub2.code, lang: 'ko' });
+        assert.strictEqual(sub2After.parentUid, null);
+
+        // viewer-src/utils.js buildTaskDisplayGroups, flattenVisibleTaskUids & buildTaskRunPrompt
+        const {
+          buildTaskDisplayGroups,
+          flattenVisibleTaskUids,
+          buildTaskRunPrompt: buildPromptP5,
+        } = loadEsmViewerModule('viewer-src/utils.js').exports;
+
+        const mockItems = [
+          { uid: 'p1', code: 'TSK-P00001', title: 'Parent', status: 'todo', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'c2', code: 'TSK-C00002', title: 'Phase 2', status: 'in_progress', parentUid: 'p1', parentCode: 'TSK-P00001', parentTitle: 'Parent', createdAt: '2026-01-01T00:02:00Z' },
+          { uid: 'c1', code: 'TSK-C00001', title: 'Phase 1', status: 'done', parentUid: 'p1', parentCode: 'TSK-P00001', parentTitle: 'Parent', createdAt: '2026-01-01T00:01:00Z' },
+          { uid: 'g1', code: 'TSK-G00001', title: 'Grp Item 1', status: 'todo', groupName: 'UI', createdAt: '2026-01-01T00:03:00Z' },
+          { uid: 'g2', code: 'TSK-G00002', title: 'Grp Item 2', status: 'todo', groupName: 'UI', createdAt: '2026-01-01T00:04:00Z' },
+          { uid: 'd1', code: 'TSK-D00001', title: 'Done Parent', status: 'done', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'd2', code: 'TSK-D00002', title: 'Done Child', status: 'done', parentUid: 'd1', createdAt: '2026-01-01T00:01:00Z' },
+        ];
+        const grouped = buildTaskDisplayGroups(mockItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko });
+        // p1 group moves into in_progress bucket because c2 is in_progress
+        const inProgBucket = grouped.find((g) => g.status === 'in_progress');
+        assert.ok(inProgBucket && inProgBucket.entries.some((e) => e.type === 'parent' && e.key === 'p1'));
+        const p1Entry = inProgBucket.entries.find((e) => e.key === 'p1');
+        assert.strictEqual(
+          p1Entry.children.map((c) => c.uid).join(','),
+          'c2,c1',
+          'Subtasks must sort by createdAt DESC'
+        );
+        assert.strictEqual(p1Entry.summary.done, 1);
+
+        // groupName virtual group in todo bucket
+        const todoBucket = grouped.find((g) => g.status === 'todo');
+        const uiGroupEntry = todoBucket && todoBucket.entries.find((e) => e.type === 'group' && e.groupName === 'UI');
+        assert.ok(uiGroupEntry);
+        assert.strictEqual(
+          uiGroupEntry.children.map((c) => c.uid).join(','),
+          'g2,g1',
+          'Virtual group members must sort by createdAt DESC'
+        );
+
+        // Done parent group is collapsed by default unless child selected
+        const visibleDefault = flattenVisibleTaskUids(grouped, {}, null);
+        assert.ok(visibleDefault.includes('d1') && !visibleDefault.includes('d2'));
+        const visibleSelected = flattenVisibleTaskUids(grouped, {}, 'd2');
+        assert.ok(visibleSelected.includes('d2'));
+
+        // Flat mode separates by individual status
+        const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
+        assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
+
+        const runPromptText = buildPromptP5(mockItems[1], 'ko');
+        assert.ok(runPromptText.includes('TSK-P00001'), 'Subtask run prompt must include parent context');
+
+        // Bundle & UI_COPY parity checks (reloaded fresh after build:viewer)
+        const bundlePathP5 = require.resolve('../scripts/acm/viewer/ui-bundle.cjs');
+        delete require.cache[bundlePathP5];
+        const p5Bundle = require(bundlePathP5);
+        assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('subtask-branch'), 'Bundle CSS missing subtask-branch');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('parent-breadcrumb'), 'Bundle CSS missing parent-breadcrumb');
+      } finally {
+        try {
+          fs.rmSync(p5Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 5 parent-subtask viewer tree, detail, delete guard, utils, and bundle verified.');
+    }
+
+    // Phase 6. Ready task commit preview/execute via viewer HTTP API
+    {
+      const { previewViewerTaskCommit, commitViewerTask } = require('../scripts/acm/viewer/read-model.cjs');
+      const gDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-commit-'));
+      const ngDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-commit-nongit-'));
+      const git = (args) => spawnSync('git', args, { cwd: gDir, encoding: 'utf-8' });
+      const post = (srv, route, body, token) =>
+        requestHttp(`${srv.url}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token === undefined ? srv.sessionToken : token },
+          body,
+        });
+      try {
+        git(['init']);
+        git(['config', 'user.email', 'acm-test@example.com']);
+        git(['config', 'user.name', 'ACM Test']);
+        git(['config', 'commit.gpgsign', 'false']);
+        fs.writeFileSync(path.join(gDir, '.gitignore'), '.agents/\n');
+        saveConfig(gDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        fs.writeFileSync(path.join(gDir, 'seed.txt'), 'seed\n');
+        git(['add', '-A']);
+        git(['commit', '-m', 'init']);
+
+        const gs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+        let readyA;
+        let readyB;
+        let readyC;
+        let todoT;
+        try {
+          readyA = gs.upsertTask({ title: 'Ready commit task A', status: 'ready', purpose: 'p', results: ['r'], targets: ['a.txt'] });
+          readyB = gs.upsertTask({ title: 'Ready commit task B', status: 'ready', purpose: 'p', results: ['r'], targets: ['b.txt'] });
+          readyC = gs.upsertTask({ title: 'Ready commit task C', status: 'ready', purpose: 'p', results: ['r'], targets: ['d.txt'] });
+          todoT = gs.upsertTask({ title: 'Todo commit task', status: 'todo' });
+        } finally {
+          gs.close();
+        }
+        fs.writeFileSync(path.join(gDir, 'a.txt'), 'a\n');
+        fs.writeFileSync(path.join(gDir, 'b.txt'), 'b\n');
+        fs.writeFileSync(path.join(gDir, 'c.txt'), 'c\n');
+
+        const srv = await startViewerServer(gDir, { port: 0, lang: 'en' });
+        try {
+          const pv = await post(srv, '/api/tasks/commit-preview', { mode: 'single', idOrCode: readyA.code });
+          assert.strictEqual(pv.status, 200);
+          assert.strictEqual(pv.json.canCommit, true);
+          assert.ok(pv.json.files.some((f) => f.file === 'a.txt'));
+          assert.ok(pv.json.message.header.includes(readyA.code));
+
+          const noConfirm = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: readyA.code });
+          assert.strictEqual(noConfirm.status, 400);
+          const badToken = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: readyA.code, confirm: true }, 'wrong');
+          assert.strictEqual(badToken.status, 403);
+          const notReady = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: todoT.code, confirm: true });
+          assert.strictEqual(notReady.status, 400);
+
+          const okSingle = await post(srv, '/api/tasks/commit', {
+            mode: 'single',
+            idOrCode: readyA.code,
+            confirm: true,
+            customMessage: 'feat: custom commit A\n\ncustom body',
+          });
+          assert.strictEqual(okSingle.status, 200, okSingle.text);
+          assert.strictEqual(okSingle.json.ok, true);
+          assert.strictEqual(okSingle.json.committed.length, 1);
+          assert.ok(okSingle.json.committed[0].sha);
+          assert.ok(okSingle.json.preservedFiles.includes('c.txt'));
+          assert.ok(git(['log', '-1', '--pretty=%B']).stdout.startsWith('feat: custom commit A'));
+          const afterA = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+          try {
+            assert.strictEqual(afterA.getTask(readyA.code).status, 'done');
+          } finally {
+            afterA.close();
+          }
+
+          fs.writeFileSync(path.join(gDir, 'd.txt'), 'd\n');
+          const emptyMsg = await post(srv, '/api/tasks/commit', {
+            mode: 'single',
+            idOrCode: readyC.code,
+            confirm: true,
+            customMessage: '   ',
+          });
+          assert.strictEqual(emptyMsg.status, 400);
+
+          const allPv = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
+          assert.strictEqual(allPv.status, 200);
+          assert.strictEqual(allPv.json.readyGroups.length, 2);
+          const allRes = await post(srv, '/api/tasks/commit', { mode: 'all', confirm: true });
+          assert.strictEqual(allRes.status, 200, allRes.text);
+          assert.strictEqual(allRes.json.committed.length, 2);
+          const porcelain = git(['status', '--porcelain']).stdout;
+          assert.ok(porcelain.includes('c.txt'));
+          assert.ok(!porcelain.includes('b.txt'));
+          assert.ok(!porcelain.includes('d.txt'));
+          assert.ok(readyB.code);
+
+          const emptyAll = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
+          assert.strictEqual(emptyAll.json.canCommit, false);
+        } finally {
+          await srv.close();
+        }
+
+        const roSrvC = await startViewerServer(gDir, { port: 0, readOnly: true, lang: 'en' });
+        try {
+          const roRes = await post(roSrvC, '/api/tasks/commit', { mode: 'all', confirm: true }, 'any');
+          assert.strictEqual(roRes.status, 403);
+        } finally {
+          await roSrvC.close();
+        }
+
+        saveConfig(ngDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        assert.throws(() => previewViewerTaskCommit(ngDir, { mode: 'all' }, { lang: 'en' }), /Git/);
+        assert.throws(() => commitViewerTask(ngDir, { mode: 'all', confirm: true }, { lang: 'en' }), /Git/);
+
+        const { BUNDLE_JS } = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(BUNDLE_JS.includes('/api/tasks/commit-preview'));
+        assert.ok(UI_COPY.en.commitTask && UI_COPY.ko.commitTask);
+        assert.ok(UI_COPY.en.commitSuccessAll && UI_COPY.ko.commitSuccessAll);
+      } finally {
+        for (const d of [gDir, ngDir]) {
+          try {
+            fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          } catch (_) {}
+        }
+      }
+      console.log('[PASS] Phase 6 Ready task commit preview/execute, guards, and bundle verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

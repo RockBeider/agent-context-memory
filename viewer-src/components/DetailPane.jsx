@@ -11,16 +11,20 @@
 import { useState } from 'preact/hooks';
 import {
   ArrowLeft,
-  Copy,
+  ArrowUpRight,
   Check,
-  Pencil,
+  CheckCircle2,
+  Copy,
   ExternalLink,
+  GitCommitHorizontal,
+  Pencil,
+  Play,
+  Plus,
+  MessageSquarePlus,
   Trash2,
   AlertTriangle,
-  Play,
-  MessageSquarePlus,
 } from 'lucide-preact';
-import { copyToClipboard, getStatusTone } from '../utils.js';
+import { copyToClipboard, fmt, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 function MarkdownSection({ title, content }) {
@@ -53,7 +57,12 @@ export function DetailPane({
   onRunTask,
   onCopyRunPrompt,
   onRequestDelete,
+  onRequestComplete,
+  onSelectTask,
+  onAddSubtask,
   onOpenWorkspaceFile,
+  canCommitTask = false,
+  onRequestCommit = null,
 }) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
@@ -91,6 +100,15 @@ export function DetailPane({
     item.kind === 'task' &&
     ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
+  const showCommitAction = Boolean(
+    canCommitTask &&
+      onRequestCommit &&
+      !config.readOnly &&
+      !isExternalSource &&
+      item.kind === 'task' &&
+      item.status === 'ready' &&
+      !item.archivedAt
+  );
   const showRunFallback =
     !showRunActions &&
     Boolean(canCopyRunPrompt) &&
@@ -141,6 +159,7 @@ export function DetailPane({
     props.push({ k: copy.sourceLabel || 'Source', v: sourceVal });
   }
   if (item.commitSha) props.push({ k: copy.commitSha, v: item.commitSha.slice(0, 7) });
+  if (item.groupName) props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
@@ -153,6 +172,30 @@ export function DetailPane({
 
   const fileList = item.kind === 'task' ? item.targets : item.relatedFiles;
   const fileSectionTitle = item.kind === 'task' ? copy.targets : copy.relatedFiles;
+
+  const subtasks = Array.isArray(item.subtasks) ? item.subtasks : [];
+  const subtaskSummary = item.subtaskSummary || (subtasks.length > 0
+    ? {
+        total: subtasks.length,
+        done: subtasks.filter((s) => s.status === 'done').length,
+        allDone: subtasks.every((s) => s.status === 'done'),
+      }
+    : null);
+  const canAddSubtask = Boolean(canEdit && !item.parentUid && onAddSubtask);
+  const showAllSubtasksDoneCard = Boolean(
+    item.kind === 'task' &&
+      !config.readOnly &&
+      !isExternalSource &&
+      item.status !== 'done' &&
+      subtaskSummary &&
+      subtaskSummary.total > 0 &&
+      subtaskSummary.allDone &&
+      onRequestComplete
+  );
+  const subtaskPct =
+    subtaskSummary && subtaskSummary.total > 0
+      ? Math.round((subtaskSummary.done / subtaskSummary.total) * 100)
+      : 0;
 
   return (
     <section class="detail-pane" aria-label="Record Detail">
@@ -185,6 +228,12 @@ export function DetailPane({
         </div>
 
         <div class="detail-topbar-right">
+          {canAddSubtask && subtasks.length === 0 && (
+            <button type="button" class="btn btn-sm" onClick={() => onAddSubtask(item)}>
+              <Plus size={12} class="icon" />
+              <span>{copy.addSubtask || 'Add Subtask'}</span>
+            </button>
+          )}
           {canEdit && (
             <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
               <Pencil size={12} class="icon" />
@@ -206,9 +255,62 @@ export function DetailPane({
 
       <div class="detail-scroll">
         <article class="detail-doc">
+          {item.kind === 'task' && (item.parentTask || item.parentCode) && (
+            <div class="parent-breadcrumb-wrap">
+              {item.parentTask && onSelectTask ? (
+                <button
+                  type="button"
+                  class="parent-breadcrumb"
+                  onClick={() => onSelectTask(item.parentTask.uid)}
+                >
+                  <ArrowUpRight size={13} class="icon" />
+                  <span class="code-chip">{item.parentTask.code}</span>
+                  <span class="parent-breadcrumb-title">{item.parentTask.title}</span>
+                  <span class={`status-pill tone-${getStatusTone(item.parentTask.status)}`}>
+                    {item.parentTask.statusLabel || item.parentTask.status}
+                  </span>
+                </button>
+              ) : (
+                <div class="parent-breadcrumb is-static">
+                  <ArrowUpRight size={13} class="icon" />
+                  <span class="code-chip">{item.parentCode}</span>
+                  {item.parentTitle && (
+                    <span class="parent-breadcrumb-title">{item.parentTitle}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div class="doc-header">
             <h2 class="doc-title">{item.title}</h2>
           </div>
+
+          {showAllSubtasksDoneCard && (
+            <div class="all-subtasks-done-card" role="region" aria-label={copy.allSubtasksDoneTitle}>
+              <div class="all-subtasks-done-head">
+                <CheckCircle2 size={15} class="icon" />
+                <span>{copy.allSubtasksDoneTitle || 'All subtasks are complete'}</span>
+              </div>
+              <p class="all-subtasks-done-hint">
+                {fmt(
+                  copy.allSubtasksDoneHint ||
+                    'All {total} subtask(s) are done. You can mark this parent task as complete.',
+                  { total: subtaskSummary.total }
+                )}
+              </p>
+              <div class="all-subtasks-done-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  onClick={() => onRequestComplete(item)}
+                >
+                  <CheckCircle2 size={12} class="icon" />
+                  <span>{copy.completeParentTask || 'Mark Parent Done'}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {suggestion && !config.readOnly && (
             <div class="cleanup-suggestion-card" role="region" aria-label={copy.cleanupCardTitle}>
@@ -256,6 +358,57 @@ export function DetailPane({
                       />
                     ))}
                   </ul>
+                </section>
+              )}
+              {subtasks.length > 0 && (
+                <section class="doc-section subtask-section">
+                  <div class="subtask-section-head">
+                    <div class="subtask-section-title-wrap">
+                      <span class="doc-section-title">
+                        {copy.subtasksTitle || 'Subtasks'}
+                      </span>
+                      <span class={`progress-badge ${subtaskSummary && subtaskSummary.allDone ? 'is-complete' : ''}`}>
+                        {subtaskSummary ? `${subtaskSummary.done}/${subtaskSummary.total}` : subtasks.length}
+                      </span>
+                    </div>
+                    {canAddSubtask && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => onAddSubtask(item)}
+                      >
+                        <Plus size={12} class="icon" />
+                        <span>{copy.addSubtask || 'Add Subtask'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div class="progress-track" aria-hidden="true">
+                    <div
+                      class={`progress-fill ${subtaskSummary && subtaskSummary.allDone ? 'is-complete' : ''}`}
+                      style={{ width: `${subtaskPct}%` }}
+                    />
+                  </div>
+                  <div class="subtask-list">
+                    {subtasks.map((sub, idx) => {
+                      const subTone = getStatusTone(sub.status);
+                      return (
+                        <button
+                          key={sub.uid}
+                          type="button"
+                          class="subtask-row"
+                          onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                        >
+                          <span class="subtask-index-pill">#{subtasks.length - idx}</span>
+                          <span class="code-chip">{sub.code}</span>
+                          <span class="subtask-row-title">{sub.title}</span>
+                          <span class={`status-pill tone-${subTone}`}>
+                            <span class={`status-dot tone-${subTone}`} />
+                            <span>{sub.statusLabel || sub.status}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </section>
               )}
             </>
@@ -414,7 +567,21 @@ export function DetailPane({
             <div class="detail-commit-hint">{copy.sourceExternalReadOnlyHint}</div>
           )}
 
-          {item.kind === 'task' && item.status === 'ready' && (
+          {showCommitAction && (
+            <div class="task-commit-bar" role="group" aria-label={copy.commitTask}>
+              <button
+                type="button"
+                class="btn btn-primary task-run-btn"
+                disabled={statusUpdating}
+                onClick={() => onRequestCommit(item)}
+              >
+                <GitCommitHorizontal size={13} class="icon" />
+                <span>{copy.commitTask || 'Commit'}</span>
+              </button>
+            </div>
+          )}
+
+          {!showCommitAction && item.kind === 'task' && item.status === 'ready' && (
             <div class="detail-commit-hint">{copy.commitRequiresHint}</div>
           )}
 

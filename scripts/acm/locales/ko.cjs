@@ -718,6 +718,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     hygienePauseFirstHint:
       '("{{status}}" 상태는 직접 삭제 불가 — 삭제하려면 먼저 보류/대기로 전환하십시오.)',
     taskNotFound: '태스크를 찾을 수 없습니다: {{id}}',
+    parentTaskNotFound: '상위 태스크를 찾을 수 없거나 삭제되었습니다: {{id}}',
+    parentSelfReference: '태스크 {{code}}는 자기 자신을 상위 태스크로 지정할 수 없습니다.',
+    parentMaxDepthExceeded:
+      '{{code}}는 이미 서브태스크이므로 하위에 다시 중첩할 수 없습니다 (1단계 부모-서브태스크 계층만 지원).',
+    parentHasChildrenCannotNest:
+      '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
+    taskDeleteActiveSubtasksBlocked:
+      '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
     leaseTaskNotFoundRelease: 'Lease를 해제할 태스크를 찾을 수 없습니다: {{id}}',
@@ -761,10 +769,10 @@ ACM 메모리 DB CLI
 사용법: acm task <하위명령> [옵션]
 
 하위명령:
-  list [--status=todo|in_progress|ready|done|paused] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
-  add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -867,6 +875,8 @@ ACM 메모리 DB CLI
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
     taskDeleteConfirmHeader: '[태스크 삭제 재확인] {{code}}: {{title}} [{{status}}]',
+    taskDeleteDetachNotice:
+      '안내: 이 상위 태스크에 연결된 서브태스크 {{count}}건은 함께 삭제되지 않고 독립 태스크로 전환됩니다.',
     taskDeleteConfirmPrompt: '이 ACM 태스크 기록을 삭제하시겠습니까? (y/N): ',
     taskDeleteNeedsYes:
       '[재확인 필요] {{code}}({{title}}) 삭제를 확정하려면 --yes(-y) 옵션을 함께 지정하십시오. 안내: ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
@@ -1074,6 +1084,16 @@ ACM Stdio MCP 서버
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
+    commitConfirmRequired:
+      '[오류] 뷰어에서 커밋을 실행하려면 명시적 재확인(confirm: true)이 필요합니다.',
+    commitNonGitBlocked:
+      '[오류] Git 저장소가 아닌 워크스페이스에서는 커밋을 실행할 수 없습니다.',
+    commitNotReady:
+      '[오류] 태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitInProgress:
+      '[오류] 이 워크스페이스에서 다른 커밋이 이미 실행 중입니다. 잠시 후 다시 시도하세요.',
+    commitEmptyMessage: '[오류] 커밋 메시지는 비어 있을 수 없습니다.',
+    commitFailed: '[오류] 커밋 실패: {{detail}}',
     nonTtyFallback: '[안내] 비대화형 터미널이 감지되어 TUI 대신 정적 뷰어 출력을 표시합니다.',
     clackUnavailableFallback:
       '[안내] 현재 환경에서 @clack/prompts를 불러올 수 없어 대화형 TUI 대신 정적 뷰어 출력을 표시합니다.',

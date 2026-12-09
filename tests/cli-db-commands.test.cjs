@@ -437,6 +437,51 @@ async function runTests() {
     assert.strictEqual(delDoneOk.status, 0, delDoneOk.stderr);
     assert.strictEqual(JSON.parse(delDoneOk.stdout).task.status, 'done');
 
+    // Parent-subtask CLI (--parent, --group, tree output, show, detach)
+    const pRootRes = await runAcmInProcess(
+      ['task', 'add', '--title', 'Epic Migration', '--group', 'Migration', '--status', 'in_progress', '--json'],
+      workDir
+    );
+    assert.strictEqual(pRootRes.status, 0, pRootRes.stderr);
+    const pRootCode = JSON.parse(pRootRes.stdout).task.code;
+
+    const pSub1Res = await runAcmInProcess(
+      ['task', 'add', '--title', 'Phase 1 Schema', '--parent', pRootCode, '--group', 'Migration', '--json'],
+      workDir
+    );
+    assert.strictEqual(pSub1Res.status, 0, pSub1Res.stderr);
+    const pSub1 = JSON.parse(pSub1Res.stdout).task;
+    assert.strictEqual(pSub1.parentCode, pRootCode);
+
+    const listByParentRes = await runAcmInProcess(
+      ['task', 'list', '--parent', pRootCode, '--json'],
+      workDir
+    );
+    assert.strictEqual(listByParentRes.status, 0, listByParentRes.stderr);
+    assert.strictEqual(JSON.parse(listByParentRes.stdout).count, 1);
+
+    const listByGroupRes = await runAcmInProcess(
+      ['task', 'list', '--group', 'Migration', '--json'],
+      workDir
+    );
+    assert.strictEqual(listByGroupRes.status, 0, listByGroupRes.stderr);
+    assert.strictEqual(JSON.parse(listByGroupRes.stdout).count, 2);
+
+    const listTreeTextRes = await runAcmInProcess(['task', 'list', '--lang=en'], workDir);
+    assert.strictEqual(listTreeTextRes.status, 0, listTreeTextRes.stderr);
+    assert.ok(listTreeTextRes.stdout.includes('[0/1]') && listTreeTextRes.stdout.includes('└─'));
+
+    const showParentText = await runAcmInProcess(['task', 'show', pRootCode], workDir);
+    assert.strictEqual(showParentText.status, 0, showParentText.stderr);
+    assert.ok(showParentText.stdout.includes('Subtasks') && showParentText.stdout.includes(pSub1.code));
+
+    const detachCliRes = await runAcmInProcess(
+      ['task', 'update', pSub1.code, '--parent', 'none', '--json'],
+      workDir
+    );
+    assert.strictEqual(detachCliRes.status, 0, detachCliRes.stderr);
+    assert.strictEqual(JSON.parse(detachCliRes.stdout).task.parentCode, null);
+
     // Uninstall removes .agents/acm/runtime/* and .agents/ (no EBUSY lock) and leaves no scripts/acm/
     const unRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], workDir);
     assert.strictEqual(unRes.status, 0, `uninstall failed: ${unRes.stderr || unRes.stdout}`);

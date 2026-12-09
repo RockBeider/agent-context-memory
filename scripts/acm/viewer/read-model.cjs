@@ -49,6 +49,7 @@ const {
   listPatternsAcrossScopes,
 } = require('../storage/global-store.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
+const { previewTaskCommit, executeTaskCommit } = require('../group-status.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'];
@@ -208,10 +209,65 @@ function parseExplicitStatus(raw) {
   return null;
 }
 
+function buildTaskHierarchyContext(tasks = []) {
+  const byUid = new Map();
+  const childrenByParentUid = new Map();
+
+  for (const item of Array.isArray(tasks) ? tasks : []) {
+    if (!item || item.deletedAt) continue;
+    const uid = item.uid || item.code;
+    if (uid) byUid.set(uid, item);
+  }
+
+  for (const item of byUid.values()) {
+    const pUid = item.parentUid || null;
+    if (!pUid) continue;
+    if (!childrenByParentUid.has(pUid)) {
+      childrenByParentUid.set(pUid, []);
+    }
+    childrenByParentUid.get(pUid).push(item);
+  }
+
+  const summaryByParentUid = new Map();
+  for (const [pUid, children] of childrenByParentUid.entries()) {
+    children.sort((a, b) => {
+      const ca = parseTimestampMs(a && a.createdAt);
+      const cb = parseTimestampMs(b && b.createdAt);
+      if (cb !== ca) return cb - ca;
+      const ua = String((a && a.uid) || '');
+      const ub = String((b && b.uid) || '');
+      if (ub !== ua) return ub.localeCompare(ua);
+      return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+    });
+
+    const summary = {
+      total: children.length,
+      done: 0,
+      inProgress: 0,
+      ready: 0,
+      todo: 0,
+      paused: 0,
+      allDone: false,
+    };
+    for (const c of children) {
+      const st = normalizeTaskStatus(c.status);
+      if (st === 'done') summary.done += 1;
+      else if (st === 'in_progress') summary.inProgress += 1;
+      else if (st === 'ready') summary.ready += 1;
+      else if (st === 'paused') summary.paused += 1;
+      else summary.todo += 1;
+    }
+    summary.allDone = summary.total > 0 && summary.done === summary.total;
+    summaryByParentUid.set(pUid, summary);
+  }
+
+  return { byUid, childrenByParentUid, summaryByParentUid };
+}
+
 /**
  * Normalizes a task, pattern, or ADR record into a unified viewer DTO.
  */
-function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null) {
+function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, hierarchyCtx = null) {
   if (!record || typeof record !== 'object') return null;
 
   const source = (sourceMeta && sourceMeta.source) || record.source || 'project';
@@ -220,12 +276,20 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null) 
   const projectPath = (sourceMeta && sourceMeta.projectPath) || record.projectPath || null;
 
   if (kind === 'task') {
+    const uid = record.uid || record.code;
     const status = normalizeTaskStatus(record.status);
+    const parentUid = record.parentUid || null;
+    const parentRec =
+      parentUid && hierarchyCtx && hierarchyCtx.byUid ? hierarchyCtx.byUid.get(parentUid) || null : null;
+    const summary =
+      hierarchyCtx && hierarchyCtx.summaryByParentUid
+        ? hierarchyCtx.summaryByParentUid.get(uid) || null
+        : record.subtaskSummary || null;
     const meta = record.commitSha
       ? String(record.commitSha).slice(0, 7)
       : String(record.archivedAt || record.completedAt || record.updatedAt || record.createdAt || '').slice(0, 10);
     return {
-      uid: record.uid || record.code,
+      uid,
       kind: 'task',
       code: record.code || '',
       title: record.title || '',
@@ -236,6 +300,11 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null) 
       targets: Array.isArray(record.targets) ? record.targets : [],
       owner: record.owner || '',
       groupName: record.groupName || '',
+      parentUid,
+      parentCode: record.parentCode || (parentRec ? parentRec.code : null),
+      parentTitle: record.parentTitle || (parentRec ? parentRec.title : null),
+      subtaskSummary: summary,
+      isGroupContext: Boolean(record.isGroupContext),
       leaseOwner: record.leaseOwner || null,
       leaseExpiresAt: record.leaseExpiresAt || null,
       commitSha: record.commitSha || null,
@@ -664,14 +733,43 @@ function listViewerItems(
     let sources = null;
 
     if (normTab === 'tasks') {
-      let raw = store.listTasks({ includeDone: true, includeArchived: false });
-      raw = raw.filter((item) => item && !item.archivedAt && !item.deletedAt);
+      const allVisible = store
+        .listTasks({ includeDone: true, includeArchived: false })
+        .filter((item) => item && !item.archivedAt && !item.deletedAt);
+      const hierarchyCtx = buildTaskHierarchyContext(allVisible);
+
+      let raw = allVisible;
       if (normStatus === 'active') {
-        raw = raw.filter((item) => normalizeTaskStatus(item.status) !== 'done');
+        const activeGroupParents = new Set();
+        for (const item of allVisible) {
+          if (normalizeTaskStatus(item.status) !== 'done') {
+            if (hierarchyCtx.childrenByParentUid.has(item.uid)) {
+              activeGroupParents.add(item.uid);
+            }
+            if (item.parentUid) {
+              activeGroupParents.add(item.parentUid);
+            }
+          }
+        }
+        raw = allVisible
+          .filter((item) => {
+            const st = normalizeTaskStatus(item.status);
+            if (st !== 'done') return true;
+            if (activeGroupParents.has(item.uid)) return true;
+            if (item.parentUid && activeGroupParents.has(item.parentUid)) return true;
+            return false;
+          })
+          .map((item) =>
+            normalizeTaskStatus(item.status) === 'done'
+              ? { ...item, isGroupContext: true }
+              : item
+          );
       } else if (normStatus !== 'all') {
-        raw = raw.filter((item) => normalizeTaskStatus(item.status) === normStatus);
+        raw = allVisible.filter((item) => normalizeTaskStatus(item.status) === normStatus);
       }
-      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang)).sort(compareViewerTasks);
+      items = raw
+        .map((item) => normalizeRecordForViewer('task', item, effLang, null, hierarchyCtx))
+        .sort(compareViewerTasks);
     } else if (normTab === 'patterns') {
       if (normScope === 'project') {
         const raw = store
@@ -877,6 +975,42 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
+function buildViewerTaskDetail(store, task, effLang) {
+  if (!task) return null;
+  const allVisible = store
+    .listTasks({ includeDone: true, includeArchived: false })
+    .filter((item) => item && !item.archivedAt && !item.deletedAt);
+  const hierarchyCtx = buildTaskHierarchyContext(allVisible);
+  const dto = normalizeRecordForViewer('task', task, effLang, null, hierarchyCtx);
+
+  let parentTask = null;
+  if (task.parentUid) {
+    const parentRec = hierarchyCtx.byUid.get(task.parentUid) || store.getTask(task.parentUid);
+    if (parentRec && !parentRec.deletedAt) {
+      const pStatus = normalizeTaskStatus(parentRec.status);
+      parentTask = {
+        uid: parentRec.uid,
+        code: parentRec.code,
+        title: parentRec.title,
+        status: pStatus,
+        statusLabel: toDisplayStatus(pStatus, effLang),
+      };
+      if (!dto.parentCode) dto.parentCode = parentRec.code;
+      if (!dto.parentTitle) dto.parentTitle = parentRec.title;
+    }
+  }
+
+  const subtasks = (hierarchyCtx.childrenByParentUid.get(task.uid) || []).map((child) =>
+    normalizeRecordForViewer('task', child, effLang, null, hierarchyCtx)
+  );
+
+  return {
+    ...dto,
+    parentTask,
+    subtasks,
+  };
+}
+
 /**
  * Fetches a single normalized record detail by kind and UID/code/prefix (with optional global fallback).
  */
@@ -911,7 +1045,7 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
   const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
   try {
     if (normKind === 'task' || normKind === 'tasks') {
-      return normalizeRecordForViewer('task', store.getTask(targetId), effLang);
+      return buildViewerTaskDetail(store, store.getTask(targetId), effLang);
     }
     if (normKind === 'pattern' || normKind === 'patterns') {
       const projPat = store.getPattern(targetId);
@@ -939,7 +1073,7 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
     }
 
     const task = store.getTask(targetId);
-    if (task) return normalizeRecordForViewer('task', task, effLang);
+    if (task) return buildViewerTaskDetail(store, task, effLang);
     const pattern = store.getPattern(targetId);
     if (pattern) return normalizeRecordForViewer('pattern', pattern, effLang);
     const adr = store.getAdr(targetId);
@@ -1079,7 +1213,21 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
       results: payload.results !== undefined ? payload.results : existing ? existing.results : [],
       targets: payload.targets !== undefined ? payload.targets : existing ? existing.targets : [],
       owner: payload.owner !== undefined ? String(payload.owner) : existing ? existing.owner : '',
+      groupName:
+        payload.groupName !== undefined
+          ? String(payload.groupName).trim()
+          : existing
+            ? existing.groupName
+            : '',
     };
+
+    if (payload.parentUid !== undefined) {
+      input.parentUid = payload.parentUid;
+    } else if (payload.parentCode !== undefined) {
+      input.parentCode = payload.parentCode;
+    } else if (payload.parent !== undefined) {
+      input.parent = payload.parent;
+    }
 
     saved = store.upsertTask(input, { lang: effLang });
   } finally {
@@ -1140,6 +1288,9 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   return {
     ok: true,
     deleted: normalizeRecordForViewer('task', deleted, effLang),
+    detachedSubtaskCodes: Array.isArray(deleted && deleted.detachedSubtaskCodes)
+      ? deleted.detachedSubtaskCodes
+      : [],
     notice: getTaskDeleteNonRevertNotice(effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
@@ -1187,6 +1338,132 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   return {
     ok: true,
     task: normalizeRecordForViewer('task', completed, effLang),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
+const ACTIVE_COMMIT_LOCKS = new Set();
+
+function normalizeCommitLockKey(resolvedRoot) {
+  return process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
+}
+
+function throwWithStatus(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  throw err;
+}
+
+function assertGitRepoForCommit(resolvedRoot, tr) {
+  const git = checkGitEnvironment(resolvedRoot, { requireVersion: false });
+  if (!git || !git.available || !git.isRepo) {
+    throwWithStatus(tr('viewer.commitNonGitBlocked'), 400);
+  }
+}
+
+function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
+  const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
+  if (!lookupId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+  const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
+  try {
+    const existing = store.getTask(lookupId);
+    if (!existing || existing.deletedAt) {
+      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404);
+    }
+    if (normalizeTaskStatus(existing.status) !== 'ready') {
+      throwWithStatus(
+        tr('viewer.commitNotReady', {
+          code: existing.code,
+          status: toDisplayStatus(existing.status, effLang),
+        }),
+        400
+      );
+    }
+    return existing;
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * Ready 태스크 커밋 미리보기 (단건 `single` 또는 일괄 `all`). 쓰기 없음.
+ */
+function previewViewerTaskCommit(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const mode = body.mode === 'all' ? 'all' : 'single';
+  assertGitRepoForCommit(resolvedRoot, tr);
+
+  if (mode === 'all') {
+    return previewTaskCommit(resolvedRoot, { mode: 'all', lang: effLang });
+  }
+  const existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
+  const preview = previewTaskCommit(resolvedRoot, {
+    idOrCode: existing.code,
+    mode: 'single',
+    lang: effLang,
+  });
+  return { ...preview, task: normalizeRecordForViewer('task', existing, effLang) };
+}
+
+/**
+ * Ready 태스크 원자적 커밋 + 자동 완료. confirm: true 및 워크스페이스 직렬화 락 필수.
+ */
+function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const mode = body.mode === 'all' ? 'all' : 'single';
+  assertGitRepoForCommit(resolvedRoot, tr);
+
+  if (body.confirm !== true) {
+    throwWithStatus(tr('viewer.commitConfirmRequired'), 400);
+  }
+
+  let existing = null;
+  if (mode === 'single') {
+    existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
+    if (
+      body.customMessage !== undefined &&
+      body.customMessage !== null &&
+      !String(body.customMessage).trim()
+    ) {
+      throwWithStatus(tr('viewer.commitEmptyMessage'), 400);
+    }
+  }
+
+  const lockKey = normalizeCommitLockKey(resolvedRoot);
+  if (ACTIVE_COMMIT_LOCKS.has(lockKey)) {
+    throwWithStatus(tr('viewer.commitInProgress'), 409);
+  }
+  ACTIVE_COMMIT_LOCKS.add(lockKey);
+  let result;
+  try {
+    result = executeTaskCommit(resolvedRoot, {
+      idOrCode: existing ? existing.code : null,
+      mode,
+      customMessage: mode === 'single' ? body.customMessage : null,
+      lang: effLang,
+    });
+  } finally {
+    ACTIVE_COMMIT_LOCKS.delete(lockKey);
+  }
+
+  if (!result.ok) {
+    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400);
+  }
+  return {
+    ok: true,
+    mode,
+    committed: result.committed || [],
+    preservedFiles: result.preservedFiles || [],
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
 }
@@ -1258,5 +1535,7 @@ module.exports = {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
 };

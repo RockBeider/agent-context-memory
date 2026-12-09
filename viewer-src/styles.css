@@ -876,11 +876,55 @@ button, input, select, textarea {
 .list-filter-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px;
   padding: 10px 12px 6px;
   background: var(--bg);
   flex-shrink: 0;
+}
+
+.filter-chips-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.view-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  gap: 2px;
+}
+
+.view-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-mode-btn:hover {
+  color: var(--fg);
+}
+
+.view-mode-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
 }
 
 .filter-chip {
@@ -979,6 +1023,165 @@ button, input, select, textarea {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.record-line-1-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tree-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tree-toggle-btn:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.task-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.subtask-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 11px;
+  padding-left: 11px;
+  border-left: 2px solid var(--border);
+}
+
+.subtask-card {
+  padding: 8px 10px;
+}
+
+.subtask-card.is-group-context {
+  opacity: 0.78;
+  background: var(--surface-elevated);
+}
+
+.subtask-card.is-group-context.selected {
+  opacity: 1;
+  background: var(--primary-soft);
+}
+
+.subtask-index-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--subtle);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  padding: 0 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.parent-code-pill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--tone-info-fg);
+  background: var(--tone-info-bg);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.progress-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.progress-badge.is-complete {
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-dot);
+  color: var(--tone-success-fg);
+}
+
+.progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 160ms ease;
+}
+
+.progress-fill.is-complete {
+  background: var(--tone-success-dot);
+}
+
+.virtual-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  cursor: pointer;
+  outline: none;
+}
+
+.virtual-group-header:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.virtual-group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.virtual-group-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg);
+}
+
+.virtual-group-title {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .source-pill {
@@ -1129,6 +1332,124 @@ button, input, select, textarea {
 .doc-header {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
+}
+
+.parent-breadcrumb-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.parent-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.parent-breadcrumb:hover:not(.is-static) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.parent-breadcrumb.is-static {
+  cursor: default;
+}
+
+.parent-breadcrumb-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.all-subtasks-done-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--tone-success-dot);
+  background: var(--tone-success-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.all-subtasks-done-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tone-success-fg);
+}
+
+.all-subtasks-done-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--tone-success-fg);
+}
+
+.all-subtasks-done-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.subtask-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.subtask-section-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.subtask-row:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+
+.subtask-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .doc-title {
@@ -1597,6 +1918,24 @@ button, input, select, textarea {
   background: var(--surface-elevated);
 }
 
+.field-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 480px) {
+  .field-row-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.field-hint {
+  font-size: 11px;
+  color: var(--subtle);
+  line-height: 1.4;
+}
+
 .modal-foot {
   display: flex;
   justify-content: flex-end;
@@ -1695,4 +2034,84 @@ button, input, select, textarea {
   .prop-row:nth-child(odd) {
     border-right: 1px solid var(--border);
   }
+}
+
+/* ---- Ready 태스크 커밋 UI ---- */
+.task-commit-bar {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.ready-commit-bar {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.commit-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  background: var(--surface-elevated);
+}
+.commit-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+}
+.commit-status-badge {
+  min-width: 22px;
+  text-align: center;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+  font-weight: 600;
+}
+.commit-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.commit-group-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--surface-elevated);
+}
+.commit-group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.commit-group-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.commit-group-header {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg);
+  word-break: break-word;
+}
+.commit-msg-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
 }

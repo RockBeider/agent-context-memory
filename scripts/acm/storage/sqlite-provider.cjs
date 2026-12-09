@@ -29,7 +29,7 @@ const {
 const { isTaskDeletable } = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 function normalizeStringArray(value) {
   if (Array.isArray(value)) {
@@ -156,6 +156,7 @@ function hydrateTask(row) {
     targets: parseJsonArraySafe(row.targets_json),
     owner: row.owner || '',
     groupName: row.group_name || '',
+    parentUid: row.parent_uid || null,
     leaseOwner: row.lease_owner || null,
     leaseExpiresAt: row.lease_expires_at || null,
     commitSha: row.commit_sha || null,
@@ -289,6 +290,7 @@ class SqliteProvider {
         targets_json TEXT NOT NULL DEFAULT '[]',
         owner TEXT DEFAULT '',
         group_name TEXT DEFAULT '',
+        parent_uid TEXT DEFAULT NULL,
         lease_owner TEXT DEFAULT NULL,
         lease_expires_at TEXT DEFAULT NULL,
         commit_sha TEXT DEFAULT NULL,
@@ -376,6 +378,7 @@ class SqliteProvider {
 
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived_at);
+      CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_uid);
       CREATE INDEX IF NOT EXISTS idx_patterns_archived ON patterns(archived_at);
     `);
 
@@ -403,6 +406,7 @@ class SqliteProvider {
 
   _migrateSchema() {
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'last_accessed_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -537,7 +541,49 @@ class SqliteProvider {
   // Task CRUD & Lease
   // =========================================================================
 
-  listTasks({ status, includeDone = false, includeArchived = true, includeDeleted = false } = {}) {
+  _attachParentCodes(tasksOrTask) {
+    if (!tasksOrTask) return tasksOrTask;
+    const isArray = Array.isArray(tasksOrTask);
+    const list = isArray ? tasksOrTask : [tasksOrTask];
+    if (list.length === 0) return tasksOrTask;
+
+    const parentUids = Array.from(
+      new Set(list.map((t) => (t && t.parentUid ? String(t.parentUid).trim() : '')).filter(Boolean))
+    );
+    const uidToCode = new Map();
+    if (parentUids.length > 0) {
+      const placeholders = parentUids.map(() => '?').join(', ');
+      const rows = this.db
+        .prepare(`SELECT uid, code FROM tasks WHERE uid IN (${placeholders})`)
+        .all(...parentUids);
+      for (const r of rows) {
+        if (r && r.uid) {
+          uidToCode.set(r.uid, r.code);
+        }
+      }
+    }
+
+    const enriched = list.map((t) =>
+      t
+        ? {
+            ...t,
+            parentUid: t.parentUid || null,
+            parentCode: t.parentUid ? uidToCode.get(t.parentUid) || null : null,
+          }
+        : t
+    );
+    return isArray ? enriched : enriched[0];
+  }
+
+  listTasks({
+    status,
+    includeDone = false,
+    includeArchived = true,
+    includeDeleted = false,
+    parentUid,
+    parentCode,
+    groupName,
+  } = {}) {
     this.open();
     const clauses = [];
     const params = [];
@@ -555,13 +601,37 @@ class SqliteProvider {
       clauses.push("status != 'done'");
     }
 
+    const parentRef =
+      parentUid !== undefined && parentUid !== null && String(parentUid).trim()
+        ? String(parentUid).trim()
+        : parentCode !== undefined && parentCode !== null && String(parentCode).trim()
+          ? String(parentCode).trim()
+          : '';
+    if (parentRef) {
+      const parentTask = this._findByIdOrCode('tasks', 'TSK', parentRef, hydrateTask, {
+        includeDeleted: true,
+      });
+      if (!parentTask) {
+        return [];
+      }
+      clauses.push('parent_uid = ?');
+      params.push(parentTask.uid);
+    }
+
+    if (groupName !== undefined && groupName !== null && String(groupName).trim()) {
+      clauses.push('LOWER(TRIM(group_name)) = LOWER(?)');
+      params.push(String(groupName).trim());
+    }
+
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM tasks ${whereSql}`).all(...params);
-    return rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    const hydrated = rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    return this._attachParentCodes(hydrated);
   }
 
   getTask(idOrCode, options = {}) {
-    return this._findByIdOrCode('tasks', 'TSK', idOrCode, hydrateTask, options);
+    const task = this._findByIdOrCode('tasks', 'TSK', idOrCode, hydrateTask, options);
+    return this._attachParentCodes(task);
   }
 
   upsertTask(input, options = {}) {
@@ -629,6 +699,7 @@ class SqliteProvider {
       }
       this._bumpSeqIfNeeded('next_seq_tsk', code, 'TSK');
 
+      const lang = resolveLanguage(this.rootDir, options.lang);
       const owner =
         input.owner !== undefined ? String(input.owner).trim() : existing ? existing.owner : '';
       const groupName =
@@ -637,6 +708,60 @@ class SqliteProvider {
           : existing
             ? existing.groupName
             : '';
+
+      const rawParentProvided =
+        input.parentUid !== undefined
+          ? input.parentUid
+          : input.parentCode !== undefined
+            ? input.parentCode
+            : input.parent !== undefined
+              ? input.parent
+              : undefined;
+
+      let parentUid = existing ? existing.parentUid || null : null;
+      let parentCodeForFts = '';
+      if (rawParentProvided !== undefined) {
+        const trimmedParent =
+          rawParentProvided === null ? '' : String(rawParentProvided).trim();
+        if (!trimmedParent || trimmedParent.toLowerCase() === 'none') {
+          parentUid = null;
+        } else if (options.skipParentValidation) {
+          const foundParent = this._findByIdOrCode('tasks', 'TSK', trimmedParent, hydrateTask, {
+            includeDeleted: true,
+          });
+          parentUid = foundParent ? foundParent.uid : trimmedParent;
+          parentCodeForFts = foundParent ? foundParent.code : trimmedParent;
+        } else {
+          const parentTask = this._findByIdOrCode('tasks', 'TSK', trimmedParent, hydrateTask, {
+            includeDeleted: false,
+          });
+          if (!parentTask || parentTask.deletedAt) {
+            throw new Error(t('storage.parentTaskNotFound', { id: trimmedParent }, lang));
+          }
+          if (parentTask.uid === uid) {
+            throw new Error(t('storage.parentSelfReference', { code }, lang));
+          }
+          if (parentTask.parentUid) {
+            throw new Error(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+          }
+          if (existing) {
+            const childRow = this.db
+              .prepare('SELECT COUNT(*) AS c FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL')
+              .get(existing.uid);
+            if (childRow && Number(childRow.c) > 0) {
+              throw new Error(t('storage.parentHasChildrenCannotNest', { code }, lang));
+            }
+          }
+          parentUid = parentTask.uid;
+          parentCodeForFts = parentTask.code;
+        }
+      } else if (parentUid) {
+        const existingParent = this.db
+          .prepare('SELECT code FROM tasks WHERE uid = ?')
+          .get(parentUid);
+        parentCodeForFts = existingParent ? existingParent.code : '';
+      }
+
       const leaseOwner =
         input.leaseOwner !== undefined ? input.leaseOwner : existing ? existing.leaseOwner : null;
       const leaseExpiresAt =
@@ -684,9 +809,9 @@ class SqliteProvider {
         .prepare(
           `INSERT INTO tasks (
             uid, code, title, status, purpose, results_json, targets_json,
-            owner, group_name, lease_owner, lease_expires_at, commit_sha, completed_at, archived_at,
+            owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, completed_at, archived_at,
             scope, provenance, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
             code = excluded.code,
             title = excluded.title,
@@ -696,6 +821,7 @@ class SqliteProvider {
             targets_json = excluded.targets_json,
             owner = excluded.owner,
             group_name = excluded.group_name,
+            parent_uid = excluded.parent_uid,
             lease_owner = excluded.lease_owner,
             lease_expires_at = excluded.lease_expires_at,
             commit_sha = excluded.commit_sha,
@@ -716,6 +842,7 @@ class SqliteProvider {
           JSON.stringify(targets),
           owner,
           groupName,
+          parentUid,
           leaseOwner,
           leaseExpiresAt,
           commitSha,
@@ -729,7 +856,7 @@ class SqliteProvider {
         );
 
       const ftsBody = [purpose, ...results, ...targets, commitSha || ''].filter(Boolean).join('\n');
-      const ftsTags = [status, owner, groupName, ...targets].filter(Boolean).join(' ');
+      const ftsTags = [status, owner, groupName, parentCodeForFts, ...targets].filter(Boolean).join(' ');
       this._syncFts(uid, 'task', code, title, ftsBody, ftsTags, Boolean(deletedAt) || Boolean(archivedAt));
 
       return this.getTask(uid, { includeDeleted: true });
@@ -777,7 +904,26 @@ class SqliteProvider {
         );
       }
 
+      const childRows = this.db
+        .prepare('SELECT uid, code, status FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL')
+        .all(task.uid);
+      const activeChildren = childRows.filter((c) => !isTaskDeletable(c));
+      if (activeChildren.length > 0) {
+        throw new Error(
+          t(
+            'storage.taskDeleteActiveSubtasksBlocked',
+            { code: task.code, children: activeChildren.map((c) => c.code).join(', ') },
+            lang
+          )
+        );
+      }
+
       const now = options.deletedAt || new Date().toISOString();
+      if (childRows.length > 0) {
+        this.db
+          .prepare('UPDATE tasks SET parent_uid = NULL, updated_at = ? WHERE parent_uid = ? AND deleted_at IS NULL')
+          .run(now, task.uid);
+      }
       this.db
         .prepare(
           'UPDATE tasks SET deleted_at = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE uid = ?'
@@ -791,6 +937,7 @@ class SqliteProvider {
         leaseExpiresAt: null,
         updatedAt: now,
         deletedAt: now,
+        detachedSubtaskCodes: childRows.map((c) => c.code),
       };
     });
   }
@@ -1711,7 +1858,10 @@ class SqliteProvider {
 
       const counts = { tasks: 0, patterns: 0, adrs: 0, skipped: 0 };
 
-      for (const task of snapshot.tasks || []) {
+      const sortedTasks = [...(snapshot.tasks || [])].sort(
+        (a, b) => (a && (a.parentUid || a.parentCode) ? 1 : 0) - (b && (b.parentUid || b.parentCode) ? 1 : 0)
+      );
+      for (const task of sortedTasks) {
         if (
           strategy === 'skip' &&
           (this.getTask(task.uid, { includeDeleted: true }) ||
@@ -1720,7 +1870,7 @@ class SqliteProvider {
           counts.skipped += 1;
           continue;
         }
-        this.upsertTask(task, { skipValidation: true });
+        this.upsertTask(task, { skipValidation: true, skipParentValidation: true });
         counts.tasks += 1;
       }
 
