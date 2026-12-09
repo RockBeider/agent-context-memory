@@ -1002,6 +1002,132 @@ async function runTests() {
     );
     assert.strictEqual(cloudRoPush.result.isError, true, 'cloud_push must block readOnly=true');
 
+    // 3-11d. Phase 3: Global pattern store (scope:'global'), auto fallback get, and daemonless searchScope
+    const globalPatSave = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_pattern_save',
+          arguments: {
+            title: 'MCP Global Reusable Backoff',
+            category: 'resilience',
+            summary: 'Reusable global backoff pattern across projects',
+            solution: 'Exponential backoff with jitter',
+            tags: ['mcp-global-needle', 'backoff'],
+            scope: 'global',
+          },
+        },
+        66
+      )
+    );
+    assert.strictEqual(globalPatSave.saved, true);
+    assert.strictEqual(globalPatSave.scope, 'global');
+    assert.strictEqual(globalPatSave.pattern.scope, 'global');
+    const globalMcpCode = globalPatSave.pattern.code;
+
+    const globalPatGetExplicit = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_pattern_get', arguments: { idOrCode: globalMcpCode, scope: 'global' } },
+        67
+      )
+    );
+    assert.strictEqual(globalPatGetExplicit.source, 'global');
+    assert.strictEqual(globalPatGetExplicit.pattern.code, globalMcpCode);
+
+    const globalPatGetAuto = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_pattern_get', arguments: { idOrCode: globalMcpCode } },
+        68
+      )
+    );
+    assert.strictEqual(globalPatGetAuto.source, 'global');
+    assert.strictEqual(globalPatGetAuto.pattern.uid, globalPatSave.pattern.uid);
+
+    const searchGlobalOnly = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'mcp-global-needle', searchScope: 'global' } },
+        69
+      )
+    );
+    assert.strictEqual(searchGlobalOnly.searchScope, 'global');
+    assert.strictEqual(searchGlobalOnly.count, 1);
+    assert.strictEqual(searchGlobalOnly.results[0].source, 'global');
+
+    const searchWithGlobal = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'mcp-global-needle', includeGlobal: true } },
+        70
+      )
+    );
+    assert.strictEqual(searchWithGlobal.includeGlobal, true);
+    assert.ok(searchWithGlobal.results.some((r) => r.code === globalMcpCode));
+
+    const searchAllProjects = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'MultiWorkspace', searchScope: 'all' } },
+        71
+      )
+    );
+    assert.strictEqual(searchAllProjects.searchScope, 'all');
+    assert.ok(searchAllProjects.results.some((r) => r.code === taskBCode && r.source === 'mirror'));
+
+    const statusPhase3 = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, 72)
+    );
+    assert.strictEqual(statusPhase3.storage.isExternalDb, false);
+    assert.strictEqual(statusPhase3.globalStore.exists, true);
+    assert.ok(statusPhase3.globalStore.patterns.total >= 1);
+
+    // 3-11e. Phase 4: acm_viewer_data mirror/globalStore overview & cross-project scopes
+    const viewerOvP4 = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_viewer_data', arguments: { action: 'overview' } }, 73)
+    );
+    assert.strictEqual(viewerOvP4.storage.isExternalDb, false);
+    assert.ok(viewerOvP4.mirror && typeof viewerOvP4.mirror.enabled === 'boolean');
+    assert.strictEqual(viewerOvP4.globalStore.exists, true);
+    assert.ok(viewerOvP4.globalStore.patterns.total >= 1);
+
+    const viewerPatGlobal = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'patterns', scope: 'global' } },
+        74
+      )
+    );
+    assert.strictEqual(viewerPatGlobal.scope, 'global');
+    assert.ok(
+      viewerPatGlobal.items.some((p) => p.code === globalMcpCode && p.source === 'global'),
+      'acm_viewer_data items scope=global must return global pattern'
+    );
+
+    const viewerPatAll = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'patterns', scope: 'all_projects' } },
+        75
+      )
+    );
+    assert.strictEqual(viewerPatAll.scope, 'all_projects');
+    assert.ok(viewerPatAll.items.some((p) => p.code === globalMcpCode && p.source === 'global'));
+
+    const viewerSearchCross = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'search', query: 'MultiWorkspace', scope: 'all_projects' } },
+        76
+      )
+    );
+    assert.strictEqual(viewerSearchCross.scope, 'all_projects');
+    assert.ok(
+      viewerSearchCross.items.some((i) => i.code === taskBCode && i.source === 'mirror'),
+      'acm_viewer_data search scope=all_projects must surface cross-project mirror task'
+    );
+
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping
     const unknownToolResp = await client.sendRequest(
       'tools/call',

@@ -20,7 +20,9 @@ const {
   isNodeSqliteAvailable,
   loadNodeSqlite,
   loadConfig,
+  resolveStoragePath,
   resolveDbPath,
+  isExternalDbPath,
   resolveDefaultAuthor,
   normalizeRetentionConfig,
 } = require('./config.cjs');
@@ -226,8 +228,9 @@ class SqliteProvider {
     this.rootDir = path.resolve(rootDir || process.cwd());
     this.config = options.config || loadConfig(this.rootDir);
     this.dbPath = options.dbPath
-      ? path.resolve(this.rootDir, options.dbPath)
+      ? resolveStoragePath(this.rootDir, options.dbPath)
       : resolveDbPath(this.rootDir, this.config);
+    this.isExternalDb = isExternalDbPath(this.rootDir, this.dbPath);
     this.providerName = 'sqlite';
     this.db = null;
     this._inTx = false;
@@ -236,7 +239,15 @@ class SqliteProvider {
   open() {
     if (this.db) return this;
 
-    fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    const dbDir = path.dirname(this.dbPath);
+    if (this.isExternalDb) {
+      fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(dbDir, 0o700);
+      } catch (_) {}
+    } else {
+      fs.mkdirSync(dbDir, { recursive: true });
+    }
     const sqlite = loadNodeSqlite();
     if (!sqlite) {
       throw new Error(t('storage.sqliteRequired', { version: process.version }));
@@ -863,7 +874,13 @@ class SqliteProvider {
   // Pattern CRUD & Versioning
   // =========================================================================
 
-  listPatterns({ category, includeSuperseded = false, includeArchived = false, includeDeleted = false } = {}) {
+  listPatterns({
+    category,
+    scope,
+    includeSuperseded = false,
+    includeArchived = false,
+    includeDeleted = false,
+  } = {}) {
     this.open();
     const clauses = [];
     const params = [];
@@ -883,6 +900,10 @@ class SqliteProvider {
       clauses.push('LOWER(category) LIKE ?');
       params.push(`%${String(category).trim().toLowerCase()}%`);
     }
+    if (scope) {
+      clauses.push('LOWER(scope) = ?');
+      params.push(String(scope).trim().toLowerCase());
+    }
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM patterns ${whereSql}`).all(...params);
@@ -891,6 +912,59 @@ class SqliteProvider {
 
   getPattern(idOrCode, options = {}) {
     return this._findByIdOrCode('patterns', 'P', idOrCode, hydratePattern, options);
+  }
+
+  deletePattern(idOrCode, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    return this._runInTx(() => {
+      const pattern = this.getPattern(idOrCode);
+      if (!pattern || pattern.deletedAt) {
+        throw new Error(t('dbCli.notFound', { id: idOrCode }, lang));
+      }
+
+      const now = options.deletedAt || new Date().toISOString();
+      this.db
+        .prepare('UPDATE patterns SET deleted_at = ?, updated_at = ? WHERE uid = ?')
+        .run(now, now, pattern.uid);
+      this.db.prepare('DELETE FROM memory_fts WHERE uid = ?').run(pattern.uid);
+
+      if (pattern.supersedesUid) {
+        const prev = this.getPattern(pattern.supersedesUid);
+        if (prev && !prev.deletedAt && !prev.archivedAt) {
+          const stillSuperseded = Boolean(
+            this.db
+              .prepare('SELECT 1 FROM patterns WHERE supersedes_uid = ? AND deleted_at IS NULL')
+              .get(prev.uid)
+          );
+          if (!stillSuperseded) {
+            const ftsBody = [
+              prev.category,
+              prev.summary,
+              prev.symptom,
+              prev.solution,
+              ...(prev.relatedFiles || []),
+            ]
+              .filter(Boolean)
+              .join('\n');
+            const ftsTags = [
+              prev.category,
+              prev.author,
+              ...(prev.tags || []),
+              ...(prev.relatedFiles || []),
+            ]
+              .filter(Boolean)
+              .join(' ');
+            this._syncFts(prev.uid, 'pattern', prev.code, prev.title, ftsBody, ftsTags, false);
+          }
+        }
+      }
+
+      return {
+        ...pattern,
+        updatedAt: now,
+        deletedAt: now,
+      };
+    });
   }
 
   upsertPattern(input) {
@@ -1406,6 +1480,7 @@ class SqliteProvider {
       provider: 'sqlite',
       idFormat: 'short-id',
       dbPath: this.dbPath,
+      isExternalDb: this.isExternalDb,
       dbSizeBytes,
       schemaVersion: meta.schema_version || SCHEMA_VERSION,
       workspaceId: meta.workspace_id || '',

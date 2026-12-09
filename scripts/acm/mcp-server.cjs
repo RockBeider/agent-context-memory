@@ -12,7 +12,13 @@ const readline = require('readline');
 const { fileURLToPath } = require('url');
 const { ACM_MANIFEST, detectLegacyHostInstallation } = require('./acm-manifest.cjs');
 const { composeMcpInstructions } = require('./rule-composer.cjs');
-const { loadConfig } = require('./storage/config.cjs');
+const { loadConfig, resolveGlobalStoreDir, resolveDefaultAuthor } = require('./storage/config.cjs');
+const {
+  openGlobalStore,
+  shouldAllowImplicitGlobalFallback,
+  normalizeSearchScope,
+  searchAcrossScopes,
+} = require('./storage/global-store.cjs');
 const {
   loadRegisteredWorkspaces,
   registerWorkspace,
@@ -89,7 +95,7 @@ const TOOLS = [
   {
     name: 'acm_search',
     description:
-      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering and token budget packing.',
+      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and token budget packing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -101,6 +107,21 @@ const TOOLS = [
           type: 'string',
           enum: ['all', 'task', 'pattern', 'adr'],
           description: 'Filter search scope by record kind (default: all).',
+        },
+        searchScope: {
+          type: 'string',
+          enum: ['project', 'global', 'all'],
+          description:
+            'Search scope: "project" (current workspace, default), "global" (~/.acm/global/ reusable patterns), or "all" (daemonless cross-project search across current workspace, ~/.acm/global/, and ~/.acm/mirrors/*).',
+        },
+        includeGlobal: {
+          type: 'boolean',
+          description:
+            'Include ~/.acm/global/ patterns alongside current project search (default: false; automatically true when searchScope is "global" or "all").',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional projectId or project name filter when searchScope is "all".',
         },
         limit: {
           type: 'integer',
@@ -289,8 +310,9 @@ const TOOLS = [
         },
         scope: {
           type: 'string',
-          enum: ['shared', 'local'],
-          description: 'Record sharing scope (default: shared).',
+          enum: ['shared', 'local', 'global'],
+          description:
+            'Record sharing scope (default: shared; use "global" to save reusable cross-project patterns into ~/.acm/global/).',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -300,13 +322,20 @@ const TOOLS = [
   },
   {
     name: 'acm_pattern_get',
-    description: 'Retrieve a specific learned pattern record by UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
+    description:
+      'Retrieve a specific learned pattern record by UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
     inputSchema: {
       type: 'object',
       properties: {
         idOrCode: {
           type: 'string',
           description: 'Pattern UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
+        },
+        scope: {
+          type: 'string',
+          enum: ['auto', 'project', 'global'],
+          description:
+            'Lookup scope: "auto" (project first, fallback to ~/.acm/global/, default), "project", or "global".',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -460,6 +489,11 @@ const TOOLS = [
           type: 'string',
           description: 'Optional search query to pre-filter records.',
         },
+        scope: {
+          type: 'string',
+          enum: ['project', 'global', 'all', 'all_projects', 'all-projects'],
+          description: 'Optional pattern/search scope (project, global, all, all_projects).',
+        },
         readOnly: {
           type: 'boolean',
           description: 'Disable lightweight write controls in the UI (default: false).',
@@ -515,6 +549,10 @@ const TOOLS = [
         status: {
           type: 'string',
           description: 'Task status filter for items action.',
+        },
+        scope: {
+          type: 'string',
+          description: 'Optional scope filter for items/search/detail (project, global, all, all_projects).',
         },
         query: {
           type: 'string',
@@ -834,6 +872,7 @@ function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
 function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
   const tab = args.tab || 'tasks';
   const status = args.status || 'all';
+  const scope = args.scope || 'project';
   const query = typeof args.query === 'string' ? args.query.trim() : '';
   const readOnly = Boolean(args.readOnly);
   const overview = getViewerOverview(effectiveRootDir, { lang });
@@ -841,12 +880,14 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
     ? searchViewerItems(effectiveRootDir, {
         query,
         kind: tab === 'archive' ? 'archive' : 'all',
+        scope,
         limit: 100,
         lang,
       })
     : listViewerItems(effectiveRootDir, {
         tab,
         status,
+        scope,
         limit: 100,
         lang,
       });
@@ -883,6 +924,7 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
       readOnly,
       tab,
       status,
+      scope: listRes.scope || scope,
       query,
       overview,
       items: listRes.items,
@@ -1137,6 +1179,7 @@ function executeToolCall(name, rawArgs, ctx) {
         data = listViewerItems(viewerReadRoot, {
           tab: args.tab || 'tasks',
           status: args.status || 'all',
+          scope: args.scope || 'project',
           limit: args.limit !== undefined ? Number(args.limit) : 200,
           lang: viewerReadLang,
         });
@@ -1145,6 +1188,7 @@ function executeToolCall(name, rawArgs, ctx) {
         data = searchViewerItems(viewerReadRoot, {
           query: args.query || '',
           kind: args.kind || 'all',
+          scope: args.scope || 'project',
           limit: args.limit !== undefined ? Number(args.limit) : 50,
           lang: viewerReadLang,
         });
@@ -1155,6 +1199,7 @@ function executeToolCall(name, rawArgs, ctx) {
           item: getViewerItemDetail(viewerReadRoot, {
             kind: args.kind || '',
             idOrCode: args.idOrCode || '',
+            scope: args.scope || 'auto',
             lang: viewerReadLang,
           }),
         };
@@ -1179,6 +1224,83 @@ function executeToolCall(name, rawArgs, ctx) {
       text: JSON.stringify(data, null, 2),
       structuredContent: data,
     };
+  }
+
+  if (name === 'acm_pattern_save' && String(args.scope || '').trim().toLowerCase() === 'global') {
+    const payload = pickDefined(args, [
+      'title',
+      'category',
+      'summary',
+      'symptom',
+      'solution',
+      'relatedFiles',
+      'tags',
+      'supersedesCode',
+      'supersedesUid',
+      'author',
+    ]);
+    const gs = openGlobalStore({
+      lang: effectiveLang,
+      defaultAuthor: resolveDefaultAuthor(loadConfig(effectiveRootDir)),
+    });
+    try {
+      const pattern = gs.upsertPattern({ ...payload, scope: 'global' });
+      return {
+        saved: true,
+        scope: 'global',
+        storePath: gs.storePath,
+        pattern,
+      };
+    } finally {
+      gs.close();
+    }
+  }
+
+  if (name === 'acm_pattern_get' && String(args.scope || '').trim().toLowerCase() === 'global') {
+    const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
+    if (!idOrCode) {
+      throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
+    }
+    const gs = openGlobalStore({ lang: effectiveLang });
+    try {
+      const pattern = gs.getPattern(idOrCode);
+      if (!pattern || pattern.deletedAt) {
+        throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+      }
+      return { pattern, source: 'global' };
+    } finally {
+      gs.close();
+    }
+  }
+
+  if (name === 'acm_search') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      throw new Error(effectiveTr('dbCli.missingArg', { arg: 'query' }));
+    }
+    const { searchScope, includeGlobal } = normalizeSearchScope(args.searchScope, {
+      includeGlobal: Boolean(args.includeGlobal),
+      lang: effectiveLang,
+    });
+    if (searchScope !== 'project' || includeGlobal) {
+      const res = searchAcrossScopes(effectiveRootDir, query, {
+        kind: args.kind || 'all',
+        limit: args.limit !== undefined ? Number(args.limit) : 10,
+        tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
+        searchScope,
+        includeGlobal,
+        projectFilter: args.projectId ? String(args.projectId).trim() : null,
+        lang: effectiveLang,
+      });
+      return {
+        query,
+        searchScope: res.searchScope,
+        includeGlobal: res.includeGlobal,
+        count: res.count,
+        sources: res.sources,
+        results: res.results,
+      };
+    }
   }
 
   const config = loadConfig(effectiveRootDir);
@@ -1234,6 +1356,25 @@ function executeToolCall(name, rawArgs, ctx) {
             command: 'npx agent-context-memory update',
           };
         }
+        payload.storage = {
+          provider: stats.provider,
+          dbPath: stats.dbPath || null,
+          isExternalDb: Boolean(stats.isExternalDb),
+        };
+        let globalStoreSummary = {
+          exists: false,
+          path: resolveGlobalStoreDir(),
+          patterns: { total: 0, active: 0, superseded: 0, archived: 0 },
+        };
+        if (shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
+          const gs = openGlobalStore({ lang: effectiveLang });
+          try {
+            globalStoreSummary = gs.getStats();
+          } finally {
+            gs.close();
+          }
+        }
+        payload.globalStore = globalStoreSummary;
         if (stats.provider === 'sqlite' && typeof store.getLastSyncCommit === 'function') {
           payload.lastSyncCommit = store.getLastSyncCommit() || null;
           payload.lastOnlineSync =
@@ -1256,6 +1397,7 @@ function executeToolCall(name, rawArgs, ctx) {
         });
         return {
           query,
+          searchScope: 'project',
           count: results.length,
           results,
         };
@@ -1380,6 +1522,12 @@ function executeToolCall(name, rawArgs, ctx) {
       }
 
       case 'acm_pattern_save': {
+        if (
+          args.scope !== undefined &&
+          !['shared', 'local', 'global'].includes(String(args.scope).trim().toLowerCase())
+        ) {
+          throw new Error(effectiveTr('dbCli.invalidScope', { scope: args.scope }));
+        }
         const payload = pickDefined(args, [
           'title',
           'category',
@@ -1405,11 +1553,26 @@ function executeToolCall(name, rawArgs, ctx) {
         if (!idOrCode) {
           throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
         }
-        const pattern = store.getPattern(idOrCode);
-        if (!pattern || pattern.deletedAt) {
-          throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+        const lookupScope = args.scope ? String(args.scope).trim().toLowerCase() : 'auto';
+        if (!['auto', 'project', 'global'].includes(lookupScope)) {
+          throw new Error(effectiveTr('dbCli.invalidScope', { scope: args.scope }));
         }
-        return { pattern };
+        const pattern = store.getPattern(idOrCode);
+        if (pattern && !pattern.deletedAt) {
+          return { pattern, source: 'project' };
+        }
+        if (lookupScope === 'auto' && shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
+          const gs = openGlobalStore({ lang: effectiveLang });
+          try {
+            const gPattern = gs.getPattern(idOrCode);
+            if (gPattern && !gPattern.deletedAt) {
+              return { pattern: gPattern, source: 'global' };
+            }
+          } finally {
+            gs.close();
+          }
+        }
+        throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
       }
 
       case 'acm_adr_add': {
