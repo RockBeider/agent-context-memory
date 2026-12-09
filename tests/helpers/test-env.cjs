@@ -60,6 +60,7 @@ const DB_COMMANDS = new Set([
   'sync',
   'compact',
   'config',
+  'mirror',
   'stats',
 ]);
 
@@ -355,10 +356,13 @@ function parseCliArgs(argv = []) {
   let backupBranch = null;
   let backupRemote = null;
   let restoreBackup = null;
+  let restoreMirror = null;
   let noRestoreBackup = false;
+  let purgeMirror;
   let ruleFile = null;
   let agent = null;
   let storage = null;
+  let externalDb = null;
   let markdownProjection;
   let mirror;
   let scrub;
@@ -381,8 +385,23 @@ function parseCliArgs(argv = []) {
       dryRun = true;
     } else if (arg === '--no-backup') {
       noBackup = true;
+    } else if (arg === '--purge-mirror') {
+      purgeMirror = true;
+    } else if (arg === '--no-purge-mirror') {
+      purgeMirror = false;
     } else if (arg === '--no-restore-backup') {
       noRestoreBackup = true;
+    } else if (arg.startsWith('--restore-mirror=')) {
+      const val = arg.slice('--restore-mirror='.length).trim();
+      restoreMirror = val || true;
+    } else if (arg === '--restore-mirror') {
+      const next = argv[i + 1] ? String(argv[i + 1]) : '';
+      if (next && !next.startsWith('-')) {
+        restoreMirror = next;
+        i += 1;
+      } else {
+        restoreMirror = true;
+      }
     } else if (arg.startsWith('--restore-backup=')) {
       const val = arg.slice('--restore-backup='.length);
       restoreBackup = val || true;
@@ -460,6 +479,21 @@ function parseCliArgs(argv = []) {
       } else {
         agent = '';
       }
+    } else if (arg.startsWith('--external-db=')) {
+      const val = arg.slice('--external-db='.length).trim();
+      externalDb = val || true;
+    } else if (arg === '--external-db') {
+      const next = argv[i + 1] ? String(argv[i + 1]) : '';
+      if (
+        next &&
+        !next.startsWith('-') &&
+        (/\.(db|sqlite|sqlite3)$/i.test(next) || next.startsWith('~/') || next.startsWith('~\\'))
+      ) {
+        externalDb = next;
+        i += 1;
+      } else {
+        externalDb = true;
+      }
     } else if (arg.startsWith('--storage=')) {
       storage = arg.slice('--storage='.length);
     } else if (arg === '--storage') {
@@ -490,10 +524,13 @@ function parseCliArgs(argv = []) {
     backupBranch,
     backupRemote,
     restoreBackup,
+    restoreMirror,
     noRestoreBackup,
+    purgeMirror,
     ruleFile,
     agent,
     storage,
+    externalDb,
     markdownProjection,
     mirror,
     scrub,
@@ -513,17 +550,21 @@ function isImplicitInitInvocation(firstArg, cwd) {
     firstArg === '-l' ||
     firstArg === '--lang' ||
     firstArg === '--storage' ||
+    firstArg === '--external-db' ||
     firstArg === '--markdown-projection' ||
     firstArg === '--no-markdown-projection' ||
     firstArg === '--non-interactive' ||
     firstArg === '--restore-backup' ||
+    firstArg === '--restore-mirror' ||
     firstArg === '--no-restore-backup' ||
     firstArg === '--backup-branch' ||
     firstArg === '--backup-remote' ||
     firstArg.startsWith('--rule-file=') ||
     firstArg.startsWith('--agent=') ||
     firstArg.startsWith('--storage=') ||
+    firstArg.startsWith('--external-db=') ||
     firstArg.startsWith('--restore-backup=') ||
+    firstArg.startsWith('--restore-mirror=') ||
     firstArg.startsWith('--backup-branch=') ||
     firstArg.startsWith('--backup-remote=') ||
     firstArg.startsWith('--lang=') ||
@@ -602,10 +643,12 @@ async function runAcmInProcess(args = [], cwd = process.cwd(), options = {}) {
           nonInteractive: parsed.nonInteractive,
           lang: effectiveLang,
           storage,
+          externalDb: parsed.externalDb,
           markdownProjection: parsed.markdownProjection,
           mirror: parsed.mirror,
           scrub: parsed.scrub,
           restoreBackup: parsed.restoreBackup,
+          restoreMirror: parsed.restoreMirror,
           noRestoreBackup: parsed.noRestoreBackup,
           backupBranch: parsed.backupBranch,
           backupRemote: parsed.backupRemote,
@@ -634,6 +677,7 @@ async function runAcmInProcess(args = [], cwd = process.cwd(), options = {}) {
           mirror: parsed.mirror,
           scrub: parsed.scrub,
           storage: parsed.storage ? normalizeStorageProvider(parsed.storage) : null,
+          externalDb: parsed.externalDb,
           lang: effectiveLang,
           silent: false,
         });
@@ -689,6 +733,7 @@ async function runAcmInProcess(args = [], cwd = process.cwd(), options = {}) {
           backupBranch: parsed.backupBranch,
           backupRemote: parsed.backupRemote,
           ruleFile: parsed.ruleFile,
+          purgeMirror: parsed.purgeMirror,
           lang: effectiveLang,
         });
         if (result && result.reason === 'self_repository') {

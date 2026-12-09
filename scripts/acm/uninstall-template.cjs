@@ -13,7 +13,14 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { ACM_MANIFEST, isSelfAcmRepository } = require('./acm-manifest.cjs');
-const { resolveMetaPath } = require('./storage/config.cjs');
+const { resolveMetaPath, resolveConfigPath, loadConfig } = require('./storage/config.cjs');
+const {
+  inspectMirrorStatus,
+  findMatchingMirrors,
+  purgeMirror,
+  isTempDirectoryPath,
+  hasExplicitMirrorTarget,
+} = require('./storage/shadow-mirror.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
 const { loadClack } = require('./sync-agent-rules.cjs');
 const {
@@ -122,6 +129,67 @@ async function promptBackupConfirm(options = {}) {
   const selected = await clack.confirm({
     message: t('uninstall.backupConfirmPrompt', {}, lang),
     initialValue: true,
+    ...ioOpts,
+  });
+  if (clack.isCancel(selected)) {
+    return null;
+  }
+  return Boolean(selected);
+}
+
+function promptPurgeMirrorConfirmFallback(options = {}) {
+  const lang = options.lang || DEFAULT_LANGUAGE;
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: options.input || process.stdin,
+      output: options.output || process.stdout,
+    });
+    let answered = false;
+    rl.on('SIGINT', () => {
+      answered = true;
+      rl.close();
+      resolve(null);
+    });
+    rl.question(
+      t(
+        'uninstall.purgeMirrorFallback',
+        { projectId: options.projectId || '', dir: options.mirrorDir || '' },
+        lang
+      ),
+      (answer) => {
+        answered = true;
+        rl.close();
+        const trimmed = String(answer || '').trim().toLowerCase();
+        if (trimmed === 'y' || trimmed === 'yes') {
+          return resolve(true);
+        }
+        resolve(false);
+      }
+    );
+    rl.on('close', () => {
+      if (!answered) resolve(null);
+    });
+  });
+}
+
+async function promptPurgeMirrorConfirm(options = {}) {
+  const lang = options.lang || DEFAULT_LANGUAGE;
+  const clack = options.useClack === false ? null : await loadClack();
+  if (!clack) {
+    return promptPurgeMirrorConfirmFallback(options);
+  }
+
+  const ioOpts = {};
+  if (options.input) ioOpts.input = options.input;
+  if (options.output) ioOpts.output = options.output;
+
+  const selected = await clack.confirm({
+    message: t(
+      'uninstall.purgeMirrorPrompt',
+      { projectId: options.projectId || '', dir: options.mirrorDir || '' },
+      lang
+    ),
+    initialValue: false,
     ...ioOpts,
   });
   if (clack.isCancel(selected)) {
@@ -1061,8 +1129,50 @@ async function uninstall(targetPath = '.', options = {}) {
   );
   console.log('=======================================================');
 
+  // .agents/acm 삭제 전에 설정·미러 상태를 사전 수집해야 언인스톨 후에도 해당 프로젝트 미러 식별자를 잃지 않음
+  let preDeleteConfig = null;
+  const resolvedCfgPath = resolveConfigPath(targetDir);
+  if (fs.existsSync(resolvedCfgPath)) {
+    try {
+      preDeleteConfig = loadConfig(targetDir);
+    } catch (_) {
+      preDeleteConfig = null;
+    }
+  }
+  let mirrorTarget = null;
+  const allowMirrorProbe =
+    Boolean(options.purgeMirror) ||
+    hasExplicitMirrorTarget(preDeleteConfig, process.env) ||
+    !isTempDirectoryPath(targetDir);
+  if (allowMirrorProbe) {
+    try {
+      const mirrorStatus = inspectMirrorStatus(targetDir, {
+        config: preDeleteConfig,
+        allowTemp: Boolean(options.purgeMirror || hasExplicitMirrorTarget(preDeleteConfig, process.env)),
+      });
+      if (mirrorStatus && mirrorStatus.exists) {
+        mirrorTarget = {
+          projectId: mirrorStatus.projectId,
+          mirrorDir: mirrorStatus.mirrorDir,
+        };
+      } else {
+        const matched = findMatchingMirrors(targetDir, {
+          config: preDeleteConfig,
+          allowTemp: Boolean(options.purgeMirror || hasExplicitMirrorTarget(preDeleteConfig, process.env)),
+        });
+        if (matched.length > 0) {
+          mirrorTarget = {
+            projectId: matched[0].projectId,
+            mirrorDir: matched[0].mirrorDir,
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
   let effectiveNoBackup = Boolean(options.noBackup);
   let effectiveBackupTarget = explicitBackupTarget || DEFAULT_BACKUP_TARGET;
+  let effectivePurgeMirror = typeof options.purgeMirror === 'boolean' ? options.purgeMirror : false;
 
   if (!dryRun && !force && isInteractive) {
     const confirm = await promptConfirm(tr('uninstall.confirmPrompt'), {
@@ -1102,6 +1212,22 @@ async function uninstall(targetPath = '.', options = {}) {
         effectiveBackupTarget = 'local';
       }
     }
+
+    if (options.purgeMirror === undefined && mirrorTarget) {
+      const wantPurge = await promptPurgeMirrorConfirm({
+        lang,
+        useClack: options.useClack,
+        projectId: mirrorTarget.projectId,
+        mirrorDir: mirrorTarget.mirrorDir,
+        input: options.input,
+        output: options.output,
+      });
+      if (wantPurge === null) {
+        console.log(tr('uninstall.cancelled'));
+        return { success: false, cancelled: true };
+      }
+      effectivePurgeMirror = Boolean(wantPurge);
+    }
   }
 
   const context = {
@@ -1128,6 +1254,11 @@ async function uninstall(targetPath = '.', options = {}) {
     ruleActions: [],
     backups: [],
     gitBackup: null,
+    mirrorAction: null,
+    mirrorPurged: false,
+    mirrorPreserved: false,
+    mirrorProjectId: null,
+    mirrorDir: null,
   };
 
   // Pre-delete atomic backup: complete local/Git backup before removing any files or directories
@@ -1138,6 +1269,43 @@ async function uninstall(targetPath = '.', options = {}) {
   rollbackPackageJson(targetDir, options, stats, tr);
   rollbackGitIgnore(targetDir, options, stats, tr, createdGitignore, meta);
   await rollbackAgentRules(targetDir, { ...options, isInteractive }, stats, tr, lang, metaRuleFiles);
+
+  if (mirrorTarget && effectivePurgeMirror) {
+    if (dryRun) {
+      console.log(
+        tr('uninstall.dryMirrorPurge', {
+          projectId: mirrorTarget.projectId,
+          dir: mirrorTarget.mirrorDir,
+        })
+      );
+      stats.mirrorAction = 'dry_purge';
+    } else {
+      purgeMirror(mirrorTarget.projectId, { config: preDeleteConfig });
+      console.log(
+        tr('uninstall.mirrorPurged', {
+          projectId: mirrorTarget.projectId,
+          dir: mirrorTarget.mirrorDir,
+        })
+      );
+      stats.mirrorPurged = true;
+      stats.mirrorAction = 'purged';
+    }
+    stats.mirrorProjectId = mirrorTarget.projectId;
+    stats.mirrorDir = mirrorTarget.mirrorDir;
+  } else if (mirrorTarget) {
+    console.log(
+      tr('uninstall.mirrorPreserved', {
+        projectId: mirrorTarget.projectId,
+        dir: mirrorTarget.mirrorDir,
+      })
+    );
+    stats.mirrorPreserved = true;
+    stats.mirrorAction = 'preserved';
+    stats.mirrorProjectId = mirrorTarget.projectId;
+    stats.mirrorDir = mirrorTarget.mirrorDir;
+  } else if (effectivePurgeMirror) {
+    console.log(tr('uninstall.mirrorNotFound'));
+  }
 
   console.log('\n=======================================================');
   if (dryRun) {
@@ -1168,6 +1336,7 @@ function parseUninstallCliArgs(args = []) {
   let backupBranch = null;
   let backupRemote = null;
   let ruleFile = null;
+  let purgeMirror;
 
   for (let i = 0; i < args.length; i++) {
     const arg = String(args[i] || '');
@@ -1179,6 +1348,10 @@ function parseUninstallCliArgs(args = []) {
       nonInteractive = true;
     } else if (arg === '--no-backup') {
       noBackup = true;
+    } else if (arg === '--purge-mirror') {
+      purgeMirror = true;
+    } else if (arg === '--no-purge-mirror') {
+      purgeMirror = false;
     } else if (arg.startsWith('--backup-format=')) {
       backupFormat = arg.slice('--backup-format='.length);
     } else if (arg === '--backup-format') {
@@ -1243,6 +1416,7 @@ function parseUninstallCliArgs(args = []) {
     backupBranch,
     backupRemote,
     ruleFile,
+    purgeMirror,
     targetArg: positionals[0] || '.',
   };
 }
@@ -1271,6 +1445,7 @@ async function main() {
     backupBranch,
     backupRemote,
     ruleFile,
+    purgeMirror,
     targetArg,
   } = parseUninstallCliArgs(args);
 
@@ -1285,6 +1460,7 @@ async function main() {
       backupBranch,
       backupRemote,
       ruleFile,
+      purgeMirror,
       lang: parsedLang,
     });
     if (res && res.cancelled) {

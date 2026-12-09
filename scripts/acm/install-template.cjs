@@ -43,8 +43,18 @@ const {
   resolveMetaPath,
   loadConfig,
   saveConfig,
+  resolveStoragePath,
+  resolveDbPath,
+  isExternalDbPath,
 } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
+const {
+  findMatchingMirrors,
+  loadMirrorSnapshot,
+  syncToMirror,
+  listAllMirrors,
+} = require('./storage/shadow-mirror.cjs');
+const { resolveExternalDbOption } = require('./storage/global-store.cjs');
 const { importMarkdownToStore, projectTasksToMarkdown } = require('./storage/markdown-bridge.cjs');
 const {
   DEFAULT_LANGUAGE,
@@ -226,6 +236,9 @@ async function promptStorageProvider(options = {}) {
 }
 
 function formatBackupSourceLabel(backup, tr) {
+  if (backup && backup.source === 'mirror') {
+    return tr('install.backupSourceMirror');
+  }
   if (backup && backup.source === 'git') {
     return tr('install.backupSourceGit', { branch: backup.branch || DEFAULT_BACKUP_BRANCH });
   }
@@ -241,18 +254,26 @@ function discoverAllBackups(targetDir, options = {}) {
   const backupBranch = options.backupBranch || DEFAULT_BACKUP_BRANCH;
   const backupRemote = options.backupRemote || DEFAULT_BACKUP_REMOTE;
   const localBackups = discoverLocalBackups(targetDir);
+  const mirrorBackups = findMatchingMirrors(targetDir, {
+    allowTemp: Boolean(options.allowTempMirror),
+  });
   const gitBackups = discoverGitBackups(targetDir, {
     branch: backupBranch,
     remote: backupRemote,
     fetchRemote: Boolean(options.fetchRemote),
   });
 
-  const combined = [...localBackups, ...gitBackups];
+  const combined = [...localBackups, ...mirrorBackups, ...gitBackups];
   combined.sort((a, b) => {
     const ta = parseBackupTimestamp(a.name) || a.mtimeMs || 0;
     const tb = parseBackupTimestamp(b.name) || b.mtimeMs || 0;
     if (tb !== ta) return tb - ta;
-    if (a.source !== b.source) return a.source === 'local' ? -1 : 1;
+    if (a.source !== b.source) {
+      if (a.source === 'local') return -1;
+      if (b.source === 'local') return 1;
+      if (a.source === 'mirror') return -1;
+      if (b.source === 'mirror') return 1;
+    }
     return String(b.name || '').localeCompare(String(a.name || ''));
   });
   return combined;
@@ -261,6 +282,31 @@ function discoverAllBackups(targetDir, options = {}) {
 function loadBackupForRestore(targetDir, descriptor, lang = DEFAULT_LANGUAGE) {
   const tr = createTranslator(lang);
   try {
+    if (descriptor && descriptor.source === 'mirror') {
+      const loaded = loadMirrorSnapshot(descriptor.projectId, { env: process.env });
+      const configSnapshot = loaded.snapshot && loaded.snapshot.configSnapshot ? loaded.snapshot.configSnapshot : null;
+      return {
+        descriptor,
+        isMirror: true,
+        mirrorSnapshot: loaded.snapshot,
+        mirrorManifest: loaded.manifest,
+        recoveredFromHistory: Boolean(loaded.recoveredFromHistory),
+        inspected: {
+          storageProvider:
+            (configSnapshot && configSnapshot.storage && configSnapshot.storage.provider) ||
+            (loaded.snapshot && loaded.snapshot.storageProvider) ||
+            'sqlite',
+          language:
+            (configSnapshot && configSnapshot.language) ||
+            (loaded.manifest && loaded.manifest.language) ||
+            null,
+          counts: loaded.counts,
+          scrubbed: Boolean(loaded.snapshot && loaded.snapshot.scrubbed),
+          fileCount: (loaded.counts && loaded.counts.total) || 0,
+        },
+      };
+    }
+
     let entries;
     if (descriptor.source === 'git') {
       const buf = readGitBackupBuffer(targetDir, descriptor);
@@ -281,8 +327,51 @@ function resolveRestoreSelection(targetDir, restoreSpec, options = {}) {
   const backupBranch = options.backupBranch || DEFAULT_BACKUP_BRANCH;
   const backupRemote = options.backupRemote || DEFAULT_BACKUP_REMOTE;
 
-  if (restoreSpec === true || String(restoreSpec).trim().toLowerCase() === 'latest') {
-    const all = discoverAllBackups(targetDir, { backupBranch, backupRemote, fetchRemote: true });
+  const specStrRaw = restoreSpec === true ? 'latest' : String(restoreSpec || '').trim();
+  const lowerSpecRaw = specStrRaw.toLowerCase();
+
+  if (lowerSpecRaw === 'mirror' || lowerSpecRaw.startsWith('mirror:')) {
+    const explicitId = lowerSpecRaw.startsWith('mirror:') ? specStrRaw.slice('mirror:'.length).trim() : '';
+    let matchedMirror = null;
+    if (explicitId) {
+      const allMirrors = listAllMirrors();
+      const found = allMirrors.find((m) => m.projectId === explicitId);
+      if (found) {
+        matchedMirror = {
+          ...found,
+          source: 'mirror',
+          name: `mirror:${found.projectId}`,
+          format: 'mirror',
+          createdAt: found.updatedAt,
+          mtimeMs: found.updatedAt ? Date.parse(found.updatedAt) || 0 : 0,
+        };
+      } else {
+        matchedMirror = {
+          source: 'mirror',
+          projectId: explicitId,
+          name: `mirror:${explicitId}`,
+          format: 'mirror',
+          sizeBytes: 0,
+          mtimeMs: 0,
+        };
+      }
+    } else {
+      const matched = findMatchingMirrors(targetDir, { allowTemp: true });
+      matchedMirror = matched[0] || null;
+    }
+    if (!matchedMirror) {
+      throw new Error(tr('install.backupNotFound', { spec: specStrRaw }));
+    }
+    return loadBackupForRestore(targetDir, matchedMirror, lang);
+  }
+
+  if (restoreSpec === true || lowerSpecRaw === 'latest') {
+    const all = discoverAllBackups(targetDir, {
+      backupBranch,
+      backupRemote,
+      fetchRemote: true,
+      allowTempMirror: true,
+    });
     if (all.length === 0) {
       throw new Error(
         tr('install.backupNotFound', { spec: restoreSpec === true ? 'latest' : String(restoreSpec) })
@@ -291,8 +380,8 @@ function resolveRestoreSelection(targetDir, restoreSpec, options = {}) {
     return loadBackupForRestore(targetDir, all[0], lang);
   }
 
-  const specStr = String(restoreSpec || '').trim();
-  const lowerSpec = specStr.toLowerCase();
+  const specStr = specStrRaw;
+  const lowerSpec = lowerSpecRaw;
 
   if (lowerSpec === 'local') {
     const locals = discoverLocalBackups(targetDir);
@@ -1075,6 +1164,11 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   }
 
   const agentsDir = path.join(targetDir, '.agents');
+  const resolvedExternalDbPath = options.externalDbInfo ? options.externalDbInfo.dbPath : null;
+  const existedExternalDbBefore = Boolean(
+    resolvedExternalDbPath && fs.existsSync(resolvedExternalDbPath)
+  );
+  const hasExplicitExternalDbOverride = Boolean(resolvedExternalDbPath);
   const desiredStorage = options.storageProvider || (isNodeSqliteAvailable() ? 'sqlite' : 'markdown');
   const configPath = resolveConfigPath(targetDir);
   const hasExistingConfig = fs.existsSync(configPath);
@@ -1083,6 +1177,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     hasExistingConfig &&
     !force &&
     !options.explicitStorage &&
+    !hasExplicitExternalDbOverride &&
     options.markdownProjection === undefined;
 
   const targetStorage = preserveExistingConfig
@@ -1167,7 +1262,18 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     }
   }
 
-  const restoredCfg = restoreResult && restoreResult.restoredConfig ? restoreResult.restoredConfig : null;
+  const restoredMirrorCfg =
+    options.restorePlan &&
+    options.restorePlan.isMirror &&
+    options.restorePlan.mirrorSnapshot &&
+    options.restorePlan.mirrorSnapshot.configSnapshot
+      ? options.restorePlan.mirrorSnapshot.configSnapshot
+      : null;
+
+  const restoredCfg =
+    restoreResult && restoreResult.restoredConfig
+      ? restoreResult.restoredConfig
+      : restoredMirrorCfg;
   const configBase = restoredCfg ? { ...restoredCfg, ...(baseExisting || {}) } : baseExisting;
   const effectiveProjectionSetting =
     typeof options.markdownProjection === 'boolean'
@@ -1186,7 +1292,13 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   };
 
   let effectiveConfig;
-  if (preserveExistingConfig && !restoreResult && !hasExplicitMirrorOverride) {
+  if (
+    preserveExistingConfig &&
+    !restoreResult &&
+    !restoredMirrorCfg &&
+    !hasExplicitMirrorOverride &&
+    !hasExplicitExternalDbOverride
+  ) {
     effectiveConfig = baseExisting;
   } else {
     effectiveConfig = saveConfig(targetDir, {
@@ -1196,6 +1308,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
         ...((configBase && configBase.storage) || {}),
         provider: targetStorage,
         dbPath:
+          resolvedExternalDbPath ||
           (configBase && configBase.storage && configBase.storage.dbPath) ||
           '.agents/acm/local/memory.db',
         markdownProjection: effectiveProjectionSetting,
@@ -1230,11 +1343,81 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     effectiveConfig.storage && effectiveConfig.storage.markdownProjection
   );
   let migratedCounts = { tasks: 0, completedTasks: 0, patterns: 0, adrs: 0 };
-  if (effectiveStorage === 'sqlite' && isNodeSqliteAvailable()) {
-    const store = createMemoryStore(targetDir, { config: effectiveConfig, lang, skipProjection: true });
+  let mirrorRestoreResult = null;
+  if (options.restorePlan && options.restorePlan.isMirror && options.restorePlan.mirrorSnapshot) {
+    const store = createMemoryStore(targetDir, {
+      config: effectiveConfig,
+      lang,
+      skipProjection: true,
+      skipMirror: true,
+    });
+    try {
+      const importCounts = store.importSnapshot(options.restorePlan.mirrorSnapshot, 'replace', {
+        lang,
+        skipMirror: true,
+      });
+      if (effectiveStorage === 'sqlite' && effectiveMarkdownProjection) {
+        projectTasksToMarkdown(targetDir, store, { lang });
+      }
+      mirrorRestoreResult = {
+        projectId: options.restorePlan.descriptor.projectId,
+        recoveredFromHistory: Boolean(options.restorePlan.recoveredFromHistory),
+        scrubbed: Boolean(options.restorePlan.mirrorSnapshot.scrubbed),
+        counts: importCounts,
+        restoredCount:
+          (importCounts.tasks || 0) + (importCounts.patterns || 0) + (importCounts.adrs || 0),
+      };
+      if (!silent) {
+        console.log(
+          tr('install.mirrorRestored', {
+            projectId: mirrorRestoreResult.projectId,
+            tasks: importCounts.tasks || 0,
+            patterns: importCounts.patterns || 0,
+            adrs: importCounts.adrs || 0,
+          })
+        );
+      }
+    } finally {
+      store.close();
+    }
+  } else if (effectiveStorage === 'sqlite' && isNodeSqliteAvailable()) {
+    const prevLocalDbPath =
+      baseExisting && baseExisting.storage && baseExisting.storage.provider === 'sqlite'
+        ? resolveDbPath(targetDir, baseExisting)
+        : null;
+    const store = createMemoryStore(targetDir, {
+      config: effectiveConfig,
+      lang,
+      skipProjection: true,
+      skipMirror: true,
+    });
     try {
       const dbStats = store.getStats();
-      if (dbStats.tasks.total === 0 && dbStats.patterns.total === 0 && dbStats.adrs.total === 0) {
+      if (
+        resolvedExternalDbPath &&
+        !existedExternalDbBefore &&
+        prevLocalDbPath &&
+        path.resolve(prevLocalDbPath) !== path.resolve(resolvedExternalDbPath) &&
+        fs.existsSync(prevLocalDbPath)
+      ) {
+        const prevStore = createMemoryStore(targetDir, {
+          config: baseExisting,
+          lang,
+          skipProjection: true,
+          skipMirror: true,
+        });
+        let prevSnap;
+        try {
+          prevSnap = prevStore.exportSnapshot({ includeDeleted: true });
+        } finally {
+          prevStore.close();
+        }
+        store.importSnapshot(prevSnap, 'merge');
+      } else if (
+        dbStats.tasks.total === 0 &&
+        dbStats.patterns.total === 0 &&
+        dbStats.adrs.total === 0
+      ) {
         migratedCounts = importMarkdownToStore(targetDir, store);
         const migratedTotal =
           migratedCounts.tasks +
@@ -1246,6 +1429,13 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
         }
       } else if (effectiveMarkdownProjection) {
         projectTasksToMarkdown(targetDir, store, { lang });
+      }
+      if (resolvedExternalDbPath && !silent) {
+        if (existedExternalDbBefore) {
+          console.log(tr('install.externalDbReconnected', { path: resolvedExternalDbPath }));
+        } else {
+          console.log(tr('install.externalDbConfigured', { path: resolvedExternalDbPath }));
+        }
       }
     } finally {
       store.close();
@@ -1337,13 +1527,23 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
           },
           gitignoreEntries: mergedGitignoreEntries,
           packageScripts: mergedPackageScripts,
-          ...(options.restorePlan
+          ...(options.restorePlan && !options.restorePlan.isMirror
             ? {
                 restoredFromBackup: {
                   source: options.restorePlan.descriptor.source,
                   name: options.restorePlan.descriptor.name,
                   format: options.restorePlan.descriptor.format,
                   restoredCount: restoreResult ? restoreResult.restoredCount : 0,
+                },
+              }
+            : {}),
+          ...(mirrorRestoreResult
+            ? {
+                restoredFromMirror: {
+                  projectId: mirrorRestoreResult.projectId,
+                  recoveredFromHistory: mirrorRestoreResult.recoveredFromHistory,
+                  scrubbed: mirrorRestoreResult.scrubbed,
+                  counts: mirrorRestoreResult.counts,
                 },
               }
             : {}),
@@ -1355,6 +1555,28 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     );
   }
 
+  // 미러 기능이 활성화된 경우 초기 스냅샷 시딩(빈 덮어쓰기 보호 적용)
+  if (effectiveConfig && effectiveConfig.mirror && effectiveConfig.mirror.enabled !== false) {
+    try {
+      const seedStore = createMemoryStore(targetDir, {
+        config: effectiveConfig,
+        lang,
+        skipProjection: true,
+        skipMirror: true,
+      });
+      try {
+        syncToMirror(targetDir, seedStore, {
+          config: effectiveConfig,
+          lang,
+          allowEmptyOverwrite: false,
+          force: Boolean(mirrorRestoreResult),
+        });
+      } finally {
+        seedStore.close();
+      }
+    } catch (_) {}
+  }
+
   return {
     stats,
     hooksResult,
@@ -1363,9 +1585,18 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     pkgResult,
     gitignoreResult,
     storageProvider: effectiveStorage,
+    dbPath: effectiveConfig && effectiveConfig.storage ? effectiveConfig.storage.dbPath : null,
+    isExternalDb: Boolean(
+      effectiveConfig &&
+        effectiveConfig.storage &&
+        effectiveConfig.storage.provider === 'sqlite' &&
+        isExternalDbPath(targetDir, effectiveConfig.storage.dbPath)
+    ),
+    existedExternalDbBefore,
     markdownProjection: effectiveMarkdownProjection,
     migratedCounts,
     restoreResult,
+    mirrorRestoreResult,
   };
 }
 
@@ -1487,7 +1718,7 @@ async function install(targetPath = '.', options = {}) {
     fs.existsSync(path.join(targetDir, '.agents', 'acm', 'meta.json'));
 
   const isInteractive = isInteractiveTerminal(options);
-  const clack = isInteractive ? await loadClack() : null;
+  const clack = isInteractive && options.useClack !== false ? await loadClack() : null;
 
   let lang = null;
   if (options.lang) {
@@ -1504,7 +1735,43 @@ async function install(targetPath = '.', options = {}) {
     }
   }
 
+  const hasExternalDb =
+    options.externalDb !== undefined &&
+    options.externalDb !== null &&
+    options.externalDb !== false;
+  if (hasExternalDb) {
+    const errLang = normalizeLanguage(options.lang) || resolveLanguage(targetDir);
+    if (explicitStorage === 'markdown' || storageProvider === 'markdown') {
+      throw new Error(t('install.externalDbMarkdownConflict', {}, errLang));
+    }
+    if (!isNodeSqliteAvailable()) {
+      throw new Error(t('storage.sqliteRequired', { version: process.version }, errLang));
+    }
+    if (!explicitStorage) {
+      explicitStorage = 'sqlite';
+    }
+    storageProvider = 'sqlite';
+  }
+  const existingCfgForExt = fs.existsSync(resolveConfigPath(targetDir))
+    ? loadConfig(targetDir)
+    : null;
+  const externalDbInfo = hasExternalDb
+    ? resolveExternalDbOption(targetDir, options.externalDb, {
+        config: existingCfgForExt,
+        cwd: process.cwd(),
+      })
+    : null;
+
   let restorePlan = null;
+  let mirrorOption = options.mirror;
+  let scrubOption = options.scrub;
+  const effectiveRestoreSpec =
+    options.restoreBackup ||
+    (options.restoreMirror === true
+      ? 'mirror'
+      : typeof options.restoreMirror === 'string' && options.restoreMirror.trim()
+        ? `mirror:${options.restoreMirror.trim()}`
+        : null);
 
   if (clack) {
     const ioOpts = {};
@@ -1523,8 +1790,8 @@ async function install(targetPath = '.', options = {}) {
 
     const tr = createTranslator(lang);
 
-    if (options.restoreBackup && !options.noRestoreBackup) {
-      restorePlan = resolveRestoreSelection(targetDir, options.restoreBackup, {
+    if (effectiveRestoreSpec && !options.noRestoreBackup) {
+      restorePlan = resolveRestoreSelection(targetDir, effectiveRestoreSpec, {
         lang,
         backupBranch,
         backupRemote,
@@ -1541,6 +1808,7 @@ async function install(targetPath = '.', options = {}) {
         backupBranch,
         backupRemote,
         fetchRemote: true,
+        allowTempMirror: Boolean(process.env.ACM_HOME),
       });
       if (detectedBackups.length > 0) {
         const chosenBackup = await promptBackupRestore(detectedBackups, {
@@ -1580,6 +1848,21 @@ async function install(targetPath = '.', options = {}) {
         clack.log.warn(tr('install.storageFallbackMarkdownWarn', { version: process.version }), ioOpts);
         storageProvider = 'markdown';
       }
+    }
+
+    if (
+      typeof mirrorOption !== 'boolean' &&
+      typeof scrubOption !== 'boolean' &&
+      !isAlreadyInstalled &&
+      !(restorePlan && restorePlan.isMirror)
+    ) {
+      const pickedMirror = await promptMirrorPolicy({ ...options, ...ioOpts, lang, useClack: true });
+      if (pickedMirror === null) {
+        clack.cancel(tr('install.cancelled'), ioOpts);
+        return { success: false, cancelled: true };
+      }
+      mirrorOption = pickedMirror.enabled;
+      scrubOption = pickedMirror.autoScrub;
     }
 
     clack.log.info(
@@ -1634,18 +1917,35 @@ async function install(targetPath = '.', options = {}) {
       stats,
       pkgResult,
       storageProvider: finalStorage,
+      dbPath: finalDbPath,
+      isExternalDb: finalIsExternalDb,
+      existedExternalDbBefore: finalExistedExtDb,
       markdownProjection: finalProjection,
       migratedCounts,
       restoreResult,
+      mirrorRestoreResult,
     } = executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, true, {
       ...options,
+      mirror: mirrorOption,
+      scrub: scrubOption,
       lang,
       agents: resolvedAgents,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
+      externalDbInfo,
       restorePlan,
     });
     spin.stop(tr('install.spinnerStop'));
+
+    if (externalDbInfo) {
+      clack.log.info(
+        tr(
+          finalExistedExtDb ? 'install.externalDbReconnected' : 'install.externalDbConfigured',
+          { path: externalDbInfo.dbPath }
+        ),
+        ioOpts
+      );
+    }
 
     const migratedTotal =
       migratedCounts.tasks +
@@ -1657,13 +1957,20 @@ async function install(targetPath = '.', options = {}) {
     }
 
     const restoreSummaryLine =
-      restorePlan && restoreResult
-        ? `\n${tr('install.summaryBackupRestored', {
-            name: restorePlan.descriptor.name,
-            source: formatBackupSourceLabel(restorePlan.descriptor, tr),
-            count: restoreResult.restoredCount,
+      restorePlan && mirrorRestoreResult
+        ? `\n${tr('install.summaryMirrorRestored', {
+            projectId: mirrorRestoreResult.projectId,
+            tasks: mirrorRestoreResult.counts.tasks || 0,
+            patterns: mirrorRestoreResult.counts.patterns || 0,
+            adrs: mirrorRestoreResult.counts.adrs || 0,
           })}`
-        : '';
+        : restorePlan && restoreResult
+          ? `\n${tr('install.summaryBackupRestored', {
+              name: restorePlan.descriptor.name,
+              source: formatBackupSourceLabel(restorePlan.descriptor, tr),
+              count: restoreResult.restoredCount,
+            })}`
+          : '';
 
     clack.log.step(
       tr('install.summary', {
@@ -1689,11 +1996,14 @@ async function install(targetPath = '.', options = {}) {
       success: true,
       lang,
       storageProvider: finalStorage,
+      dbPath: finalDbPath,
+      isExternalDb: finalIsExternalDb,
       stats,
       gitAvailable: hasGit,
       agents: resolvedAgents,
       ruleFiles: targetRuleFiles,
       restoredFromBackup: restorePlan ? restorePlan.descriptor : null,
+      mirrorRestored: mirrorRestoreResult || null,
     };
   }
 
@@ -1711,8 +2021,8 @@ async function install(targetPath = '.', options = {}) {
   const tr = createTranslator(lang);
 
   let detectedBackupHintMsg = null;
-  if (options.restoreBackup && !options.noRestoreBackup) {
-    restorePlan = resolveRestoreSelection(targetDir, options.restoreBackup, {
+  if (effectiveRestoreSpec && !options.noRestoreBackup) {
+    restorePlan = resolveRestoreSelection(targetDir, effectiveRestoreSpec, {
       lang,
       backupBranch,
       backupRemote,
@@ -1722,6 +2032,7 @@ async function install(targetPath = '.', options = {}) {
       backupBranch,
       backupRemote,
       fetchRemote: true,
+      allowTempMirror: Boolean(process.env.ACM_HOME),
     });
     if (detectedBackups.length > 0) {
       const chosenBackup = await promptBackupRestore(detectedBackups, {
@@ -1741,6 +2052,7 @@ async function install(targetPath = '.', options = {}) {
       backupBranch,
       backupRemote,
       fetchRemote: false,
+      allowTempMirror: Boolean(process.env.ACM_HOME),
     });
     if (detectedBackups.length > 0) {
       const latest = detectedBackups[0];
@@ -1771,6 +2083,21 @@ async function install(targetPath = '.', options = {}) {
     } else {
       storageProvider = isNodeSqliteAvailable() ? 'sqlite' : 'markdown';
     }
+  }
+
+  if (
+    isInteractive &&
+    typeof mirrorOption !== 'boolean' &&
+    typeof scrubOption !== 'boolean' &&
+    !isAlreadyInstalled &&
+    !(restorePlan && restorePlan.isMirror)
+  ) {
+    const pickedMirror = await promptMirrorPolicy({ ...options, lang, useClack: false });
+    if (pickedMirror === null) {
+      return { success: false, cancelled: true };
+    }
+    mirrorOption = pickedMirror.enabled;
+    scrubOption = pickedMirror.autoScrub;
   }
 
   console.log('=======================================================');
@@ -1811,7 +2138,14 @@ async function install(targetPath = '.', options = {}) {
   const targetRuleFiles = resolvedTargets.ruleFiles;
   const resolvedAgents = resolvedTargets.agents;
 
-  const { stats, storageProvider: finalStorage, markdownProjection: finalProjection } = executeInstallSteps(
+  const {
+    stats,
+    storageProvider: finalStorage,
+    dbPath: finalDbPath,
+    isExternalDb: finalIsExternalDb,
+    markdownProjection: finalProjection,
+    mirrorRestoreResult,
+  } = executeInstallSteps(
     targetDir,
     targetRuleFiles,
     hasGit,
@@ -1819,10 +2153,13 @@ async function install(targetPath = '.', options = {}) {
     false,
     {
       ...options,
+      mirror: mirrorOption,
+      scrub: scrubOption,
       lang,
       agents: resolvedAgents,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
+      externalDbInfo,
       restorePlan,
     }
   );
@@ -1840,11 +2177,14 @@ async function install(targetPath = '.', options = {}) {
     success: true,
     lang,
     storageProvider: finalStorage,
+    dbPath: finalDbPath,
+    isExternalDb: finalIsExternalDb,
     stats,
     gitAvailable: hasGit,
     agents: resolvedAgents,
     ruleFiles: targetRuleFiles,
     restoredFromBackup: restorePlan ? restorePlan.descriptor : null,
+    mirrorRestored: mirrorRestoreResult || null,
   };
 }
 
@@ -2317,6 +2657,26 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     (baseLoadedConfig && baseLoadedConfig.storage && baseLoadedConfig.storage.provider) ||
     (isV1Only ? (isNodeSqliteAvailable() ? null : 'markdown') : isNodeSqliteAvailable() ? 'sqlite' : 'markdown');
 
+  const hasExternalDbOpt =
+    options.externalDb !== undefined &&
+    options.externalDb !== null &&
+    options.externalDb !== false;
+  if (hasExternalDbOpt) {
+    if (chosenStorage === 'markdown') {
+      throw new Error(tr('install.externalDbMarkdownConflict'));
+    }
+    if (!isNodeSqliteAvailable()) {
+      throw new Error(tr('storage.sqliteRequired', { version: process.version }));
+    }
+    chosenStorage = 'sqlite';
+  }
+  const externalDbInfo = hasExternalDbOpt
+    ? resolveExternalDbOption(resolvedTarget, options.externalDb, {
+        config: baseLoadedConfig,
+        cwd: process.cwd(),
+      })
+    : null;
+
   if (!chosenStorage) {
     if (isInteractive) {
       const pickedStorage = await promptStorageProvider({ ...options, lang: effectiveLang });
@@ -2531,15 +2891,53 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     } catch (_) {}
   }
 
+  const prevDbPathResolved =
+    baseLoadedConfig && chosenStorage === 'sqlite'
+      ? resolveDbPath(resolvedTarget, baseLoadedConfig)
+      : path.resolve(resolvedTarget, '.agents/acm/local/memory.db');
+  const nextDbPathValue = externalDbInfo
+    ? externalDbInfo.dbPath
+    : (baseLoadedConfig && baseLoadedConfig.storage && baseLoadedConfig.storage.dbPath) ||
+      '.agents/acm/local/memory.db';
+  const nextDbPathResolved = resolveStoragePath(resolvedTarget, nextDbPathValue);
+
+  let externalMigrationSnapshot = null;
+  if (
+    externalDbInfo &&
+    chosenStorage === 'sqlite' &&
+    isNodeSqliteAvailable() &&
+    path.resolve(prevDbPathResolved) !== path.resolve(nextDbPathResolved) &&
+    fs.existsSync(prevDbPathResolved) &&
+    !fs.existsSync(nextDbPathResolved)
+  ) {
+    const prevStore = createMemoryStore(resolvedTarget, {
+      config: {
+        ...(baseLoadedConfig || {}),
+        storage: {
+          ...((baseLoadedConfig && baseLoadedConfig.storage) || {}),
+          provider: 'sqlite',
+          dbPath: prevDbPathResolved,
+          markdownProjection: false,
+        },
+      },
+      lang: effectiveLang,
+      skipProjection: true,
+      skipMirror: true,
+    });
+    try {
+      externalMigrationSnapshot = prevStore.exportSnapshot({ includeDeleted: true });
+    } finally {
+      prevStore.close();
+    }
+  }
+
   const effectiveConfig = saveConfig(resolvedTarget, {
     ...(baseLoadedConfig || {}),
     language: (baseLoadedConfig && baseLoadedConfig.language) || effectiveLang,
     storage: {
       ...((baseLoadedConfig && baseLoadedConfig.storage) || {}),
       provider: chosenStorage,
-      dbPath:
-        (baseLoadedConfig && baseLoadedConfig.storage && baseLoadedConfig.storage.dbPath) ||
-        '.agents/acm/local/memory.db',
+      dbPath: nextDbPathValue,
       markdownProjection: Boolean(
         baseLoadedConfig && baseLoadedConfig.storage && baseLoadedConfig.storage.markdownProjection
       ),
@@ -2549,6 +2947,33 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
       ...(mirrorDecision || {}),
     },
   });
+
+  if (externalMigrationSnapshot && externalDbInfo) {
+    const destStore = createMemoryStore(resolvedTarget, {
+      config: effectiveConfig,
+      lang: effectiveLang,
+      skipProjection: true,
+      skipMirror: true,
+    });
+    try {
+      const migCounts = destStore.importSnapshot(externalMigrationSnapshot, 'merge');
+      if (!silent) {
+        console.log(
+          tr('install.externalDbMigrated', {
+            from: prevDbPathResolved,
+            to: nextDbPathResolved,
+            tasks: migCounts.tasks || 0,
+            patterns: migCounts.patterns || 0,
+            adrs: migCounts.adrs || 0,
+          })
+        );
+      }
+    } finally {
+      destStore.close();
+    }
+  } else if (externalDbInfo && !silent) {
+    console.log(tr('install.externalDbConfigured', { path: nextDbPathResolved }));
+  }
 
   if (isV1Only && chosenStorage === 'sqlite' && isNodeSqliteAvailable()) {
     const store = createMemoryStore(resolvedTarget, {
@@ -2660,6 +3085,45 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     // Non-fatal: host update must succeed even if IDE plugin sync fails
   }
 
+  let mirrorSeeded = null;
+  if (effectiveConfig && effectiveConfig.mirror && effectiveConfig.mirror.enabled !== false) {
+    try {
+      const seedStore = createMemoryStore(resolvedTarget, {
+        config: effectiveConfig,
+        lang: effectiveLang,
+        skipProjection: true,
+        skipMirror: true,
+      });
+      try {
+        const seedRes = syncToMirror(resolvedTarget, seedStore, {
+          config: effectiveConfig,
+          lang: effectiveLang,
+          allowEmptyOverwrite: false,
+        });
+        if (seedRes && seedRes.ok && !seedRes.skipped) {
+          mirrorSeeded = {
+            projectId: seedRes.projectId,
+            mirrorDir: seedRes.mirrorDir,
+            counts: seedRes.counts,
+            scrubbed: seedRes.scrubbed,
+          };
+          if (!silent) {
+            console.log(
+              tr('install.mirrorSeeded', {
+                projectId: seedRes.projectId,
+                dir: seedRes.mirrorDir,
+              })
+            );
+          }
+        }
+      } finally {
+        seedStore.close();
+      }
+    } catch (_) {
+      // Non-fatal: mirror seeding failure must not block update completion
+    }
+  }
+
   if (!silent) {
     console.log(
       tr('install.updateDone', {
@@ -2677,7 +3141,14 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     fromVersion,
     toVersion,
     mirror: effectiveConfig.mirror,
+    mirrorSeeded,
     storageProvider: chosenStorage,
+    dbPath: effectiveConfig.storage ? effectiveConfig.storage.dbPath : null,
+    isExternalDb: Boolean(
+      effectiveConfig.storage &&
+        effectiveConfig.storage.provider === 'sqlite' &&
+        isExternalDbPath(resolvedTarget, effectiveConfig.storage.dbPath)
+    ),
     stats,
   };
 }
@@ -2700,10 +3171,12 @@ function parseInstallCliArgs(args = []) {
   let ruleFile = null;
   let agent = null;
   let storage = null;
+  let externalDb = null;
   let markdownProjection;
   let mirror;
   let scrub;
   let restoreBackup = null;
+  let restoreMirror = null;
   let noRestoreBackup = false;
   let backupBranch = null;
   let backupRemote = null;
@@ -2724,6 +3197,17 @@ function parseInstallCliArgs(args = []) {
       scrub = false;
     } else if (arg === '--no-restore-backup') {
       noRestoreBackup = true;
+    } else if (arg.startsWith('--restore-mirror=')) {
+      const val = arg.slice('--restore-mirror='.length).trim();
+      restoreMirror = val || true;
+    } else if (arg === '--restore-mirror') {
+      const next = args[i + 1] ? String(args[i + 1]) : '';
+      if (next && !next.startsWith('-')) {
+        restoreMirror = next;
+        i += 1;
+      } else {
+        restoreMirror = true;
+      }
     } else if (arg.startsWith('--restore-backup=')) {
       const val = arg.slice('--restore-backup='.length);
       restoreBackup = val || true;
@@ -2783,6 +3267,21 @@ function parseInstallCliArgs(args = []) {
       } else {
         agent = '';
       }
+    } else if (arg.startsWith('--external-db=')) {
+      const val = arg.slice('--external-db='.length).trim();
+      externalDb = val || true;
+    } else if (arg === '--external-db') {
+      const next = args[i + 1] ? String(args[i + 1]) : '';
+      if (
+        next &&
+        !next.startsWith('-') &&
+        (/\.(db|sqlite|sqlite3)$/i.test(next) || next.startsWith('~/') || next.startsWith('~\\'))
+      ) {
+        externalDb = next;
+        i += 1;
+      } else {
+        externalDb = true;
+      }
     } else if (arg.startsWith('--storage=')) {
       storage = arg.slice('--storage='.length);
     } else if (arg === '--storage') {
@@ -2809,10 +3308,12 @@ function parseInstallCliArgs(args = []) {
     ruleFile,
     agent,
     storage,
+    externalDb,
     markdownProjection,
     mirror,
     scrub,
     restoreBackup,
+    restoreMirror,
     noRestoreBackup,
     backupBranch,
     backupRemote,
@@ -2845,10 +3346,12 @@ async function main() {
     ruleFile,
     agent,
     storage,
+    externalDb,
     markdownProjection,
     mirror,
     scrub,
     restoreBackup,
+    restoreMirror,
     noRestoreBackup,
     backupBranch,
     backupRemote,
@@ -2861,10 +3364,12 @@ async function main() {
       ruleFile,
       agent,
       storage,
+      externalDb,
       markdownProjection,
       mirror,
       scrub,
       restoreBackup,
+      restoreMirror,
       noRestoreBackup,
       backupBranch,
       backupRemote,

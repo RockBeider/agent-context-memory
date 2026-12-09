@@ -56,6 +56,7 @@ const requiredFiles = [
   'scripts/acm/sync-agent-rules.cjs',
   'scripts/acm/storage/id-utils.cjs',
   'scripts/acm/storage/config.cjs',
+  'scripts/acm/storage/shadow-mirror.cjs',
   'scripts/acm/storage/memory-store.cjs',
   'scripts/acm/storage/sqlite-provider.cjs',
   'scripts/acm/storage/markdown-bridge.cjs',

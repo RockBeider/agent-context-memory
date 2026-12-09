@@ -104,7 +104,7 @@ async function runTests() {
 
       // Dev A initializes ACM and pushes baseline main; Dev B clones afterwards and runs acm init
       assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], devADir)).status, 0);
-      runGitFast(devADir, ['add', '.gitignore', 'AGENTS.md', 'package.json']);
+      runGitFast(devADir, ['add', '.gitignore', 'AGENTS.md']);
       runGitFast(devADir, ['commit', '-q', '-m', 'chore: setup acm on main']);
       pushLocalBranchFast(devADir, 'origin', 'main');
 
