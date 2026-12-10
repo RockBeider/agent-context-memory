@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  FolderTree,
   GitCommitHorizontal,
   Pencil,
   Play,
@@ -170,7 +171,7 @@ export function DetailPane({
     props.push({ k: copy.sourceLabel || 'Source', v: sourceVal });
   }
   if (item.commitSha) props.push({ k: copy.commitSha, v: item.commitSha.slice(0, 7) });
-  if (item.groupName) props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
+  if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
@@ -179,7 +180,8 @@ export function DetailPane({
   if (item.branch) props.push({ k: copy.branch || 'Branch', v: item.branch });
   if (item.date) props.push({ k: copy.date || 'Date', v: item.date });
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
-  if (item.updatedAt) props.push({ k: copy.updatedAt, v: String(item.updatedAt).slice(0, 10) });
+  const updatedText = formatDateTime(item.updatedAt);
+  if (updatedText) props.push({ k: copy.updatedAt, v: updatedText });
 
   // 태스크 제목 하단 타임라인: 생성 일시와 완료 일시(완료 상태일 때만)를 로컬 시간으로 표시한다.
   const taskTimeline = [];
@@ -276,9 +278,19 @@ export function DetailPane({
 
       <div class="detail-scroll">
         <article class="detail-doc">
-          {item.kind === 'task' && (item.parentTask || item.parentCode) && (
+          {item.kind === 'task' && (item.groupName || item.parentTask || item.parentCode) && (
             <div class="parent-breadcrumb-wrap">
-              {item.parentTask && onSelectTask ? (
+              {item.groupName && (
+                <div
+                  class="parent-breadcrumb is-static group-breadcrumb"
+                  title={`${copy.groupLabel || 'Group'}: ${item.groupName}`}
+                >
+                  <FolderTree size={13} class="icon" aria-hidden="true" />
+                  <span class="sr-only">{copy.groupLabel || 'Group'}</span>
+                  <span class="parent-breadcrumb-title">{item.groupName}</span>
+                </div>
+              )}
+              {!(item.parentTask || item.parentCode) ? null : item.parentTask && onSelectTask ? (
                 <button
                   type="button"
                   class="parent-breadcrumb"
