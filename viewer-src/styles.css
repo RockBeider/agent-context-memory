@@ -2174,6 +2174,11 @@ button, input, select, textarea {
   .prop-row:nth-child(odd) {
     border-right: 1px solid var(--border);
   }
+
+  /* 짝수 개일 때 마지막 줄 왼쪽 칸의 하단 테두리가 컨테이너 테두리와 겹치지 않도록 제거 */
+  .prop-row:nth-child(odd):nth-last-child(2) {
+    border-bottom: none;
+  }
 }
 
 /* ---- Ready 태스크 커밋 UI ---- */
