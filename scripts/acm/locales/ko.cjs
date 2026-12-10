@@ -429,6 +429,13 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     autoFallbackUnreadable: '  [자동 폴백] 비대화형 환경에서 디렉터리를 탐색할 수 없어 AGENTS.md에 열람 포인터를 적용합니다.',
     ruleCreated: '  [규칙 생성] {{file}} (Agent Context Memory 거버넌스 주입)',
     ruleSynced: '  [규칙 동기화] {{file}} (기존 내용 보존 및 거버넌스 갱신)',
+    langDriftWarn: '[경고] 규칙 파일 언어가 config.json(language: {{lang}})과 다릅니다:',
+    langDriftItem: '{{file}} ({{part}}): {{lang}}',
+    langDriftPart_pointer: '진입 포인터',
+    langDriftPart_governance: '상단 규칙 블록',
+    langDriftPart_spec: '하단 Canonical Spec',
+    langDriftPart_meta: 'language 항목',
+    langDriftFix: '  동기화: {{command}} (또는 `acm update`)',
   },
 
   checkGit: {
@@ -943,14 +950,17 @@ ACM 메모리 DB CLI
 
 하위명령:
   show                        현재 설정 전체 보기 (기본값)
-  get <key>                   특정 설정 값 조회 (예: retention.doneTaskFtsDays)
+  get <key>                   특정 설정 값 조회 (예: retention.doneTaskFtsDays, language)
   set <key> <value>           .agents/acm/config.json 설정 값 변경
-                              변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
-                              retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.dbPath,
-                              storage.markdownProjection, sync.autoScrub, mirror.enabled,
-                              mirror.autoScrub, mirror.maxHistory, mirror.dir,
+                              변경 가능 키: language, retention.doneTaskFtsDays,
+                              retention.doneTaskProjectionLimit, retention.syncLogMaxRows,
+                              retention.stalePatternDays, retention.tombstoneRetentionDays,
+                              storage.dbPath, storage.markdownProjection, sync.autoScrub,
+                              mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
                               viewer.autoRefreshIntervalSec
+  set language <en|ko>        언어 전환: 수정되지 않은 ACM 규칙 블록, meta.json, task.md 투영만
+                              다시 동기화 (메모리 데이터는 번역·변경하지 않음)
+  --dry-run                   (set language) 파일을 쓰지 않고 변경/유지 대상만 미리 보기
   --json                      JSON 형식으로 출력
 `,
     mirrorHelp: `
@@ -982,6 +992,18 @@ ACM 메모리 DB CLI
     configInvalidValue: '[오류] "{{key}}"에 대한 잘못된 설정 값입니다: "{{value}}"',
     configImmutableOrUnknown: '[오류] 알 수 없거나 읽기 전용 설정 키입니다: "{{key}}"',
     configUpdated: '[설정 변경] {{key}} = {{value}}',
+    configLanguageDryRun: '[미리 보기] language: {{from}} -> {{to}} (파일 변경 없음)',
+    configLanguageMeta: '  [meta.json] language: {{from}} -> {{to}}',
+    configLanguageWillUpdate: '  변경 예정: {{files}}',
+    configLanguageWillKeep: '  유지 예정 (사용자 수정됨): {{files}}',
+    configLanguageRulesSynced: '  [규칙 동기화] {{files}}',
+    configLanguageRulesPreserved: '  [유지: 사용자 수정됨] {{files}}',
+    configLanguageProjectionPlanned: '  task.md 투영을 "{{lang}}"(으)로 다시 생성할 예정',
+    configLanguageProjection: '  [투영] task.md를 "{{lang}}"(으)로 다시 생성함',
+    configLanguageSelfRepo:
+      '  [건너뜀] ACM 패키지 저장소로 감지되어 규칙 파일은 변경하지 않음 (config.json만 변경).',
+    configLanguageEnvOverride:
+      '  [경고] 실행 시 ACM_LANG={{env}}가 config.language보다 우선 적용됩니다. "{{lang}}"을(를) 쓰려면 ACM_LANG을 해제하세요.',
     externalDbSqliteOnly: '[오류] storage.dbPath는 storage.provider가 "sqlite"일 때만 변경할 수 있습니다.',
     configDbPathMigrated: '  [DB 이관] {{from}} -> {{to}} (태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}})',
     statsHeader: '[ACM 현황] 저장소={{provider}} 스키마=v{{schemaVersion}} DB크기={{size}}',

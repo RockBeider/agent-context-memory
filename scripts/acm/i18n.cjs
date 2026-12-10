@@ -118,25 +118,37 @@ function readLanguageFromJsonFile(filePath) {
  * @returns {'en'|'ko'}
  */
 function resolveLanguage(rootDir = process.cwd(), explicitLang = null) {
+  return resolveLanguageWithSource(rootDir, explicitLang).lang;
+}
+
+/**
+ * Resolves the effective ACM language together with the source that decided it.
+ * Same priority order as resolveLanguage().
+ *
+ * @param {string} [rootDir=process.cwd()]
+ * @param {string|null} [explicitLang=null]
+ * @returns {{ lang: 'en'|'ko', source: 'explicit'|'env'|'config'|'meta'|'legacy-config'|'legacy-meta'|'default' }}
+ */
+function resolveLanguageWithSource(rootDir = process.cwd(), explicitLang = null) {
   const fromExplicit = normalizeLanguage(explicitLang);
-  if (fromExplicit) return fromExplicit;
+  if (fromExplicit) return { lang: fromExplicit, source: 'explicit' };
 
   const fromEnv = normalizeLanguage(process.env.ACM_LANG);
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return { lang: fromEnv, source: 'env' };
 
   const resolvedRoot = path.resolve(rootDir || process.cwd());
   const candidates = [
-    path.join(resolvedRoot, '.agents', 'acm', 'config.json'),
-    path.join(resolvedRoot, '.agents', 'acm', 'meta.json'),
-    path.join(resolvedRoot, '.agents', 'config.json'),
-    path.join(resolvedRoot, '.agents', '.acm-meta.json'),
+    { file: path.join(resolvedRoot, '.agents', 'acm', 'config.json'), source: 'config' },
+    { file: path.join(resolvedRoot, '.agents', 'acm', 'meta.json'), source: 'meta' },
+    { file: path.join(resolvedRoot, '.agents', 'config.json'), source: 'legacy-config' },
+    { file: path.join(resolvedRoot, '.agents', '.acm-meta.json'), source: 'legacy-meta' },
   ];
   for (const candidate of candidates) {
-    const detected = readLanguageFromJsonFile(candidate);
-    if (detected) return detected;
+    const detected = readLanguageFromJsonFile(candidate.file);
+    if (detected) return { lang: detected, source: candidate.source };
   }
 
-  return DEFAULT_LANGUAGE;
+  return { lang: DEFAULT_LANGUAGE, source: 'default' };
 }
 
 /**
@@ -238,6 +250,7 @@ module.exports = {
   normalizeLanguage,
   parseLangFlag,
   resolveLanguage,
+  resolveLanguageWithSource,
   getCatalog,
   formatMessage,
   t,

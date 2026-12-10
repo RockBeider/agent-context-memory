@@ -1401,6 +1401,16 @@ function executeToolCall(name, rawArgs, ctx) {
           },
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
+        try {
+          const { detectRuleLanguageDrift, formatRuleLanguageDrift } = require('./sync-agent-rules.cjs');
+          const languageDrift = detectRuleLanguageDrift(effectiveRootDir, { config });
+          if (languageDrift.mismatch) {
+            payload.languageDrift = {
+              ...languageDrift,
+              message: formatRuleLanguageDrift(languageDrift, effectiveLang).join('\n'),
+            };
+          }
+        } catch (_) {}
         const legacyCheck = detectLegacyHostInstallation(effectiveRootDir);
         if (legacyCheck.upgradeRecommended) {
           payload.legacyRuntime = {
@@ -1899,8 +1909,6 @@ function createMcpServer(options = {}) {
     options.rootDir || process.env.ACM_ROOT_DIR || process.cwd()
   );
   const explicitLang = options.explicitLang !== undefined ? options.explicitLang : options.lang || null;
-  const lang = resolveLanguage(rootDir, explicitLang);
-  const tr = createTranslator(lang);
 
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
@@ -1939,9 +1947,15 @@ function createMcpServer(options = {}) {
 
   const ctx = {
     rootDir,
-    lang,
     explicitLang,
-    tr,
+    // Re-resolved on every access so `acm config set language` (or cloud pull) applies to a running
+    // server without restart. An explicit --lang at startup stays pinned.
+    get lang() {
+      return resolveLanguage(rootDir, explicitLang);
+    },
+    get tr() {
+      return createTranslator(resolveLanguage(rootDir, explicitLang));
+    },
     clientSupportsRoots: false,
     clientRoots: [],
     clientRootsLoaded: false,

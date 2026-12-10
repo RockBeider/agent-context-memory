@@ -166,7 +166,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storag
 | Flag | Scope | Description |
 | :--- | :--- | :--- |
 | `-f`, `--force` | `init` / `update` / `uninstall` | Skip prompts; overwrite templates on `init`, or strip modified rule blocks on `uninstall` |
-| `-l`, `--lang <en\|ko>` | All | Set installation and runtime language (`en` default or `ko`) |
+| `-l`, `--lang <en\|ko>` | All | Set installation and runtime language (`en` default or `ko`); switch an installed project later with `acm config set language <en\|ko>` |
 | `--storage=<sqlite\|markdown>` | `init` | Select storage backend (`sqlite` default on Node `>= 22.13`) |
 | `--external-db[=<path>]` | `init` / `update` | Store SQLite DB outside the project folder (default: `~/.acm/projects/<projectId>/memory.db`; non-destructive migration on `update`) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | Enable or disable `.agents/acm/task/*.md` projection in SQLite mode (default: disabled) |
@@ -902,7 +902,14 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 npx agent-context-memory config set storage.dbPath external         # non-destructively move DB to ~/.acm/projects/<id>/memory.db
 npx agent-context-memory config set storage.dbPath default          # non-destructively move DB back to .agents/acm/local/memory.db
-# Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
+npx agent-context-memory config get language                        # effective language + source (config/env/meta/default)
+npx agent-context-memory config set language ko --dry-run           # preview which rule files change or are kept
+npx agent-context-memory config set language ko                     # switch language; only unmodified ACM rule blocks,
+                                                                    # meta.json and the task.md projection are regenerated
+# If config.json was edited by hand, `config show`, `status` and MCP `acm_status` warn when
+# meta.json or unmodified ACM rule blocks are still in another language; re-run
+# `config set language <same value>` (or `acm update`) to bring them in line.
+# Writable keys: language, retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,

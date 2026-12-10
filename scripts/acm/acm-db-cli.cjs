@@ -27,6 +27,7 @@ const {
   validateMirrorMaxHistory,
   validateMirrorDir,
   resolveMirrorBaseDir,
+  validateLanguageValue,
 } = require('./storage/config.cjs');
 const {
   syncToMirror,
@@ -62,8 +63,21 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
-const { isInteractiveTerminal, syncRulesFromCurrentConfig } = require('./sync-agent-rules.cjs');
-const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
+const {
+  isInteractiveTerminal,
+  syncRulesFromCurrentConfig,
+  planLanguageSync,
+  applyLanguageSync,
+  detectRuleLanguageDrift,
+  formatRuleLanguageDrift,
+} = require('./sync-agent-rules.cjs');
+const {
+  parseLangFlag,
+  resolveLanguage,
+  resolveLanguageWithSource,
+  normalizeLanguage,
+  createTranslator,
+} = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -1839,6 +1853,139 @@ function getNestedValue(obj, dottedKey) {
   return curr;
 }
 
+/**
+ * Describes the effective runtime language, the source that decided it, and the stored config value.
+ */
+function describeConfigLanguage(rootDir, cfg) {
+  const resolved = resolveLanguageWithSource(rootDir, null);
+  const stored = normalizeLanguage(cfg && cfg.language) || null;
+  return { lang: resolved.lang, source: resolved.source, stored };
+}
+
+function formatConfigLanguage(info) {
+  let out = `${info.lang} (source: ${info.source})`;
+  if (info.source === 'env' && info.stored && info.stored !== info.lang) {
+    out += ` [config.language=${info.stored}]`;
+  }
+  return out;
+}
+
+/**
+ * Summarizes which rule files a language plan rewrites and which it preserves.
+ */
+function summarizeLanguagePlan(plan) {
+  const update = [];
+  const keep = [];
+  if (plan.governance.top === 'update' || plan.governance.body === 'update') {
+    update.push(plan.governance.file);
+  }
+  if (plan.governance.top === 'preserve' || plan.governance.body === 'preserve') {
+    keep.push(
+      plan.governance.top === 'preserve' && plan.governance.body === 'preserve'
+        ? plan.governance.file
+        : `${plan.governance.file} (${plan.governance.top === 'preserve' ? 'top' : 'body'})`
+    );
+  }
+  update.push(...plan.pointers.update);
+  keep.push(...plan.pointers.preserve);
+  return { update, keep };
+}
+
+/**
+ * acm config set language <en|ko> [--dry-run]
+ * Saves config.language, mirrors it into meta.json, re-syncs only canonical (unmodified) rule blocks,
+ * and regenerates the derived task.md projection. Memory data is never translated or rewritten.
+ */
+function handleConfigSetLanguage(rootDir, cfg, rawVal, flags, lang, tr) {
+  const check = validateLanguageValue(rawVal);
+  if (!check.valid) {
+    emitError(flags, tr('dbCli.configInvalidValue', { key: 'language', value: rawVal }));
+    return 1;
+  }
+  const nextLang = check.value;
+  const fromLang = normalizeLanguage(cfg.language) || resolveLanguageWithSource(rootDir, null).lang;
+  const dryRun = Boolean(flags['dry-run']);
+  const outTr = createTranslator(nextLang);
+  const envLang = normalizeLanguage(process.env.ACM_LANG);
+  const envOverride = Boolean(envLang && envLang !== nextLang);
+
+  const plan = planLanguageSync(rootDir, { lang: nextLang, config: cfg });
+  const willProject = Boolean(
+    cfg.storage &&
+      cfg.storage.provider === 'sqlite' &&
+      cfg.storage.markdownProjection === true &&
+      fs.existsSync(resolveDbPath(rootDir, cfg))
+  );
+  const summary = summarizeLanguagePlan(plan);
+  const planPayload = {
+    selfRepo: plan.selfRepo,
+    meta: plan.meta,
+    governance: plan.governance,
+    pointers: plan.pointers,
+    projection: willProject,
+  };
+
+  const tailLines = [];
+  if (plan.selfRepo) tailLines.push(outTr('dbCli.configLanguageSelfRepo'));
+  if (envOverride) tailLines.push(outTr('dbCli.configLanguageEnvOverride', { env: envLang, lang: nextLang }));
+
+  if (dryRun) {
+    const lines = [outTr('dbCli.configLanguageDryRun', { from: fromLang, to: nextLang })];
+    if (plan.meta.action === 'update') {
+      lines.push(outTr('dbCli.configLanguageMeta', { from: plan.meta.from || '-', to: nextLang }));
+    }
+    if (summary.update.length) lines.push(outTr('dbCli.configLanguageWillUpdate', { files: summary.update.join(', ') }));
+    if (summary.keep.length) lines.push(outTr('dbCli.configLanguageWillKeep', { files: summary.keep.join(', ') }));
+    if (willProject) lines.push(outTr('dbCli.configLanguageProjectionPlanned', { lang: nextLang }));
+    lines.push(...tailLines);
+    emitOutput(
+      flags,
+      { ok: true, dryRun: true, key: 'language', from: fromLang, value: nextLang, envOverride, plan: planPayload },
+      lines
+    );
+    return 0;
+  }
+
+  const saved = saveConfig(rootDir, { ...cfg, language: nextLang });
+  const applied = applyLanguageSync(rootDir, plan);
+  let projected = false;
+  if (willProject) {
+    const store = createMemoryStore(rootDir, { config: saved, skipProjection: true, lang: nextLang });
+    try {
+      projectTasksToMarkdown(rootDir, store, { lang: nextLang });
+      projected = true;
+    } finally {
+      store.close();
+    }
+  }
+
+  const lines = [outTr('dbCli.configUpdated', { key: 'language', value: nextLang })];
+  if (applied.meta && applied.meta.status === 'UPDATED') {
+    lines.push(outTr('dbCli.configLanguageMeta', { from: plan.meta.from || '-', to: nextLang }));
+  }
+  if (summary.update.length) lines.push(outTr('dbCli.configLanguageRulesSynced', { files: summary.update.join(', ') }));
+  if (summary.keep.length) lines.push(outTr('dbCli.configLanguageRulesPreserved', { files: summary.keep.join(', ') }));
+  if (projected) lines.push(outTr('dbCli.configLanguageProjection', { lang: nextLang }));
+  lines.push(...tailLines);
+
+  emitOutput(
+    flags,
+    {
+      ok: true,
+      key: 'language',
+      from: fromLang,
+      value: nextLang,
+      envOverride,
+      plan: planPayload,
+      meta: applied.meta ? applied.meta.status : null,
+      projected,
+      config: saved,
+    },
+    lines
+  );
+  return 0;
+}
+
 function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.configHelp'));
@@ -1853,14 +2000,31 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   }
 
   const cfg = loadConfig(rootDir);
+  const langInfo = describeConfigLanguage(rootDir, cfg);
+  const readLanguageDrift = () => {
+    try {
+      return detectRuleLanguageDrift(rootDir, { config: cfg });
+    } catch (_) {
+      return null;
+    }
+  };
 
   if (sub === 'show') {
+    const languageDrift = readLanguageDrift();
     if (flags.json) {
-      emitOutput(flags, { ok: true, explicit: Boolean(cfg.explicit), config: cfg });
+      emitOutput(flags, {
+        ok: true,
+        explicit: Boolean(cfg.explicit),
+        config: cfg,
+        effectiveLanguage: langInfo.lang,
+        languageSource: langInfo.source,
+        languageDrift,
+      });
       return 0;
     }
     const lines = [
       tr('dbCli.configHeader', { provider: cfg.storage.provider, explicit: String(Boolean(cfg.explicit)) }),
+      `  language                   : ${formatConfigLanguage(langInfo)}`,
       `  storage.provider           : ${cfg.storage.provider}`,
       `  storage.dbPath             : ${cfg.storage.dbPath}${isExternalDbPath(rootDir, cfg.storage.dbPath) ? ' (external)' : ''}`,
       `  storage.markdownProjection : ${cfg.storage.markdownProjection}`,
@@ -1875,6 +2039,7 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  mirror.maxHistory          : ${(cfg.mirror && cfg.mirror.maxHistory) || 3}`,
       `  mirror.dir                 : ${(cfg.mirror && cfg.mirror.dir) || resolveMirrorBaseDir(cfg)}`,
       `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
+      ...formatRuleLanguageDrift(languageDrift, lang),
     ];
     emitOutput(flags, cfg, lines);
     return 0;
@@ -1884,6 +2049,16 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (!key) {
     emitError(flags, tr('dbCli.missingArg', { arg: '<key>' }));
     return 1;
+  }
+
+  if (sub === 'get' && key === 'language') {
+    const languageDrift = readLanguageDrift();
+    emitOutput(
+      flags,
+      { ok: true, key, value: langInfo.lang, source: langInfo.source, stored: langInfo.stored, languageDrift },
+      [`${key} = ${formatConfigLanguage(langInfo)}`, ...formatRuleLanguageDrift(languageDrift, lang)]
+    );
+    return 0;
   }
 
   if (sub === 'get') {
@@ -1905,6 +2080,10 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (rawVal === undefined) {
     emitError(flags, tr('dbCli.missingArg', { arg: '<value>' }));
     return 1;
+  }
+
+  if (key === 'language') {
+    return handleConfigSetLanguage(rootDir, cfg, rawVal, flags, lang, tr);
   }
 
   const allowedRetention = new Set(RETENTION_KEYS.map((k) => `retention.${k}`));

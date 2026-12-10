@@ -185,8 +185,6 @@ function listenOnPort(server, port) {
  */
 async function startViewerServer(rootDir = process.cwd(), options = {}) {
   const resolvedRoot = path.resolve(rootDir);
-  const effLang = resolveLanguage(resolvedRoot, options.lang || null);
-  const tr = createTranslator(effLang);
   const readOnly = Boolean(options.readOnly);
   const initialTab = ALLOWED_VIEWER_TABS.includes(String(options.tab || 'tasks').toLowerCase())
     ? String(options.tab).toLowerCase()
@@ -204,6 +202,10 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
 
     const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${actualPort}`);
     const pathname = parsedUrl.pathname;
+    // Resolved per request so a language switch (acm config set language / cloud pull) applies to a
+    // running viewer; an explicit --lang stays pinned.
+    const effLang = resolveLanguage(resolvedRoot, options.lang || null);
+    const tr = createTranslator(effLang);
 
     try {
       if (req.method === 'GET' && pathname === '/') {

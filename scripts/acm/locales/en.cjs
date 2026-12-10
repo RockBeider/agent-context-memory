@@ -429,6 +429,13 @@ Examples:
     autoFallbackUnreadable: '  [Auto-Fallback] Project directory unreadable in non-interactive mode; defaulting pointer to AGENTS.md.',
     ruleCreated: '  [CREATE RULE] {{file}} (injected Agent Context Memory governance)',
     ruleSynced: '  [SYNC RULE] {{file}} (preserved existing content and updated governance)',
+    langDriftWarn: '[WARN] Rule file language differs from config.json (language: {{lang}}):',
+    langDriftItem: '{{file}} ({{part}}): {{lang}}',
+    langDriftPart_pointer: 'entry pointer',
+    langDriftPart_governance: 'composed rules block',
+    langDriftPart_spec: 'Canonical Spec',
+    langDriftPart_meta: 'language field',
+    langDriftFix: '  To sync: {{command}} (or `acm update`)',
   },
 
   checkGit: {
@@ -943,14 +950,17 @@ Usage: acm config <subcommand> [options]
 
 Subcommands:
   show                        Show current configuration (default)
-  get <key>                   Get a configuration value (e.g. retention.doneTaskFtsDays)
+  get <key>                   Get a configuration value (e.g. retention.doneTaskFtsDays, language)
   set <key> <value>           Update a setting in .agents/acm/config.json
-                              Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
-                              retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.dbPath,
-                              storage.markdownProjection, sync.autoScrub, mirror.enabled,
-                              mirror.autoScrub, mirror.maxHistory, mirror.dir,
+                              Writable keys: language, retention.doneTaskFtsDays,
+                              retention.doneTaskProjectionLimit, retention.syncLogMaxRows,
+                              retention.stalePatternDays, retention.tombstoneRetentionDays,
+                              storage.dbPath, storage.markdownProjection, sync.autoScrub,
+                              mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
                               viewer.autoRefreshIntervalSec
+  set language <en|ko>        Switch language: re-syncs only unmodified ACM rule blocks,
+                              meta.json and the task.md projection (memory data is never translated)
+  --dry-run                   (set language) Preview changed/preserved files without writing
   --json                      Output machine-readable JSON
 `,
     mirrorHelp: `
@@ -982,6 +992,18 @@ Options:
     configInvalidValue: '[Error] Invalid value "{{value}}" for "{{key}}".',
     configImmutableOrUnknown: '[Error] Unknown or read-only config key: "{{key}}"',
     configUpdated: '[Config Updated] {{key}} = {{value}}',
+    configLanguageDryRun: '[Dry-Run] language: {{from}} -> {{to}} (no files written)',
+    configLanguageMeta: '  [meta.json] language: {{from}} -> {{to}}',
+    configLanguageWillUpdate: '  Will update: {{files}}',
+    configLanguageWillKeep: '  Will keep (user-modified): {{files}}',
+    configLanguageRulesSynced: '  [Rules Synced] {{files}}',
+    configLanguageRulesPreserved: '  [Preserved: user-modified] {{files}}',
+    configLanguageProjectionPlanned: '  task.md projection will be regenerated in "{{lang}}"',
+    configLanguageProjection: '  [Projection] task.md regenerated in "{{lang}}"',
+    configLanguageSelfRepo:
+      '  [Skipped] ACM package repository detected: rule files are not rewritten (config.json only).',
+    configLanguageEnvOverride:
+      '  [Warning] ACM_LANG={{env}} overrides config.language at runtime. Unset ACM_LANG to use "{{lang}}".',
     externalDbSqliteOnly: '[Error] storage.dbPath can be updated only when storage.provider is "sqlite".',
     configDbPathMigrated: '  [Migrated DB] {{from}} -> {{to}} (tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}})',
     statsHeader: '[ACM Stats] provider={{provider}} schema=v{{schemaVersion}} dbSize={{size}}',

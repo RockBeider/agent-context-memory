@@ -9,7 +9,7 @@ const path = require('path');
 const os = require('os');
 const { loadConfig, saveConfig, normalizeOnlineConfig } = require('../storage/config.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
-const { t } = require('../i18n.cjs');
+const { t, normalizeLanguage } = require('../i18n.cjs');
 const {
   resolveGitHubToken,
   setProviderCredentials,
@@ -28,7 +28,11 @@ const {
   verifyPayloadChecksums,
 } = require('./bundle-engine.cjs');
 const { createOnlineProvider } = require('./provider-registry.cjs');
-const { syncRulesFromCurrentConfig } = require('../sync-agent-rules.cjs');
+const {
+  syncRulesFromCurrentConfig,
+  planLanguageSync,
+  applyLanguageSync,
+} = require('../sync-agent-rules.cjs');
 
 const MAX_CONFLICT_RETRIES = 2;
 
@@ -658,20 +662,26 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
 
     const backup = options.noBackup ? null : createPrePullBackup(resolvedRoot, store);
 
+    // Merge the shared config first so the derived task.md projection is rendered in the
+    // language that will actually be stored (remote language wins, local stays as fallback).
+    const mergedCfg = remoteSharedConfig ? mergePulledConfig(cfg, remoteSharedConfig) : null;
+    if (mergedCfg && !mergedCfg.online.projectId) {
+      mergedCfg.online.projectId = projectId;
+    }
+    const prevLang = normalizeLanguage(cfg.language) || null;
+    const storedLang =
+      (mergedCfg && normalizeLanguage(mergedCfg.language)) || prevLang || normalizeLanguage(lang) || 'en';
+
     applyMergedToStore(resolvedRoot, store, finalRecords, {
       strategy,
-      lang,
+      lang: storedLang,
       markdownProjection:
         remoteSharedConfig && remoteSharedConfig.storage
           ? Boolean(remoteSharedConfig.storage.markdownProjection)
           : cfg.storage.markdownProjection !== false,
     });
 
-    if (remoteSharedConfig) {
-      const mergedCfg = mergePulledConfig(cfg, remoteSharedConfig);
-      if (!mergedCfg.online.projectId) {
-        mergedCfg.online.projectId = projectId;
-      }
+    if (mergedCfg) {
       saveConfig(resolvedRoot, mergedCfg);
     }
 
@@ -682,6 +692,32 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
         remote.filesMap['custom-config.zip'],
         { applyRootRules: Boolean(options.applyRootRules) }
       );
+    }
+
+    // A pulled language/projection change must leave meta.json and the canonical (unmodified) rule
+    // blocks consistent with config.json. Runs after custom-config restore so restored files are covered.
+    const languageChanged = Boolean(mergedCfg && storedLang !== prevLang && normalizeLanguage(mergedCfg.language));
+    const projectionChanged = Boolean(
+      mergedCfg &&
+        Boolean(mergedCfg.storage && mergedCfg.storage.markdownProjection) !==
+          Boolean(cfg.storage && cfg.storage.markdownProjection)
+    );
+    let rulesSync = null;
+    if (languageChanged || projectionChanged) {
+      try {
+        const plan = planLanguageSync(resolvedRoot, { lang: storedLang, config: loadConfig(resolvedRoot) });
+        const applied = applyLanguageSync(resolvedRoot, plan);
+        rulesSync = {
+          lang: storedLang,
+          selfRepo: applied.selfRepo,
+          meta: applied.meta ? applied.meta.status : null,
+          updated: applied.rules ? applied.rules.updated : [],
+          preserved: applied.rules ? applied.rules.preserved : [],
+          governanceDoc: applied.rules && applied.rules.governanceDoc ? applied.rules.governanceDoc.status : null,
+        };
+      } catch (_) {
+        // Non-fatal: memory records are already merged; `acm update` re-syncs rules later.
+      }
     }
 
     if (typeof store.recordSyncLog === 'function') {
@@ -718,6 +754,9 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
       customConfigRestored: customConfigReport ? customConfigReport.restoredFiles : [],
       customConfigMergedRootRules: customConfigReport ? customConfigReport.mergedRootRules : [],
       skippedRootRules: customConfigReport ? customConfigReport.skippedRootRules : [],
+      languageChanged,
+      language: storedLang,
+      rulesSync,
     };
   } finally {
     store.close();

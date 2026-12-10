@@ -19,7 +19,7 @@
 ## 0. 활성화 가드, 2계층 설정 조합 및 에이전트 탐색 규칙
 1. **워크스페이스 활성화 가드**: 팀 공유 진입 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.clinerules` 등) 내 ACM 규칙은 현재 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 적용됩니다. 파일이 없으면 에이전트는 `ACM_GOVERNANCE` 블록 전체를 무시하고(`acm` 명령 실행, `.agents/acm/` 파일 생성, 임의 자동 설치 금지) 프로젝트 고유 규칙만 정상 따릅니다.
 2. **경량 열람 포인터 및 `.agents/acm/` 단일 격리**: 진입 규칙 파일에는 `.agents/acm/ACM_GOVERNANCE.md` 열람을 지시하는 3줄 포인터만 주입합니다. 설치(`acm init`) 시 `agent-profiles.cjs`가 프로젝트 루트를 탐색하여 전용 규칙 에이전트(`CLAUDE.md`/`CLAUDE.local.md`, `GEMINI.md`, `.clinerules`)는 해당 파일에만(`AGENTS.md` 미생성), `AGENTS.md` 표준 지원군(Antigravity, Codex, Cursor, Windsurf, Copilot)은 `AGENTS.md`에만 적용하며, 복수·미감지·탐색 불가 시 사용자에게 선택받습니다. 모든 ACM 런타임·규범·저장소는 `.agents/acm/` 내부에만 격리 배치됩니다(`.gitignore` 기본 2줄: `/.agents/acm/`, `/.acm-backup-*`).
-3. **설정 기반 모듈러 규칙 조합 (`rule-composer.cjs`)**: `.agents/acm/ACM_GOVERNANCE.md` 최상단 마커 블록은 공통 코어(`0`~`3`)에 설치 설정—저장소(`sqlite`, `sqlite+markdownProjection`, `markdown`), VCS(`git`, `non-git`), 클라우드 동기화(`acm cloud`)—별 모듈을 동적으로 조합합니다. `acm update`, `acm migrate`, `acm config set storage.markdownProjection`, `acm cloud setup/unlink` 실행 시 미수정(`EXACT_MATCH`) 조합 블록과 포인터 언어만 자동 재동기화되며 사용자 수정(`MODIFIED`) 블록과 공유 진입 파일은 불필요한 변경 없이 보호됩니다.
+3. **설정 기반 모듈러 규칙 조합 (`rule-composer.cjs`)**: `.agents/acm/ACM_GOVERNANCE.md` 최상단 마커 블록은 공통 코어(`0`~`3`)에 설치 설정—저장소(`sqlite`, `sqlite+markdownProjection`, `markdown`), VCS(`git`, `non-git`), 클라우드 동기화(`acm cloud`)—별 모듈을 동적으로 조합합니다. `acm update`, `acm migrate`, `acm config set storage.markdownProjection|language`, `acm cloud setup/unlink/pull` 실행 시 미수정(`EXACT_MATCH`) 조합 블록과 포인터 언어만 자동 재동기화되며 사용자 수정(`MODIFIED`) 블록과 공유 진입 파일은 불필요한 변경 없이 보호됩니다. 마커 블록 아래 정본 명세(Canonical Spec)는 지문(`meta.json`의 `governanceBodyHash` 또는 알려진 릴리스 해시)으로 ACM 원본 그대로임이 확인될 때만 설정 언어로 교체되며, 수정된 명세는 그대로 유지됩니다.
 
 ---
 
@@ -93,6 +93,7 @@
 2. **글로벌 실행 엔진 및 비파괴 업그레이드**:
    - 호스트 프로젝트의 `.agents/acm/`(`.gitignore` 격리)에는 설정·규범·메모리 데이터만 보관하며 런타임 스크립트 복사 및 `package.json` 스크립트 주입을 수행하지 않고 글로벌 `acm` CLI(`npx -y agent-context-memory`) 및 MCP 서버로 실행합니다.
    - `acm update`는 기존 태스크·메모리·`[KEEP]` 파일·사용자 수정 규칙을 보존하면서 레거시 로컬 런타임(`v1`, `scripts/acm/`, `.agents/acm/runtime/`) 정리, 미수정 `package.json` 스크립트 제거, 미수정(`EXACT_MATCH`) 규칙 블록 재조합 및 설치된 IDE 플러그인 동기화를 수행합니다.
+   - `acm config set language <en|ko>`(`--dry-run`으로 미리 보기)로 언제든 언어를 전환합니다. `config.json`이 정본이고 `meta.json`은 이를 따르며, 미수정 규칙 블록·정본 명세·DB에서 생성되는 `task.md` 투영만 다시 생성하고 메모리 레코드는 번역하지 않습니다. 실행 중인 MCP 서버와 뷰어도 재시작 없이 변경을 반영합니다.
 3. **구조화 CLI, 4채널 로컬 뷰어 및 무의존성 Stdio MCP 서버 (14개 도구)**:
    - `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `migrate`, `export`, `import`, `cloud`), 4채널 뷰어(`acm ui`, `acm view`, 오프라인 HTML 내보내기, IDE MCP App `acm_viewer` / `ui://acm/viewer.html`), 또는 stdio MCP 서버(`acm mcp`, `acm mcp --sync-plugin`)를 사용합니다.
    - MCP 서버는 경량 `initialize.instructions`와 `roots/list` 다중 워크스페이스 자동 전환을 지원하며 **14개 도구**를 노출합니다: `acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_viewer_data`, `acm_cloud_sync`.

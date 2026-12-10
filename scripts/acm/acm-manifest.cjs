@@ -332,6 +332,123 @@ function getAllGovernanceBodies() {
   return getAllValidGovernanceBodies();
 }
 
+// ---------------------------------------------------------------------------
+// ACM_GOVERNANCE.md lower body (Canonical Spec below the marker block)
+// ---------------------------------------------------------------------------
+
+const GOVERNANCE_DOC_TEMPLATE_PATHS = {
+  en: path.join(__dirname, '..', '..', 'acm-template', '.agents', 'acm', 'ACM_GOVERNANCE.md'),
+  ko: path.join(__dirname, '..', '..', 'acm-template', 'locales', 'ko', '.agents', 'acm', 'ACM_GOVERNANCE.md'),
+};
+
+/**
+ * SHA-256 hashes (normalized text) of every lower body ACM shipped before `meta.json.governanceBodyHash`
+ * existed, in both languages. Installs from those releases carry no recorded hash, so these frozen
+ * fingerprints are the only proof that their lower body is still an unmodified ACM original.
+ * When the template lower body changes, append the previous hash here
+ * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
+ */
+const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // en: lower body after the marker block
+  '4b1ac3b253808b3aa9ea4ec56f096b5f116ff79eaf0e9ff26f5a869208e3b892', // 2026-12-09 (6dcbba0)
+  'ca1706ddf09eb01339d7ca58fd77cb24faae34c8d0e1dfa9347d9c27f4d1a0a5', // 2026-12-08 (03ecd54)
+  '650dd64880aa3440e322c6cf8ff33cc6f2c686b45f16fcd067414b47661be431', // 2026-12-07 (f5aa49f)
+  // en: pre-marker spec files, as left after `acm update` injected the marker block above them
+  'e319fc5017e8d5adebf633bc1cb791340be3750c00e03679d5ae78a7e9542a99', // 2026-12-02 (59778ad)
+  '5d9523f19bbe62bca31c6d982fdb46f5abbb03ce2a6c400e69451d026c47212d', // 2026-12-01 (1a68dc0)
+  'e6892366365d438dd843df85d2cfebe59ed517a56bc02f0403daf000272b1c23', // 2026-11-30 (d6360b7)
+  'b055a4d84d9316809649e4a324cffc033415f8877893a38d190790b2762ce97e', // 2026-11-26 (d4b7f29)
+  'f05c2c7aeb0ab1610bc95fa2437f163ecb059e100cad72b5d2ad6a918141fb4f', // 2026-11-25 (d66abe0)
+  // ko: lower body after the marker block
+  'a499a6c8b0a7f7bace3571757580b153afb5b95fcb35a163373b877aa12e820e', // 2026-12-09 (6dcbba0)
+  'ebf1f06bed3ad0251a3f5174af3829ff628454985f20489a009211c601e4be3e', // 2026-12-08 (03ecd54)
+  '31a89cf4d5fbeaff6510524b774f94183aa2bc092ea46d4215ab5267e0bb8312', // 2026-12-07 (f5aa49f)
+  // ko: pre-marker spec files, as left after `acm update` injected the marker block above them
+  '8d9a0effd317ef6ca2377fffb149b9319c8e0f6b1f455e63035dff1c137b6e30', // 2026-12-02 (59778ad)
+  '6bdb69d599e40511d4750285e7eadfdcc2b58d2675ad5935e1992a7d0358757a', // 2026-12-01 (1a68dc0)
+  '005987617fb2ce85c3dbddf9138190bab8de64ba2d86b4dd3f800c5ebdeec319', // 2026-11-30 (d6360b7)
+  '423b798abefbc89c22131698b4aab24663d3e3cc750c64d292f245a81c7e4f46', // 2026-11-26 (d4b7f29)
+  '92b7f8bf54dc9bfd9156613a42c5550c892a6ada1026c3ef5bc595226c359f77', // 2026-11-25 (d66abe0)
+]);
+
+const governanceDocBodyCache = new Map();
+
+function normalizeGovernanceDocText(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Splits an ACM_GOVERNANCE.md document at the end marker.
+ *
+ * @param {string} content
+ * @returns {{ head: string, body: string }|null} null when the marker block is missing
+ */
+function splitGovernanceDoc(content) {
+  const { endMarker } = ACM_MANIFEST.governanceRules;
+  const src = String(content || '');
+  const endIndex = src.indexOf(endMarker);
+  if (endIndex === -1) return null;
+  const cut = endIndex + endMarker.length;
+  return { head: src.slice(0, cut), body: src.slice(cut) };
+}
+
+/**
+ * Returns the current canonical lower body (text after the end marker, LF line endings)
+ * of the packaged ACM_GOVERNANCE.md template for a language, or null if unavailable.
+ *
+ * @param {string} [lang='en']
+ * @returns {string|null}
+ */
+function getGovernanceDocBody(lang = DEFAULT_LANGUAGE) {
+  const norm = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  if (governanceDocBodyCache.has(norm)) return governanceDocBodyCache.get(norm);
+  let body = null;
+  try {
+    const parts = splitGovernanceDoc(fs.readFileSync(GOVERNANCE_DOC_TEMPLATE_PATHS[norm], 'utf-8'));
+    body = parts ? parts.body.replace(/\r\n/g, '\n') : null;
+  } catch (_) {
+    body = null;
+  }
+  governanceDocBodyCache.set(norm, body);
+  return body;
+}
+
+/**
+ * Line-ending/whitespace-insensitive SHA-256 fingerprint of a lower body.
+ *
+ * @param {string} bodyText
+ * @returns {string}
+ */
+function hashGovernanceDocBody(bodyText) {
+  return require('crypto')
+    .createHash('sha256')
+    .update(normalizeGovernanceDocText(bodyText), 'utf-8')
+    .digest('hex');
+}
+
+/**
+ * True when a lower body is provably an unmodified ACM original: it matches the hash ACM recorded
+ * when writing it, a current packaged template (any language), or a frozen legacy release hash.
+ *
+ * @param {string} bodyText
+ * @param {string|null} [recordedHash=null] meta.json governanceBodyHash
+ * @returns {boolean}
+ */
+function isCanonicalGovernanceDocBody(bodyText, recordedHash = null) {
+  const hash = hashGovernanceDocBody(bodyText);
+  if (recordedHash && hash === recordedHash) return true;
+  for (const lang of ['en', 'ko']) {
+    const tpl = getGovernanceDocBody(lang);
+    if (tpl !== null && hashGovernanceDocBody(tpl) === hash) return true;
+  }
+  return LEGACY_GOVERNANCE_DOC_BODY_HASHES.includes(hash);
+}
+
 /**
  * Detects whether targetDir is the agent-context-memory source repository itself
  * (never false-positives on legacy v2 host projects).
@@ -470,6 +587,12 @@ module.exports = {
   getGovernancePointerSnippet,
   getFullGovernanceSnippet,
   getAllGovernanceBodies,
+  GOVERNANCE_DOC_TEMPLATE_PATHS,
+  LEGACY_GOVERNANCE_DOC_BODY_HASHES,
+  splitGovernanceDoc,
+  getGovernanceDocBody,
+  hashGovernanceDocBody,
+  isCanonicalGovernanceDocBody,
   getGitignoreEntries,
   buildGitignoreTemplate,
   isSelfAcmRepository,

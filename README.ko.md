@@ -166,7 +166,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storag
 | 플래그 | 적용 대상 | 설명 |
 | :--- | :--- | :--- |
 | `-f`, `--force` | `init` / `update` / `uninstall` | 프롬프트 생략; `init` 시 템플릿 덮어쓰기, `uninstall` 시 변조된 규칙 블록 강제 제거 |
-| `-l`, `--lang <en\|ko>` | 전체 | 설치 및 런타임 언어 설정 (`en` 기본 또는 `ko`) |
+| `-l`, `--lang <en\|ko>` | 전체 | 설치 및 런타임 언어 설정 (`en` 기본 또는 `ko`). 설치 후에는 `acm config set language <en\|ko>`로 전환 |
 | `--storage=<sqlite\|markdown>` | `init` | 저장소 백엔드 선택 (Node `>= 22.13` 기본값 `sqlite`) |
 | `--external-db[=<path>]` | `init` / `update` | SQLite DB를 프로젝트 폴더 외부에 배치 (기본: `~/.acm/projects/<projectId>/memory.db`; `update` 시 비파괴 이관) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | SQLite 모드에서 `.agents/acm/task/*.md` 자동 투영 활성/비활성 (기본: 비활성) |
@@ -902,7 +902,14 @@ npx agent-context-memory config get retention.doneTaskFtsDays
 npx agent-context-memory config set storage.markdownProjection true
 npx agent-context-memory config set storage.dbPath external         # ~/.acm/projects/<id>/memory.db로 비파괴 이관
 npx agent-context-memory config set storage.dbPath default          # .agents/acm/local/memory.db로 비파괴 복귀
-# 변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
+npx agent-context-memory config get language                        # 유효 언어 + 출처(config/env/meta/default)
+npx agent-context-memory config set language en --dry-run           # 변경/유지될 규칙 파일 미리 보기
+npx agent-context-memory config set language en                     # 언어 전환: 미수정 ACM 규칙 블록, meta.json,
+                                                                    # task.md 투영만 다시 생성
+# config.json을 직접 수정해 meta.json이나 미수정 ACM 규칙 블록의 언어가 config와 다르면
+# `config show`, `status`, MCP `acm_status`가 경고합니다. 같은 값으로
+# `config set language <값>`(또는 `acm update`)을 다시 실행하면 맞춰집니다.
+# 변경 가능 키: language, retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,

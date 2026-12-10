@@ -1513,6 +1513,9 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
           runtimeMode: 'global',
           runtimeRoot: null,
           language: lang,
+          ...(govSyncResult && (govSyncResult.body === 'UPDATED' || govSyncResult.body === 'UNCHANGED')
+            ? { governanceBodyHash: govSyncResult.bodyHash }
+            : {}),
           storageProvider: effectiveStorage,
           agents: mergedAgents,
           ruleMode: 'pointer',
@@ -2616,9 +2619,25 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     }
   }
 
+  // Language precedence for persisted state: explicit --lang > config.json (canonical) > meta.json (mirror).
+  // meta.json must never revert a language changed via `acm config set language`.
+  const explicitUpdateLang = normalizeLanguage(options.lang) || null;
+  let storedConfigLang = null;
+  try {
+    const earlyCfgPath = resolveConfigPath(resolvedTarget);
+    if (fs.existsSync(earlyCfgPath)) {
+      const earlyRaw = JSON.parse(fs.readFileSync(earlyCfgPath, 'utf-8'));
+      storedConfigLang = normalizeLanguage(earlyRaw && earlyRaw.language) || null;
+    }
+  } catch (_) {
+    storedConfigLang = null;
+  }
   const effectiveLang = resolveLanguage(
     resolvedTarget,
-    normalizeLanguage(options.lang) || (prevMeta && prevMeta.language) || null
+    explicitUpdateLang ||
+      storedConfigLang ||
+      (prevMeta && normalizeLanguage(prevMeta.language)) ||
+      null
   );
   const tr = createTranslator(effectiveLang);
   const fromVersion = readInstalledAcmVersion(resolvedTarget, prevMeta);
@@ -2933,7 +2952,7 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
 
   const effectiveConfig = saveConfig(resolvedTarget, {
     ...(baseLoadedConfig || {}),
-    language: (baseLoadedConfig && baseLoadedConfig.language) || effectiveLang,
+    language: explicitUpdateLang || (baseLoadedConfig && baseLoadedConfig.language) || effectiveLang,
     storage: {
       ...((baseLoadedConfig && baseLoadedConfig.storage) || {}),
       provider: chosenStorage,
@@ -3007,7 +3026,7 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     config: effectiveConfig,
     lang: effectiveLang,
   });
-  syncComposedGovernanceDoc(resolvedTarget, {
+  const govSyncResult = syncComposedGovernanceDoc(resolvedTarget, {
     profile: updateProfile,
     force,
     skipIfProtected: skippedSet.has('.agents/acm/ACM_GOVERNANCE.md') && !force,
@@ -3062,7 +3081,11 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     version: toVersion,
     runtimeMode: 'global',
     runtimeRoot: null,
-    language: (prevMeta && prevMeta.language) || effectiveLang,
+    language: effectiveLang,
+    governanceBodyHash:
+      govSyncResult && (govSyncResult.body === 'UPDATED' || govSyncResult.body === 'UNCHANGED')
+        ? govSyncResult.bodyHash
+        : (prevMeta && prevMeta.governanceBodyHash) || undefined,
     storageProvider: chosenStorage,
     agents:
       prevMeta && Array.isArray(prevMeta.agents) && prevMeta.agents.length > 0

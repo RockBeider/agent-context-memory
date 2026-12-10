@@ -13,7 +13,7 @@ const assert = require('assert');
 const { spawnSync } = require('child_process');
 
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
-const { saveConfig } = require('../scripts/acm/storage/config.cjs');
+const { saveConfig, loadConfig } = require('../scripts/acm/storage/config.cjs');
 const { openGlobalStore } = require('../scripts/acm/storage/global-store.cjs');
 const {
   resolveMirrorProjectId,
@@ -599,6 +599,38 @@ async function runTests() {
     }
 
     console.log('[PASS] ui-viewer.cjs HTTP server, security tokens, governance guards, and --read-only verified.');
+
+    // 5b. A running viewer follows config.language changes per request; an explicit --lang stays pinned
+    {
+      const prevAcmLang = process.env.ACM_LANG;
+      delete process.env.ACM_LANG;
+      const setLang = (value) => saveConfig(sqliteDir, { ...loadConfig(sqliteDir), language: value });
+      const liveSrv = await startViewerServer(sqliteDir, { port: 0 });
+      const pinnedSrv = await startViewerServer(sqliteDir, { port: 0, lang: 'en' });
+      try {
+        setLang('en');
+        assert.strictEqual((await requestHttp(`${liveSrv.url}/api/overview`)).json.language, 'en');
+        setLang('ko');
+        assert.strictEqual(
+          (await requestHttp(`${liveSrv.url}/api/overview`)).json.language,
+          'ko',
+          'running viewer did not pick up config.language change'
+        );
+        assert.ok((await requestHttp(`${liveSrv.url}/`)).text.includes('<html lang="ko">'));
+        assert.strictEqual(
+          (await requestHttp(`${pinnedSrv.url}/api/overview`)).json.language,
+          'en',
+          'viewer started with explicit --lang must stay pinned'
+        );
+      } finally {
+        setLang('en');
+        await liveSrv.close();
+        await pinnedSrv.close();
+        if (prevAcmLang === undefined) delete process.env.ACM_LANG;
+        else process.env.ACM_LANG = prevAcmLang;
+      }
+      console.log('[PASS] Running viewer follows config.language per request; explicit --lang stays pinned.');
+    }
 
     // 6. Test MarkdownProvider parity
     saveConfig(mdDir, {

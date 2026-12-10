@@ -508,6 +508,75 @@ function resolveMetaPath(rootDir) {
   return newPath;
 }
 
+/**
+ * Writes a text file atomically (temp file in the same directory + rename) so readers
+ * never observe a half-written file.
+ *
+ * @param {string} filePath
+ * @param {string} content
+ */
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch (_) {}
+    throw err;
+  }
+}
+
+/**
+ * Validates a user-supplied language value ('en' | 'ko' and their aliases).
+ *
+ * @param {*} rawValue
+ * @returns {{ valid: boolean, value: 'en'|'ko'|null }}
+ */
+function validateLanguageValue(rawValue) {
+  const norm = normalizeLanguage(rawValue);
+  return norm ? { valid: true, value: norm } : { valid: false, value: null };
+}
+
+/**
+ * Shallow-patches selected top-level fields of an existing meta.json (namespaced or legacy)
+ * while preserving every other field. Never creates meta.json when it does not exist.
+ *
+ * @param {string} rootDir
+ * @param {object} patch
+ * @returns {{ status: 'NOT_EXISTS'|'INVALID'|'UNCHANGED'|'UPDATED', path: string, changed: string[] }}
+ */
+function updateMetaFields(rootDir, patch = {}) {
+  const metaPath = resolveMetaPath(rootDir);
+  if (!fs.existsSync(metaPath)) {
+    return { status: 'NOT_EXISTS', path: metaPath, changed: [] };
+  }
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+  } catch (_) {
+    return { status: 'INVALID', path: metaPath, changed: [] };
+  }
+  if (!isPlainObject(meta)) {
+    return { status: 'INVALID', path: metaPath, changed: [] };
+  }
+  const changed = [];
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value === undefined) continue;
+    if (meta[key] !== value) {
+      meta[key] = value;
+      changed.push(key);
+    }
+  }
+  if (changed.length === 0) {
+    return { status: 'UNCHANGED', path: metaPath, changed };
+  }
+  writeFileAtomic(metaPath, JSON.stringify(meta, null, 2) + '\n');
+  return { status: 'UPDATED', path: metaPath, changed };
+}
+
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -725,6 +794,9 @@ module.exports = {
   getMetaPath,
   getLegacyMetaPath,
   resolveMetaPath,
+  writeFileAtomic,
+  validateLanguageValue,
+  updateMetaFields,
   loadConfig,
   saveConfig,
   resolveDbPath,
