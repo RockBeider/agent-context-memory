@@ -396,7 +396,12 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <h3 id="vscode-extension">VS Code Extension (VSIX, Activity Bar Sidebar)</h3>
 
-The same viewer UI is also available as a standalone VS Code extension (`extensions/vscode/`). Click the **ACM Memory** icon in the Activity Bar to open the viewer in the sidebar—no MCP host or browser required. The extension is built from this repository as a `.vsix` file and is **not** included in the npm package.
+The same viewer UI is also available as a standalone VS Code extension (`extensions/vscode/`). Click the **ACM Memory** icon in the Activity Bar to open the viewer in the sidebar—no MCP host or browser required. The extension is published separately from the npm package (it is **not** included in it).
+
+- **VS Code**: Install **ACM Memory Viewer** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agent-context-memory.acm-memory-viewer), or run `code --install-extension agent-context-memory.acm-memory-viewer`.
+- **VS Code-based editors (Cursor, Windsurf, Antigravity, VSCodium, etc.)**: Install it from [Open VSX](https://open-vsx.org/extension/agent-context-memory/acm-memory-viewer).
+
+To build it from source instead:
 
 ```bash
 # Build the VSIX (from the repository root; requires `npm --prefix extensions/vscode install` once)
@@ -418,6 +423,9 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 > [!NOTE]
 > **Node.js requirement for SQLite storage**: Recent VS Code releases ship a built-in Node.js runtime that provides `node:sqlite`, so the extension works without a separate Node.js installation. Older VS Code versions or some VS Code-based editors may lack `node:sqlite`; in that case the extension runs your system Node.js as a separate process, which requires **Node.js 22.13 or later** on `PATH` (or set `acm.nodePath`). Workspaces using Markdown storage work without it.
+
+> [!NOTE]
+> **Releasing the extension**: The extension version always matches the root package version, and `extensions/vscode/CHANGELOG.md` must have an entry for that version (enforced by `tests/vscode-extension.test.cjs`). Pushing a `v*.*.*` tag runs `.github/workflows/release-vscode.yml`, which tests, packages, and publishes the same VSIX to the VS Code Marketplace through Trusted Publishing (OIDC, no token) and to Open VSX when the `OVSX_PAT` repository secret is set. Versions that are already published are skipped.
 
 <br/>
 

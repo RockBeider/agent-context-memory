@@ -4,6 +4,7 @@
  * VS Code 확장(extensions/vscode/) 회귀 스위트. vscode 모듈 없이 Node 단독으로 실행한다.
  *   1) 매니페스트 무결성  2) .vscodeignore  3) path-guard  4) message-router
  *   5) 백엔드(In-Process / Worker)  6) 확장 빌드  7) npm/dist 배포 격리  8) VSIX 파일 목록(vsce 설치 시)
+ *   9) Marketplace / Open VSX 게시 메타데이터 및 release-vscode 워크플로
  */
 
 const fs = require('fs');
@@ -33,6 +34,29 @@ const { createInProcessBackend } = require(path.join(EXT_DIR, 'src', 'backend', 
 const { createWorkerBackend, probeNode } = require(path.join(EXT_DIR, 'src', 'backend', 'worker.cjs'));
 
 const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf-8'));
+const MARKETPLACE_PUBLISHER = 'agent-context-memory';
+const MARKETPLACE_CATEGORIES = new Set([
+  'AI',
+  'Azure',
+  'Chat',
+  'Data Science',
+  'Debuggers',
+  'Education',
+  'Extension Packs',
+  'Formatters',
+  'Keymaps',
+  'Language Packs',
+  'Linters',
+  'Machine Learning',
+  'Notebooks',
+  'Other',
+  'Programming Languages',
+  'SCM Providers',
+  'Snippets',
+  'Testing',
+  'Themes',
+  'Visualization',
+]);
 const toPosix = (p) => String(p).replace(/\\/g, '/');
 
 function seedSqliteWorkspace(dir, title) {
@@ -105,7 +129,10 @@ function testVscodeIgnore() {
   }
   for (const rule of rules) {
     assert.ok(!/^(dist|media|src)(\/|$)/.test(rule), `.vscodeignore must not exclude runtime dir: ${rule}`);
-    assert.ok(!/^(extension\.js|LICENSE|README\.md|package\.json)$/.test(rule), `.vscodeignore excludes ${rule}`);
+    assert.ok(
+      !/^(extension\.js|LICENSE|README\.md|CHANGELOG\.md|package\.json)$/.test(rule),
+      `.vscodeignore excludes ${rule}`
+    );
   }
   console.log('[PASS] 2. .vscodeignore packaging rules verified.');
 }
@@ -426,7 +453,9 @@ function testVsixFileList() {
     'package.json',
     'LICENSE',
     'README.md',
+    'CHANGELOG.md',
     'media/acm-activity.svg',
+    'media/acm-icon.png',
     'media/viewer.js',
     'media/viewer.css',
     'src/backend/index.cjs',
@@ -444,6 +473,71 @@ function testVsixFileList() {
   console.log(`[PASS] 8. VSIX file list verified (${files.length} files).`);
 }
 
+function readPngSize(file) {
+  const buf = fs.readFileSync(file);
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.length > 24 && buf.subarray(0, 8).equals(signature), `Not a PNG file: ${file}`);
+  assert.strictEqual(buf.toString('ascii', 12, 16), 'IHDR', `PNG IHDR chunk missing: ${file}`);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function testPublishing() {
+  const pkg = readJson(path.join(EXT_DIR, 'package.json'));
+
+  assert.ok(!('private' in pkg), 'private must be removed so the extension can be published');
+  assert.strictEqual(pkg.publisher, MARKETPLACE_PUBLISHER, 'publisher must match the Marketplace / Open VSX ID');
+
+  assert.ok(/\.png$/i.test(pkg.icon || ''), 'Marketplace icon must be a PNG file');
+  const { width, height } = readPngSize(path.join(EXT_DIR, pkg.icon));
+  assert.ok(width >= 128 && height >= 128 && width === height, `icon must be square and >= 128px (${width}x${height})`);
+
+  assert.ok(Array.isArray(pkg.categories) && pkg.categories.length > 0, 'categories required');
+  for (const c of pkg.categories) {
+    assert.ok(MARKETPLACE_CATEGORIES.has(c), `Unknown Marketplace category: ${c}`);
+  }
+  assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.length > 0, 'keywords required');
+  assert.ok(pkg.keywords.length <= 30, 'Marketplace allows at most 30 keywords');
+  assert.strictEqual(new Set(pkg.keywords).size, pkg.keywords.length, 'keywords must be unique');
+
+  const changelog = fs.readFileSync(path.join(EXT_DIR, 'CHANGELOG.md'), 'utf-8');
+  const escapedVersion = pkg.version.replace(/\./g, '\\.');
+  assert.ok(
+    new RegExp(`^## \\[${escapedVersion}\\]`, 'm').test(changelog),
+    `CHANGELOG.md must have a "## [${pkg.version}]" entry for the current version`
+  );
+
+  assert.ok(/^\d+\.\d+\.\d+$/.test(pkg.devDependencies.ovsx || ''), 'ovsx must be pinned');
+  const vsceScript = pkg.scripts['publish:vsce'] || '';
+  for (const flag of ['vsce publish', '--oidc', '--skip-duplicate', '--packagePath']) {
+    assert.ok(vsceScript.includes(flag), `publish:vsce must include ${flag}`);
+  }
+  const ovsxScript = pkg.scripts['publish:ovsx'] || '';
+  for (const flag of ['ovsx publish', '--skip-duplicate', '--packagePath']) {
+    assert.ok(ovsxScript.includes(flag), `publish:ovsx must include ${flag}`);
+  }
+
+  // Marketplace Trusted Publishing 정책이 이 파일명에 묶여 있으므로 이름을 고정한다.
+  const workflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-vscode.yml'), 'utf-8');
+  assert.ok(/^\s*id-token:\s*write\s*$/m.test(workflow), 'release-vscode.yml needs id-token: write for OIDC');
+  assert.ok(/^\s*contents:\s*read\s*$/m.test(workflow), 'release-vscode.yml must keep contents: read');
+  assert.ok(/run publish:vsce/.test(workflow), 'release-vscode.yml must publish via publish:vsce');
+  assert.ok(/run publish:ovsx/.test(workflow), 'release-vscode.yml must publish via publish:ovsx');
+  assert.ok(!/VSCE_PAT/.test(workflow), 'Marketplace publishing must use Trusted Publishing, not VSCE_PAT');
+  const ovsxStep = workflow.slice(workflow.indexOf('Publish to Open VSX'));
+  assert.ok(/if:.*ovsx_enabled == 'true'/.test(ovsxStep), 'Open VSX step must be skipped when OVSX_PAT is not set');
+  assert.ok(/OVSX_PAT:\s*\$\{\{\s*secrets\.OVSX_PAT\s*\}\}/.test(ovsxStep), 'OVSX_PAT must be scoped to the Open VSX step');
+  assert.strictEqual(
+    (workflow.match(/secrets\.OVSX_PAT/g) || []).length,
+    2,
+    'OVSX_PAT may only be referenced by the enable check and the Open VSX step'
+  );
+
+  const distWorkflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-dist.yml'), 'utf-8');
+  assert.ok(!/vsce|ovsx/.test(distWorkflow), 'release-dist.yml must not publish the extension');
+
+  console.log('[PASS] 9. Marketplace / Open VSX publishing metadata and workflow verified.');
+}
+
 async function runTests() {
   console.log('=== Starting VS Code Extension Tests ===');
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-'));
@@ -456,6 +550,7 @@ async function runTests() {
     testBuild();
     testDistributionIsolation();
     testVsixFileList();
+    testPublishing();
   } finally {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }

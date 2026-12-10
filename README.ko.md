@@ -396,7 +396,12 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <h3 id="vscode-extension">VS Code 확장 (VSIX, Activity Bar 사이드바)</h3>
 
-같은 뷰어 UI를 독립 VS Code 확장(`extensions/vscode/`)으로도 제공합니다. Activity Bar의 **ACM Memory** 아이콘을 누르면 사이드바에 뷰어가 열리며, MCP 호스트나 브라우저가 필요 없습니다. 확장은 이 저장소에서 `.vsix` 파일로 빌드하며 npm 패키지에는 **포함되지 않습니다**.
+같은 뷰어 UI를 독립 VS Code 확장(`extensions/vscode/`)으로도 제공합니다. Activity Bar의 **ACM Memory** 아이콘을 누르면 사이드바에 뷰어가 열리며, MCP 호스트나 브라우저가 필요 없습니다. 확장은 npm 패키지와 별도로 배포되며 npm 패키지에는 **포함되지 않습니다**.
+
+- **VS Code**: [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agent-context-memory.acm-memory-viewer)에서 **ACM Memory Viewer**를 설치하거나 `code --install-extension agent-context-memory.acm-memory-viewer`를 실행합니다.
+- **VS Code 기반 편집기(Cursor, Windsurf, Antigravity, VSCodium 등)**: [Open VSX](https://open-vsx.org/extension/agent-context-memory/acm-memory-viewer)에서 설치합니다.
+
+소스에서 직접 빌드하려면:
 
 ```bash
 # VSIX 빌드 (저장소 루트에서 실행, 최초 1회 `npm --prefix extensions/vscode install` 필요)
@@ -418,6 +423,9 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 > [!NOTE]
 > **SQLite 저장소의 Node.js 요구 사항**: 최신 VS Code는 `node:sqlite`를 지원하는 Node.js 런타임을 내장하고 있어 별도 Node.js 설치 없이 동작합니다. 구버전 VS Code나 일부 VS Code 기반 편집기에는 `node:sqlite`가 없을 수 있으며, 이때는 확장이 시스템 Node.js를 별도 프로세스로 실행하므로 **Node.js 22.13 이상**이 `PATH`에 있어야 합니다(또는 `acm.nodePath` 지정). Markdown 저장소를 쓰는 워크스페이스는 이 조건 없이 동작합니다.
+
+> [!NOTE]
+> **확장 릴리스**: 확장 버전은 항상 루트 패키지 버전과 같으며, `extensions/vscode/CHANGELOG.md`에 해당 버전 항목이 있어야 합니다(`tests/vscode-extension.test.cjs`가 검사). `v*.*.*` 태그를 푸시하면 `.github/workflows/release-vscode.yml`이 테스트·패키징 후 같은 VSIX를 VS Code Marketplace에는 Trusted Publishing(OIDC, 토큰 불필요)으로, Open VSX에는 저장소 시크릿 `OVSX_PAT`가 있을 때 게시합니다. 이미 게시된 버전은 건너뜁니다.
 
 <br/>
 

@@ -9,6 +9,11 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 - **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
 - **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
 
+## Installation
+
+- **VS Code**: Search for `ACM Memory Viewer` in the Extensions view, or run `code --install-extension agent-context-memory.acm-memory-viewer`.
+- **VS Code-based editors (Cursor, Windsurf, Antigravity, VSCodium, etc.)**: Install from [Open VSX](https://open-vsx.org/extension/agent-context-memory/acm-memory-viewer).
+
 The workspace must already have ACM installed (`.agents/acm/config.json`). Run `npx -y agent-context-memory init` in the project first.
 
 ## Commands
@@ -38,6 +43,8 @@ Run `ACM: Show ACM Viewer Backend Info` to check which backend is active.
 
 ## Build from Source
 
+Requires `npm --prefix extensions/vscode install` once.
+
 ```bash
 npm run vscode:package          # from the repository root
 code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
@@ -45,4 +52,4 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 ## License
 
-MIT
+[MIT](https://github.com/rockbeider/agent-context-memory/blob/master/LICENSE)

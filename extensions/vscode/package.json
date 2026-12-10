@@ -4,8 +4,12 @@
   "description": "Browse and manage Agent Context Memory (tasks, patterns, ADRs) from the VS Code Activity Bar sidebar.",
   "version": "0.6.0",
   "publisher": "agent-context-memory",
-  "private": true,
   "license": "MIT",
+  "icon": "media/acm-icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
   "homepage": "https://github.com/rockbeider/agent-context-memory#readme",
   "bugs": {
     "url": "https://github.com/rockbeider/agent-context-memory/issues"
@@ -21,10 +25,26 @@
   "scripts": {
     "build": "node scripts/build.cjs",
     "vscode:prepublish": "node scripts/build.cjs",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "publish:vsce": "vsce publish --oidc --skip-duplicate --packagePath",
+    "publish:ovsx": "ovsx publish --skip-duplicate --packagePath"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Visualization"
+  ],
+  "keywords": [
+    "agent",
+    "ai",
+    "memory",
+    "context",
+    "mcp",
+    "task",
+    "adr",
+    "pattern",
+    "knowledge base",
+    "sqlite",
+    "viewer"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -119,6 +139,7 @@
     }
   },
   "devDependencies": {
-    "@vscode/vsce": "4.1.1"
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.4.0"
   }
 }
