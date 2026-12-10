@@ -1,0 +1,195 @@
+/**
+ * extensions/vscode/src/message-router.cjs
+ *
+ * 웹뷰(viewer-src, mode:vscode) ↔ 확장 호스트 JSON-RPC 2.0 요청 라우터.
+ * 메서드·액션 허용 목록, Workspace Trust 쓰기 차단, rootDir/relPath 경로 가드를 적용한 뒤
+ * 백엔드(In-Process / Worker) 또는 호스트 API(파일 열기·저장·클립보드·에디터 패널)로 위임한다.
+ * vscode 모듈에 의존하지 않으며 호스트 기능은 host 객체로 주입받는다.
+ */
+
+const {
+  resolveAllowedRoot,
+  resolveWorkspaceFile,
+  isWithinWorkspaces,
+} = require('./path-guard.cjs');
+
+const RPC_METHOD_NOT_FOUND = -32601;
+const RPC_INVALID_PARAMS = -32602;
+const RPC_SERVER_ERROR = -32000;
+
+const VIEWER_TOOL = 'acm_viewer_data';
+const READ_ACTIONS = new Set([
+  'overview',
+  'items',
+  'search',
+  'detail',
+  'workspaces',
+  'cloud_status',
+  'task_commit_preview',
+]);
+const WRITE_ACTIONS = new Set(['task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit']);
+const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
+
+class RpcError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * compact 액션은 dryRun 미리보기만 읽기로 취급한다.
+ */
+function isWriteAction(action, args) {
+  if (action === 'compact') {
+    return !(isPlainObject(args.payload) && args.payload.dryRun === true);
+  }
+  return WRITE_ACTIONS.has(action);
+}
+
+/**
+ * @param {object} deps
+ * @param {() => Promise<{ callTool(name: string, args: object): Promise<object> }>} deps.getBackend
+ * @param {object} deps.host
+ * @param {() => string[]} deps.host.getWorkspaceFolders
+ * @param {() => boolean} deps.host.isTrusted
+ * @param {() => object} deps.host.getHostContext
+ * @param {(filePath: string, isDirectory: boolean) => Promise<void>} deps.host.openFile
+ * @param {(opts: { format: 'json'|'html', rootDir: string }) => Promise<object>} deps.host.saveExport
+ * @param {(text: string) => Promise<void>} deps.host.copyText
+ * @param {(viewState: object) => Promise<void>} deps.host.openInEditor
+ * @param {(msg: string) => void} [deps.log]
+ */
+function createMessageRouter({ getBackend, host, log = () => {} }) {
+  function requireRoot(rawRoot) {
+    const res = resolveAllowedRoot(rawRoot, host.getWorkspaceFolders());
+    if (!res.ok) {
+      throw new RpcError(RPC_INVALID_PARAMS, `rootDir rejected (${res.reason})`);
+    }
+    return res.rootDir;
+  }
+
+  function filterWorkspaces(structured) {
+    if (!isPlainObject(structured) || !Array.isArray(structured.workspaces)) return structured;
+    const folders = host.getWorkspaceFolders();
+    const workspaces = structured.workspaces.filter((w) => w && isWithinWorkspaces(w.path, folders));
+    const activeRootDir = isWithinWorkspaces(structured.activeRootDir, folders)
+      ? structured.activeRootDir
+      : (workspaces.find((w) => w.active) || workspaces[0] || {}).path || '';
+    return { ...structured, workspaces, activeRootDir };
+  }
+
+  async function handleToolsCall(params) {
+    if (!isPlainObject(params) || params.name !== VIEWER_TOOL) {
+      throw new RpcError(RPC_INVALID_PARAMS, `Only ${VIEWER_TOOL} is allowed from the webview`);
+    }
+    const args = isPlainObject(params.arguments) ? { ...params.arguments } : {};
+    const action = String(args.action || '').trim();
+    if (!READ_ACTIONS.has(action) && !WRITE_ACTIONS.has(action)) {
+      throw new RpcError(RPC_INVALID_PARAMS, `Viewer action not allowed: "${action}"`);
+    }
+    if (isWriteAction(action, args) && !host.isTrusted()) {
+      throw new RpcError(RPC_SERVER_ERROR, 'Workspace is not trusted: the ACM viewer is read-only.');
+    }
+    args.action = action;
+    args.rootDir = requireRoot(args.rootDir);
+
+    const backend = await getBackend();
+    const result = await backend.callTool(VIEWER_TOOL, args);
+    if (action === 'workspaces' && isPlainObject(result) && isPlainObject(result.structuredContent)) {
+      return { ...result, structuredContent: filterWorkspaces(result.structuredContent) };
+    }
+    return result;
+  }
+
+  async function handleOpenFile(params) {
+    if (!isPlainObject(params)) throw new RpcError(RPC_INVALID_PARAMS, 'Invalid params');
+    let rootDir;
+    try {
+      rootDir = requireRoot(params.rootDir);
+    } catch (_) {
+      return { ok: false, reason: 'outside_workspace' };
+    }
+    const file = resolveWorkspaceFile(rootDir, params.relPath);
+    if (!file.ok) return { ok: false, reason: file.reason };
+    await host.openFile(file.filePath, file.isDirectory);
+    return { ok: true };
+  }
+
+  async function handleExport(params) {
+    const p = isPlainObject(params) ? params : {};
+    const format = p.format === 'html' ? 'html' : 'json';
+    const rootDir = requireRoot(p.rootDir);
+    const res = await host.saveExport({ format, rootDir });
+    return isPlainObject(res) ? res : { ok: true };
+  }
+
+  async function handleCopyText(params) {
+    const text = isPlainObject(params) && typeof params.text === 'string' ? params.text : '';
+    if (!text) return { ok: false, reason: 'empty' };
+    if (text.length > MAX_COPY_TEXT_LENGTH) return { ok: false, reason: 'too_large' };
+    await host.copyText(text);
+    return { ok: true };
+  }
+
+  async function handleOpenInEditor(params) {
+    const viewState = isPlainObject(params) && isPlainObject(params.viewState) ? params.viewState : {};
+    await host.openInEditor(viewState);
+    return { ok: true };
+  }
+
+  async function dispatch(method, params) {
+    switch (method) {
+      case 'acm/ready':
+        return {
+          capabilities: { openFile: true, export: true, openInEditor: true },
+          hostContext: host.getHostContext(),
+        };
+      case 'tools/call':
+        return handleToolsCall(params);
+      case 'acm/openFile':
+        return handleOpenFile(params);
+      case 'acm/export':
+        return handleExport(params);
+      case 'acm/copyText':
+        return handleCopyText(params);
+      case 'acm/openInEditor':
+        return handleOpenInEditor(params);
+      default:
+        throw new RpcError(RPC_METHOD_NOT_FOUND, `Method not found: ${method}`);
+    }
+  }
+
+  /**
+   * 웹뷰 메시지 1건을 처리해 JSON-RPC 응답을 돌려준다. 알림·비정상 메시지는 null.
+   */
+  async function handle(msg) {
+    if (!isPlainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return null;
+    if (msg.id === undefined || msg.id === null) return null;
+    const id = msg.id;
+    try {
+      const result = await dispatch(msg.method, msg.params);
+      return { jsonrpc: '2.0', id, result: result === undefined ? {} : result };
+    } catch (err) {
+      const code = err && typeof err.code === 'number' ? err.code : RPC_SERVER_ERROR;
+      const message = err && err.message ? String(err.message) : 'Internal error';
+      if (code === RPC_SERVER_ERROR) log(`[router] ${msg.method} failed: ${message}`);
+      return { jsonrpc: '2.0', id, error: { code, message } };
+    }
+  }
+
+  return { handle };
+}
+
+module.exports = {
+  createMessageRouter,
+  READ_ACTIONS,
+  WRITE_ACTIONS,
+  RPC_METHOD_NOT_FOUND,
+  RPC_INVALID_PARAMS,
+  RPC_SERVER_ERROR,
+};

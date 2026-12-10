@@ -1902,6 +1902,59 @@ function handleJsonRpcMessage(msg, ctx) {
 }
 
 /**
+ * Creates the tool execution context consumed by handleJsonRpcMessage / executeToolCall.
+ * Shared by the stdio MCP server and in-process hosts (e.g. the VS Code extension).
+ *
+ * @param {object} options
+ * @param {string} [options.rootDir] Default workspace root (resolved to an absolute path).
+ * @param {string|null} [options.explicitLang] Pinned language; null re-resolves from config on every access.
+ * @param {() => Promise<string[]>} [options.fetchClientRoots] Returns client roots as file:// URIs or local paths.
+ * @param {boolean} [options.clientSupportsRoots] Initial roots capability (stdio servers enable it on initialize).
+ */
+function createToolContext(options = {}) {
+  const rootDir = path.resolve(options.rootDir || process.env.ACM_ROOT_DIR || process.cwd());
+  const explicitLang = options.explicitLang !== undefined ? options.explicitLang : null;
+  const fetchClientRoots =
+    typeof options.fetchClientRoots === 'function' ? options.fetchClientRoots : null;
+
+  const ctx = {
+    rootDir,
+    explicitLang,
+    // Re-resolved on every access so `acm config set language` (or cloud pull) applies to a running
+    // server without restart. An explicit --lang at startup stays pinned.
+    get lang() {
+      return resolveLanguage(rootDir, explicitLang);
+    },
+    get tr() {
+      return createTranslator(resolveLanguage(rootDir, explicitLang));
+    },
+    clientSupportsRoots: Boolean(options.clientSupportsRoots),
+    clientRoots: [],
+    clientRootsLoaded: false,
+    recentWorkspaces: [],
+    async requestClientRoots(forceRefresh = false) {
+      if (!ctx.clientSupportsRoots || !fetchClientRoots) return [];
+      if (!forceRefresh && ctx.clientRootsLoaded) return ctx.clientRoots;
+      try {
+        const rawRoots = await fetchClientRoots();
+        const resolved = [];
+        for (const raw of Array.isArray(rawRoots) ? rawRoots : []) {
+          const localDir = fileUriToLocalDir(raw);
+          if (localDir) resolved.push(localDir);
+        }
+        ctx.clientRoots = resolved;
+        ctx.clientRootsLoaded = true;
+        return resolved;
+      } catch (_) {
+        ctx.clientRootsLoaded = true;
+        return ctx.clientRoots || [];
+      }
+    },
+  };
+  return ctx;
+}
+
+/**
  * Starts a newline-delimited JSON-RPC 2.0 MCP server bound to input/output streams.
  */
 function createMcpServer(options = {}) {
@@ -1945,42 +1998,15 @@ function createMcpServer(options = {}) {
     });
   };
 
-  const ctx = {
+  const ctx = createToolContext({
     rootDir,
     explicitLang,
-    // Re-resolved on every access so `acm config set language` (or cloud pull) applies to a running
-    // server without restart. An explicit --lang at startup stays pinned.
-    get lang() {
-      return resolveLanguage(rootDir, explicitLang);
+    async fetchClientRoots() {
+      const result = await sendClientRequest('roots/list', {}, 1500);
+      const rawRoots = Array.isArray(result && result.roots) ? result.roots : [];
+      return rawRoots.map((item) => (item && typeof item.uri === 'string' ? item.uri : ''));
     },
-    get tr() {
-      return createTranslator(resolveLanguage(rootDir, explicitLang));
-    },
-    clientSupportsRoots: false,
-    clientRoots: [],
-    clientRootsLoaded: false,
-    recentWorkspaces: [],
-    async requestClientRoots(forceRefresh = false) {
-      if (!ctx.clientSupportsRoots) return [];
-      if (!forceRefresh && ctx.clientRootsLoaded) return ctx.clientRoots;
-      try {
-        const result = await sendClientRequest('roots/list', {}, 1500);
-        const rawRoots = Array.isArray(result && result.roots) ? result.roots : [];
-        const resolved = [];
-        for (const item of rawRoots) {
-          const uri = item && typeof item.uri === 'string' ? item.uri : '';
-          const localDir = fileUriToLocalDir(uri);
-          if (localDir) resolved.push(localDir);
-        }
-        ctx.clientRoots = resolved;
-        ctx.clientRootsLoaded = true;
-        return resolved;
-      } catch (_) {
-        ctx.clientRootsLoaded = true;
-        return ctx.clientRoots || [];
-      }
-    },
-  };
+  });
 
   let pendingCount = 0;
   let streamClosed = false;
@@ -2190,5 +2216,6 @@ module.exports = {
   parseMcpArgs,
   buildMcpConfigSnippets,
   handleJsonRpcMessage,
+  createToolContext,
   createMcpServer,
 };
