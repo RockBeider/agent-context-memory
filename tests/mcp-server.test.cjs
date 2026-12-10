@@ -1564,6 +1564,55 @@ async function runTests() {
     assert.strictEqual(await restartClient.close(), 0);
     console.log('[PASS] IDE plugin cwd exclusion and uninitialized write guards verified.');
 
+    // 3-13b. A running server picks up `acm config set language` for its default root without restart
+    {
+      const liveLangDir = path.join(tempRoot, 'live-lang-proj');
+      fs.mkdirSync(liveLangDir, { recursive: true });
+      assert.strictEqual(
+        (await runAcmInProcess(['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'], liveLangDir))
+          .status,
+        0
+      );
+      const prevAcmLang = process.env.ACM_LANG;
+      delete process.env.ACM_LANG;
+      const liveClient = createInMemoryMcpClient({ rootDir: liveLangDir, acmHome: path.join(tempRoot, 'live-lang-home') });
+      try {
+        await liveClient.sendRequest(
+          'initialize',
+          { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'live-lang', version: '1.0' } },
+          151
+        );
+        liveClient.sendNotification('notifications/initialized', {});
+        const overviewLang = async (id) =>
+          (await liveClient.sendRequest('tools/call', { name: 'acm_viewer_data', arguments: { action: 'overview' } }, id))
+            .result.structuredContent.language;
+        assert.strictEqual(await overviewLang(152), 'ko');
+        const liveStatus = async (id) =>
+          parseToolPayload(await liveClient.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, id));
+        assert.strictEqual((await liveStatus(1521)).languageDrift, undefined, 'fresh install must not report drift');
+        // config.json edited by hand: acm_status reports rule files / meta.json still in ko
+        const liveCfgPath = path.join(liveLangDir, '.agents', 'acm', 'config.json');
+        const liveCfg = JSON.parse(fs.readFileSync(liveCfgPath, 'utf-8'));
+        fs.writeFileSync(liveCfgPath, JSON.stringify({ ...liveCfg, language: 'en' }, null, 2) + '\n', 'utf-8');
+        const driftStatus = await liveStatus(1522);
+        assert.ok(driftStatus.languageDrift && driftStatus.languageDrift.mismatch, 'acm_status should report languageDrift');
+        assert.strictEqual(driftStatus.languageDrift.expected, 'en');
+        assert.strictEqual(driftStatus.languageDrift.command, 'acm config set language en');
+        assert.ok(driftStatus.languageDrift.message.includes('[WARN]'), 'languageDrift.message should be localized (en)');
+        assert.strictEqual(
+          (await runAcmInProcess(['config', 'set', 'language', 'en'], liveLangDir, { env: { ACM_LANG: null } })).status,
+          0
+        );
+        assert.strictEqual(await overviewLang(153), 'en', 'running MCP server did not pick up the language change');
+        assert.strictEqual((await liveStatus(1531)).languageDrift, undefined, 'drift should clear after language sync');
+      } finally {
+        assert.strictEqual(await liveClient.close(), 0);
+        if (prevAcmLang === undefined) delete process.env.ACM_LANG;
+        else process.env.ACM_LANG = prevAcmLang;
+      }
+      console.log('[PASS] Running MCP server follows config.language changes without restart.');
+    }
+
     // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)
     console.log('[Stage 5] Verify multi-IDE MCP config and Antigravity plugin sync (--sync-plugin)');
     const ideHome = path.join(tempRoot, 'ide-home');

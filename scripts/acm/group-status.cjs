@@ -34,7 +34,11 @@ const {
   toDisplayStatus,
 } = require('./storage/id-utils.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
-const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
+const {
+  isInteractiveTerminal,
+  detectRuleLanguageDrift,
+  formatRuleLanguageDrift,
+} = require('./sync-agent-rules.cjs');
 
 const BULLET_TASK_HEADER_RE = new RegExp(
   `^-\\s*\\[([^\\]]*)\\]\\s*\\*\\*(?:(${TASK_ID_REGEX_SOURCE})[\\.:]\\s*)(.+?)\\*\\*`,
@@ -1752,6 +1756,22 @@ function reportNonGitMemoryStatus(isCompact) {
 /**
  * 10. CLI Entry Point.
  */
+/**
+ * Warns (status reports only) when meta.json or ACM-generated rule files are not in config.json's language,
+ * e.g. after config.json was edited by hand. Never blocks the report.
+ */
+function printLanguageDriftWarning() {
+  let lines = [];
+  try {
+    lines = formatRuleLanguageDrift(detectRuleLanguageDrift(ROOT_DIR), ACTIVE_LANG);
+  } catch (_) {
+    lines = [];
+  }
+  if (lines.length === 0) return;
+  lines.forEach((line) => console.log(line));
+  console.log('');
+}
+
 function main() {
   const args = process.argv.slice(2);
   const isDryRun = args.includes('--dry-run') || args.includes('--status');
@@ -1761,6 +1781,10 @@ function main() {
   const commitArg = args.find((a) => a.startsWith('--commit='));
 
   const { groups, totalFiles, isNonGit } = classifyChanges();
+
+  if (!commitArg && !isAll) {
+    printLanguageDriftWarning();
+  }
 
   if (isNonGit) {
     if (commitArg || isAll) {
