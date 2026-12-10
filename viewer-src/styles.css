@@ -108,6 +108,46 @@
   --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
 
+/* VS Code 웹뷰: 확장 호스트가 주입하는 --vscode-* 테마 변수 매핑 (light/dark/high-contrast 공통) */
+:root[data-host="vscode"] {
+  --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --surface: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --surface-elevated: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  --surface-hover: var(--vscode-list-hoverBackground, var(--vscode-toolbar-hoverBackground));
+  --fg: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --subtle: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+  --border: var(--vscode-panel-border, var(--vscode-widget-border));
+  --border-strong: var(--vscode-input-border, var(--vscode-panel-border));
+  --primary: var(--vscode-button-background);
+  --primary-hover: var(--vscode-button-hoverBackground);
+  --primary-soft: var(--vscode-list-inactiveSelectionBackground);
+  --primary-fg: var(--vscode-button-foreground);
+  --danger-fg: var(--vscode-errorForeground);
+  --code-bg: var(--vscode-textCodeBlock-background);
+  --code-fg: var(--vscode-textPreformat-foreground);
+  --pre-bg: var(--vscode-textCodeBlock-background);
+  --pre-fg: var(--vscode-editor-foreground);
+  --font: var(--vscode-font-family);
+  --mono: var(--vscode-editor-font-family);
+}
+
+:root[data-host="vscode"][data-surface="editor"] {
+  --bg: var(--vscode-editor-background);
+  --surface: var(--vscode-editor-background);
+}
+
+:root[data-host="vscode"] .search-input,
+:root[data-host="vscode"] .ws-select {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+}
+
+:root[data-host="vscode"] :focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -146,6 +186,11 @@ button, input, select, textarea {
 
 .viewer-shell.mode-http,
 .viewer-shell.mode-snapshot {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.viewer-shell.mode-vscode {
   height: 100vh;
   overflow: hidden;
 }
@@ -963,6 +1008,8 @@ button, input, select, textarea {
 .mode-http .list-scroll,
 .mode-http .detail-scroll,
 .mode-snapshot .list-scroll,
+.mode-vscode .list-scroll,
+.mode-vscode .detail-scroll,
 .mode-snapshot .detail-scroll {
   overflow-y: auto;
 }
@@ -1943,6 +1990,57 @@ button, input, select, textarea {
   padding: 10px 16px;
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+
+/* Narrow Sidebar (<= 360px): VS Code Primary/Secondary Sidebar 등 좁은 폭 보정 */
+@container viewer (max-width: 360px) {
+  .top-header {
+    padding: 8px 8px 0;
+    gap: 6px 4px;
+  }
+
+  .brand-title-compact,
+  .search-kbd {
+    display: none;
+  }
+
+  .search-input {
+    padding-right: 28px;
+  }
+
+  .header-area-actions {
+    gap: 4px;
+  }
+
+  .list-scroll {
+    padding: 4px 8px 8px;
+  }
+
+  .more-popover {
+    max-width: calc(100cqi - 16px);
+  }
+
+  .detail-topbar {
+    padding: 6px 8px;
+  }
+
+  .detail-topbar-right {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .detail-doc {
+    padding: 12px 10px 24px;
+  }
+
+  .prop-row {
+    padding: 6px 10px;
+  }
+
+  .file-action-label {
+    display: none;
+  }
 }
 
 /* Wide 2-Pane Split (>= 760px) using Container Query */

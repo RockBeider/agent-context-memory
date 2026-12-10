@@ -1,8 +1,100 @@
 /**
  * viewer-src/transport.js
  *
- * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App 3모드 통신 계층.
+ * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App, VS Code 웹뷰 4모드 통신 계층.
  */
+
+const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.6.0' };
+
+const HOST_FEATURES = {
+  http: {
+    bridge: false,
+    chatDispatch: false,
+    openFile: false,
+    nativeExport: false,
+    exportHtml: true,
+    themeToggle: true,
+    prefStore: 'local',
+    openInEditor: false,
+    workspacePathInput: false,
+    ctrlKSearch: true,
+  },
+  snapshot: {
+    bridge: false,
+    chatDispatch: false,
+    openFile: false,
+    nativeExport: false,
+    exportHtml: false,
+    themeToggle: true,
+    prefStore: 'local',
+    openInEditor: false,
+    workspacePathInput: false,
+    ctrlKSearch: true,
+  },
+  'mcp-app': {
+    bridge: true,
+    chatDispatch: true,
+    openFile: true,
+    nativeExport: false,
+    exportHtml: false,
+    themeToggle: true,
+    prefStore: 'none',
+    openInEditor: false,
+    workspacePathInput: true,
+    ctrlKSearch: true,
+  },
+  vscode: {
+    bridge: true,
+    chatDispatch: false,
+    openFile: true,
+    nativeExport: true,
+    exportHtml: true,
+    themeToggle: false,
+    prefStore: 'vscode',
+    openInEditor: true,
+    workspacePathInput: false,
+    // Ctrl/Cmd+K는 VS Code 코드(chord) 단축키 접두키와 충돌하므로 비활성화한다.
+    ctrlKSearch: false,
+  },
+};
+
+/**
+ * 실행 모드별 호스트 기능 플래그를 반환한다. 알 수 없는 모드는 http로 간주한다.
+ */
+export function getHostFeatures(mode) {
+  const key = Object.prototype.hasOwnProperty.call(HOST_FEATURES, mode) ? mode : 'http';
+  return { ...HOST_FEATURES[key] };
+}
+
+/**
+ * acquireVsCodeApi()는 웹뷰당 한 번만 호출할 수 있으므로 결과를 window에 캐시한다.
+ */
+export function getVsCodeApi() {
+  if (typeof window === 'undefined' || !window) return null;
+  if (window.__ACM_VSCODE_API__) return window.__ACM_VSCODE_API__;
+  if (typeof window.acquireVsCodeApi !== 'function') return null;
+  try {
+    window.__ACM_VSCODE_API__ = window.acquireVsCodeApi();
+  } catch (_) {
+    return null;
+  }
+  return window.__ACM_VSCODE_API__ || null;
+}
+
+function unwrapToolResult(res) {
+  if (res && res.isError) {
+    const txt = res.content && res.content[0] && res.content[0].text;
+    let errMsg = txt || 'Tool call failed';
+    try {
+      const parsed = JSON.parse(txt);
+      if (parsed && parsed.error) errMsg = parsed.error;
+    } catch (_) {}
+    throw new Error(errMsg);
+  }
+  if (res && res.structuredContent) return res.structuredContent;
+  const text = res && res.content && res.content[0] && res.content[0].text;
+  return text ? JSON.parse(text) : {};
+}
 
 export async function apiGet(url) {
   const res = await fetch(url, { headers: { Accept: 'application/json' } });
@@ -113,7 +205,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
     async connect() {
       const initRes = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'agent-context-memory', version: '0.6.0' },
+        appInfo: { ...BRIDGE_APP_INFO },
         appCapabilities: {},
       });
       if (initRes && initRes.hostCapabilities && typeof initRes.hostCapabilities === 'object') {
@@ -142,18 +234,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
     },
     async callServerTool(name, args, opts) {
       const res = await request('tools/call', { name, arguments: args || {} }, opts);
-      if (res && res.isError) {
-        const txt = res.content && res.content[0] && res.content[0].text;
-        let errMsg = txt || 'Tool call failed';
-        try {
-          const parsed = JSON.parse(txt);
-          if (parsed && parsed.error) errMsg = parsed.error;
-        } catch (_) {}
-        throw new Error(errMsg);
-      }
-      if (res && res.structuredContent) return res.structuredContent;
-      const text = res && res.content && res.content[0] && res.content[0].text;
-      return text ? JSON.parse(text) : {};
+      return unwrapToolResult(res);
     },
     async openWorkspaceFile(rootDir, relPath) {
       if (!rootDir || !relPath) return { ok: false, reason: 'invalid_path' };
@@ -209,18 +290,198 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
 }
 
 /**
+ * VS Code 웹뷰 ↔ 확장 호스트 JSON-RPC 2.0 브릿지를 생성한다.
+ *
+ * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
+ * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
+ * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText
+ * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged
+ * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
+ */
+export function createVsCodeBridge({
+  config,
+  vscodeApi,
+  onHostContext,
+  onHostCapabilities,
+  onDataChanged,
+} = {}) {
+  if (!config || config.mode !== 'vscode') return null;
+  const api = vscodeApi || getVsCodeApi();
+  if (!api || typeof api.postMessage !== 'function') return null;
+
+  let nextId = 1;
+  const pending = new Map();
+
+  function handleMessage(event) {
+    const msg = event && event.data;
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+    if (msg.id !== undefined && msg.method === undefined) {
+      if (!pending.has(msg.id)) return;
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        const rpcErr = new Error(msg.error.message || 'VS Code bridge RPC error');
+        if (msg.error.code !== undefined) rpcErr.code = msg.error.code;
+        entry.reject(rpcErr);
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method === 'acm/hostContext') {
+      if (onHostContext) onHostContext(msg.params || {});
+      return;
+    }
+
+    if (msg.method === 'acm/dataChanged') {
+      if (onDataChanged) onDataChanged(msg.params || {});
+    }
+  }
+
+  window.addEventListener('message', handleMessage);
+
+  function request(method, params, opts) {
+    const timeoutMs = (opts && Number(opts.timeoutMs)) || 15000;
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`VS Code bridge timeout: ${method}`));
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      try {
+        api.postMessage({ jsonrpc: '2.0', id, method, params: params || {} });
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  }
+
+  function normalizeHostAck(res) {
+    if (res && res.ok === false) {
+      return { ok: false, reason: String(res.reason || 'error'), error: res.error || '' };
+    }
+    return { ok: true, ...(res && typeof res === 'object' ? res : {}) };
+  }
+
+  function errorAck(err) {
+    const code = err && typeof err.code === 'number' ? err.code : null;
+    const msg = err && err.message ? String(err.message) : '';
+    const unsupported = code === -32601 || /method not found/i.test(msg);
+    return { ok: false, reason: unsupported ? 'unsupported' : 'error', error: msg };
+  }
+
+  return {
+    kind: 'vscode',
+    hasInitialToolResult: () => false,
+    canSendMessage: () => false,
+    destroy() {
+      window.removeEventListener('message', handleMessage);
+      for (const entry of pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error('VS Code bridge destroyed'));
+      }
+      pending.clear();
+    },
+    async connect() {
+      const res = await request('acm/ready', {
+        appInfo: { ...BRIDGE_APP_INFO },
+        surface: config.surface === 'editor' ? 'editor' : 'sidebar',
+      });
+      const caps =
+        res && res.capabilities && typeof res.capabilities === 'object' ? res.capabilities : {};
+      if (onHostCapabilities) {
+        onHostCapabilities({ message: false, openFile: caps.openFile !== false });
+      }
+      if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
+      return res || {};
+    },
+    async callServerTool(name, args, opts) {
+      const res = await request('tools/call', { name, arguments: args || {} }, opts);
+      return unwrapToolResult(res);
+    },
+    async openWorkspaceFile(rootDir, relPath) {
+      if (!rootDir || !relPath) return { ok: false, reason: 'invalid_path' };
+      try {
+        return normalizeHostAck(await request('acm/openFile', { rootDir, relPath }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    async exportFile(format, payload, rootDir) {
+      const fmtKey = format === 'html' ? 'html' : 'json';
+      try {
+        return normalizeHostAck(
+          await request(
+            'acm/export',
+            { format: fmtKey, payload: payload || null, rootDir: rootDir || undefined },
+            { timeoutMs: 120000 }
+          )
+        );
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    async openInEditor(viewState) {
+      try {
+        return normalizeHostAck(
+          await request('acm/openInEditor', { viewState: viewState || {} })
+        );
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    async copyText(text) {
+      const value = String(text || '');
+      if (!value) return { ok: false, reason: 'empty' };
+      try {
+        return normalizeHostAck(await request('acm/copyText', { text: value }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    getState() {
+      try {
+        const st = typeof api.getState === 'function' ? api.getState() : null;
+        return st && typeof st === 'object' ? st : {};
+      } catch (_) {
+        return {};
+      }
+    },
+    setState(patch) {
+      if (typeof api.setState !== 'function') return;
+      try {
+        const prev = typeof api.getState === 'function' ? api.getState() || {} : {};
+        api.setState({ ...prev, ...(patch || {}) });
+      } catch (_) {}
+    },
+    async sendMessage() {
+      throw new Error('Agent task dispatch is not available in the VS Code viewer');
+    },
+  };
+}
+
+/**
  * 실행 모드별 데이터 로드 및 뮤테이션 트랜스포트를 생성한다.
+ * mcpBridge 인자는 MCP App 또는 VS Code 브릿지(동일 인터페이스)를 받는다.
  */
 export function createTransport({ config, mcpBridge, getRootDir, getSessionToken, getReadOnly }) {
   const isReadOnly = () =>
     Boolean(typeof getReadOnly === 'function' ? getReadOnly() : config && config.readOnly);
+  const features = getHostFeatures(config && config.mode);
+  const hostBridge = features.bridge && mcpBridge ? mcpBridge : null;
 
   return {
     async loadOverview() {
       if (config.mode === 'snapshot') return config.snapshot ? config.snapshot.overview : null;
       if (config.mode === 'http') return apiGet('/api/overview');
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'overview',
           rootDir: getRootDir() || undefined,
         });
@@ -338,10 +599,10 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         );
       }
 
-      if (config.mode === 'mcp-app' && mcpBridge) {
+      if (hostBridge) {
         const q = String(query || '').trim();
         if (q) {
-          return mcpBridge.callServerTool('acm_viewer_data', {
+          return hostBridge.callServerTool('acm_viewer_data', {
             action: 'search',
             query: q,
             kind: tab === 'archive' ? 'archive' : 'all',
@@ -349,7 +610,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             rootDir: getRootDir() || undefined,
           });
         }
-        return mcpBridge.callServerTool('acm_viewer_data', {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'items',
           tab,
           status: statusFilter,
@@ -369,8 +630,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         );
         return res && res.item ? res.item : null;
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        const res = await mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        const res = await hostBridge.callServerTool('acm_viewer_data', {
           action: 'detail',
           kind: kind || '',
           idOrCode: idOrCode || '',
@@ -386,8 +647,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/tasks', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'task_upsert',
           payload,
           rootDir: getRootDir() || undefined,
@@ -401,8 +662,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/tasks/delete', { idOrCode, confirm: true }, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'task_delete',
           payload: { idOrCode, confirm: true },
           rootDir: getRootDir() || undefined,
@@ -418,8 +679,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/tasks/complete', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'task_complete',
           payload,
           rootDir: getRootDir() || undefined,
@@ -433,8 +694,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/compact', opts, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'compact',
           payload: opts,
           rootDir: getRootDir() || undefined,
@@ -448,8 +709,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/tasks/commit-preview', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool(
+      if (hostBridge) {
+        return hostBridge.callServerTool(
           'acm_viewer_data',
           { action: 'task_commit_preview', payload, rootDir: getRootDir() || undefined },
           { timeoutMs: 30000 }
@@ -463,8 +724,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/tasks/commit', payload, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool(
+      if (hostBridge) {
+        return hostBridge.callServerTool(
           'acm_viewer_data',
           { action: 'task_commit', payload, rootDir: getRootDir() || undefined },
           { timeoutMs: 60000 }
@@ -474,18 +735,18 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async dispatchTask(text, opts = {}) {
-      if (config.mode !== 'mcp-app' || !mcpBridge) {
+      if (!hostBridge || !features.chatDispatch) {
         throw new Error('Agent task dispatch is only available in interactive MCP App mode');
       }
       if (isReadOnly()) {
         throw new Error('Read-only mode');
       }
-      return mcpBridge.sendMessage(text, opts);
+      return hostBridge.sendMessage(text, opts);
     },
 
     async loadWorkspaces() {
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'workspaces',
           rootDir: getRootDir() || undefined,
         });
@@ -494,8 +755,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     },
 
     async openWorkspace(dirPath) {
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge && features.workspacePathInput) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'open_workspace',
           payload: { rootDir: String(dirPath || '').trim() },
         });
@@ -510,8 +771,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiGet('/api/cloud/status');
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'cloud_status',
           rootDir: getRootDir() || undefined,
         });
@@ -524,8 +785,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/cloud/push', opts, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'cloud_push',
           payload: opts,
           rootDir: getRootDir() || undefined,
@@ -539,8 +800,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       if (config.mode === 'http') {
         return apiPost('/api/cloud/pull', opts, getSessionToken());
       }
-      if (config.mode === 'mcp-app' && mcpBridge) {
-        return mcpBridge.callServerTool('acm_viewer_data', {
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
           action: 'cloud_pull',
           payload: opts,
           rootDir: getRootDir() || undefined,

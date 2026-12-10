@@ -25,8 +25,10 @@ import {
   Sun,
   Moon,
   X,
+  ExternalLink,
 } from 'lucide-preact';
 import { fmt, fmtBytes, formatSyncTime } from '../utils.js';
+import { getHostFeatures } from '../transport.js';
 
 function MiniAcmLogo() {
   return (
@@ -75,8 +77,11 @@ export function TopHeader({
   onExportJson,
   onExportHtml,
   onToggleTheme,
+  hostFeatures = null,
+  onOpenInEditor = null,
 }) {
   const moreWrapRef = useRef(null);
+  const features = hostFeatures || getHostFeatures(config.mode);
 
   useEffect(() => {
     if (!moreOpen) return undefined;
@@ -158,7 +163,12 @@ export function TopHeader({
   const badgeText =
     config.mode === 'snapshot'
       ? copy.snapshotBadge
-      : config.hostLabel || (config.mode === 'mcp-app' ? 'MCP App' : '127.0.0.1');
+      : config.hostLabel ||
+        (config.mode === 'mcp-app'
+          ? 'MCP App'
+          : config.mode === 'vscode'
+            ? 'VS Code'
+            : '127.0.0.1');
   const acmVer = (overview && overview.acmVersion) || '0.6.0';
   const wsList = Array.isArray(workspaces) ? workspaces : [];
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
@@ -283,6 +293,19 @@ export function TopHeader({
           </button>
         )}
 
+        {onOpenInEditor && (
+          <button
+            type="button"
+            id="openInEditorBtn"
+            class="btn btn-sm btn-icon"
+            aria-label={copy.openInEditor || 'Open in Editor'}
+            title={copy.openInEditor || 'Open in Editor'}
+            onClick={onOpenInEditor}
+          >
+            <ExternalLink size={14} class="icon" />
+          </button>
+        )}
+
         <button
           type="button"
           id="moreMenuBtn"
@@ -366,7 +389,7 @@ export function TopHeader({
               </button>
             )}
 
-            {config.mode === 'mcp-app' && onOpenWorkspaceModal && (
+            {features.workspacePathInput && onOpenWorkspaceModal && (
               <button
                 type="button"
                 class="menu-item"
@@ -440,7 +463,7 @@ export function TopHeader({
               <span>{copy.exportJson}</span>
             </button>
 
-            {config.mode === 'http' && (
+            {features.exportHtml && (
               <button
                 type="button"
                 class="menu-item"
@@ -454,27 +477,29 @@ export function TopHeader({
               </button>
             )}
 
-            <div class="menu-divider" />
+            {features.themeToggle && <div class="menu-divider" />}
 
-            <button
-              type="button"
-              class="menu-item"
-              onClick={() => {
-                onCloseMore();
-                onToggleTheme();
-              }}
-            >
-              {theme === 'dark' ? (
-                <Sun size={14} class="icon" />
-              ) : (
-                <Moon size={14} class="icon" />
-              )}
-              <span>
-                {theme === 'dark'
-                  ? copy.modeThemeLight || copy.theme
-                  : copy.modeThemeDark || copy.theme}
-              </span>
-            </button>
+            {features.themeToggle && (
+              <button
+                type="button"
+                class="menu-item"
+                onClick={() => {
+                  onCloseMore();
+                  onToggleTheme();
+                }}
+              >
+                {theme === 'dark' ? (
+                  <Sun size={14} class="icon" />
+                ) : (
+                  <Moon size={14} class="icon" />
+                )}
+                <span>
+                  {theme === 'dark'
+                    ? copy.modeThemeLight || copy.theme
+                    : copy.modeThemeDark || copy.theme}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>

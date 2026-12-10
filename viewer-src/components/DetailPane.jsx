@@ -48,7 +48,8 @@ export function DetailPane({
   statusUpdating,
   canRunTask,
   canCopyRunPrompt = false,
-  canOpenWorkspaceFile = true,
+  canOpenWorkspaceFile = false,
+  copyText = copyToClipboard,
   dispatching,
   suggestion,
   onBack,
@@ -91,8 +92,7 @@ export function DetailPane({
     item.kind === 'task' &&
     !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
-  const canOpenFile =
-    config.mode === 'mcp-app' && Boolean(rootDir) && !isExternalSource && canOpenWorkspaceFile !== false;
+  const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
     Boolean(canRunTask) &&
@@ -125,7 +125,7 @@ export function DetailPane({
   ];
 
   async function handleCopyId() {
-    const ok = await copyToClipboard(item.code);
+    const ok = await copyText(item.code);
     if (ok) {
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1200);
@@ -133,7 +133,7 @@ export function DetailPane({
   }
 
   async function handleCopyPath(filePath) {
-    const ok = await copyToClipboard(filePath);
+    const ok = await copyText(filePath);
     if (ok) {
       setCopiedFile(filePath);
       setTimeout(() => setCopiedFile((prev) => (prev === filePath ? '' : prev)), 1200);
@@ -453,6 +453,8 @@ export function DetailPane({
                       <button
                         type="button"
                         class="btn btn-sm btn-ghost"
+                        aria-label={`${copy.copyPath}: ${filePath}`}
+                        title={copy.copyPath}
                         onClick={() => handleCopyPath(filePath)}
                       >
                         {copiedFile === filePath ? (
@@ -460,16 +462,20 @@ export function DetailPane({
                         ) : (
                           <Copy size={11} class="icon" />
                         )}
-                        <span>{copiedFile === filePath ? copy.copied : copy.copyPath}</span>
+                        <span class="file-action-label">
+                          {copiedFile === filePath ? copy.copied : copy.copyPath}
+                        </span>
                       </button>
                       {canOpenFile && (
                         <button
                           type="button"
                           class="btn btn-sm btn-ghost"
+                          aria-label={`${copy.openFile}: ${filePath}`}
+                          title={copy.openFile}
                           onClick={() => onOpenWorkspaceFile(filePath)}
                         >
                           <ExternalLink size={11} class="icon" />
-                          <span>{copy.openFile}</span>
+                          <span class="file-action-label">{copy.openFile}</span>
                         </button>
                       )}
                     </div>
@@ -557,7 +563,9 @@ export function DetailPane({
                 {config.mode === 'mcp-app'
                   ? copy.globalViewRunHint ||
                     'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.'
-                  : copy.localViewRunHint ||
+                  : config.mode === 'vscode' && copy.vscodeRunHint
+                    ? copy.vscodeRunHint
+                    : copy.localViewRunHint ||
                     'Copy this prompt and paste it into your AI agent conversation to run or resume the task.'}
               </p>
             </section>

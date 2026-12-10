@@ -760,11 +760,19 @@ async function runTests() {
     const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
     assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
-    assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
+    assert.ok(
+      detailPaneSrc.includes('Boolean(canOpenWorkspaceFile) && Boolean(rootDir)') &&
+        detailPaneSrc.includes('canOpenWorkspaceFile = false'),
+      'Targets Open action must be opt-in via host capability (IDE hosts only)'
+    );
+    assert.ok(
+      appSrc.includes('hostFeatures.openFile') && appSrc.includes('hostCapabilities.openFile'),
+      'App.jsx must gate Targets Open action by host feature + capability'
+    );
     assert.ok(
       appSrc.includes('canCopyRunPrompt') &&
-        appSrc.includes("config.mode === 'http'") &&
-        appSrc.includes("config.mode === 'snapshot'") &&
+        appSrc.includes('!hostFeatures.bridge') &&
+        appSrc.includes('hostFeatures.chatDispatch') &&
         appSrc.includes('canOpenWorkspaceFile') &&
         appSrc.includes('auxPaneUnsupported'),
       'App.jsx missing global surface capability guards or local prompt copy support'
@@ -1106,6 +1114,318 @@ async function runTests() {
     await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
+
+    // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
+    {
+      const plain = (v) => JSON.parse(JSON.stringify(v));
+      const vsHarness = loadEsmViewerModule('viewer-src/transport.js');
+      const { getHostFeatures, getVsCodeApi, createVsCodeBridge, createTransport: createVsTransport } =
+        vsHarness.exports;
+
+      // (1) 기존 3개 모드의 기능 값 불변 + vscode 모드 값
+      const fHttp = plain(getHostFeatures('http'));
+      const fSnap = plain(getHostFeatures('snapshot'));
+      const fMcp = plain(getHostFeatures('mcp-app'));
+      const fVs = plain(getHostFeatures('vscode'));
+      for (const f of [fHttp, fSnap]) {
+        assert.strictEqual(f.bridge, false);
+        assert.strictEqual(f.openFile, false);
+        assert.strictEqual(f.chatDispatch, false);
+        assert.strictEqual(f.prefStore, 'local');
+        assert.strictEqual(f.themeToggle, true);
+        assert.strictEqual(f.ctrlKSearch, true);
+      }
+      assert.strictEqual(fHttp.exportHtml, true);
+      assert.strictEqual(fSnap.exportHtml, false);
+      assert.deepStrictEqual(
+        [fMcp.bridge, fMcp.chatDispatch, fMcp.openFile, fMcp.nativeExport, fMcp.prefStore],
+        [true, true, true, false, 'none']
+      );
+      assert.deepStrictEqual(
+        [fMcp.themeToggle, fMcp.workspacePathInput, fMcp.ctrlKSearch, fMcp.openInEditor, fMcp.exportHtml],
+        [true, true, true, false, false]
+      );
+      assert.deepStrictEqual(
+        [fVs.bridge, fVs.chatDispatch, fVs.openFile, fVs.nativeExport, fVs.exportHtml, fVs.prefStore],
+        [true, false, true, true, true, 'vscode']
+      );
+      assert.deepStrictEqual(
+        [fVs.themeToggle, fVs.workspacePathInput, fVs.ctrlKSearch, fVs.openInEditor],
+        [false, false, false, true]
+      );
+      assert.deepStrictEqual(plain(getHostFeatures('unknown-mode')), fHttp);
+      const mutated = getHostFeatures('vscode');
+      mutated.chatDispatch = true;
+      assert.strictEqual(getHostFeatures('vscode').chatDispatch, false, 'getHostFeatures must return a copy');
+
+      // (2) acquireVsCodeApi 1회 호출 캐시
+      assert.strictEqual(getVsCodeApi(), null, 'No VS Code API outside webview');
+      let acquireCalls = 0;
+      let webviewState = null;
+      vsHarness.mockWindow.acquireVsCodeApi = () => {
+        acquireCalls += 1;
+        return {
+          postMessage: (m) => vsHarness.mockWindow.parent.postMessage(m),
+          getState: () => webviewState,
+          setState: (st) => {
+            webviewState = st;
+          },
+        };
+      };
+      const apiA = getVsCodeApi();
+      const apiB = getVsCodeApi();
+      assert.ok(apiA && apiA === apiB, 'getVsCodeApi must cache the acquired API');
+      assert.strictEqual(acquireCalls, 1);
+
+      // (3) 생성 가드
+      assert.strictEqual(createVsCodeBridge({ config: { mode: 'mcp-app' } }), null);
+      assert.strictEqual(
+        createVsCodeBridge({ config: { mode: 'vscode' }, vscodeApi: { notPostMessage: true } }),
+        null
+      );
+
+      // (4) 브릿지 왕복: acm/ready, tools/call, acm/* 요청, 알림
+      const hostCalls = [];
+      vsHarness.mockWindow.__onParentPost = (msg, emit) => {
+        hostCalls.push(msg);
+        const reply = (payload) => queueMicrotask(() => emit({ jsonrpc: '2.0', id: msg.id, ...payload }));
+        if (msg.method === 'acm/ready') {
+          reply({
+            result: {
+              capabilities: { openFile: true },
+              hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
+            },
+          });
+        } else if (msg.method === 'tools/call') {
+          const a = msg.params.arguments || {};
+          if (a.action === 'boom') {
+            reply({
+              result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'Host denied' }) }] },
+            });
+          } else if (a.action === 'hang') {
+            // 응답하지 않음 (timeout 검증)
+          } else {
+            reply({ result: { structuredContent: { ok: true, echo: a, tool: msg.params.name } } });
+          }
+        } else if (msg.method === 'acm/openFile') {
+          if (msg.params.relPath === 'missing.txt') {
+            reply({ result: { ok: false, reason: 'not_found' } });
+          } else if (msg.params.relPath === 'legacy.txt') {
+            reply({ error: { code: -32601, message: 'Method not found' } });
+          } else {
+            reply({ result: { ok: true } });
+          }
+        } else if (msg.method === 'acm/export') {
+          reply({ result: { ok: true, path: `C:/tmp/acm-snapshot.${msg.params.format}` } });
+        } else if (msg.method === 'acm/openInEditor') {
+          reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/copyText') {
+          reply({ result: { ok: true } });
+        }
+      };
+
+      let vsCaps = null;
+      const vsHostCtx = [];
+      const vsDataChanged = [];
+      const vsBridge = createVsCodeBridge({
+        config: { mode: 'vscode', readOnly: false },
+        onHostCapabilities: (c) => {
+          vsCaps = plain(c);
+        },
+        onHostContext: (c) => vsHostCtx.push(plain(c)),
+        onDataChanged: (p) => vsDataChanged.push(plain(p)),
+      });
+      assert.ok(vsBridge, 'createVsCodeBridge should fall back to cached acquireVsCodeApi');
+      assert.strictEqual(vsBridge.kind, 'vscode');
+      assert.strictEqual(vsBridge.canSendMessage(), false);
+      assert.strictEqual(vsBridge.hasInitialToolResult(), false);
+      await vsBridge.connect();
+      const readyReq = hostCalls.find((m) => m.method === 'acm/ready');
+      assert.ok(readyReq && readyReq.jsonrpc === '2.0');
+      assert.strictEqual(readyReq.params.appInfo.version, '0.6.0');
+      assert.strictEqual(readyReq.params.surface, 'sidebar');
+      assert.deepStrictEqual(vsCaps, { message: false, openFile: true });
+      assert.strictEqual(vsHostCtx[0].theme, 'dark');
+      assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
+
+      const vsTransport = createVsTransport({
+        config: { mode: 'vscode', readOnly: false },
+        mcpBridge: vsBridge,
+        getRootDir: () => sqliteDir,
+        getSessionToken: () => '',
+        getReadOnly: () => false,
+      });
+      const ovRes = plain(await vsTransport.loadOverview());
+      assert.strictEqual(ovRes.tool, 'acm_viewer_data');
+      assert.strictEqual(ovRes.echo.action, 'overview');
+      assert.strictEqual(ovRes.echo.rootDir, sqliteDir);
+      const itemsRes = plain(await vsTransport.loadItems('tasks', 'active', '', 'project'));
+      assert.deepStrictEqual([itemsRes.echo.action, itemsRes.echo.tab, itemsRes.echo.status], ['items', 'tasks', 'active']);
+      const searchRes = plain(await vsTransport.loadItems('patterns', 'all', 'sqlite', 'all'));
+      assert.deepStrictEqual([searchRes.echo.action, searchRes.echo.query, searchRes.echo.scope], ['search', 'sqlite', 'all']);
+      const saveRes = plain(await vsTransport.saveTask({ title: 'VS Code task' }));
+      assert.strictEqual(saveRes.echo.action, 'task_upsert');
+      assert.strictEqual(saveRes.echo.payload.title, 'VS Code task');
+      const wsRes = plain(await vsTransport.loadWorkspaces());
+      assert.strictEqual(wsRes.echo.action, 'workspaces');
+      await assert.rejects(() => vsTransport.dispatchTask('Run TSK-1'), /only available/i);
+      await assert.rejects(() => vsTransport.openWorkspace('C:/elsewhere'), /only available/i);
+      await assert.rejects(() => vsBridge.callServerTool('acm_viewer_data', { action: 'boom' }), /Host denied/);
+      await assert.rejects(
+        () => vsBridge.callServerTool('acm_viewer_data', { action: 'hang' }, { timeoutMs: 30 }),
+        /VS Code bridge timeout: tools\/call/
+      );
+      await assert.rejects(() => vsBridge.sendMessage('x'), /not available/i);
+
+      assert.deepStrictEqual(plain(await vsBridge.openWorkspaceFile(sqliteDir, 'README.md')), { ok: true });
+      assert.deepStrictEqual(plain(await vsBridge.openWorkspaceFile(sqliteDir, 'missing.txt')), {
+        ok: false,
+        reason: 'not_found',
+        error: '',
+      });
+      assert.strictEqual((await vsBridge.openWorkspaceFile(sqliteDir, 'legacy.txt')).reason, 'unsupported');
+      const callsBeforeInvalid = hostCalls.length;
+      assert.strictEqual((await vsBridge.openWorkspaceFile('', 'a.txt')).reason, 'invalid_path');
+      assert.strictEqual(hostCalls.length, callsBeforeInvalid, 'invalid path must not reach the host');
+      const openReq = hostCalls.find((m) => m.method === 'acm/openFile');
+      assert.deepStrictEqual(plain(openReq.params), { rootDir: sqliteDir, relPath: 'README.md' });
+
+      const expJson = plain(await vsBridge.exportFile('xml', null, sqliteDir));
+      assert.deepStrictEqual(expJson, { ok: true, path: 'C:/tmp/acm-snapshot.json' });
+      const expHtml = plain(await vsBridge.exportFile('html', null, sqliteDir));
+      assert.strictEqual(expHtml.path, 'C:/tmp/acm-snapshot.html');
+      const expReq = hostCalls.filter((m) => m.method === 'acm/export');
+      assert.deepStrictEqual(expReq.map((m) => m.params.format), ['json', 'html']);
+      assert.strictEqual(expReq[0].params.rootDir, sqliteDir);
+
+      assert.strictEqual((await vsBridge.openInEditor({ tab: 'patterns', selectedUid: 'U1' })).ok, true);
+      const editorReq = hostCalls.find((m) => m.method === 'acm/openInEditor');
+      assert.deepStrictEqual(plain(editorReq.params.viewState), { tab: 'patterns', selectedUid: 'U1' });
+      assert.strictEqual((await vsBridge.copyText('TSK-1')).ok, true);
+      assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
+
+      const emitToWebview = (data) => {
+        vsHarness.mockWindow.__onParentPost = (msg, emit) => emit(data);
+        vsHarness.mockWindow.parent.postMessage({ probe: true });
+      };
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/dataChanged', params: { reason: 'watch' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/hostContext', params: { theme: 'light' } });
+      emitToWebview({ jsonrpc: '1.0', method: 'acm/dataChanged', params: { reason: 'ignored' } });
+      emitToWebview({ jsonrpc: '2.0', id: 9999, result: { stray: true } });
+      assert.deepStrictEqual(vsDataChanged, [{ reason: 'watch' }]);
+      assert.strictEqual(vsHostCtx[vsHostCtx.length - 1].theme, 'light');
+
+      vsBridge.setState({ prefs: { a: '1' } });
+      vsBridge.setState({ view: { tab: 'adrs' } });
+      assert.deepStrictEqual(plain(vsBridge.getState()), { prefs: { a: '1' }, view: { tab: 'adrs' } });
+
+      vsHarness.mockWindow.__onParentPost = () => {};
+      const pendingCall = vsBridge.callServerTool('acm_viewer_data', { action: 'hang' }, { timeoutMs: 5000 });
+      assert.ok(vsHarness.getListenerCount() >= 1);
+      vsBridge.destroy();
+      await assert.rejects(() => pendingCall, /destroyed/);
+      assert.strictEqual(vsHarness.getListenerCount(), 0, 'destroy must remove the message listener');
+
+      const throwingBridge = createVsCodeBridge({
+        config: { mode: 'vscode' },
+        vscodeApi: {
+          postMessage() {
+            throw new Error('webview disposed');
+          },
+        },
+      });
+      await assert.rejects(() => throwingBridge.connect(), /webview disposed/);
+      throwingBridge.destroy();
+
+      // (5) VS Code 웹뷰 HTML: 엄격한 CSP + nonce + 외부 에셋
+      const { renderVsCodeWebviewHtml } = require('../scripts/acm/viewer/ui-template.cjs');
+      const nonce = 'AbCdEfGhIjKlMnOpQrStUv0123456789';
+      const vsHtml = renderVsCodeWebviewHtml({
+        lang: 'ko',
+        cspSource: 'https://*.vscode-cdn.net',
+        nonce,
+        scriptUri: 'https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.js',
+        styleUri: 'https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.css',
+        hostLabel: '</script><script>alert(1)</script>',
+      });
+      const cspMatch = vsHtml.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/);
+      assert.ok(cspMatch, 'Webview HTML must declare a CSP meta tag');
+      const cspVal = cspMatch[1].replace(/&#39;/g, "'");
+      assert.ok(cspVal.includes("default-src 'none'"));
+      assert.ok(cspVal.includes(`script-src 'nonce-${nonce}'`));
+      assert.ok(cspVal.includes(`style-src https://*.vscode-cdn.net 'nonce-${nonce}'`));
+      assert.ok(!/unsafe-inline|unsafe-eval/.test(cspVal), 'CSP must not allow unsafe-inline/unsafe-eval');
+      assert.ok(vsHtml.includes('data-host="vscode"') && vsHtml.includes('data-surface="sidebar"'));
+      assert.strictEqual((vsHtml.match(/<script nonce="/g) || []).length, 2);
+      assert.strictEqual((vsHtml.match(/<script/g) || []).length, 2, 'Only nonce-bearing scripts are allowed');
+      assert.ok(vsHtml.includes('src="https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.js"'));
+      assert.ok(vsHtml.includes('href="https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.css"'));
+      assert.ok(!vsHtml.includes('<style>'), 'Webview HTML must not inline the CSS bundle');
+      assert.ok(vsHtml.length < bundleMod.BUNDLE_JS.length / 2, 'Webview HTML must not inline the JS bundle');
+      assert.ok(!vsHtml.includes('</script><script>alert(1)'), 'hostLabel must not break out of the config script');
+      const cfgMatch = vsHtml.match(/window\.__ACM_CONFIG__ = (.+?);<\/script>/);
+      const vsCfg = JSON.parse(cfgMatch[1]);
+      assert.deepStrictEqual(
+        [vsCfg.mode, vsCfg.surface, vsCfg.lang, vsCfg.readOnly, vsCfg.sessionToken],
+        ['vscode', 'sidebar', 'ko', false, '']
+      );
+      assert.ok(vsCfg.copyMap.en.openInEditor && vsCfg.copyMap.ko.openInEditor);
+      const vsEditorHtml = renderVsCodeWebviewHtml({
+        surface: 'editor',
+        readOnly: true,
+        cspSource: "'self' vscode-resource:",
+        nonce,
+        scriptUri: 'a.js',
+        styleUri: 'a.css',
+      });
+      assert.ok(vsEditorHtml.includes('data-surface="editor"'));
+      assert.ok(vsEditorHtml.includes('"readOnly":true'));
+      const baseArgs = { cspSource: 'https://*.vscode-cdn.net', nonce, scriptUri: 'a.js', styleUri: 'a.css' };
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, nonce: 'short' }), /Invalid webview nonce/);
+      assert.throws(
+        () => renderVsCodeWebviewHtml({ ...baseArgs, cspSource: "https://x; script-src 'unsafe-inline'" }),
+        /Invalid webview cspSource/
+      );
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, cspSource: '' }), /Invalid webview cspSource/);
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, scriptUri: '' }), /requires scriptUri/);
+
+      // (6) build:viewer --emit-assets 독립 에셋 출력 (ui-bundle.cjs는 건드리지 않음)
+      const assetsTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-assets-'));
+      try {
+        const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
+        const bundleMtimeBefore = fs.statSync(bundlePath).mtimeMs;
+        const buildScript = path.join(ROOT_DIR, 'scripts', 'build-viewer.cjs');
+        const emitRes = spawnSync(
+          process.execPath,
+          [buildScript, `--emit-assets=${path.join(assetsTmp, 'media')}`, '--assets-only'],
+          { cwd: ROOT_DIR, encoding: 'utf-8' }
+        );
+        assert.strictEqual(emitRes.status, 0, `--emit-assets failed: ${emitRes.stderr}`);
+        const assetJs = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.js'), 'utf-8');
+        const assetCss = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.css'), 'utf-8');
+        new vm.Script(assetJs);
+        assert.ok(assetJs.includes('acm/openInEditor') && assetJs.includes('acm/dataChanged'));
+        assert.ok(assetCss.includes('--vscode-sideBar-background'));
+        assert.strictEqual(fs.statSync(bundlePath).mtimeMs, bundleMtimeBefore, '--assets-only must not rewrite ui-bundle.cjs');
+        for (const badArgs of [['--emit-assets'], ['--emit-assets='], ['--assets-only'], ['--bogus']]) {
+          const bad = spawnSync(process.execPath, [buildScript, ...badArgs], { cwd: ROOT_DIR, encoding: 'utf-8' });
+          assert.strictEqual(bad.status, 1, `build-viewer ${badArgs.join(' ')} should fail`);
+        }
+      } finally {
+        fs.rmSync(assetsTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+
+      // (7) 번들·문구·스타일 정합성
+      for (const k of ['openInEditor', 'hostBridgeUnavailable', 'openInEditorFailed', 'exportSaved', 'exportFailed', 'vscodeRunHint']) {
+        assert.ok(UI_COPY.en[k] && UI_COPY.ko[k], `Missing VS Code copy key: ${k}`);
+      }
+      assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('mode-vscode'), 'CSS missing VS Code shell layout');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('data-host'), 'CSS missing VS Code theme mapping');
+      assert.ok(appSrc.includes('hostFeatures.ctrlKSearch'), 'Ctrl/Cmd+K must be gated for VS Code');
+      assert.ok(topHeaderSrc.includes('openInEditorBtn') && topHeaderSrc.includes('features.themeToggle'));
+      console.log('[PASS] VS Code webview mode (features, bridge, transport, CSP HTML, --emit-assets) verified.');
+    }
 
     // 13. 버전 0.6.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));

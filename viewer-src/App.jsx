@@ -13,7 +13,13 @@ import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { CommitModal } from './components/CommitModal.jsx';
-import { createMcpBridge, createTransport } from './transport.js';
+import {
+  createMcpBridge,
+  createTransport,
+  createVsCodeBridge,
+  getHostFeatures,
+  getVsCodeApi,
+} from './transport.js';
 import {
   buildTaskDisplayGroups,
   buildTaskRunPrompt,
@@ -29,38 +35,115 @@ const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
+const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'done'];
 
-function getInitialTaskViewMode(mode) {
-  if (mode !== 'mcp-app') {
+/**
+ * 호스트별 설정 저장소(localStorage / VS Code webview state / 미저장)를 읽는다.
+ */
+function readPref(mode, key) {
+  const store = getHostFeatures(mode).prefStore;
+  if (store === 'local') {
     try {
-      const saved = window.localStorage.getItem(TASK_VIEW_MODE_STORAGE_KEY);
-      if (saved === 'flat' || saved === 'grouped') return saved;
+      return window.localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+  if (store === 'vscode') {
+    const api = getVsCodeApi();
+    try {
+      const st = api && typeof api.getState === 'function' ? api.getState() : null;
+      const val = st && st.prefs ? st.prefs[key] : undefined;
+      return val === undefined || val === null ? null : String(val);
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function writePref(mode, key, value) {
+  const store = getHostFeatures(mode).prefStore;
+  if (store === 'local') {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_) {}
+    return;
+  }
+  if (store === 'vscode') {
+    const api = getVsCodeApi();
+    if (!api || typeof api.setState !== 'function') return;
+    try {
+      const prev = (typeof api.getState === 'function' && api.getState()) || {};
+      api.setState({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
     } catch (_) {}
   }
+}
+
+/**
+ * VS Code 사이드바를 숨겼다 다시 열 때 복원할 화면 상태(탭·필터·선택)를 읽는다.
+ */
+function readViewState(mode) {
+  if (getHostFeatures(mode).prefStore !== 'vscode') return {};
+  const api = getVsCodeApi();
+  try {
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    const view = st && st.view && typeof st.view === 'object' ? st.view : {};
+    return {
+      tab: VALID_TABS.includes(view.tab) ? view.tab : undefined,
+      statusFilter: VALID_STATUS_FILTERS.includes(view.statusFilter) ? view.statusFilter : undefined,
+      selectedUid: typeof view.selectedUid === 'string' && view.selectedUid ? view.selectedUid : null,
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeViewState(mode, view) {
+  if (getHostFeatures(mode).prefStore !== 'vscode') return;
+  const api = getVsCodeApi();
+  if (!api || typeof api.setState !== 'function') return;
+  try {
+    const prev = (typeof api.getState === 'function' && api.getState()) || {};
+    api.setState({ ...prev, view });
+  } catch (_) {}
+}
+
+/**
+ * VS Code가 웹뷰 body에 부여하는 테마 클래스에서 dark/light를 판별한다.
+ */
+function detectVsCodeTheme() {
+  const cls = document.body && document.body.classList;
+  if (!cls) return '';
+  if (cls.contains('vscode-high-contrast-light') || cls.contains('vscode-light')) return 'light';
+  if (cls.contains('vscode-high-contrast') || cls.contains('vscode-dark')) return 'dark';
+  return '';
+}
+
+function getInitialTaskViewMode(mode) {
+  const saved = readPref(mode, TASK_VIEW_MODE_STORAGE_KEY);
+  if (saved === 'flat' || saved === 'grouped') return saved;
   return 'grouped';
 }
 
 function getInitialAutoRefresh(mode) {
   if (mode === 'snapshot') return false;
-  if (mode !== 'mcp-app') {
-    try {
-      const saved = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
-      if (saved === '0' || saved === 'false') return false;
-      if (saved === '1' || saved === 'true') return true;
-    } catch (_) {}
-  }
+  const saved = readPref(mode, AUTO_REFRESH_STORAGE_KEY);
+  if (saved === '0' || saved === 'false') return false;
+  if (saved === '1' || saved === 'true') return true;
   return true;
 }
 
 function getInitialTheme(mode) {
   let initial = '';
-  if (mode !== 'mcp-app') {
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === 'dark' || saved === 'light') {
-        initial = saved;
-      }
-    } catch (_) {}
+  if (mode === 'vscode') {
+    initial = detectVsCodeTheme();
+  } else if (getHostFeatures(mode).themeToggle) {
+    const saved = readPref(mode, THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') {
+      initial = saved;
+    }
   }
   if (!initial) {
     const attr = document.documentElement.getAttribute('data-theme');
@@ -89,6 +172,8 @@ function resolveEffectiveScope(targetTab, targetQuery, pScope, sScope) {
 export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
   const [hostLocale, setHostLocale] = useState('');
+  const hostFeatures = useMemo(() => getHostFeatures(initialConfig.mode), [initialConfig.mode]);
+  const restoredView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
@@ -111,8 +196,8 @@ export function App({ initialConfig }) {
       document.title = copy.appTitle;
     }
   }, [activeLang, copy.appTitle]);
-  const [tab, setTab] = useState(config.initialTab || 'tasks');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [tab, setTab] = useState(restoredView.tab || config.initialTab || 'tasks');
+  const [statusFilter, setStatusFilter] = useState(restoredView.statusFilter || 'all');
   const [taskViewMode, setTaskViewMode] = useState(() =>
     getInitialTaskViewMode(initialConfig.mode)
   );
@@ -123,7 +208,7 @@ export function App({ initialConfig }) {
   const [items, setItems] = useState([]);
   const [projectTasksCache, setProjectTasksCache] = useState([]);
   const [selectedDetail, setSelectedDetail] = useState(null);
-  const [selectedUid, setSelectedUid] = useState(null);
+  const [selectedUid, setSelectedUid] = useState(restoredView.selectedUid || null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
@@ -159,7 +244,7 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false });
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -171,7 +256,7 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [autoRefresh, setAutoRefresh] = useState(() => getInitialAutoRefresh(initialConfig.mode));
-  const [bridgeReady, setBridgeReady] = useState(initialConfig.mode !== 'mcp-app');
+  const [bridgeReady, setBridgeReady] = useState(!hostFeatures.bridge);
   const [lastSyncedAt, setLastSyncedAt] = useState(() =>
     config.snapshot && config.snapshot.overview ? config.snapshot.overview.generatedAt || null : null
   );
@@ -259,41 +344,71 @@ export function App({ initialConfig }) {
     [config, effectiveReadOnly]
   );
 
-  const mcpBridge = useMemo(() => {
+  const hostBridge = useMemo(() => {
+    function applyHostContext(hostCtx) {
+      if (!hostCtx || typeof hostCtx !== 'object') return;
+      let synced = false;
+      if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
+        setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
+      }
+      if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
+        document.documentElement.setAttribute('data-theme', hostCtx.theme);
+        setTheme(hostCtx.theme);
+        synced = true;
+      }
+      if (
+        hostCtx.styles &&
+        hostCtx.styles.variables &&
+        typeof hostCtx.styles.variables === 'object'
+      ) {
+        for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
+          if (k && v !== undefined && v !== null) {
+            document.documentElement.style.setProperty(String(k), String(v));
+            synced = true;
+          }
+        }
+      }
+      if (typeof hostCtx.activeRootDir === 'string' && hostCtx.activeRootDir && !rootDirRef.current) {
+        rootDirRef.current = hostCtx.activeRootDir;
+        setRootDir(hostCtx.activeRootDir);
+      }
+      if (typeof hostCtx.readOnly === 'boolean') {
+        setConfig((prev) => ({ ...prev, readOnly: hostCtx.readOnly }));
+      }
+      if (synced) {
+        setIdeThemeSynced(true);
+      }
+    }
+
+    if (initialConfig.mode === 'vscode') {
+      return createVsCodeBridge({
+        config: initialConfig,
+        onHostCapabilities(caps) {
+          setHostCapabilities({
+            message: false,
+            openFile: Boolean(caps && caps.openFile),
+          });
+        },
+        onHostContext: applyHostContext,
+        onDataChanged() {
+          const ctrl = autoRefreshCtrlRef.current;
+          if (ctrl && autoRefreshRef.current) {
+            ctrl.checkNow({ reason: 'host-push' });
+          }
+        },
+      });
+    }
+
     return createMcpBridge({
       config: initialConfig,
       onHostCapabilities(caps) {
+        const canMessage = Boolean(caps && caps.message);
         setHostCapabilities({
-          message: Boolean(caps && caps.message),
+          message: canMessage,
+          openFile: canMessage,
         });
       },
-      onHostContext(hostCtx) {
-        if (!hostCtx || typeof hostCtx !== 'object') return;
-        let synced = false;
-        if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
-          setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
-        }
-        if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
-          document.documentElement.setAttribute('data-theme', hostCtx.theme);
-          setTheme(hostCtx.theme);
-          synced = true;
-        }
-        if (
-          hostCtx.styles &&
-          hostCtx.styles.variables &&
-          typeof hostCtx.styles.variables === 'object'
-        ) {
-          for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
-            if (k && v !== undefined && v !== null) {
-              document.documentElement.style.setProperty(String(k), String(v));
-              synced = true;
-            }
-          }
-        }
-        if (synced) {
-          setIdeThemeSynced(true);
-        }
-      },
+      onHostContext: applyHostContext,
       onToolResult(sc) {
         if (!sc || typeof sc !== 'object') return;
         const isBlockedPluginOverview = Boolean(
@@ -343,12 +458,12 @@ export function App({ initialConfig }) {
   const transport = useMemo(() => {
     return createTransport({
       config: initialConfig,
-      mcpBridge,
+      mcpBridge: hostBridge,
       getRootDir: () => rootDirRef.current,
       getSessionToken: () => configRef.current.sessionToken,
       getReadOnly: () => Boolean(effectiveReadOnlyRef.current),
     });
-  }, [initialConfig, mcpBridge]);
+  }, [initialConfig, hostBridge]);
 
   const loadList = useCallback(
     async (targetTab, targetFilter, targetQuery, preserveSelectionUid, overrideScope) => {
@@ -387,7 +502,7 @@ export function App({ initialConfig }) {
     syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
-      if (configRef.current.mode === 'mcp-app') {
+      if (getHostFeatures(configRef.current.mode).bridge) {
         const wsRes = await transport.loadWorkspaces().catch(() => null);
         if (wsRes && Array.isArray(wsRes.workspaces)) {
           setWorkspaces(wsRes.workspaces);
@@ -413,13 +528,13 @@ export function App({ initialConfig }) {
 
   // 초기 마운트 연결 및 로드
   useEffect(() => {
-    if (initialConfig.mode === 'mcp-app' && mcpBridge) {
-      mcpBridge
+    if (hostFeatures.bridge && hostBridge) {
+      hostBridge
         .connect()
         .then(async () => {
           bridgeReadyRef.current = true;
           setBridgeReady(true);
-          if (!mcpBridge.hasInitialToolResult()) {
+          if (!hostBridge.hasInitialToolResult()) {
             const wsRes = await transport.loadWorkspaces().catch(() => null);
             if (wsRes && Array.isArray(wsRes.workspaces)) {
               setWorkspaces(wsRes.workspaces);
@@ -433,11 +548,49 @@ export function App({ initialConfig }) {
           return undefined;
         })
         .catch((err) => setBanner({ msg: err.message, isErr: true, actionItem: null }));
-      return () => mcpBridge.destroy();
+      return () => hostBridge.destroy();
+    }
+    if (hostFeatures.bridge) {
+      setBanner({
+        msg:
+          copy.hostBridgeUnavailable ||
+          'The host bridge is unavailable in this viewer surface. Reopen the ACM view.',
+        isErr: true,
+        actionItem: null,
+      });
+      return undefined;
     }
     refreshAll();
     return undefined;
-  }, [initialConfig.mode, mcpBridge]);
+  }, [initialConfig.mode, hostBridge]);
+
+  // VS Code 웹뷰: data-host 표식 및 body 테마 클래스(vscode-dark/light/high-contrast) 실시간 추적
+  useEffect(() => {
+    if (initialConfig.mode !== 'vscode') return undefined;
+    const rootEl = document.documentElement;
+    rootEl.setAttribute('data-host', 'vscode');
+    if (!rootEl.getAttribute('data-surface')) {
+      rootEl.setAttribute('data-surface', initialConfig.surface === 'editor' ? 'editor' : 'sidebar');
+    }
+    const syncTheme = () => {
+      const next = detectVsCodeTheme();
+      if (next) {
+        rootEl.setAttribute('data-theme', next);
+        setTheme(next);
+        setIdeThemeSynced(true);
+      }
+    };
+    syncTheme();
+    if (typeof MutationObserver !== 'function' || !document.body) return undefined;
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, [initialConfig.mode, initialConfig.surface]);
+
+  // VS Code 웹뷰: 숨김/재표시 시 복원할 화면 상태 저장
+  useEffect(() => {
+    writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
+  }, [initialConfig.mode, tab, statusFilter, selectedUid]);
 
   // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
   useEffect(() => {
@@ -671,11 +824,7 @@ export function App({ initialConfig }) {
     (nextMode) => {
       const norm = nextMode === 'flat' ? 'flat' : 'grouped';
       setTaskViewMode(norm);
-      if (initialConfig.mode !== 'mcp-app') {
-        try {
-          window.localStorage.setItem(TASK_VIEW_MODE_STORAGE_KEY, norm);
-        } catch (_) {}
-      }
+      writePref(initialConfig.mode, TASK_VIEW_MODE_STORAGE_KEY, norm);
     },
     [initialConfig.mode]
   );
@@ -770,11 +919,7 @@ export function App({ initialConfig }) {
     setTheme((prev) => {
       const next = prev === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
-      if (initialConfig.mode !== 'mcp-app') {
-        try {
-          window.localStorage.setItem(THEME_STORAGE_KEY, next);
-        } catch (_) {}
-      }
+      writePref(initialConfig.mode, THEME_STORAGE_KEY, next);
       return next;
     });
   }, [initialConfig.mode]);
@@ -824,7 +969,7 @@ export function App({ initialConfig }) {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (searchInputRef.current) {
           searchInputRef.current.focus();
@@ -880,6 +1025,7 @@ export function App({ initialConfig }) {
     openTaskModalWithRefresh,
     handleBackToList,
     handleSelectRecord,
+    hostFeatures.ctrlKSearch,
   ]);
 
   async function handleSaveTask(payload) {
@@ -962,10 +1108,46 @@ export function App({ initialConfig }) {
     }
   }
 
+  /**
+   * 웹뷰 클립보드 API가 막힌 호스트(VS Code)에서는 브릿지 copyText로 폴백한다.
+   */
+  const copyText = useCallback(
+    async (text) => {
+      const ok = await copyToClipboard(text);
+      if (ok) return true;
+      if (hostBridge && typeof hostBridge.copyText === 'function') {
+        try {
+          const res = await hostBridge.copyText(text);
+          return Boolean(res && res.ok);
+        } catch (_) {
+          return false;
+        }
+      }
+      return false;
+    },
+    [hostBridge]
+  );
+
+  async function handleOpenInEditor() {
+    if (!hostBridge || typeof hostBridge.openInEditor !== 'function') return;
+    const res = await hostBridge.openInEditor({
+      tab,
+      statusFilter,
+      selectedUid: selectedUid || null,
+      query,
+    });
+    if (res && res.ok) return;
+    setBanner({
+      msg: (res && res.error) || copy.openInEditorFailed || 'Could not open the viewer in an editor tab.',
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   async function handleCopyRunPrompt(task) {
     if (!task) return false;
     const prompt = buildTaskRunPrompt(task, activeLang);
-    const ok = await copyToClipboard(prompt);
+    const ok = await copyText(prompt);
     if (ok) {
       setBanner({
         msg: fmt(
@@ -987,8 +1169,8 @@ export function App({ initialConfig }) {
   }
 
   async function handleOpenWorkspaceFile(filePath) {
-    if (!mcpBridge || !rootDir || !filePath) return;
-    const res = await mcpBridge.openWorkspaceFile(rootDir, filePath);
+    if (!hostBridge || !rootDir || !filePath) return;
+    const res = await hostBridge.openWorkspaceFile(rootDir, filePath);
     if (res && res.ok) return;
     if (res && res.reason === 'unsupported') {
       setAuxPaneUnsupported(true);
@@ -1240,7 +1422,37 @@ export function App({ initialConfig }) {
     }
   }
 
+  /**
+   * 웹뷰는 파일 다운로드가 차단되므로 확장 호스트가 스냅샷을 생성해 저장 대화상자로 저장한다.
+   */
+  async function handleNativeExport(format) {
+    if (!hostBridge || typeof hostBridge.exportFile !== 'function') return;
+    const res = await hostBridge.exportFile(format, null, rootDirRef.current || undefined);
+    if (res && res.ok) {
+      if (res.canceled) return;
+      setBanner({
+        msg: fmt(copy.exportSaved || 'Saved export to {path}.', {
+          path: res.path || (format === 'html' ? 'acm-snapshot.html' : 'acm-snapshot.json'),
+        }),
+        isErr: false,
+        actionItem: null,
+      });
+      return;
+    }
+    setBanner({
+      msg: fmt(copy.exportFailed || 'Export failed: {error}', {
+        error: (res && (res.error || res.reason)) || 'unknown',
+      }),
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   function handleExportJson() {
+    if (hostFeatures.nativeExport) {
+      handleNativeExport('json');
+      return;
+    }
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=json';
       return;
@@ -1259,6 +1471,10 @@ export function App({ initialConfig }) {
   }
 
   function handleExportHtml() {
+    if (hostFeatures.nativeExport) {
+      handleNativeExport('html');
+      return;
+    }
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=html';
     }
@@ -1268,11 +1484,7 @@ export function App({ initialConfig }) {
     setAutoRefresh((prev) => {
       const next = !prev;
       autoRefreshRef.current = next;
-      if (initialConfig.mode !== 'mcp-app') {
-        try {
-          window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
-        } catch (_) {}
-      }
+      writePref(initialConfig.mode, AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
       if (next && bridgeReadyRef.current && autoRefreshCtrlRef.current) {
         autoRefreshCtrlRef.current.checkNow({ reason: 'toggle' });
       }
@@ -1336,12 +1548,18 @@ export function App({ initialConfig }) {
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
+        hostFeatures={hostFeatures}
+        onOpenInEditor={
+          hostFeatures.openInEditor && config.surface !== 'editor' && bridgeReady
+            ? handleOpenInEditor
+            : null
+        }
       />
 
       {(banner.msg || workspaceNotice) && (
         <div
           class={`status-banner ${banner.isErr ? 'err' : ''} ${
-            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && config.mode === 'mcp-app'
+            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && hostFeatures.workspacePathInput
               ? 'has-ws-form'
               : ''
           }`}
@@ -1377,7 +1595,7 @@ export function App({ initialConfig }) {
           {!banner.msg &&
             isPluginOrInternalDir &&
             isUninitializedWorkspace &&
-            config.mode === 'mcp-app' && (
+            hostFeatures.workspacePathInput && (
               <form
                 class="ws-open-form"
                 onSubmit={(e) => {
@@ -1517,26 +1735,25 @@ export function App({ initialConfig }) {
           copy={copy}
           statusUpdating={statusUpdating}
           canRunTask={
-            config.mode === 'mcp-app' &&
+            hostFeatures.chatDispatch &&
             bridgeReady &&
             !effectiveReadOnly &&
             Boolean(hostCapabilities.message)
           }
           canCopyRunPrompt={
             !isUninitializedWorkspace &&
-            (config.mode === 'http' ||
-              config.mode === 'snapshot' ||
-              (config.mode === 'mcp-app' &&
-                bridgeReady &&
+            (!hostFeatures.bridge ||
+              (bridgeReady &&
                 !effectiveReadOnly &&
-                !hostCapabilities.message))
+                !(hostFeatures.chatDispatch && hostCapabilities.message)))
           }
           canOpenWorkspaceFile={
-            config.mode === 'mcp-app' &&
+            hostFeatures.openFile &&
             bridgeReady &&
-            Boolean(hostCapabilities.message) &&
+            Boolean(hostCapabilities.openFile) &&
             !auxPaneUnsupported
           }
+          copyText={copyText}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}

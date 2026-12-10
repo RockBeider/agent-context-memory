@@ -310,6 +310,12 @@ const UI_COPY = {
     fieldParentNone: '(None — standalone task)',
     fieldParentHasChildrenHint: 'Tasks with subtasks cannot be nested under another parent.',
     deleteDetachSubtasksNotice: '{count} linked subtask(s) will NOT be deleted and will become standalone tasks.',
+    openInEditor: 'Open in Editor',
+    hostBridgeUnavailable: 'The host bridge is unavailable in this viewer surface. Reopen the ACM view.',
+    openInEditorFailed: 'Could not open the viewer in an editor tab.',
+    exportSaved: 'Saved export to {path}.',
+    exportFailed: 'Export failed: {error}',
+    vscodeRunHint: 'Copy this prompt and paste it into your AI agent chat (e.g. Claude Code, Copilot Chat) to run or resume the task.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -541,6 +547,12 @@ const UI_COPY = {
     fieldParentNone: '(없음 — 독립 태스크)',
     fieldParentHasChildrenHint: '하위 서브태스크를 보유한 태스크는 다른 태스크의 서브태스크로 이동할 수 없습니다.',
     deleteDetachSubtasksNotice: '연결된 서브태스크 {count}건은 함께 삭제되지 않고 독립 태스크로 전환됩니다.',
+    openInEditor: '에디터에서 열기',
+    hostBridgeUnavailable: '현재 뷰어 화면에서 호스트 연결을 사용할 수 없습니다. ACM 뷰를 다시 열어 주세요.',
+    openInEditorFailed: '뷰어를 에디터 탭으로 열지 못했습니다.',
+    exportSaved: '{path}에 저장했습니다.',
+    exportFailed: '내보내기 실패: {error}',
+    vscodeRunHint: '프롬프트를 복사해 AI 에이전트 대화창(예: Claude Code, Copilot Chat)에 붙여넣어 태스크를 실행하거나 재개하세요.',
   },
 };
 
@@ -589,10 +601,88 @@ function renderViewerHtml({
 `;
 }
 
+const CSP_SOURCE_PATTERN = /^[A-Za-z0-9+.\-]+:(?:\/\/)?[^\s;'",]*$/;
+const NONCE_PATTERN = /^[A-Za-z0-9+/=_-]{16,}$/;
+
+/**
+ * VS Code 웹뷰용 HTML 문서를 렌더링한다.
+ *
+ * 인라인 번들 대신 `asWebviewUri`로 변환된 외부 에셋(viewer.js / viewer.css, `build:viewer --emit-assets`)을
+ * 참조하고, 설정 주입 스크립트와 번들 스크립트에만 nonce를 부여하는 엄격한 CSP를 적용한다.
+ */
+function renderVsCodeWebviewHtml({
+  lang = 'en',
+  readOnly = false,
+  surface = 'sidebar',
+  initialTab = 'tasks',
+  hostLabel = '',
+  cspSource,
+  nonce,
+  scriptUri,
+  styleUri,
+} = {}) {
+  const src = String(cspSource || '').trim().replace(/\s+/g, ' ');
+  const srcTokens = src ? src.split(' ') : [];
+  if (
+    srcTokens.length === 0 ||
+    !srcTokens.every((tok) => tok === "'self'" || CSP_SOURCE_PATTERN.test(tok))
+  ) {
+    throw new Error(`Invalid webview cspSource: "${src}"`);
+  }
+  const nonceVal = String(nonce || '');
+  if (!NONCE_PATTERN.test(nonceVal)) {
+    throw new Error('Invalid webview nonce: expected at least 16 base64/alphanumeric characters.');
+  }
+  if (!scriptUri || !styleUri) {
+    throw new Error('renderVsCodeWebviewHtml requires scriptUri and styleUri.');
+  }
+
+  const effLang = lang === 'ko' ? 'ko' : 'en';
+  const effSurface = surface === 'editor' ? 'editor' : 'sidebar';
+  const copy = UI_COPY[effLang];
+  const configObj = {
+    mode: 'vscode',
+    surface: effSurface,
+    lang: effLang,
+    readOnly: Boolean(readOnly),
+    sessionToken: '',
+    initialTab: ['tasks', 'patterns', 'adrs', 'archive'].includes(initialTab) ? initialTab : 'tasks',
+    hostLabel: String(hostLabel || ''),
+    snapshot: null,
+    copy,
+    copyMap: UI_COPY,
+  };
+  const csp = [
+    "default-src 'none'",
+    `img-src ${src} data:`,
+    `font-src ${src}`,
+    `style-src ${src} 'nonce-${nonceVal}'`,
+    `script-src 'nonce-${nonceVal}'`,
+  ].join('; ');
+
+  return `<!DOCTYPE html>
+<html lang="${escapeHtml(effLang)}" data-host="vscode" data-surface="${effSurface}">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${escapeHtml(csp)}" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(copy.appTitle)}</title>
+  <link rel="stylesheet" nonce="${escapeHtml(nonceVal)}" href="${escapeHtml(styleUri)}" />
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${escapeHtml(nonceVal)}">window.__ACM_CONFIG__ = ${serializeInlineJson(configObj)};</script>
+  <script nonce="${escapeHtml(nonceVal)}" src="${escapeHtml(scriptUri)}"></script>
+</body>
+</html>
+`;
+}
+
 module.exports = {
   escapeHtml,
   serializeInlineJson,
   loadViewerBundle,
   renderViewerHtml,
+  renderVsCodeWebviewHtml,
   UI_COPY,
 };
