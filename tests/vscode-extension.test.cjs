@@ -1,0 +1,563 @@
+/**
+ * tests/vscode-extension.test.cjs
+ *
+ * VS Code 확장(extensions/vscode/) 회귀 스위트. vscode 모듈 없이 Node 단독으로 실행한다.
+ *   1) 매니페스트 무결성  2) .vscodeignore  3) path-guard  4) message-router
+ *   5) 백엔드(In-Process / Worker)  6) 확장 빌드  7) npm/dist 배포 격리  8) VSIX 파일 목록(vsce 설치 시)
+ *   9) Marketplace / Open VSX 게시 메타데이터 및 release-vscode 워크플로
+ */
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const assert = require('assert');
+const { spawnSync } = require('child_process');
+
+const { saveConfig } = require('../scripts/acm/storage/config.cjs');
+const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const EXT_DIR = path.join(ROOT_DIR, 'extensions', 'vscode');
+const RUNTIME_SRC = path.join(ROOT_DIR, 'scripts', 'acm');
+
+const { isInside, resolveAllowedRoot, resolveWorkspaceFile, isWithinWorkspaces } = require(
+  path.join(EXT_DIR, 'src', 'path-guard.cjs')
+);
+const {
+  createMessageRouter,
+  RPC_METHOD_NOT_FOUND,
+  RPC_INVALID_PARAMS,
+  RPC_SERVER_ERROR,
+} = require(path.join(EXT_DIR, 'src', 'message-router.cjs'));
+const { selectBackend, resolveRuntimeDir } = require(path.join(EXT_DIR, 'src', 'backend', 'index.cjs'));
+const { createInProcessBackend } = require(path.join(EXT_DIR, 'src', 'backend', 'in-process.cjs'));
+const { createWorkerBackend, probeNode } = require(path.join(EXT_DIR, 'src', 'backend', 'worker.cjs'));
+
+const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf-8'));
+const MARKETPLACE_PUBLISHER = 'agent-context-memory';
+const MARKETPLACE_CATEGORIES = new Set([
+  'AI',
+  'Azure',
+  'Chat',
+  'Data Science',
+  'Debuggers',
+  'Education',
+  'Extension Packs',
+  'Formatters',
+  'Keymaps',
+  'Language Packs',
+  'Linters',
+  'Machine Learning',
+  'Notebooks',
+  'Other',
+  'Programming Languages',
+  'SCM Providers',
+  'Snippets',
+  'Testing',
+  'Themes',
+  'Visualization',
+]);
+const toPosix = (p) => String(p).replace(/\\/g, '/');
+
+function seedSqliteWorkspace(dir, title) {
+  saveConfig(dir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+  const store = createMemoryStore(dir, { lang: 'en', skipProjection: true });
+  try {
+    store.upsertTask({ title, status: 'todo', purpose: 'VS Code extension backend smoke test' });
+  } finally {
+    if (typeof store.close === 'function') store.close();
+  }
+}
+
+function testManifest() {
+  const pkg = readJson(path.join(EXT_DIR, 'package.json'));
+  const rootPkg = readJson(path.join(ROOT_DIR, 'package.json'));
+  const extensionJs = fs.readFileSync(path.join(EXT_DIR, 'extension.js'), 'utf-8');
+  const sidebarSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'sidebar-provider.cjs'), 'utf-8');
+
+  assert.strictEqual(pkg.version, rootPkg.version, 'Extension version must match root package version');
+  assert.ok(pkg.publisher && pkg.name, 'publisher/name required');
+  assert.strictEqual(pkg.license, 'MIT');
+  assert.ok(pkg.repository && /agent-context-memory/.test(pkg.repository.url), 'repository required (avoids vsce prompt)');
+  assert.ok(pkg.engines && /^\^1\.\d+\.\d+$/.test(pkg.engines.vscode), 'engines.vscode required');
+  assert.ok(fs.existsSync(path.join(EXT_DIR, pkg.main)), `main entry missing: ${pkg.main}`);
+
+  const viewContainers = pkg.contributes.viewsContainers.activitybar;
+  assert.strictEqual(viewContainers.length, 1);
+  for (const c of viewContainers) {
+    assert.ok(fs.existsSync(path.join(EXT_DIR, c.icon)), `activity bar icon missing: ${c.icon}`);
+  }
+  const views = pkg.contributes.views[viewContainers[0].id];
+  assert.ok(Array.isArray(views) && views.length === 1, 'Exactly one webview view expected');
+  assert.strictEqual(views[0].type, 'webview');
+  const sidebarViewId = (sidebarSrc.match(/VIEW_ID\s*=\s*'([^']+)'/) || [])[1];
+  assert.strictEqual(views[0].id, sidebarViewId, 'contributes.views id must match sidebar-provider VIEW_ID');
+  assert.deepStrictEqual(pkg.activationEvents, [`onView:${sidebarViewId}`]);
+
+  const declared = new Set(pkg.contributes.commands.map((c) => c.command));
+  const registered = new Set([...extensionJs.matchAll(/registerCommand\(\s*'([^']+)'/g)].map((m) => m[1]));
+  assert.deepStrictEqual([...declared].sort(), [...registered].sort(), 'Declared and registered commands differ');
+  for (const items of Object.values(pkg.contributes.menus || {})) {
+    for (const item of items) {
+      assert.ok(declared.has(item.command), `Menu references undeclared command: ${item.command}`);
+    }
+  }
+
+  assert.strictEqual(pkg.capabilities.untrustedWorkspaces.supported, 'limited');
+  assert.strictEqual(pkg.capabilities.virtualWorkspaces, false);
+  const props = pkg.contributes.configuration.properties;
+  assert.strictEqual(props['acm.nodePath'].scope, 'machine', 'acm.nodePath must be machine-scoped');
+  assert.deepStrictEqual(props['acm.backend'].enum, ['auto', 'inProcess', 'worker']);
+
+  assert.ok(/--no-dependencies/.test(pkg.scripts.package), 'package script must use --no-dependencies');
+  assert.ok(/scripts\/build\.cjs/.test(pkg.scripts['vscode:prepublish']), 'vscode:prepublish must run build');
+  assert.ok(pkg.devDependencies && /^\d+\.\d+\.\d+$/.test(pkg.devDependencies['@vscode/vsce']), 'vsce must be pinned');
+  assert.ok(!pkg.dependencies || Object.keys(pkg.dependencies).length === 0, 'Extension must stay dependency-free');
+  assert.ok(fs.existsSync(path.join(EXT_DIR, 'README.md')), 'Extension README.md required');
+
+  console.log('[PASS] 1. Extension manifest integrity verified.');
+}
+
+function testVscodeIgnore() {
+  const rules = fs
+    .readFileSync(path.join(EXT_DIR, '.vscodeignore'), 'utf-8')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  for (const required of ['scripts/**', 'node_modules/**', '*.vsix']) {
+    assert.ok(rules.includes(required), `.vscodeignore missing: ${required}`);
+  }
+  for (const rule of rules) {
+    assert.ok(!/^(dist|media|src)(\/|$)/.test(rule), `.vscodeignore must not exclude runtime dir: ${rule}`);
+    assert.ok(
+      !/^(extension\.js|LICENSE|README\.md|CHANGELOG\.md|package\.json)$/.test(rule),
+      `.vscodeignore excludes ${rule}`
+    );
+  }
+  console.log('[PASS] 2. .vscodeignore packaging rules verified.');
+}
+
+function testPathGuard(tmpBase) {
+  const ws = path.join(tmpBase, 'ws');
+  const outside = path.join(tmpBase, 'outside');
+  fs.mkdirSync(path.join(ws, 'sub'), { recursive: true });
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(ws, 'sub', 'a.txt'), 'a');
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 's');
+
+  assert.ok(isInside(ws, path.join(ws, 'sub')));
+  assert.ok(!isInside(ws, outside));
+
+  const def = resolveAllowedRoot(undefined, [ws]);
+  assert.ok(def.ok && isInside(ws, def.rootDir) && isInside(def.rootDir, ws), 'Default root must be first folder');
+  assert.strictEqual(resolveAllowedRoot(undefined, []).reason, 'no_workspace');
+  assert.ok(resolveAllowedRoot(path.join(ws, 'sub'), [ws]).ok);
+  assert.strictEqual(resolveAllowedRoot(outside, [ws]).reason, 'outside_workspace');
+  assert.strictEqual(resolveAllowedRoot(path.join(ws, 'missing'), [ws]).reason, 'not_found');
+  assert.strictEqual(resolveAllowedRoot('a\0b', [ws]).reason, 'invalid_path');
+
+  assert.ok(resolveWorkspaceFile(ws, 'sub/a.txt').ok);
+  assert.strictEqual(resolveWorkspaceFile(ws, 'sub').isDirectory, true);
+  assert.strictEqual(resolveWorkspaceFile(ws, '../outside/secret.txt').reason, 'traversal');
+  assert.strictEqual(resolveWorkspaceFile(ws, 'sub/../../outside/secret.txt').reason, 'traversal');
+  assert.strictEqual(resolveWorkspaceFile(ws, path.join(outside, 'secret.txt')).reason, 'absolute_path');
+  assert.strictEqual(resolveWorkspaceFile(ws, 'C:/Windows/win.ini').reason, 'absolute_path');
+  assert.strictEqual(resolveWorkspaceFile(ws, '//server/share/x').reason, 'absolute_path');
+  assert.strictEqual(resolveWorkspaceFile(ws, 'nope.txt').reason, 'not_found');
+
+  assert.ok(isWithinWorkspaces(path.join(ws, 'sub'), [ws]));
+  assert.ok(!isWithinWorkspaces(outside, [ws]));
+
+  let linked = false;
+  try {
+    fs.symlinkSync(outside, path.join(ws, 'escape'), 'junction');
+    linked = true;
+  } catch (err) {
+    console.log(`[SKIP] 3. Symlink escape case skipped (cannot create link: ${err.code || err.message}).`);
+  }
+  if (linked) {
+    assert.strictEqual(resolveWorkspaceFile(ws, 'escape/secret.txt').reason, 'symlink_escape');
+    assert.strictEqual(resolveAllowedRoot(path.join(ws, 'escape'), [ws]).reason, 'outside_workspace');
+  }
+
+  console.log('[PASS] 3. path-guard traversal / absolute / symlink isolation verified.');
+}
+
+async function testMessageRouter(tmpBase) {
+  const ws = path.join(tmpBase, 'router-ws');
+  const outside = path.join(tmpBase, 'router-outside');
+  fs.mkdirSync(ws, { recursive: true });
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(ws, 'note.md'), '# note');
+
+  let trusted = false;
+  const calls = [];
+  const opened = [];
+  const backend = {
+    async callTool(name, args) {
+      calls.push({ name, args });
+      if (args.action === 'workspaces') {
+        return {
+          content: [],
+          structuredContent: {
+            activeRootDir: outside,
+            workspaces: [
+              { path: ws, active: false },
+              { path: outside, active: true },
+            ],
+          },
+        };
+      }
+      return { content: [], structuredContent: { ok: true, action: args.action } };
+    },
+  };
+  const router = createMessageRouter({
+    getBackend: async () => backend,
+    host: {
+      getWorkspaceFolders: () => [ws],
+      isTrusted: () => trusted,
+      getHostContext: () => ({ trusted }),
+      openFile: async (filePath) => opened.push(filePath),
+      saveExport: async () => ({ ok: true }),
+      copyText: async () => {},
+      openInEditor: async () => {},
+    },
+  });
+  let seq = 0;
+  const rpc = (method, params) => router.handle({ jsonrpc: '2.0', id: ++seq, method, params });
+  const viewer = (args) => rpc('tools/call', { name: 'acm_viewer_data', arguments: args });
+
+  assert.strictEqual(await router.handle({ jsonrpc: '2.0', method: 'acm/ready' }), null, 'Notifications ignored');
+  assert.strictEqual(await router.handle({ method: 'acm/ready', id: 1 }), null, 'Non JSON-RPC ignored');
+  assert.strictEqual((await rpc('acm/evil')).error.code, RPC_METHOD_NOT_FOUND);
+  assert.ok((await rpc('acm/ready')).result.capabilities);
+
+  assert.strictEqual(
+    (await rpc('tools/call', { name: 'acm_task_delete', arguments: {} })).error.code,
+    RPC_INVALID_PARAMS,
+    'Only acm_viewer_data may be called'
+  );
+  assert.strictEqual((await viewer({ action: 'drop_db' })).error.code, RPC_INVALID_PARAMS);
+
+  const read = await viewer({ action: 'overview' });
+  assert.ok(read.result, 'Read action must pass in untrusted workspace');
+  assert.ok(isInside(ws, calls[calls.length - 1].args.rootDir), 'rootDir must default to workspace');
+
+  const before = calls.length;
+  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact']) {
+    const res = await viewer({ action, payload: {} });
+    assert.strictEqual(res.error && res.error.code, RPC_SERVER_ERROR, `${action} must be blocked when untrusted`);
+  }
+  assert.strictEqual(calls.length, before, 'Blocked writes must not reach the backend');
+  assert.ok((await viewer({ action: 'compact', payload: { dryRun: true } })).result, 'compact dryRun is read-only');
+
+  assert.strictEqual((await viewer({ action: 'overview', rootDir: outside })).error.code, RPC_INVALID_PARAMS);
+
+  const wsRes = await viewer({ action: 'workspaces' });
+  const listed = wsRes.result.structuredContent.workspaces.map((w) => w.path);
+  assert.deepStrictEqual(listed, [ws], 'Workspaces outside the open folders must be filtered');
+  assert.strictEqual(wsRes.result.structuredContent.activeRootDir, ws);
+
+  trusted = true;
+  assert.ok((await viewer({ action: 'task_upsert', payload: { title: 'x' } })).result, 'Writes allowed when trusted');
+
+  assert.deepStrictEqual((await rpc('acm/openFile', { relPath: '../x' })).result, { ok: false, reason: 'traversal' });
+  assert.deepStrictEqual((await rpc('acm/openFile', { rootDir: outside, relPath: 'a' })).result, {
+    ok: false,
+    reason: 'outside_workspace',
+  });
+  assert.deepStrictEqual((await rpc('acm/openFile', { relPath: 'note.md' })).result, { ok: true });
+  assert.strictEqual(opened.length, 1);
+  assert.strictEqual((await rpc('acm/copyText', { text: 'x'.repeat(1024 * 1024 + 1) })).result.reason, 'too_large');
+
+  console.log('[PASS] 4. message-router allowlist, Workspace Trust gate and rootDir guard verified.');
+}
+
+async function testBackends(tmpBase) {
+  const ws = path.join(tmpBase, 'backend-ws');
+  fs.mkdirSync(ws, { recursive: true });
+  seedSqliteWorkspace(ws, 'VSIX Backend Probe Task');
+  const getWorkspaceFolders = () => [ws];
+
+  const fakeExt = path.join(tmpBase, 'fake-ext');
+  fs.mkdirSync(path.join(fakeExt, 'dist', 'acm'), { recursive: true });
+  fs.writeFileSync(path.join(fakeExt, 'dist', 'acm', 'mcp-server.cjs'), '');
+  assert.strictEqual(resolveRuntimeDir(fakeExt), path.join(fakeExt, 'dist', 'acm'), 'Packaged runtime preferred');
+  assert.strictEqual(
+    toPosix(resolveRuntimeDir(path.join(ROOT_DIR, 'extensions', 'no-such-ext'))),
+    toPosix(RUNTIME_SRC),
+    'Falls back to repository scripts/acm during development'
+  );
+  assert.throws(() => resolveRuntimeDir(path.join(tmpBase, 'a', 'b', 'c')), /ACM runtime not found/);
+
+  const probe = probeNode(process.execPath);
+  assert.ok(probe.ok && probe.version === process.versions.node, 'probeNode must accept current Node');
+  assert.strictEqual(probeNode(path.join(tmpBase, 'no-such-node')).ok, false);
+
+  const assertItems = (result, label) => {
+    assert.ok(result && Array.isArray(result.content), `${label}: missing content`);
+    const text = result.content.map((c) => c.text || '').join('\n');
+    assert.ok(text.includes('VSIX Backend Probe Task'), `${label}: seeded task not listed`);
+  };
+
+  const inProc = createInProcessBackend({ runtimeDir: RUNTIME_SRC, defaultRoot: ws, getWorkspaceFolders });
+  try {
+    assert.strictEqual(inProc.kind, 'inProcess');
+    assertItems(await inProc.callTool('acm_viewer_data', { action: 'items', tab: 'tasks', rootDir: ws }), 'inProcess');
+    const overview = await inProc.callTool('acm_viewer_data', { action: 'overview', rootDir: ws });
+    assert.strictEqual(overview.structuredContent.provider, 'sqlite');
+  } finally {
+    inProc.dispose();
+  }
+
+  const worker = createWorkerBackend({
+    runtimeDir: RUNTIME_SRC,
+    defaultRoot: ws,
+    nodePath: process.execPath,
+    getWorkspaceFolders,
+    requestTimeoutMs: 60000,
+  });
+  try {
+    assert.strictEqual(worker.kind, 'worker');
+    assertItems(await worker.callTool('acm_viewer_data', { action: 'items', tab: 'tasks', rootDir: ws }), 'worker');
+  } finally {
+    worker.dispose();
+  }
+
+  assert.throws(
+    () =>
+      selectBackend({
+        extensionDir: EXT_DIR,
+        mode: 'worker',
+        nodePath: path.join(tmpBase, 'no-such-node'),
+        defaultRoot: ws,
+        getWorkspaceFolders,
+      }),
+    /ACM worker needs Node\.js/
+  );
+
+  const auto = selectBackend({
+    extensionDir: EXT_DIR,
+    mode: 'auto',
+    nodePath: process.execPath,
+    defaultRoot: ws,
+    getWorkspaceFolders,
+  });
+  try {
+    assert.strictEqual(auto.info.hostSqlite, true, 'Test runtime (Node >= 22.13) provides node:sqlite');
+    assert.strictEqual(auto.backend.kind, 'inProcess', 'auto prefers in-process when node:sqlite is available');
+    assert.strictEqual(auto.info.reason, 'extension host provides node:sqlite');
+  } finally {
+    auto.backend.dispose();
+  }
+
+  console.log('[PASS] 5. Backend runtime resolution, in-process / worker calls and auto selection verified.');
+}
+
+function testBuild() {
+  const res = spawnSync(process.execPath, [path.join(EXT_DIR, 'scripts', 'build.cjs')], {
+    cwd: ROOT_DIR,
+    encoding: 'utf-8',
+    timeout: 180000,
+  });
+  assert.strictEqual(res.status, 0, `build.cjs failed:\n${res.stdout}\n${res.stderr}`);
+
+  for (const rel of ['dist/acm/mcp-server.cjs', 'dist/acm/viewer/ui-template.cjs', 'media/viewer.js', 'media/viewer.css', 'LICENSE']) {
+    assert.ok(fs.existsSync(path.join(EXT_DIR, rel)), `Build output missing: ${rel}`);
+  }
+  assert.strictEqual(
+    fs.readFileSync(path.join(EXT_DIR, 'LICENSE'), 'utf-8'),
+    fs.readFileSync(path.join(ROOT_DIR, 'LICENSE'), 'utf-8'),
+    'LICENSE must be copied from repository root'
+  );
+  assert.ok(!fs.existsSync(path.join(EXT_DIR, 'dist', 'acm', 'node_modules')), 'Runtime copy must not carry node_modules');
+  const { createToolContext } = require(path.join(EXT_DIR, 'dist', 'acm', 'mcp-server.cjs'));
+  assert.strictEqual(typeof createToolContext, 'function', 'Packaged runtime must export createToolContext');
+  assert.strictEqual(
+    toPosix(resolveRuntimeDir(EXT_DIR)),
+    toPosix(path.join(EXT_DIR, 'dist', 'acm')),
+    'Built extension must resolve packaged runtime'
+  );
+
+  console.log('[PASS] 6. Extension build (runtime copy, webview assets, LICENSE) verified.');
+}
+
+function testDistributionIsolation() {
+  const {
+    EXCLUDED_DIST_DIRS,
+    isInExcludedDistDir,
+    getPackageDistributionFiles,
+    generateDistributionPackageJson,
+  } = require('../scripts/sync-dist-branch.cjs');
+
+  assert.ok(EXCLUDED_DIST_DIRS.includes('extensions/'));
+  assert.ok(isInExcludedDistDir('extensions'));
+  assert.ok(isInExcludedDistDir('extensions/vscode/package.json'));
+  assert.ok(isInExcludedDistDir('./extensions/vscode'));
+  assert.ok(!isInExcludedDistDir('scripts/acm/mcp-server.cjs'));
+
+  const distInfo = getPackageDistributionFiles();
+  assert.ok(!distInfo.validTargets.some(isInExcludedDistDir), 'dist targets must not include extensions/');
+
+  const rootPkg = readJson(path.join(ROOT_DIR, 'package.json'));
+  assert.ok(!rootPkg.files.some((f) => isInExcludedDistDir(f)), 'package.json files must not include extensions/');
+  assert.ok(rootPkg.scripts['vscode:package'], 'Root vscode:package script expected');
+  const sanitized = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
+  for (const [name, cmd] of Object.entries(sanitized.scripts || {})) {
+    assert.ok(!/^vscode:/.test(name) && !String(cmd).includes('extensions/'), `Source-only script leaked: ${name}`);
+  }
+
+  const npmignore = fs.readFileSync(path.join(ROOT_DIR, '.npmignore'), 'utf-8').split(/\r?\n/);
+  assert.ok(npmignore.includes('extensions/'), '.npmignore must exclude extensions/');
+  const gitignore = fs.readFileSync(path.join(ROOT_DIR, '.gitignore'), 'utf-8').split(/\r?\n/);
+  assert.ok(gitignore.includes('*.vsix'), '.gitignore must ignore *.vsix');
+
+  // 고정 문자열 명령이므로 shell 사용이 안전하다 (Windows npm.cmd 실행, DEP0190 회피).
+  const pack = spawnSync('npm pack --dry-run --json --ignore-scripts', {
+    cwd: ROOT_DIR,
+    encoding: 'utf-8',
+    shell: true,
+    timeout: 120000,
+  });
+  assert.strictEqual(pack.status, 0, `npm pack --dry-run failed:\n${pack.stderr}`);
+  // npm <= 11: [{ files }], npm >= 12: { "<name>": { files } }
+  const jsonStart = pack.stdout.search(/^[[{]/m);
+  const packed = JSON.parse(pack.stdout.slice(jsonStart));
+  const packInfo = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
+  const packedPaths = packInfo.files.map((f) => toPosix(f.path));
+  assert.ok(packedPaths.includes('bin/agent-context-memory.js'), 'npm pack sanity check failed');
+  const leaked = packedPaths.filter((p) => isInExcludedDistDir(p) || p.endsWith('.vsix'));
+  assert.deepStrictEqual(leaked, [], `npm package leaks extension files: ${leaked.join(', ')}`);
+
+  console.log('[PASS] 7. npm package / dist branch isolation of extensions/ verified.');
+}
+
+function testVsixFileList() {
+  const vsceBin = path.join(EXT_DIR, 'node_modules', '@vscode', 'vsce', 'vsce');
+  if (!fs.existsSync(vsceBin)) {
+    console.log('[SKIP] 8. VSIX file list skipped (@vscode/vsce not installed in extensions/vscode).');
+    return;
+  }
+  const res = spawnSync(process.execPath, [vsceBin, 'ls', '--no-dependencies'], {
+    cwd: EXT_DIR,
+    encoding: 'utf-8',
+    timeout: 120000,
+  });
+  assert.strictEqual(res.status, 0, `vsce ls failed:\n${res.stdout}\n${res.stderr}`);
+  const files = res.stdout
+    .split(/\r?\n/)
+    .map((l) => toPosix(l.trim()))
+    .filter(Boolean);
+  for (const required of [
+    'extension.js',
+    'package.json',
+    'LICENSE',
+    'README.md',
+    'CHANGELOG.md',
+    'media/acm-activity.svg',
+    'media/acm-icon.png',
+    'media/viewer.js',
+    'media/viewer.css',
+    'src/backend/index.cjs',
+    'src/backend/worker.cjs',
+    'dist/acm/mcp-server.cjs',
+    'dist/acm/viewer/ui-template.cjs',
+  ]) {
+    assert.ok(files.includes(required), `VSIX missing: ${required}`);
+  }
+  const forbidden = files.filter((f) =>
+    /^(scripts\/|node_modules\/|\.agents\/)|\.vsix$|(^|\/)package-lock\.json$|(^|\/)\.gitignore$/.test(f)
+  );
+  assert.deepStrictEqual(forbidden, [], `VSIX includes forbidden files: ${forbidden.join(', ')}`);
+
+  console.log(`[PASS] 8. VSIX file list verified (${files.length} files).`);
+}
+
+function readPngSize(file) {
+  const buf = fs.readFileSync(file);
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.length > 24 && buf.subarray(0, 8).equals(signature), `Not a PNG file: ${file}`);
+  assert.strictEqual(buf.toString('ascii', 12, 16), 'IHDR', `PNG IHDR chunk missing: ${file}`);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+function testPublishing() {
+  const pkg = readJson(path.join(EXT_DIR, 'package.json'));
+
+  assert.ok(!('private' in pkg), 'private must be removed so the extension can be published');
+  assert.strictEqual(pkg.publisher, MARKETPLACE_PUBLISHER, 'publisher must match the Marketplace / Open VSX ID');
+
+  assert.ok(/\.png$/i.test(pkg.icon || ''), 'Marketplace icon must be a PNG file');
+  const { width, height } = readPngSize(path.join(EXT_DIR, pkg.icon));
+  assert.ok(width >= 128 && height >= 128 && width === height, `icon must be square and >= 128px (${width}x${height})`);
+
+  assert.ok(Array.isArray(pkg.categories) && pkg.categories.length > 0, 'categories required');
+  for (const c of pkg.categories) {
+    assert.ok(MARKETPLACE_CATEGORIES.has(c), `Unknown Marketplace category: ${c}`);
+  }
+  assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.length > 0, 'keywords required');
+  assert.ok(pkg.keywords.length <= 30, 'Marketplace allows at most 30 keywords');
+  assert.strictEqual(new Set(pkg.keywords).size, pkg.keywords.length, 'keywords must be unique');
+
+  const changelog = fs.readFileSync(path.join(EXT_DIR, 'CHANGELOG.md'), 'utf-8');
+  const escapedVersion = pkg.version.replace(/\./g, '\\.');
+  assert.ok(
+    new RegExp(`^## \\[${escapedVersion}\\]`, 'm').test(changelog),
+    `CHANGELOG.md must have a "## [${pkg.version}]" entry for the current version`
+  );
+
+  assert.ok(/^\d+\.\d+\.\d+$/.test(pkg.devDependencies.ovsx || ''), 'ovsx must be pinned');
+  const vsceScript = pkg.scripts['publish:vsce'] || '';
+  for (const flag of ['vsce publish', '--oidc', '--skip-duplicate', '--packagePath']) {
+    assert.ok(vsceScript.includes(flag), `publish:vsce must include ${flag}`);
+  }
+  const ovsxScript = pkg.scripts['publish:ovsx'] || '';
+  for (const flag of ['ovsx publish', '--skip-duplicate', '--packagePath']) {
+    assert.ok(ovsxScript.includes(flag), `publish:ovsx must include ${flag}`);
+  }
+
+  // Marketplace Trusted Publishing 정책이 이 파일명에 묶여 있으므로 이름을 고정한다.
+  const workflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-vscode.yml'), 'utf-8');
+  assert.ok(/^\s*id-token:\s*write\s*$/m.test(workflow), 'release-vscode.yml needs id-token: write for OIDC');
+  assert.ok(/^\s*contents:\s*read\s*$/m.test(workflow), 'release-vscode.yml must keep contents: read');
+  assert.ok(/run publish:vsce/.test(workflow), 'release-vscode.yml must publish via publish:vsce');
+  assert.ok(/run publish:ovsx/.test(workflow), 'release-vscode.yml must publish via publish:ovsx');
+  assert.ok(!/VSCE_PAT/.test(workflow), 'Marketplace publishing must use Trusted Publishing, not VSCE_PAT');
+  const ovsxStep = workflow.slice(workflow.indexOf('Publish to Open VSX'));
+  assert.ok(/if:.*ovsx_enabled == 'true'/.test(ovsxStep), 'Open VSX step must be skipped when OVSX_PAT is not set');
+  assert.ok(/OVSX_PAT:\s*\$\{\{\s*secrets\.OVSX_PAT\s*\}\}/.test(ovsxStep), 'OVSX_PAT must be scoped to the Open VSX step');
+  assert.strictEqual(
+    (workflow.match(/secrets\.OVSX_PAT/g) || []).length,
+    2,
+    'OVSX_PAT may only be referenced by the enable check and the Open VSX step'
+  );
+
+  const distWorkflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-dist.yml'), 'utf-8');
+  assert.ok(!/vsce|ovsx/.test(distWorkflow), 'release-dist.yml must not publish the extension');
+
+  console.log('[PASS] 9. Marketplace / Open VSX publishing metadata and workflow verified.');
+}
+
+async function runTests() {
+  console.log('=== Starting VS Code Extension Tests ===');
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-'));
+  try {
+    testManifest();
+    testVscodeIgnore();
+    testPathGuard(tmpBase);
+    await testMessageRouter(tmpBase);
+    await testBackends(tmpBase);
+    testBuild();
+    testDistributionIsolation();
+    testVsixFileList();
+    testPublishing();
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+  console.log('=== All VS Code extension tests passed (0 errors) ===\n');
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

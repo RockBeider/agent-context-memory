@@ -38,10 +38,22 @@ function alignRecordsForMarkdownCrossMode(localRecords = [], remoteRecords = [])
       if (!rec || !rec.code) return rec;
       const upper = String(rec.code).trim().toUpperCase();
       const canonicalUid = codeToCanonicalUid.get(upper);
+      let nextRec = rec;
       if (canonicalUid && rec.uid !== canonicalUid) {
-        return { ...rec, uid: canonicalUid };
+        nextRec = { ...nextRec, uid: canonicalUid };
       }
-      return rec;
+      const parentLookup = nextRec.parentCode
+        ? String(nextRec.parentCode).trim().toUpperCase()
+        : nextRec.parentUid
+          ? String(nextRec.parentUid).trim().toUpperCase()
+          : '';
+      if (parentLookup && codeToCanonicalUid.has(parentLookup)) {
+        const canonicalParentUid = codeToCanonicalUid.get(parentLookup);
+        if (nextRec.parentUid !== canonicalParentUid) {
+          nextRec = { ...nextRec, parentUid: canonicalParentUid };
+        }
+      }
+      return nextRec;
     });
 
   return {
@@ -61,6 +73,8 @@ function recordContentFingerprint(kind, rec) {
       results: Array.isArray(rec.results) ? rec.results : [],
       targets: Array.isArray(rec.targets) ? rec.targets : [],
       owner: rec.owner || '',
+      groupName: rec.groupName || '',
+      parentUid: rec.parentUid || null,
       commitSha: rec.commitSha || null,
       deletedAt: rec.deletedAt || null,
     });

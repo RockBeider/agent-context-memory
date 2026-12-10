@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from 'preact/hooks';
 import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-preact';
+import { fmt } from '../utils.js';
 
 export function ConfirmModal({
   open,
@@ -71,6 +72,18 @@ export function ConfirmModal({
                 <AlertTriangle size={14} class="icon" />
                 <span>{copy.deleteNonRevertNotice}</span>
               </div>
+              {task.subtaskSummary && task.subtaskSummary.total > 0 && (
+                <div class="notice-box warn">
+                  <AlertTriangle size={14} class="icon" />
+                  <span>
+                    {fmt(
+                      copy.deleteDetachSubtasksNotice ||
+                        '{count} linked subtask(s) will NOT be deleted and will become standalone tasks.',
+                      { count: task.subtaskSummary.total }
+                    )}
+                  </span>
+                </div>
+              )}
               {task.status === 'done' && (
                 <div class="notice-box danger">
                   <AlertTriangle size={14} class="icon" />

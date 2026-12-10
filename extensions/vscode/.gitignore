@@ -1,0 +1,7 @@
+# 빌드 산출물 (node scripts/build.cjs 로 재생성)
+dist/
+media/viewer.js
+media/viewer.css
+LICENSE
+*.vsix
+node_modules/

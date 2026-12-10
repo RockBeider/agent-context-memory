@@ -1,0 +1,72 @@
+name: Release VS Code extension (Marketplace & Open VSX)
+
+# VS Code Marketplace: Trusted Publishing(OIDC) 정책 "Release VS Code extension"이
+# 이 파일명(release-vscode.yml)과 저장소에 묶여 있다. 파일명을 바꾸면 Marketplace 정책도 함께 수정해야 한다.
+# Open VSX: 저장소 시크릿 OVSX_PAT가 있을 때만 게시한다.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-vscode
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Package & Publish VSIX
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Root Dependencies
+        run: npm ci
+
+      - name: Install Extension Dependencies
+        run: npm --prefix extensions/vscode ci
+
+      - name: Resolve Extension Version
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./extensions/vscode/package.json').version")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match extension version v${VERSION}"
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "vsix=acm-memory-viewer-${VERSION}.vsix" >> "$GITHUB_OUTPUT"
+          echo "ovsx_enabled=${{ secrets.OVSX_PAT != '' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Run VS Code Extension Tests
+        run: node tests/run-tests.cjs vscode-extension
+
+      - name: Package VSIX
+        run: npm run vscode:package
+
+      - name: Upload VSIX Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.vsix }}
+          path: extensions/vscode/${{ steps.meta.outputs.vsix }}
+          if-no-files-found: error
+
+      - name: Publish to VS Code Marketplace (Trusted Publishing)
+        run: npm --prefix extensions/vscode run publish:vsce -- "${{ steps.meta.outputs.vsix }}"
+
+      - name: Publish to Open VSX
+        if: ${{ steps.meta.outputs.ovsx_enabled == 'true' }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npm --prefix extensions/vscode run publish:ovsx -- "${{ steps.meta.outputs.vsix }}"

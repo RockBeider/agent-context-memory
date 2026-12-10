@@ -26,6 +26,7 @@ const {
   ROOT_DIR,
   runGitFast,
   initGitRepoFast,
+  runAcmInProcess,
 } = require('./helpers/test-env.cjs');
 const BIN_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
 
@@ -886,6 +887,119 @@ async function main() {
     const unlinkRes = unlinkCloudSync(cliDir);
     assert.strictEqual(unlinkRes.ok, true);
     assert.strictEqual(loadConfig(cliDir).online.provider, null);
+
+    // ------------------------------------------------------------------
+    // 5. Task parentUid & groupName LWW merge & cross-mode alignment
+    // ------------------------------------------------------------------
+    const { mergeSnapshots } = require('../scripts/acm/cloud/merge-engine.cjs');
+    const localCrossSnap = {
+      schemaVersion: 'markdown',
+      tasks: [
+        {
+          uid: 'TSK-PAR111',
+          code: 'TSK-PAR111',
+          title: 'Parent',
+          status: 'in_progress',
+          groupName: 'GrpA',
+          parentUid: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          uid: 'TSK-SUB111',
+          code: 'TSK-SUB111',
+          title: 'Child',
+          status: 'todo',
+          groupName: 'GrpA',
+          parentUid: 'TSK-PAR111',
+          parentCode: 'TSK-PAR111',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      patterns: [],
+      adrs: [],
+    };
+    const remoteSqlSnap = {
+      schemaVersion: '3',
+      tasks: [
+        {
+          uid: '01ULIDPAR11111111111111111',
+          code: 'TSK-PAR111',
+          title: 'Parent',
+          status: 'in_progress',
+          groupName: 'GrpA',
+          parentUid: null,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          uid: '01ULIDSUB11111111111111111',
+          code: 'TSK-SUB111',
+          title: 'Child',
+          status: 'in_progress',
+          groupName: 'GrpB',
+          parentUid: '01ULIDPAR11111111111111111',
+          updatedAt: '2026-12-02T00:00:00.000Z',
+        },
+      ],
+      patterns: [],
+      adrs: [],
+    };
+    const mergedHier = mergeSnapshots(localCrossSnap, remoteSqlSnap, {
+      storageProvider: 'markdown',
+    });
+    const mergedSub = mergedHier.tasks.find((t) => t.code === 'TSK-SUB111');
+    assert.ok(mergedSub);
+    assert.strictEqual(mergedSub.groupName, 'GrpB');
+    assert.strictEqual(mergedSub.parentUid, '01ULIDPAR11111111111111111');
+
+    // [Language] Pulling a different shared language re-syncs meta.json and canonical rule blocks,
+    // keeps user-modified blocks, and preserves machine-local mirror settings
+    {
+      const langVault = makeTempDir('acm-cloud-lang-vault-');
+      const langA = makeTempDir('acm-cloud-lang-a-');
+      const langB = makeTempDir('acm-cloud-lang-b-');
+      tempRoots.push(langVault, langA, langB);
+      initGitRepo(langA, 'git@github.com:Team/LangSync.git');
+      initGitRepo(langB, 'git@github.com:Team/LangSync.git');
+      const initEnv = { env: { ACM_LANG: null } };
+      assert.strictEqual(
+        (await runAcmInProcess(['init', '--non-interactive', '--storage=sqlite', '--lang=ko'], langA, initEnv)).status,
+        0
+      );
+      assert.strictEqual(
+        (await runAcmInProcess(['init', '--non-interactive', '--storage=sqlite', '--lang=en'], langB, initEnv)).status,
+        0
+      );
+      saveConfig(langB, { ...loadConfig(langB), mirror: { enabled: true, autoScrub: false, maxHistory: 7, dir: null } });
+      const customClaude = '# Team notes\n';
+      fs.writeFileSync(path.join(langB, 'CLAUDE.md'), customClaude, 'utf-8');
+
+      await setupCloudSync(langA, { provider: 'local-folder', folderPath: langVault, includeCustomConfig: false });
+      await setupCloudSync(langB, { provider: 'local-folder', folderPath: langVault, includeCustomConfig: false });
+      await pushCloudSync(langA);
+      const langPull = await pullCloudSync(langB);
+
+      assert.strictEqual(langPull.languageChanged, true, 'pull should report the shared language change');
+      assert.strictEqual(langPull.language, 'ko');
+      const cfgLangB = loadConfig(langB);
+      assert.strictEqual(cfgLangB.language, 'ko', 'remote shared language should be applied');
+      assert.strictEqual(cfgLangB.mirror.maxHistory, 7, 'machine-local mirror settings must survive a pull');
+      const metaLangB = JSON.parse(fs.readFileSync(path.join(langB, '.agents', 'acm', 'meta.json'), 'utf-8'));
+      assert.strictEqual(metaLangB.language, 'ko', 'meta.json language must follow the pulled config');
+      assert.ok(
+        fs.readFileSync(path.join(langB, 'AGENTS.md'), 'utf-8').includes('열람 규칙'),
+        'canonical AGENTS.md pointer should be re-synced to the pulled language'
+      );
+      assert.ok(
+        fs.readFileSync(path.join(langB, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[활성화 가드]'),
+        'canonical governance block should be re-synced to the pulled language'
+      );
+      assert.strictEqual(
+        fs.readFileSync(path.join(langB, 'CLAUDE.md'), 'utf-8'),
+        customClaude,
+        'a rule file without an ACM block must never be touched by a pull'
+      );
+      assert.ok(langPull.rulesSync && langPull.rulesSync.updated.includes('AGENTS.md'));
+    }
 
     console.log('[PASS] All cloud-sync test assertions passed.');
   } finally {

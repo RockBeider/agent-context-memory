@@ -6,6 +6,10 @@ viewer-src/
 tests/
 docs/
 
+# Editor Extensions (VSIX is built and shipped separately, never via npm)
+extensions/
+*.vsix
+
 # Context Memory Internal Workspace
 .agents/
 .agent

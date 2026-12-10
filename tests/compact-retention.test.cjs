@@ -120,12 +120,14 @@ async function runTests() {
     const migratedStore = new SqliteProvider(migDir).open();
     try {
       const stats = migratedStore.getStats();
-      assert.strictEqual(SCHEMA_VERSION, '2');
-      assert.strictEqual(stats.schemaVersion, '2');
+      assert.strictEqual(SCHEMA_VERSION, '3');
+      assert.strictEqual(stats.schemaVersion, '3');
       assert.ok(stats.dbSizeBytes > 0, 'Expected positive dbSizeBytes');
 
       const t = migratedStore.getTask('TSK-1');
       assert.strictEqual(t.archivedAt, null);
+      assert.strictEqual(t.parentUid, null);
+      assert.strictEqual(t.parentCode, null);
       const p = migratedStore.getPattern('P-01');
       assert.strictEqual(p.archivedAt, null);
       assert.strictEqual(p.lastAccessedAt, null);

@@ -52,6 +52,62 @@ function extractOwnerFromStatus(statusText) {
   return match ? match[1].trim() : '';
 }
 
+const PARENT_PROP_RE = /^\s*-\s*\*\*(?:Parent(?:\s*Task)?|상위(?:\s*태스크)?)\*\*:\s*(.+)$/i;
+
+function parseParentCodeProp(rawVal) {
+  if (!rawVal) return null;
+  const cleaned = String(rawVal).replace(/`/g, '').trim();
+  if (!cleaned) return null;
+  const parsed = parseCode(cleaned, 'TSK');
+  return parsed ? parsed.code : null;
+}
+
+function orderTasksParentAdjacent(taskList) {
+  if (!Array.isArray(taskList) || taskList.length <= 1) return taskList || [];
+  const presentCodes = new Set(taskList.map((t) => String(t.code || '').toUpperCase()).filter(Boolean));
+  const childrenByParentCode = new Map();
+  for (const t of taskList) {
+    const pCode = t && t.parentCode ? String(t.parentCode).toUpperCase() : '';
+    if (pCode && presentCodes.has(pCode)) {
+      if (!childrenByParentCode.has(pCode)) childrenByParentCode.set(pCode, []);
+      childrenByParentCode.get(pCode).push(t);
+    }
+  }
+  for (const children of childrenByParentCode.values()) {
+    children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+  }
+
+  const ordered = [];
+  const emitted = new Set();
+  for (const t of taskList) {
+    const codeUpper = String(t.code || '').toUpperCase();
+    const pCode = t && t.parentCode ? String(t.parentCode).toUpperCase() : '';
+    if (pCode && presentCodes.has(pCode)) {
+      continue;
+    }
+    if (!emitted.has(codeUpper)) {
+      ordered.push(t);
+      emitted.add(codeUpper);
+      const children = childrenByParentCode.get(codeUpper) || [];
+      for (const child of children) {
+        const childCode = String(child.code || '').toUpperCase();
+        if (!emitted.has(childCode)) {
+          ordered.push(child);
+          emitted.add(childCode);
+        }
+      }
+    }
+  }
+  for (const t of taskList) {
+    const codeUpper = String(t.code || '').toUpperCase();
+    if (!emitted.has(codeUpper)) {
+      ordered.push(t);
+      emitted.add(codeUpper);
+    }
+  }
+  return ordered;
+}
+
 function getLocalDateString(dateObj = new Date()) {
   const y = dateObj.getFullYear();
   const m = String(dateObj.getMonth() + 1).padStart(2, '0');
@@ -177,6 +233,7 @@ function parseTaskMdFile(filePath) {
         targets: [],
         owner: extractOwnerFromStatus(statusRaw),
         groupName: pendingGroupName,
+        parentCode: null,
         registeredDate: '',
       };
       continue;
@@ -208,6 +265,14 @@ function parseTaskMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.owner = ownerMatch[1].trim();
+      continue;
+    }
+
+    const parentMatch = line.match(PARENT_PROP_RE);
+    if (parentMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
       continue;
     }
 
@@ -364,6 +429,7 @@ function parseTaskCompletedMdFile(filePath) {
         results: [],
         targets: [],
         groupName: currentGroupName,
+        parentCode: null,
         commitSha: commitMatch ? commitMatch[1].trim() : null,
         completedAt: `${completedDate}T00:00:00.000Z`,
       };
@@ -371,6 +437,14 @@ function parseTaskCompletedMdFile(filePath) {
     }
 
     if (!currentTask) continue;
+
+    const parentMatch = line.match(PARENT_PROP_RE);
+    if (parentMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
 
     const purposeMatch = line.match(/^\s*-\s*\*\*(?:Purpose|Goal|Background|목적|배경)\*\*:\s*(.+)$/i);
     if (purposeMatch) {
@@ -693,8 +767,18 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
     }
   }
 
-  const allTasks = store.listTasks({ includeDone: true, includeArchived: true });
-  const activeTasks = allTasks.filter((t) => t.status !== 'done');
+  const rawAllTasks = store.listTasks({ includeDone: true, includeArchived: true });
+  const uidToCodeMap = new Map();
+  for (const item of rawAllTasks) {
+    if (item && item.uid && item.code) {
+      uidToCodeMap.set(item.uid, item.code);
+    }
+  }
+  const allTasks = rawAllTasks.map((t) => ({
+    ...t,
+    parentCode: t.parentCode || (t.parentUid ? uidToCodeMap.get(t.parentUid) || null : null),
+  }));
+  const activeTasks = orderTasksParentAdjacent(allTasks.filter((t) => t.status !== 'done'));
   const doneTasks = allTasks
     .filter((t) => t.status === 'done')
     .sort((a, b) => {
@@ -751,6 +835,7 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
   const purposeLabel = isKo ? '목적' : 'Purpose';
   const resultsLabel = isKo ? '수행결과' : 'Results';
   const targetsLabel = isKo ? '대상영역' : 'Targets';
+  const parentLabel = isKo ? '상위 태스크' : 'Parent';
 
   if (activeTasks.length === 0) {
     taskLines.push(isKo ? '(현재 진행 중인 활성 작업 없음)' : '(No active tasks)');
@@ -765,6 +850,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       const statusToken = cb.trim() ? cb : isKo ? '진행 대기' : 'Todo';
       const headerCheckbox = t.owner ? `${statusToken} (Agent: ${t.owner})` : cb;
       taskLines.push(`- [${headerCheckbox}] **${t.code}. ${t.title}**`);
+      if (t.parentCode) {
+        taskLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+      }
       if (t.purpose) {
         taskLines.push(`  - **${purposeLabel}**: ${t.purpose}`);
       }
@@ -837,7 +925,7 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       }
       compLines.push('', `## ${dateKey}`);
       let lastGroup = '';
-      for (const t of byDate.get(dateKey)) {
+      for (const t of orderTasksParentAdjacent(byDate.get(dateKey))) {
         if (t.groupName && t.groupName !== lastGroup) {
           compLines.push('', `### [${t.groupName}]`);
           lastGroup = t.groupName;
@@ -846,6 +934,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
           ? `(Commit: \`${t.commitSha}\`)`
           : `(Completed: ${dateKey} / Non-Git)`;
         compLines.push(`- [x] **${t.code}. ${t.title}** ${suffix}`);
+        if (t.parentCode) {
+          compLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+        }
         if (t.purpose) {
           compLines.push(`  - **${purposeLabel}**: ${t.purpose}`);
         }

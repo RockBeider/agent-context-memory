@@ -11,17 +11,33 @@
 import { useState } from 'preact/hooks';
 import {
   ArrowLeft,
-  Copy,
+  ArrowUpRight,
   Check,
-  Pencil,
+  CheckCircle2,
+  Copy,
   ExternalLink,
+  FolderTree,
+  GitCommitHorizontal,
+  Pencil,
+  Play,
+  Plus,
+  MessageSquarePlus,
   Trash2,
   AlertTriangle,
-  Play,
-  MessageSquarePlus,
 } from 'lucide-preact';
-import { copyToClipboard, getStatusTone } from '../utils.js';
+import { copyToClipboard, fmt, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
+
+/**
+ * ISO 타임스탬프를 로컬 시간 기준 'YYYY-MM-DD HH:mm' 문자열로 포맷한다. 파싱 불가 시 빈 문자열.
+ */
+function formatDateTime(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function MarkdownSection({ title, content }) {
   if (!content) return null;
@@ -43,17 +59,27 @@ export function DetailPane({
   copy,
   statusUpdating,
   canRunTask,
+  canCopyRunPrompt = false,
+  canOpenWorkspaceFile = false,
+  copyText = copyToClipboard,
   dispatching,
   suggestion,
   onBack,
   onEditTask,
   onQuickStatusChange,
   onRunTask,
+  onCopyRunPrompt,
   onRequestDelete,
+  onRequestComplete,
+  onSelectTask,
+  onAddSubtask,
   onOpenWorkspaceFile,
+  canCommitTask = false,
+  onRequestCommit = null,
 }) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
+  const [copiedPromptCode, setCopiedPromptCode] = useState('');
 
   if (!item) {
     return (
@@ -65,15 +91,40 @@ export function DetailPane({
     );
   }
 
+  const isExternalSource = item.source === 'global' || item.source === 'mirror';
   const canEdit =
-    !config.readOnly && item.kind === 'task' && item.status !== 'done' && !item.archivedAt;
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    item.status !== 'done' &&
+    !item.archivedAt;
   const canDelete =
-    !config.readOnly && item.kind === 'task' && !['in_progress', 'ready'].includes(item.status);
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    !['in_progress', 'ready'].includes(item.status);
   const tone = getStatusTone(item.status);
-  const canOpenFile = config.mode === 'mcp-app' && Boolean(rootDir);
+  const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
     Boolean(canRunTask) &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    ['todo', 'paused', 'in_progress'].includes(item.status) &&
+    !item.archivedAt;
+  const showCommitAction = Boolean(
+    canCommitTask &&
+      onRequestCommit &&
+      !config.readOnly &&
+      !isExternalSource &&
+      item.kind === 'task' &&
+      item.status === 'ready' &&
+      !item.archivedAt
+  );
+  const showRunFallback =
+    !showRunActions &&
+    Boolean(canCopyRunPrompt) &&
+    !isExternalSource &&
     item.kind === 'task' &&
     ['todo', 'paused', 'in_progress'].includes(item.status) &&
     !item.archivedAt;
@@ -86,7 +137,7 @@ export function DetailPane({
   ];
 
   async function handleCopyId() {
-    const ok = await copyToClipboard(item.code);
+    const ok = await copyText(item.code);
     if (ok) {
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1200);
@@ -94,15 +145,33 @@ export function DetailPane({
   }
 
   async function handleCopyPath(filePath) {
-    const ok = await copyToClipboard(filePath);
+    const ok = await copyText(filePath);
     if (ok) {
       setCopiedFile(filePath);
       setTimeout(() => setCopiedFile((prev) => (prev === filePath ? '' : prev)), 1200);
     }
   }
 
+  async function handleCopyPrompt() {
+    if (!onCopyRunPrompt) return;
+    const ok = await onCopyRunPrompt(item);
+    if (ok) {
+      const code = item.code;
+      setCopiedPromptCode(code);
+      setTimeout(() => setCopiedPromptCode((prev) => (prev === code ? '' : prev)), 1500);
+    }
+  }
+
   const props = [];
+  if (isExternalSource) {
+    const sourceVal =
+      item.source === 'global'
+        ? copy.sourceGlobalBadge || 'Global'
+        : `${copy.sourceMirrorBadge || 'Mirror'}: ${item.projectName || item.projectId || ''}`;
+    props.push({ k: copy.sourceLabel || 'Source', v: sourceVal });
+  }
   if (item.commitSha) props.push({ k: copy.commitSha, v: item.commitSha.slice(0, 7) });
+  if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
@@ -111,10 +180,45 @@ export function DetailPane({
   if (item.branch) props.push({ k: copy.branch || 'Branch', v: item.branch });
   if (item.date) props.push({ k: copy.date || 'Date', v: item.date });
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
-  if (item.updatedAt) props.push({ k: copy.updatedAt, v: String(item.updatedAt).slice(0, 10) });
+  const updatedText = formatDateTime(item.updatedAt);
+  if (updatedText) props.push({ k: copy.updatedAt, v: updatedText });
+
+  // 태스크 제목 하단 타임라인: 생성 일시와 완료 일시(완료 상태일 때만)를 로컬 시간으로 표시한다.
+  const taskTimeline = [];
+  if (item.kind === 'task') {
+    const createdText = formatDateTime(item.createdAt);
+    if (createdText) taskTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
+    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
+    const completedText = formatDateTime(completedIso);
+    if (completedText) taskTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
+  }
 
   const fileList = item.kind === 'task' ? item.targets : item.relatedFiles;
   const fileSectionTitle = item.kind === 'task' ? copy.targets : copy.relatedFiles;
+
+  const subtasks = Array.isArray(item.subtasks) ? item.subtasks : [];
+  const subtaskSummary = item.subtaskSummary || (subtasks.length > 0
+    ? {
+        total: subtasks.length,
+        done: subtasks.filter((s) => s.status === 'done').length,
+        allDone: subtasks.every((s) => s.status === 'done'),
+      }
+    : null);
+  const canAddSubtask = Boolean(canEdit && !item.parentUid && onAddSubtask);
+  const showAllSubtasksDoneCard = Boolean(
+    item.kind === 'task' &&
+      !config.readOnly &&
+      !isExternalSource &&
+      item.status !== 'done' &&
+      subtaskSummary &&
+      subtaskSummary.total > 0 &&
+      subtaskSummary.allDone &&
+      onRequestComplete
+  );
+  const subtaskPct =
+    subtaskSummary && subtaskSummary.total > 0
+      ? Math.round((subtaskSummary.done / subtaskSummary.total) * 100)
+      : 0;
 
   return (
     <section class="detail-pane" aria-label="Record Detail">
@@ -129,6 +233,17 @@ export function DetailPane({
             <span class={`status-dot tone-${tone}`} />
             <span>{item.statusLabel || item.status}</span>
           </span>
+          {item.source === 'global' && (
+            <span class="source-pill source-global">{copy.sourceGlobalBadge || 'Global'}</span>
+          )}
+          {item.source === 'mirror' && (
+            <span
+              class="source-pill source-mirror"
+              title={item.projectPath || item.projectId || ''}
+            >
+              {item.projectName || item.projectId || copy.sourceMirrorBadge || 'Mirror'}
+            </span>
+          )}
           <button type="button" class="btn btn-sm btn-ghost copy-id-btn" onClick={handleCopyId} title={copy.copyId}>
             {copiedId ? <Check size={12} class="icon" /> : <Copy size={12} class="icon" />}
             <span>{copiedId ? copy.copied : copy.copyId}</span>
@@ -136,6 +251,12 @@ export function DetailPane({
         </div>
 
         <div class="detail-topbar-right">
+          {canAddSubtask && subtasks.length === 0 && (
+            <button type="button" class="btn btn-sm" onClick={() => onAddSubtask(item)}>
+              <Plus size={12} class="icon" />
+              <span>{copy.addSubtask || 'Add Subtask'}</span>
+            </button>
+          )}
           {canEdit && (
             <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
               <Pencil size={12} class="icon" />
@@ -157,9 +278,82 @@ export function DetailPane({
 
       <div class="detail-scroll">
         <article class="detail-doc">
+          {item.kind === 'task' && (item.groupName || item.parentTask || item.parentCode) && (
+            <div class="parent-breadcrumb-wrap">
+              {item.groupName && (
+                <div
+                  class="parent-breadcrumb is-static group-breadcrumb"
+                  title={`${copy.groupLabel || 'Group'}: ${item.groupName}`}
+                >
+                  <FolderTree size={13} class="icon" aria-hidden="true" />
+                  <span class="sr-only">{copy.groupLabel || 'Group'}</span>
+                  <span class="parent-breadcrumb-title">{item.groupName}</span>
+                </div>
+              )}
+              {!(item.parentTask || item.parentCode) ? null : item.parentTask && onSelectTask ? (
+                <button
+                  type="button"
+                  class="parent-breadcrumb"
+                  onClick={() => onSelectTask(item.parentTask.uid)}
+                >
+                  <ArrowUpRight size={13} class="icon" />
+                  <span class="code-chip">{item.parentTask.code}</span>
+                  <span class="parent-breadcrumb-title">{item.parentTask.title}</span>
+                  <span class={`status-pill tone-${getStatusTone(item.parentTask.status)}`}>
+                    {item.parentTask.statusLabel || item.parentTask.status}
+                  </span>
+                </button>
+              ) : (
+                <div class="parent-breadcrumb is-static">
+                  <ArrowUpRight size={13} class="icon" />
+                  <span class="code-chip">{item.parentCode}</span>
+                  {item.parentTitle && (
+                    <span class="parent-breadcrumb-title">{item.parentTitle}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div class="doc-header">
             <h2 class="doc-title">{item.title}</h2>
+            {taskTimeline.length > 0 && (
+              <div class="doc-timeline">
+                {taskTimeline.map((t) => (
+                  <span class="doc-timeline-item" key={t.k}>
+                    <span class="doc-timeline-label">{t.k}</span>
+                    <time dateTime={t.iso}>{t.v}</time>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
+
+          {showAllSubtasksDoneCard && (
+            <div class="all-subtasks-done-card" role="region" aria-label={copy.allSubtasksDoneTitle}>
+              <div class="all-subtasks-done-head">
+                <CheckCircle2 size={15} class="icon" />
+                <span>{copy.allSubtasksDoneTitle || 'All subtasks are complete'}</span>
+              </div>
+              <p class="all-subtasks-done-hint">
+                {fmt(
+                  copy.allSubtasksDoneHint ||
+                    'All {total} subtask(s) are done. You can mark this parent task as complete.',
+                  { total: subtaskSummary.total }
+                )}
+              </p>
+              <div class="all-subtasks-done-actions">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  onClick={() => onRequestComplete(item)}
+                >
+                  <CheckCircle2 size={12} class="icon" />
+                  <span>{copy.completeParentTask || 'Mark Parent Done'}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {suggestion && !config.readOnly && (
             <div class="cleanup-suggestion-card" role="region" aria-label={copy.cleanupCardTitle}>
@@ -209,6 +403,57 @@ export function DetailPane({
                   </ul>
                 </section>
               )}
+              {subtasks.length > 0 && (
+                <section class="doc-section subtask-section">
+                  <div class="subtask-section-head">
+                    <div class="subtask-section-title-wrap">
+                      <span class="doc-section-title">
+                        {copy.subtasksTitle || 'Subtasks'}
+                      </span>
+                      <span class={`progress-badge ${subtaskSummary && subtaskSummary.allDone ? 'is-complete' : ''}`}>
+                        {subtaskSummary ? `${subtaskSummary.done}/${subtaskSummary.total}` : subtasks.length}
+                      </span>
+                    </div>
+                    {canAddSubtask && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => onAddSubtask(item)}
+                      >
+                        <Plus size={12} class="icon" />
+                        <span>{copy.addSubtask || 'Add Subtask'}</span>
+                      </button>
+                    )}
+                  </div>
+                  <div class="progress-track" aria-hidden="true">
+                    <div
+                      class={`progress-fill ${subtaskSummary && subtaskSummary.allDone ? 'is-complete' : ''}`}
+                      style={{ width: `${subtaskPct}%` }}
+                    />
+                  </div>
+                  <div class="subtask-list">
+                    {subtasks.map((sub, idx) => {
+                      const subTone = getStatusTone(sub.status);
+                      return (
+                        <button
+                          key={sub.uid}
+                          type="button"
+                          class="subtask-row"
+                          onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                        >
+                          <span class="subtask-index-pill">#{subtasks.length - idx}</span>
+                          <span class="code-chip">{sub.code}</span>
+                          <span class="subtask-row-title">{sub.title}</span>
+                          <span class={`status-pill tone-${subTone}`}>
+                            <span class={`status-dot tone-${subTone}`} />
+                            <span>{sub.statusLabel || sub.status}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
             </>
           )}
 
@@ -251,6 +496,8 @@ export function DetailPane({
                       <button
                         type="button"
                         class="btn btn-sm btn-ghost"
+                        aria-label={`${copy.copyPath}: ${filePath}`}
+                        title={copy.copyPath}
                         onClick={() => handleCopyPath(filePath)}
                       >
                         {copiedFile === filePath ? (
@@ -258,16 +505,20 @@ export function DetailPane({
                         ) : (
                           <Copy size={11} class="icon" />
                         )}
-                        <span>{copiedFile === filePath ? copy.copied : copy.copyPath}</span>
+                        <span class="file-action-label">
+                          {copiedFile === filePath ? copy.copied : copy.copyPath}
+                        </span>
                       </button>
                       {canOpenFile && (
                         <button
                           type="button"
                           class="btn btn-sm btn-ghost"
+                          aria-label={`${copy.openFile}: ${filePath}`}
+                          title={copy.openFile}
                           onClick={() => onOpenWorkspaceFile(filePath)}
                         >
                           <ExternalLink size={11} class="icon" />
-                          <span>{copy.openFile}</span>
+                          <span class="file-action-label">{copy.openFile}</span>
                         </button>
                       )}
                     </div>
@@ -326,7 +577,62 @@ export function DetailPane({
             </div>
           )}
 
-          {item.kind === 'task' && item.status === 'ready' && (
+          {showRunFallback && (
+            <section
+              class="task-run-fallback"
+              role="region"
+              aria-label={copy.copyRunPrompt || 'Copy Run Prompt'}
+            >
+              <button
+                type="button"
+                class="btn btn-primary-outline task-run-copy-btn"
+                disabled={statusUpdating}
+                onClick={handleCopyPrompt}
+              >
+                {copiedPromptCode === item.code ? (
+                  <Check size={13} class="icon" />
+                ) : (
+                  <Copy size={13} class="icon" />
+                )}
+                <span>
+                  {copiedPromptCode === item.code
+                    ? copy.copied || 'Copied'
+                    : isResumeState
+                      ? copy.copyResumePrompt || 'Copy Resume Prompt'
+                      : copy.copyRunPrompt || 'Copy Run Prompt'}
+                </span>
+              </button>
+              <p class="task-run-fallback-hint">
+                {config.mode === 'mcp-app'
+                  ? copy.globalViewRunHint ||
+                    'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.'
+                  : config.mode === 'vscode' && copy.vscodeRunHint
+                    ? copy.vscodeRunHint
+                    : copy.localViewRunHint ||
+                    'Copy this prompt and paste it into your AI agent conversation to run or resume the task.'}
+              </p>
+            </section>
+          )}
+
+          {isExternalSource && copy.sourceExternalReadOnlyHint && (
+            <div class="detail-commit-hint">{copy.sourceExternalReadOnlyHint}</div>
+          )}
+
+          {showCommitAction && (
+            <div class="task-commit-bar" role="group" aria-label={copy.commitTask}>
+              <button
+                type="button"
+                class="btn btn-primary task-run-btn"
+                disabled={statusUpdating}
+                onClick={() => onRequestCommit(item)}
+              >
+                <GitCommitHorizontal size={13} class="icon" />
+                <span>{copy.commitTask || 'Commit'}</span>
+              </button>
+            </div>
+          )}
+
+          {!showCommitAction && item.kind === 'task' && item.status === 'ready' && (
             <div class="detail-commit-hint">{copy.commitRequiresHint}</div>
           )}
 

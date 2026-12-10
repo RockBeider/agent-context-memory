@@ -108,6 +108,46 @@
   --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
 
+/* VS Code 웹뷰: 확장 호스트가 주입하는 --vscode-* 테마 변수 매핑 (light/dark/high-contrast 공통) */
+:root[data-host="vscode"] {
+  --bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --surface: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --surface-elevated: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  --surface-hover: var(--vscode-list-hoverBackground, var(--vscode-toolbar-hoverBackground));
+  --fg: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --subtle: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+  --border: var(--vscode-panel-border, var(--vscode-widget-border));
+  --border-strong: var(--vscode-input-border, var(--vscode-panel-border));
+  --primary: var(--vscode-button-background);
+  --primary-hover: var(--vscode-button-hoverBackground);
+  --primary-soft: var(--vscode-list-inactiveSelectionBackground);
+  --primary-fg: var(--vscode-button-foreground);
+  --danger-fg: var(--vscode-errorForeground);
+  --code-bg: var(--vscode-textCodeBlock-background);
+  --code-fg: var(--vscode-textPreformat-foreground);
+  --pre-bg: var(--vscode-textCodeBlock-background);
+  --pre-fg: var(--vscode-editor-foreground);
+  --font: var(--vscode-font-family);
+  --mono: var(--vscode-editor-font-family);
+}
+
+:root[data-host="vscode"][data-surface="editor"] {
+  --bg: var(--vscode-editor-background);
+  --surface: var(--vscode-editor-background);
+}
+
+:root[data-host="vscode"] .search-input,
+:root[data-host="vscode"] .ws-select {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+}
+
+:root[data-host="vscode"] :focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -146,6 +186,11 @@ button, input, select, textarea {
 
 .viewer-shell.mode-http,
 .viewer-shell.mode-snapshot {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.viewer-shell.mode-vscode {
   height: 100vh;
   overflow: hidden;
 }
@@ -603,6 +648,10 @@ button, input, select, textarea {
   color: var(--fg);
 }
 
+.popover-meta-val.is-warn {
+  color: var(--tone-warn-fg);
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -872,11 +921,55 @@ button, input, select, textarea {
 .list-filter-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px;
   padding: 10px 12px 6px;
   background: var(--bg);
   flex-shrink: 0;
+}
+
+.filter-chips-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.view-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  gap: 2px;
+}
+
+.view-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.view-mode-btn:hover {
+  color: var(--fg);
+}
+
+.view-mode-btn.active {
+  background: var(--surface);
+  color: var(--primary);
+  box-shadow: var(--shadow-sm);
 }
 
 .filter-chip {
@@ -915,6 +1008,8 @@ button, input, select, textarea {
 .mode-http .list-scroll,
 .mode-http .detail-scroll,
 .mode-snapshot .list-scroll,
+.mode-vscode .list-scroll,
+.mode-vscode .detail-scroll,
 .mode-snapshot .detail-scroll {
   overflow-y: auto;
 }
@@ -968,6 +1063,195 @@ button, input, select, textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.record-line-1-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.record-line-1-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tree-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tree-toggle-btn:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.task-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.subtask-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 11px;
+  padding-left: 11px;
+  border-left: 2px solid var(--border);
+}
+
+.subtask-card {
+  padding: 8px 10px;
+}
+
+.subtask-card.is-group-context {
+  opacity: 0.78;
+  background: var(--surface-elevated);
+}
+
+.subtask-card.is-group-context.selected {
+  opacity: 1;
+  background: var(--primary-soft);
+}
+
+.subtask-index-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--subtle);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  padding: 0 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.parent-code-pill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--tone-info-fg);
+  background: var(--tone-info-bg);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.progress-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.progress-badge.is-complete {
+  background: var(--tone-success-bg);
+  border-color: var(--tone-success-dot);
+  color: var(--tone-success-fg);
+}
+
+.progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 160ms ease;
+}
+
+.progress-fill.is-complete {
+  background: var(--tone-success-dot);
+}
+
+.virtual-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  cursor: pointer;
+  outline: none;
+}
+
+.virtual-group-header:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.virtual-group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.virtual-group-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg);
+}
+
+.virtual-group-title {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 120px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source-pill.source-global {
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+}
+
+.source-pill.source-mirror {
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
 }
 
 .code-chip {
@@ -1097,6 +1381,143 @@ button, input, select, textarea {
   border-bottom: 1px solid var(--border);
 }
 
+.parent-breadcrumb-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.parent-breadcrumb.group-breadcrumb {
+  color: var(--muted);
+  background: transparent;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.parent-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-elevated);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.parent-breadcrumb:hover:not(.is-static) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.parent-breadcrumb.is-static {
+  cursor: default;
+}
+
+.parent-breadcrumb-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.all-subtasks-done-card {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--tone-success-dot);
+  background: var(--tone-success-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.all-subtasks-done-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tone-success-fg);
+}
+
+.all-subtasks-done-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--tone-success-fg);
+}
+
+.all-subtasks-done-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.subtask-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.subtask-section-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.subtask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+}
+
+.subtask-row:hover {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+}
+
+.subtask-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .doc-title {
   margin: 0;
   font-size: 16.5px;
@@ -1104,6 +1525,29 @@ button, input, select, textarea {
   line-height: 1.35;
   letter-spacing: -0.015em;
   word-break: break-word;
+}
+
+.doc-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.doc-timeline-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.doc-timeline-label {
+  font-weight: 600;
+}
+
+.doc-timeline-item time {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Doc Sections */
@@ -1172,6 +1616,29 @@ button, input, select, textarea {
 .task-run-btn {
   height: 32px;
   font-size: 11.5px;
+}
+
+.task-run-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.task-run-copy-btn {
+  width: 100%;
+  height: 32px;
+  font-size: 11.5px;
+}
+
+.task-run-fallback-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 
 .detail-commit-hint {
@@ -1540,6 +2007,24 @@ button, input, select, textarea {
   background: var(--surface-elevated);
 }
 
+.field-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 480px) {
+  .field-row-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.field-hint {
+  font-size: 11px;
+  color: var(--subtle);
+  line-height: 1.4;
+}
+
 .modal-foot {
   display: flex;
   justify-content: flex-end;
@@ -1547,6 +2032,57 @@ button, input, select, textarea {
   padding: 10px 16px;
   border-top: 1px solid var(--border);
   background: var(--surface);
+}
+
+/* Narrow Sidebar (<= 360px): VS Code Primary/Secondary Sidebar 등 좁은 폭 보정 */
+@container viewer (max-width: 360px) {
+  .top-header {
+    padding: 8px 8px 0;
+    gap: 6px 4px;
+  }
+
+  .brand-title-compact,
+  .search-kbd {
+    display: none;
+  }
+
+  .search-input {
+    padding-right: 28px;
+  }
+
+  .header-area-actions {
+    gap: 4px;
+  }
+
+  .list-scroll {
+    padding: 4px 8px 8px;
+  }
+
+  .more-popover {
+    max-width: calc(100cqi - 16px);
+  }
+
+  .detail-topbar {
+    padding: 6px 8px;
+  }
+
+  .detail-topbar-right {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .detail-doc {
+    padding: 12px 10px 24px;
+  }
+
+  .prop-row {
+    padding: 6px 10px;
+  }
+
+  .file-action-label {
+    display: none;
+  }
 }
 
 /* Wide 2-Pane Split (>= 760px) using Container Query */
@@ -1638,4 +2174,89 @@ button, input, select, textarea {
   .prop-row:nth-child(odd) {
     border-right: 1px solid var(--border);
   }
+
+  /* 짝수 개일 때 마지막 줄 왼쪽 칸의 하단 테두리가 컨테이너 테두리와 겹치지 않도록 제거 */
+  .prop-row:nth-child(odd):nth-last-child(2) {
+    border-bottom: none;
+  }
+}
+
+/* ---- Ready 태스크 커밋 UI ---- */
+.task-commit-bar {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.ready-commit-bar {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.commit-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  background: var(--surface-elevated);
+}
+.commit-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+}
+.commit-status-badge {
+  min-width: 22px;
+  text-align: center;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+  font-weight: 600;
+}
+.commit-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.commit-group-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--surface-elevated);
+}
+.commit-group-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.commit-group-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.commit-group-header {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg);
+  word-break: break-word;
+}
+.commit-msg-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
 }

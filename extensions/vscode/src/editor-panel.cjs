@@ -1,0 +1,44 @@
+/**
+ * extensions/vscode/src/editor-panel.cjs
+ *
+ * '에디터에서 열기' 보조 명령용 단일 인스턴스 WebviewPanel (넓은 화면 보기).
+ */
+
+const vscode = require('vscode');
+
+const PANEL_TYPE = 'acm.editor';
+const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
+
+function createEditorPanelManager({ extensionUri, viewerHost }) {
+  let panel = null;
+
+  /**
+   * 패널이 없으면 생성하고, 있으면 앞으로 가져온다.
+   * @param {{ tab?: string }} [viewState]
+   */
+  function show(viewState = {}) {
+    if (panel) {
+      panel.reveal(panel.viewColumn || vscode.ViewColumn.Active);
+      return;
+    }
+    const initialTab = VALID_TABS.includes(viewState.tab) ? viewState.tab : 'tasks';
+    panel = vscode.window.createWebviewPanel(PANEL_TYPE, 'ACM Memory', vscode.ViewColumn.Active, {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')],
+    });
+    panel.iconPath = vscode.Uri.joinPath(extensionUri, 'media', 'acm-activity.svg');
+    const attachment = viewerHost.attach(panel.webview, { surface: 'editor', initialTab });
+    panel.onDidDispose(() => {
+      attachment.dispose();
+      panel = null;
+    });
+  }
+
+  function dispose() {
+    if (panel) panel.dispose();
+  }
+
+  return { show, dispose };
+}
+
+module.exports = { createEditorPanelManager, PANEL_TYPE };

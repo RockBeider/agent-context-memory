@@ -12,34 +12,138 @@ import { DetailPane } from './components/DetailPane.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
-import { createMcpBridge, createTransport } from './transport.js';
-import { buildTaskRunPrompt, createAutoRefreshController, fmt, fmtBytes } from './utils.js';
+import { CommitModal } from './components/CommitModal.jsx';
+import {
+  createMcpBridge,
+  createTransport,
+  createVsCodeBridge,
+  getHostFeatures,
+  getVsCodeApi,
+} from './transport.js';
+import {
+  buildTaskDisplayGroups,
+  buildTaskRunPrompt,
+  compareSubtasksDesc,
+  copyToClipboard,
+  createAutoRefreshController,
+  flattenVisibleTaskUids,
+  fmt,
+  fmtBytes,
+} from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
+const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
+const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'done'];
+
+/**
+ * 호스트별 설정 저장소(localStorage / VS Code webview state / 미저장)를 읽는다.
+ */
+function readPref(mode, key) {
+  const store = getHostFeatures(mode).prefStore;
+  if (store === 'local') {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+  if (store === 'vscode') {
+    const api = getVsCodeApi();
+    try {
+      const st = api && typeof api.getState === 'function' ? api.getState() : null;
+      const val = st && st.prefs ? st.prefs[key] : undefined;
+      return val === undefined || val === null ? null : String(val);
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function writePref(mode, key, value) {
+  const store = getHostFeatures(mode).prefStore;
+  if (store === 'local') {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_) {}
+    return;
+  }
+  if (store === 'vscode') {
+    const api = getVsCodeApi();
+    if (!api || typeof api.setState !== 'function') return;
+    try {
+      const prev = (typeof api.getState === 'function' && api.getState()) || {};
+      api.setState({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
+    } catch (_) {}
+  }
+}
+
+/**
+ * VS Code 사이드바를 숨겼다 다시 열 때 복원할 화면 상태(탭·필터·선택)를 읽는다.
+ */
+function readViewState(mode) {
+  if (getHostFeatures(mode).prefStore !== 'vscode') return {};
+  const api = getVsCodeApi();
+  try {
+    const st = api && typeof api.getState === 'function' ? api.getState() : null;
+    const view = st && st.view && typeof st.view === 'object' ? st.view : {};
+    return {
+      tab: VALID_TABS.includes(view.tab) ? view.tab : undefined,
+      statusFilter: VALID_STATUS_FILTERS.includes(view.statusFilter) ? view.statusFilter : undefined,
+      selectedUid: typeof view.selectedUid === 'string' && view.selectedUid ? view.selectedUid : null,
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeViewState(mode, view) {
+  if (getHostFeatures(mode).prefStore !== 'vscode') return;
+  const api = getVsCodeApi();
+  if (!api || typeof api.setState !== 'function') return;
+  try {
+    const prev = (typeof api.getState === 'function' && api.getState()) || {};
+    api.setState({ ...prev, view });
+  } catch (_) {}
+}
+
+/**
+ * VS Code가 웹뷰 body에 부여하는 테마 클래스에서 dark/light를 판별한다.
+ */
+function detectVsCodeTheme() {
+  const cls = document.body && document.body.classList;
+  if (!cls) return '';
+  if (cls.contains('vscode-high-contrast-light') || cls.contains('vscode-light')) return 'light';
+  if (cls.contains('vscode-high-contrast') || cls.contains('vscode-dark')) return 'dark';
+  return '';
+}
+
+function getInitialTaskViewMode(mode) {
+  const saved = readPref(mode, TASK_VIEW_MODE_STORAGE_KEY);
+  if (saved === 'flat' || saved === 'grouped') return saved;
+  return 'grouped';
+}
 
 function getInitialAutoRefresh(mode) {
   if (mode === 'snapshot') return false;
-  if (mode !== 'mcp-app') {
-    try {
-      const saved = window.localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
-      if (saved === '0' || saved === 'false') return false;
-      if (saved === '1' || saved === 'true') return true;
-    } catch (_) {}
-  }
+  const saved = readPref(mode, AUTO_REFRESH_STORAGE_KEY);
+  if (saved === '0' || saved === 'false') return false;
+  if (saved === '1' || saved === 'true') return true;
   return true;
 }
 
 function getInitialTheme(mode) {
   let initial = '';
-  if (mode !== 'mcp-app') {
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === 'dark' || saved === 'light') {
-        initial = saved;
-      }
-    } catch (_) {}
+  if (mode === 'vscode') {
+    initial = detectVsCodeTheme();
+  } else if (getHostFeatures(mode).themeToggle) {
+    const saved = readPref(mode, THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') {
+      initial = saved;
+    }
   }
   if (!initial) {
     const attr = document.documentElement.getAttribute('data-theme');
@@ -55,9 +159,21 @@ function getInitialTheme(mode) {
   return initial;
 }
 
+function resolveEffectiveScope(targetTab, targetQuery, pScope, sScope) {
+  if (String(targetQuery || '').trim()) {
+    return targetTab === 'archive' ? 'project' : sScope || 'project';
+  }
+  if (targetTab === 'patterns') {
+    return pScope || 'project';
+  }
+  return 'project';
+}
+
 export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
   const [hostLocale, setHostLocale] = useState('');
+  const hostFeatures = useMemo(() => getHostFeatures(initialConfig.mode), [initialConfig.mode]);
+  const restoredView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
@@ -80,18 +196,30 @@ export function App({ initialConfig }) {
       document.title = copy.appTitle;
     }
   }, [activeLang, copy.appTitle]);
-  const [tab, setTab] = useState(config.initialTab || 'tasks');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [tab, setTab] = useState(restoredView.tab || config.initialTab || 'tasks');
+  const [statusFilter, setStatusFilter] = useState(restoredView.statusFilter || 'all');
+  const [taskViewMode, setTaskViewMode] = useState(() =>
+    getInitialTaskViewMode(initialConfig.mode)
+  );
+  const [collapsedGroups, setCollapsedGroups] = useState({});
+  const [patternScope, setPatternScope] = useState('project');
+  const [searchScope, setSearchScope] = useState('project');
   const [query, setQuery] = useState('');
   const [items, setItems] = useState([]);
-  const [selectedUid, setSelectedUid] = useState(null);
+  const [projectTasksCache, setProjectTasksCache] = useState([]);
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [selectedUid, setSelectedUid] = useState(restoredView.selectedUid || null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const [taskModal, setTaskModal] = useState({ open: false, editingTask: null });
+  const [taskModal, setTaskModal] = useState({
+    open: false,
+    editingTask: null,
+    defaultParentUid: '',
+  });
   const [compactModal, setCompactModal] = useState({
     open: false,
     loading: false,
@@ -106,8 +234,18 @@ export function App({ initialConfig }) {
     loading: false,
     errorMsg: '',
   });
+  const [commitModal, setCommitModal] = useState({
+    open: false,
+    mode: 'single',
+    task: null,
+    preview: null,
+    loadingPreview: false,
+    committing: false,
+    errorMsg: '',
+  });
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [hostCapabilities, setHostCapabilities] = useState({ message: false });
+  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false });
+  const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
   const [dispatching, setDispatching] = useState(false);
@@ -118,7 +256,7 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [autoRefresh, setAutoRefresh] = useState(() => getInitialAutoRefresh(initialConfig.mode));
-  const [bridgeReady, setBridgeReady] = useState(initialConfig.mode !== 'mcp-app');
+  const [bridgeReady, setBridgeReady] = useState(!hostFeatures.bridge);
   const [lastSyncedAt, setLastSyncedAt] = useState(() =>
     config.snapshot && config.snapshot.overview ? config.snapshot.overview.generatedAt || null : null
   );
@@ -145,6 +283,10 @@ export function App({ initialConfig }) {
   tabRef.current = tab;
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
+  const patternScopeRef = useRef(patternScope);
+  patternScopeRef.current = patternScope;
+  const searchScopeRef = useRef(searchScope);
+  searchScopeRef.current = searchScope;
   const queryRef = useRef(query);
   queryRef.current = query;
   const selectedUidRef = useRef(selectedUid);
@@ -189,6 +331,12 @@ export function App({ initialConfig }) {
   const isUninitializedWorkspace = Boolean(overview && overview.initialized === false);
   const isPluginOrInternalDir = Boolean(overview && overview.isPluginOrInternalDir);
   const effectiveReadOnly = Boolean(config.readOnly || isUninitializedWorkspace);
+  const gitRepoReady = Boolean(overview && overview.git && overview.git.available && overview.git.isRepo);
+  const canCommitReady = Boolean(
+    !effectiveReadOnly && config.mode !== 'snapshot' && !isUninitializedWorkspace && gitRepoReady
+  );
+  const readyTaskCount =
+    Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
   const effectiveConfig = useMemo(
@@ -196,41 +344,71 @@ export function App({ initialConfig }) {
     [config, effectiveReadOnly]
   );
 
-  const mcpBridge = useMemo(() => {
+  const hostBridge = useMemo(() => {
+    function applyHostContext(hostCtx) {
+      if (!hostCtx || typeof hostCtx !== 'object') return;
+      let synced = false;
+      if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
+        setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
+      }
+      if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
+        document.documentElement.setAttribute('data-theme', hostCtx.theme);
+        setTheme(hostCtx.theme);
+        synced = true;
+      }
+      if (
+        hostCtx.styles &&
+        hostCtx.styles.variables &&
+        typeof hostCtx.styles.variables === 'object'
+      ) {
+        for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
+          if (k && v !== undefined && v !== null) {
+            document.documentElement.style.setProperty(String(k), String(v));
+            synced = true;
+          }
+        }
+      }
+      if (typeof hostCtx.activeRootDir === 'string' && hostCtx.activeRootDir && !rootDirRef.current) {
+        rootDirRef.current = hostCtx.activeRootDir;
+        setRootDir(hostCtx.activeRootDir);
+      }
+      if (typeof hostCtx.readOnly === 'boolean') {
+        setConfig((prev) => ({ ...prev, readOnly: hostCtx.readOnly }));
+      }
+      if (synced) {
+        setIdeThemeSynced(true);
+      }
+    }
+
+    if (initialConfig.mode === 'vscode') {
+      return createVsCodeBridge({
+        config: initialConfig,
+        onHostCapabilities(caps) {
+          setHostCapabilities({
+            message: false,
+            openFile: Boolean(caps && caps.openFile),
+          });
+        },
+        onHostContext: applyHostContext,
+        onDataChanged() {
+          const ctrl = autoRefreshCtrlRef.current;
+          if (ctrl && autoRefreshRef.current) {
+            ctrl.checkNow({ reason: 'host-push' });
+          }
+        },
+      });
+    }
+
     return createMcpBridge({
       config: initialConfig,
       onHostCapabilities(caps) {
+        const canMessage = Boolean(caps && caps.message);
         setHostCapabilities({
-          message: Boolean(caps && caps.message),
+          message: canMessage,
+          openFile: canMessage,
         });
       },
-      onHostContext(hostCtx) {
-        if (!hostCtx || typeof hostCtx !== 'object') return;
-        let synced = false;
-        if (typeof hostCtx.locale === 'string' && hostCtx.locale.trim()) {
-          setHostLocale(hostCtx.locale.trim().toLowerCase().startsWith('ko') ? 'ko' : 'en');
-        }
-        if (hostCtx.theme === 'dark' || hostCtx.theme === 'light') {
-          document.documentElement.setAttribute('data-theme', hostCtx.theme);
-          setTheme(hostCtx.theme);
-          synced = true;
-        }
-        if (
-          hostCtx.styles &&
-          hostCtx.styles.variables &&
-          typeof hostCtx.styles.variables === 'object'
-        ) {
-          for (const [k, v] of Object.entries(hostCtx.styles.variables)) {
-            if (k && v !== undefined && v !== null) {
-              document.documentElement.style.setProperty(String(k), String(v));
-              synced = true;
-            }
-          }
-        }
-        if (synced) {
-          setIdeThemeSynced(true);
-        }
-      },
+      onHostContext: applyHostContext,
       onToolResult(sc) {
         if (!sc || typeof sc !== 'object') return;
         const isBlockedPluginOverview = Boolean(
@@ -252,9 +430,19 @@ export function App({ initialConfig }) {
         if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
         if (sc.status) setStatusFilter(sc.status);
+        if (sc.scope) {
+          if (sc.query) {
+            setSearchScope(sc.scope === 'global' ? 'all' : sc.scope);
+          } else if ((sc.tab || tabRef.current) === 'patterns') {
+            setPatternScope(sc.scope);
+          }
+        }
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
         if (Array.isArray(sc.items)) {
           setItems(sc.items);
+          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query) {
+            setProjectTasksCache(sc.items);
+          }
           setSelectedUid((prev) =>
             sc.items.some((x) => x.uid === prev)
               ? prev
@@ -270,19 +458,34 @@ export function App({ initialConfig }) {
   const transport = useMemo(() => {
     return createTransport({
       config: initialConfig,
-      mcpBridge,
+      mcpBridge: hostBridge,
       getRootDir: () => rootDirRef.current,
       getSessionToken: () => configRef.current.sessionToken,
       getReadOnly: () => Boolean(effectiveReadOnlyRef.current),
     });
-  }, [initialConfig, mcpBridge]);
+  }, [initialConfig, hostBridge]);
 
   const loadList = useCallback(
-    async (targetTab, targetFilter, targetQuery, preserveSelectionUid) => {
+    async (targetTab, targetFilter, targetQuery, preserveSelectionUid, overrideScope) => {
       try {
-        const res = await transport.loadItems(targetTab, targetFilter, targetQuery);
+        const effScope =
+          overrideScope ||
+          resolveEffectiveScope(
+            targetTab,
+            targetQuery,
+            patternScopeRef.current,
+            searchScopeRef.current
+          );
+        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
         const list = res.items || [];
         setItems(list);
+        if (
+          targetTab === 'tasks' &&
+          !String(targetQuery || '').trim() &&
+          (targetFilter === 'all' || targetFilter === 'active')
+        ) {
+          setProjectTasksCache(list);
+        }
         setSelectedUid((prev) => {
           const preferred = preserveSelectionUid || prev;
           if (preferred && list.some((x) => x.uid === preferred)) return preferred;
@@ -299,7 +502,7 @@ export function App({ initialConfig }) {
     syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
-      if (configRef.current.mode === 'mcp-app') {
+      if (getHostFeatures(configRef.current.mode).bridge) {
         const wsRes = await transport.loadWorkspaces().catch(() => null);
         if (wsRes && Array.isArray(wsRes.workspaces)) {
           setWorkspaces(wsRes.workspaces);
@@ -311,21 +514,27 @@ export function App({ initialConfig }) {
       }
       const ov = await transport.loadOverview();
       if (ov) applyOverview(ov);
-      await loadList(tab, statusFilter, query);
+      await loadList(
+        tab,
+        statusFilter,
+        query,
+        undefined,
+        resolveEffectiveScope(tab, query, patternScope, searchScope)
+      );
     } catch (err) {
       setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
-  }, [transport, loadList, tab, statusFilter, query, applyOverview]);
+  }, [transport, loadList, tab, statusFilter, query, patternScope, searchScope, applyOverview]);
 
   // 초기 마운트 연결 및 로드
   useEffect(() => {
-    if (initialConfig.mode === 'mcp-app' && mcpBridge) {
-      mcpBridge
+    if (hostFeatures.bridge && hostBridge) {
+      hostBridge
         .connect()
         .then(async () => {
           bridgeReadyRef.current = true;
           setBridgeReady(true);
-          if (!mcpBridge.hasInitialToolResult()) {
+          if (!hostBridge.hasInitialToolResult()) {
             const wsRes = await transport.loadWorkspaces().catch(() => null);
             if (wsRes && Array.isArray(wsRes.workspaces)) {
               setWorkspaces(wsRes.workspaces);
@@ -339,11 +548,49 @@ export function App({ initialConfig }) {
           return undefined;
         })
         .catch((err) => setBanner({ msg: err.message, isErr: true, actionItem: null }));
-      return () => mcpBridge.destroy();
+      return () => hostBridge.destroy();
+    }
+    if (hostFeatures.bridge) {
+      setBanner({
+        msg:
+          copy.hostBridgeUnavailable ||
+          'The host bridge is unavailable in this viewer surface. Reopen the ACM view.',
+        isErr: true,
+        actionItem: null,
+      });
+      return undefined;
     }
     refreshAll();
     return undefined;
-  }, [initialConfig.mode, mcpBridge]);
+  }, [initialConfig.mode, hostBridge]);
+
+  // VS Code 웹뷰: data-host 표식 및 body 테마 클래스(vscode-dark/light/high-contrast) 실시간 추적
+  useEffect(() => {
+    if (initialConfig.mode !== 'vscode') return undefined;
+    const rootEl = document.documentElement;
+    rootEl.setAttribute('data-host', 'vscode');
+    if (!rootEl.getAttribute('data-surface')) {
+      rootEl.setAttribute('data-surface', initialConfig.surface === 'editor' ? 'editor' : 'sidebar');
+    }
+    const syncTheme = () => {
+      const next = detectVsCodeTheme();
+      if (next) {
+        rootEl.setAttribute('data-theme', next);
+        setTheme(next);
+        setIdeThemeSynced(true);
+      }
+    };
+    syncTheme();
+    if (typeof MutationObserver !== 'function' || !document.body) return undefined;
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, [initialConfig.mode, initialConfig.surface]);
+
+  // VS Code 웹뷰: 숨김/재표시 시 복원할 화면 상태 저장
+  useEffect(() => {
+    writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
+  }, [initialConfig.mode, tab, statusFilter, selectedUid]);
 
   // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
   useEffect(() => {
@@ -367,7 +614,13 @@ export function App({ initialConfig }) {
           tabRef.current,
           statusFilterRef.current,
           queryRef.current,
-          selectedUidRef.current
+          selectedUidRef.current,
+          resolveEffectiveScope(
+            tabRef.current,
+            queryRef.current,
+            patternScopeRef.current,
+            searchScopeRef.current
+          )
         );
       },
       onSyncChecked: (nextOv, meta) => {
@@ -414,17 +667,174 @@ export function App({ initialConfig }) {
     }
     const timer = setTimeout(
       () => {
-        loadList(tab, statusFilter, query);
+        loadList(
+          tab,
+          statusFilter,
+          query,
+          undefined,
+          resolveEffectiveScope(tab, query, patternScope, searchScope)
+        );
       },
       query ? 160 : 0
     );
     return () => clearTimeout(timer);
-  }, [tab, statusFilter, query, loadList]);
+  }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
 
-  const selectedItem = useMemo(
+  const rawSelectedItem = useMemo(
     () => items.find((x) => x.uid === selectedUid) || items[0] || null,
     [items, selectedUid]
   );
+
+  useEffect(() => {
+    if (
+      !rawSelectedItem ||
+      rawSelectedItem.kind !== 'task' ||
+      config.mode === 'snapshot' ||
+      rawSelectedItem.source === 'global' ||
+      rawSelectedItem.source === 'mirror'
+    ) {
+      setSelectedDetail(null);
+      return undefined;
+    }
+    const needsDetail =
+      Boolean(rawSelectedItem.parentUid) ||
+      Boolean(rawSelectedItem.subtaskSummary && rawSelectedItem.subtaskSummary.total > 0);
+    if (!needsDetail) {
+      setSelectedDetail(null);
+      return undefined;
+    }
+    let cancelled = false;
+    transport
+      .loadDetail('task', rawSelectedItem.uid || rawSelectedItem.code)
+      .then((detail) => {
+        if (!cancelled && detail) {
+          setSelectedDetail(detail);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [rawSelectedItem, config.mode, transport]);
+
+  const selectedItem = useMemo(() => {
+    if (!rawSelectedItem) return null;
+    if (rawSelectedItem.kind !== 'task') return rawSelectedItem;
+
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    const detailMatches =
+      selectedDetail && selectedDetail.uid === rawSelectedItem.uid ? selectedDetail : null;
+
+    let parentTask = detailMatches && detailMatches.parentTask ? detailMatches.parentTask : null;
+    if (!parentTask && rawSelectedItem.parentUid) {
+      const p = pool.find((x) => x.uid === rawSelectedItem.parentUid);
+      if (p) {
+        parentTask = {
+          uid: p.uid,
+          code: p.code,
+          title: p.title,
+          status: p.status,
+          statusLabel: p.statusLabel,
+        };
+      }
+    }
+
+    let subtasks = detailMatches && Array.isArray(detailMatches.subtasks) ? detailMatches.subtasks : null;
+    if (!subtasks) {
+      subtasks = pool
+        .filter((x) => x.parentUid === rawSelectedItem.uid)
+        .slice()
+        .sort(compareSubtasksDesc);
+    }
+
+    return {
+      ...rawSelectedItem,
+      parentTask,
+      subtasks,
+      subtaskSummary:
+        (detailMatches && detailMatches.subtaskSummary) || rawSelectedItem.subtaskSummary || null,
+    };
+  }, [rawSelectedItem, selectedDetail, items, projectTasksCache]);
+
+  const displayGroups = useMemo(() => {
+    if (tab !== 'tasks' || String(query || '').trim()) return null;
+    return buildTaskDisplayGroups(items, {
+      viewMode: taskViewMode,
+      statusFilter,
+      copy,
+    });
+  }, [tab, query, items, taskViewMode, statusFilter, copy]);
+
+  const visibleNavUids = useMemo(() => {
+    if (displayGroups) {
+      return flattenVisibleTaskUids(displayGroups, collapsedGroups, selectedUid);
+    }
+    return items.map((x) => x.uid);
+  }, [displayGroups, collapsedGroups, selectedUid, items]);
+
+  const parentCandidates = useMemo(() => {
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    return pool.filter(
+      (x) => x && x.kind === 'task' && !x.parentUid && x.status !== 'done'
+    );
+  }, [projectTasksCache, items]);
+
+  const existingGroups = useMemo(() => {
+    const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
+    const seen = new Set();
+    const out = [];
+    for (const x of pool) {
+      const g = x && x.groupName ? String(x.groupName).trim() : '';
+      if (!g) continue;
+      const key = g.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(g);
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }, [projectTasksCache, items]);
+
+  const openTaskModalWithRefresh = useCallback(
+    (modalState) => {
+      setTaskModal({
+        open: true,
+        editingTask: (modalState && modalState.editingTask) || null,
+        defaultParentUid: (modalState && modalState.defaultParentUid) || '',
+      });
+      if (
+        configRef.current.mode !== 'snapshot' &&
+        (tabRef.current !== 'tasks' ||
+          Boolean(String(queryRef.current || '').trim()) ||
+          !['all', 'active'].includes(statusFilterRef.current))
+      ) {
+        transport
+          .loadItems('tasks', 'all', '', 'project')
+          .then((res) => {
+            if (res && Array.isArray(res.items)) {
+              setProjectTasksCache(res.items);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [transport]
+  );
+
+  const handleSelectTaskViewMode = useCallback(
+    (nextMode) => {
+      const norm = nextMode === 'flat' ? 'flat' : 'grouped';
+      setTaskViewMode(norm);
+      writePref(initialConfig.mode, TASK_VIEW_MODE_STORAGE_KEY, norm);
+    },
+    [initialConfig.mode]
+  );
+
+  const handleToggleGroup = useCallback((groupKey, currentlyCollapsed) => {
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !currentlyCollapsed,
+    }));
+  }, []);
 
   const cleanupSuggestions = useMemo(
     () =>
@@ -480,6 +890,22 @@ export function App({ initialConfig }) {
     setMobileDetailOpen(true);
   }, []);
 
+  const handleSelectTaskFromDetail = useCallback(
+    (targetUid) => {
+      if (!targetUid) return;
+      if (items.some((x) => x.uid === targetUid)) {
+        handleSelectRecord(targetUid);
+        return;
+      }
+      setTab('tasks');
+      setStatusFilter('all');
+      setQuery('');
+      setSelectedUid(targetUid);
+      setMobileDetailOpen(true);
+    },
+    [items, handleSelectRecord]
+  );
+
   const handleBackToList = useCallback(() => {
     setMobileDetailOpen(false);
     requestAnimationFrame(() => {
@@ -493,11 +919,7 @@ export function App({ initialConfig }) {
     setTheme((prev) => {
       const next = prev === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
-      if (initialConfig.mode !== 'mcp-app') {
-        try {
-          window.localStorage.setItem(THEME_STORAGE_KEY, next);
-        } catch (_) {}
-      }
+      writePref(initialConfig.mode, THEME_STORAGE_KEY, next);
       return next;
     });
   }, [initialConfig.mode]);
@@ -514,7 +936,7 @@ export function App({ initialConfig }) {
 
       if (e.key === 'Escape') {
         if (taskModal.open) {
-          setTaskModal({ open: false, editingTask: null });
+          setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
           return;
         }
         if (compactModal.open) {
@@ -547,7 +969,7 @@ export function App({ initialConfig }) {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (searchInputRef.current) {
           searchInputRef.current.focus();
@@ -565,19 +987,19 @@ export function App({ initialConfig }) {
         }
       } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
-        setTaskModal({ open: true, editingTask: null });
+        openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
       } else if (e.key === 'j' || e.key === 'ArrowDown') {
-        if (items.length === 0) return;
+        if (visibleNavUids.length === 0) return;
         e.preventDefault();
-        const idx = items.findIndex((x) => x.uid === selectedUid);
-        const nextIdx = idx < 0 ? 0 : Math.min(items.length - 1, idx + 1);
-        setSelectedUid(items[nextIdx].uid);
+        const idx = visibleNavUids.indexOf(selectedUid);
+        const nextIdx = idx < 0 ? 0 : Math.min(visibleNavUids.length - 1, idx + 1);
+        setSelectedUid(visibleNavUids[nextIdx]);
       } else if (e.key === 'k' || e.key === 'ArrowUp') {
-        if (items.length === 0) return;
+        if (visibleNavUids.length === 0) return;
         e.preventDefault();
-        const idx = items.findIndex((x) => x.uid === selectedUid);
+        const idx = visibleNavUids.indexOf(selectedUid);
         const nextIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedUid(items[nextIdx].uid);
+        setSelectedUid(visibleNavUids[nextIdx]);
       } else if (e.key === 'Enter' && selectedItem && !mobileDetailOpen) {
         handleSelectRecord(selectedItem.uid);
       }
@@ -597,21 +1019,30 @@ export function App({ initialConfig }) {
     query,
     effectiveReadOnly,
     items,
+    visibleNavUids,
     selectedUid,
     selectedItem,
+    openTaskModalWithRefresh,
     handleBackToList,
     handleSelectRecord,
+    hostFeatures.ctrlKSearch,
   ]);
 
   async function handleSaveTask(payload) {
     if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
-    setTaskModal({ open: false, editingTask: null });
+    setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
     setBanner({ msg: '', isErr: false, actionItem: null });
     if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
-    await loadList('tasks', statusFilter, query, savedUid);
+    await loadList('tasks', statusFilter, query, savedUid, 'project');
+    if (savedUid && rawSelectedItem && rawSelectedItem.uid === savedUid) {
+      transport
+        .loadDetail('task', savedUid)
+        .then((d) => d && setSelectedDetail(d))
+        .catch(() => {});
+    }
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
@@ -677,6 +1108,92 @@ export function App({ initialConfig }) {
     }
   }
 
+  /**
+   * 웹뷰 클립보드 API가 막힌 호스트(VS Code)에서는 브릿지 copyText로 폴백한다.
+   */
+  const copyText = useCallback(
+    async (text) => {
+      const ok = await copyToClipboard(text);
+      if (ok) return true;
+      if (hostBridge && typeof hostBridge.copyText === 'function') {
+        try {
+          const res = await hostBridge.copyText(text);
+          return Boolean(res && res.ok);
+        } catch (_) {
+          return false;
+        }
+      }
+      return false;
+    },
+    [hostBridge]
+  );
+
+  async function handleOpenInEditor() {
+    if (!hostBridge || typeof hostBridge.openInEditor !== 'function') return;
+    const res = await hostBridge.openInEditor({
+      tab,
+      statusFilter,
+      selectedUid: selectedUid || null,
+      query,
+    });
+    if (res && res.ok) return;
+    setBanner({
+      msg: (res && res.error) || copy.openInEditorFailed || 'Could not open the viewer in an editor tab.',
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
+  async function handleCopyRunPrompt(task) {
+    if (!task) return false;
+    const prompt = buildTaskRunPrompt(task, activeLang);
+    const ok = await copyText(prompt);
+    if (ok) {
+      setBanner({
+        msg: fmt(
+          copy.runPromptCopied ||
+            'Copied execution prompt for {code}. Paste it into a conversation to run.',
+          { code: task.code }
+        ),
+        isErr: false,
+        actionItem: null,
+      });
+    } else {
+      setBanner({
+        msg: copy.copyPromptFailed || 'Failed to copy execution prompt to clipboard.',
+        isErr: true,
+        actionItem: null,
+      });
+    }
+    return ok;
+  }
+
+  async function handleOpenWorkspaceFile(filePath) {
+    if (!hostBridge || !rootDir || !filePath) return;
+    const res = await hostBridge.openWorkspaceFile(rootDir, filePath);
+    if (res && res.ok) return;
+    if (res && res.reason === 'unsupported') {
+      setAuxPaneUnsupported(true);
+      setBanner({
+        msg:
+          copy.openFileUnsupportedHint ||
+          'This host surface does not support opening workspace files directly. Use Copy to copy the file path instead.',
+        isErr: true,
+        actionItem: null,
+      });
+      return;
+    }
+    setBanner({
+      msg: fmt(
+        copy.openFileFailedHint ||
+          'Could not open "{path}" in the side pane. Verify the file exists or use Copy instead.',
+        { path: filePath }
+      ),
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   function openConfirmModal(mode, task, suggestedCommitSha = '') {
     if (!task || effectiveReadOnlyRef.current) return;
     setConfirmModal({
@@ -734,6 +1251,73 @@ export function App({ initialConfig }) {
       setConfirmModal((prev) => ({
         ...prev,
         loading: false,
+        errorMsg: err && err.message ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function openCommitModal(mode, task = null) {
+    if (effectiveReadOnlyRef.current) return;
+    setCommitModal({
+      open: true,
+      mode,
+      task,
+      preview: null,
+      loadingPreview: true,
+      committing: false,
+      errorMsg: '',
+    });
+    try {
+      const res = await transport.previewTaskCommit({
+        mode,
+        idOrCode: task ? task.uid || task.code : undefined,
+      });
+      setCommitModal((prev) => ({ ...prev, preview: res, loadingPreview: false }));
+    } catch (err) {
+      setCommitModal((prev) => ({
+        ...prev,
+        loadingPreview: false,
+        errorMsg: err && err.message ? err.message : String(err),
+      }));
+    }
+  }
+
+  async function handleConfirmCommit({ customMessage } = {}) {
+    if (commitModal.committing || commitModal.loadingPreview) return;
+    const { mode, task } = commitModal;
+    setCommitModal((prev) => ({ ...prev, committing: true, errorMsg: '' }));
+    try {
+      const res = await transport.commitTask({
+        mode,
+        idOrCode: task ? task.uid || task.code : undefined,
+        customMessage,
+        confirm: true,
+      });
+      setCommitModal({
+        open: false,
+        mode: 'single',
+        task: null,
+        preview: null,
+        loadingPreview: false,
+        committing: false,
+        errorMsg: '',
+      });
+      if (res.overview) applyOverview(res.overview);
+      await loadList(tab, statusFilter, query, null);
+      const committed = Array.isArray(res.committed) ? res.committed : [];
+      const first = committed[0] || {};
+      setBanner({
+        msg:
+          mode === 'all'
+            ? fmt(copy.commitSuccessAll, { count: committed.length })
+            : fmt(copy.commitSuccessSingle, { code: first.code || '', sha: first.sha || '' }),
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      setCommitModal((prev) => ({
+        ...prev,
+        committing: false,
         errorMsg: err && err.message ? err.message : String(err),
       }));
     }
@@ -838,7 +1422,37 @@ export function App({ initialConfig }) {
     }
   }
 
+  /**
+   * 웹뷰는 파일 다운로드가 차단되므로 확장 호스트가 스냅샷을 생성해 저장 대화상자로 저장한다.
+   */
+  async function handleNativeExport(format) {
+    if (!hostBridge || typeof hostBridge.exportFile !== 'function') return;
+    const res = await hostBridge.exportFile(format, null, rootDirRef.current || undefined);
+    if (res && res.ok) {
+      if (res.canceled) return;
+      setBanner({
+        msg: fmt(copy.exportSaved || 'Saved export to {path}.', {
+          path: res.path || (format === 'html' ? 'acm-snapshot.html' : 'acm-snapshot.json'),
+        }),
+        isErr: false,
+        actionItem: null,
+      });
+      return;
+    }
+    setBanner({
+      msg: fmt(copy.exportFailed || 'Export failed: {error}', {
+        error: (res && (res.error || res.reason)) || 'unknown',
+      }),
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   function handleExportJson() {
+    if (hostFeatures.nativeExport) {
+      handleNativeExport('json');
+      return;
+    }
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=json';
       return;
@@ -857,6 +1471,10 @@ export function App({ initialConfig }) {
   }
 
   function handleExportHtml() {
+    if (hostFeatures.nativeExport) {
+      handleNativeExport('html');
+      return;
+    }
     if (config.mode === 'http') {
       window.location.href = '/api/export?format=html';
     }
@@ -866,11 +1484,7 @@ export function App({ initialConfig }) {
     setAutoRefresh((prev) => {
       const next = !prev;
       autoRefreshRef.current = next;
-      if (initialConfig.mode !== 'mcp-app') {
-        try {
-          window.localStorage.setItem(AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
-        } catch (_) {}
-      }
+      writePref(initialConfig.mode, AUTO_REFRESH_STORAGE_KEY, next ? '1' : '0');
       if (next && bridgeReadyRef.current && autoRefreshCtrlRef.current) {
         autoRefreshCtrlRef.current.checkNow({ reason: 'toggle' });
       }
@@ -917,7 +1531,7 @@ export function App({ initialConfig }) {
           setMobileDetailOpen(false);
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
-        onOpenNewTask={() => setTaskModal({ open: true, editingTask: null })}
+        onOpenNewTask={() => openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' })}
         onOpenWorkspaceModal={() =>
           setWsPicker({
             open: true,
@@ -934,12 +1548,18 @@ export function App({ initialConfig }) {
         onExportJson={handleExportJson}
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
+        hostFeatures={hostFeatures}
+        onOpenInEditor={
+          hostFeatures.openInEditor && config.surface !== 'editor' && bridgeReady
+            ? handleOpenInEditor
+            : null
+        }
       />
 
       {(banner.msg || workspaceNotice) && (
         <div
           class={`status-banner ${banner.isErr ? 'err' : ''} ${
-            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && config.mode === 'mcp-app'
+            !banner.msg && isPluginOrInternalDir && isUninitializedWorkspace && hostFeatures.workspacePathInput
               ? 'has-ws-form'
               : ''
           }`}
@@ -956,7 +1576,7 @@ export function App({ initialConfig }) {
                     onClick={() => {
                       const target = banner.actionItem;
                       setBanner({ msg: '', isErr: false, actionItem: null });
-                      setTaskModal({ open: true, editingTask: target });
+                      openTaskModalWithRefresh({ editingTask: target, defaultParentUid: '' });
                     }}
                   >
                     {copy.openEditor || copy.editTask}
@@ -975,7 +1595,7 @@ export function App({ initialConfig }) {
           {!banner.msg &&
             isPluginOrInternalDir &&
             isUninitializedWorkspace &&
-            config.mode === 'mcp-app' && (
+            hostFeatures.workspacePathInput && (
               <form
                 class="ws-open-form"
                 onSubmit={(e) => {
@@ -1076,12 +1696,33 @@ export function App({ initialConfig }) {
           selectedUid={selectedUid}
           tab={tab}
           statusFilter={statusFilter}
+          taskViewMode={taskViewMode}
+          displayGroups={displayGroups}
+          collapsedGroups={collapsedGroups}
+          patternScope={patternScope}
+          searchScope={searchScope}
+          mode={config.mode}
           query={query}
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
           onSelectFilter={(nextFilter) => {
             setStatusFilter(nextFilter);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
+          onSelectTaskViewMode={handleSelectTaskViewMode}
+          canCommitAllReady={canCommitReady}
+          readyCount={readyTaskCount}
+          onRequestCommitAll={() => openCommitModal('all')}
+          onToggleGroup={handleToggleGroup}
+          onSelectPatternScope={(nextScope) => {
+            setPatternScope(nextScope);
+            setSelectedUid(null);
+            setMobileDetailOpen(false);
+          }}
+          onSelectSearchScope={(nextScope) => {
+            setSearchScope(nextScope);
             setSelectedUid(null);
             setMobileDetailOpen(false);
           }}
@@ -1094,20 +1735,44 @@ export function App({ initialConfig }) {
           copy={copy}
           statusUpdating={statusUpdating}
           canRunTask={
-            config.mode === 'mcp-app' &&
+            hostFeatures.chatDispatch &&
+            bridgeReady &&
             !effectiveReadOnly &&
             Boolean(hostCapabilities.message)
           }
+          canCopyRunPrompt={
+            !isUninitializedWorkspace &&
+            (!hostFeatures.bridge ||
+              (bridgeReady &&
+                !effectiveReadOnly &&
+                !(hostFeatures.chatDispatch && hostCapabilities.message)))
+          }
+          canOpenWorkspaceFile={
+            hostFeatures.openFile &&
+            bridgeReady &&
+            Boolean(hostCapabilities.openFile) &&
+            !auxPaneUnsupported
+          }
+          copyText={copyText}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}
-          onEditTask={(t) => setTaskModal({ open: true, editingTask: t })}
+          onEditTask={(t) => openTaskModalWithRefresh({ editingTask: t, defaultParentUid: '' })}
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
+          onCopyRunPrompt={handleCopyRunPrompt}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
-          onOpenWorkspaceFile={(filePath) => {
-            if (mcpBridge) mcpBridge.openWorkspaceFile(rootDir, filePath);
-          }}
+          onRequestComplete={(t) => openConfirmModal('complete', t)}
+          canCommitTask={canCommitReady}
+          onRequestCommit={(t) => openCommitModal('single', t)}
+          onSelectTask={handleSelectTaskFromDetail}
+          onAddSubtask={(parentItem) =>
+            openTaskModalWithRefresh({
+              editingTask: null,
+              defaultParentUid: parentItem ? parentItem.uid : '',
+            })
+          }
+          onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
 
@@ -1120,8 +1785,11 @@ export function App({ initialConfig }) {
       <TaskModal
         open={taskModal.open}
         editingTask={taskModal.editingTask}
+        defaultParentUid={taskModal.defaultParentUid}
+        parentCandidates={parentCandidates}
+        existingGroups={existingGroups}
         copy={copy}
-        onClose={() => setTaskModal({ open: false, editingTask: null })}
+        onClose={() => setTaskModal({ open: false, editingTask: null, defaultParentUid: '' })}
         onSave={handleSaveTask}
       />
 
@@ -1151,6 +1819,25 @@ export function App({ initialConfig }) {
           )
         }
         onConfirm={handleConfirmAction}
+      />
+
+      <CommitModal
+        open={commitModal.open}
+        mode={commitModal.mode}
+        task={commitModal.task}
+        preview={commitModal.preview}
+        loadingPreview={commitModal.loadingPreview}
+        committing={commitModal.committing}
+        errorMsg={commitModal.errorMsg}
+        copy={copy}
+        onClose={() =>
+          setCommitModal((prev) => (prev.committing ? prev : { ...prev, open: false, errorMsg: '' }))
+        }
+        onConfirm={handleConfirmCommit}
+        onFallbackComplete={(t) => {
+          setCommitModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
+          openConfirmModal('complete', t);
+        }}
       />
 
       {wsPicker.open && (

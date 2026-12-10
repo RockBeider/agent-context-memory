@@ -437,6 +437,51 @@ async function runTests() {
     assert.strictEqual(delDoneOk.status, 0, delDoneOk.stderr);
     assert.strictEqual(JSON.parse(delDoneOk.stdout).task.status, 'done');
 
+    // Parent-subtask CLI (--parent, --group, tree output, show, detach)
+    const pRootRes = await runAcmInProcess(
+      ['task', 'add', '--title', 'Epic Migration', '--group', 'Migration', '--status', 'in_progress', '--json'],
+      workDir
+    );
+    assert.strictEqual(pRootRes.status, 0, pRootRes.stderr);
+    const pRootCode = JSON.parse(pRootRes.stdout).task.code;
+
+    const pSub1Res = await runAcmInProcess(
+      ['task', 'add', '--title', 'Phase 1 Schema', '--parent', pRootCode, '--group', 'Migration', '--json'],
+      workDir
+    );
+    assert.strictEqual(pSub1Res.status, 0, pSub1Res.stderr);
+    const pSub1 = JSON.parse(pSub1Res.stdout).task;
+    assert.strictEqual(pSub1.parentCode, pRootCode);
+
+    const listByParentRes = await runAcmInProcess(
+      ['task', 'list', '--parent', pRootCode, '--json'],
+      workDir
+    );
+    assert.strictEqual(listByParentRes.status, 0, listByParentRes.stderr);
+    assert.strictEqual(JSON.parse(listByParentRes.stdout).count, 1);
+
+    const listByGroupRes = await runAcmInProcess(
+      ['task', 'list', '--group', 'Migration', '--json'],
+      workDir
+    );
+    assert.strictEqual(listByGroupRes.status, 0, listByGroupRes.stderr);
+    assert.strictEqual(JSON.parse(listByGroupRes.stdout).count, 2);
+
+    const listTreeTextRes = await runAcmInProcess(['task', 'list', '--lang=en'], workDir);
+    assert.strictEqual(listTreeTextRes.status, 0, listTreeTextRes.stderr);
+    assert.ok(listTreeTextRes.stdout.includes('[0/1]') && listTreeTextRes.stdout.includes('└─'));
+
+    const showParentText = await runAcmInProcess(['task', 'show', pRootCode], workDir);
+    assert.strictEqual(showParentText.status, 0, showParentText.stderr);
+    assert.ok(showParentText.stdout.includes('Subtasks') && showParentText.stdout.includes(pSub1.code));
+
+    const detachCliRes = await runAcmInProcess(
+      ['task', 'update', pSub1.code, '--parent', 'none', '--json'],
+      workDir
+    );
+    assert.strictEqual(detachCliRes.status, 0, detachCliRes.stderr);
+    assert.strictEqual(JSON.parse(detachCliRes.stdout).task.parentCode, null);
+
     // Uninstall removes .agents/acm/runtime/* and .agents/ (no EBUSY lock) and leaves no scripts/acm/
     const unRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], workDir);
     assert.strictEqual(unRes.status, 0, `uninstall failed: ${unRes.stderr || unRes.stdout}`);
@@ -526,6 +571,284 @@ async function runTests() {
       fs.rmSync(ruleSyncDir, { recursive: true, force: true });
     }
     console.log('[PASS] 7. Config/migration rule auto-resync and MODIFIED protection verified.');
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. Language switch: config show/get/set language, byte-identical round trip, dry-run,
+  //    MODIFIED preservation, ACM_LANG warning, projection relabel, update precedence, self-repo guard
+  // -------------------------------------------------------------------------
+  {
+    const noEnv = { env: { ACM_LANG: null } };
+    const langDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-cli-lang-'));
+    const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(langDir, rel), 'utf-8'));
+    const readText = (rel) => fs.readFileSync(path.join(langDir, rel), 'utf-8');
+    const acm = (args, opts = noEnv) => runAcmInProcess(args, langDir, opts);
+    try {
+      fs.writeFileSync(path.join(langDir, 'AGENTS.md'), '# Host Rules\n\nkeep me\n', 'utf-8');
+      assert.strictEqual((await acm(['init', '--non-interactive', '--lang=ko'])).status, 0);
+      const govRel = '.agents/acm/ACM_GOVERNANCE.md';
+      const metaRel = '.agents/acm/meta.json';
+      const snapshot = {
+        agents: readText('AGENTS.md'),
+        gov: readText(govRel),
+        meta: readText(metaRel),
+      };
+
+      // show / get
+      const showRes = await acm(['config', 'show', '--json']);
+      assert.strictEqual(showRes.status, 0, showRes.stderr);
+      const showJson = JSON.parse(showRes.stdout);
+      assert.strictEqual(showJson.effectiveLanguage, 'ko');
+      assert.strictEqual(showJson.languageSource, 'config');
+      assert.ok((await acm(['config', 'show'])).stdout.includes('language                   : ko (source: config)'));
+      const getJson = JSON.parse((await acm(['config', 'get', 'language', '--json'])).stdout);
+      assert.deepStrictEqual(
+        { value: getJson.value, source: getJson.source, stored: getJson.stored },
+        { value: 'ko', source: 'config', stored: 'ko' }
+      );
+
+      // dry-run writes nothing
+      const dryRes = await acm(['config', 'set', 'language', 'en', '--dry-run', '--json']);
+      assert.strictEqual(dryRes.status, 0, dryRes.stderr);
+      const dryJson = JSON.parse(dryRes.stdout);
+      assert.strictEqual(dryJson.dryRun, true);
+      assert.ok(dryJson.plan.pointers.update.includes('AGENTS.md'), 'dry-run plan should schedule AGENTS.md');
+      assert.strictEqual(dryJson.plan.governance.top, 'update');
+      assert.strictEqual(readText('AGENTS.md'), snapshot.agents, 'dry-run modified AGENTS.md');
+      assert.strictEqual(readText(govRel), snapshot.gov, 'dry-run modified ACM_GOVERNANCE.md');
+      assert.strictEqual(readJson('.agents/acm/config.json').language, 'ko', 'dry-run modified config.json');
+
+      // ko -> en
+      const enRes = await acm(['config', 'set', 'language', 'english', '--json']);
+      assert.strictEqual(enRes.status, 0, enRes.stderr);
+      assert.strictEqual(JSON.parse(enRes.stdout).value, 'en', 'language alias "english" should normalize to en');
+      assert.strictEqual(readJson('.agents/acm/config.json').language, 'en');
+      assert.strictEqual(readJson(metaRel).language, 'en', 'meta.json language was not mirrored');
+      assert.ok(readText('AGENTS.md').includes('# Agent Context Memory (ACM) Pointer'), 'AGENTS.md pointer not English');
+      assert.ok(readText('AGENTS.md').includes('keep me'), 'host content outside the marker block was lost');
+      assert.ok(readText(govRel).includes('0. [Activation Guard]'), 'governance top block not English');
+      assert.ok(
+        readText(govRel).includes('# Agent Context Memory Governance Rules (Canonical Spec)') &&
+          !readText(govRel).includes('정본'),
+        'governance lower body (Canonical Spec) not swapped to English'
+      );
+      assert.strictEqual(JSON.parse(enRes.stdout).plan.governance.body, 'update');
+
+      // en -> ko restores every file byte-for-byte (self-inverse switch)
+      assert.strictEqual((await acm(['config', 'set', 'language', 'ko'])).status, 0);
+      assert.strictEqual(readText('AGENTS.md'), snapshot.agents, 'AGENTS.md not byte-identical after ko->en->ko');
+      assert.strictEqual(readText(govRel), snapshot.gov, 'ACM_GOVERNANCE.md not byte-identical after ko->en->ko');
+      assert.strictEqual(readText(metaRel), snapshot.meta, 'meta.json not byte-identical after ko->en->ko');
+
+      // same-language set is a no-op
+      assert.strictEqual((await acm(['config', 'set', 'language', 'ko'])).status, 0);
+      assert.strictEqual(readText('AGENTS.md'), snapshot.agents, 'same-language set rewrote AGENTS.md');
+
+      // invalid value
+      const badRes = await acm(['config', 'set', 'language', 'fr']);
+      assert.strictEqual(badRes.status, 1, 'invalid language value should fail');
+      assert.strictEqual(readJson('.agents/acm/config.json').language, 'ko');
+
+      // ACM_LANG overriding the new value is reported
+      const envRes = await acm(['config', 'set', 'language', 'en', '--json'], { env: { ACM_LANG: 'ko' } });
+      assert.strictEqual(JSON.parse(envRes.stdout).envOverride, true, 'ACM_LANG override warning missing');
+      assert.strictEqual((await acm(['config', 'set', 'language', 'ko'])).status, 0);
+
+      // user-modified pointer block is preserved
+      const customAgents = readText('AGENTS.md').replace(
+        '<!-- ACM_GOVERNANCE_END -->',
+        '- [Team Custom] keep this line\n<!-- ACM_GOVERNANCE_END -->'
+      );
+      fs.writeFileSync(path.join(langDir, 'AGENTS.md'), customAgents, 'utf-8');
+      const keepJson = JSON.parse((await acm(['config', 'set', 'language', 'en', '--json'])).stdout);
+      assert.ok(keepJson.plan.pointers.preserve.includes('AGENTS.md'), 'MODIFIED AGENTS.md should be preserved');
+      assert.strictEqual(readText('AGENTS.md'), customAgents, 'MODIFIED AGENTS.md was rewritten');
+      fs.writeFileSync(path.join(langDir, 'AGENTS.md'), snapshot.agents, 'utf-8');
+      assert.strictEqual((await acm(['config', 'set', 'language', 'ko'])).status, 0);
+
+      // lower body: fingerprint recorded at install, edited body preserved, recorded-hash body swapped,
+      // and a customized top block does not block the body switch
+      const {
+        splitGovernanceDoc,
+        hashGovernanceDocBody,
+        getGovernanceDocBody,
+      } = require('../scripts/acm/acm-manifest.cjs');
+      assert.strictEqual(
+        JSON.parse(snapshot.meta).governanceBodyHash,
+        hashGovernanceDocBody(getGovernanceDocBody('ko')),
+        'acm init must record governanceBodyHash in meta.json'
+      );
+      const govPath = path.join(langDir, govRel);
+      const editedGov = readText(govRel) + '\n## 7. Team Addendum\n- keep this section\n';
+      fs.writeFileSync(govPath, editedGov, 'utf-8');
+      const editedJson = JSON.parse((await acm(['config', 'set', 'language', 'en', '--json'])).stdout);
+      assert.strictEqual(editedJson.plan.governance.body, 'preserve', 'edited lower body must be preserved');
+      const afterEdited = splitGovernanceDoc(readText(govRel));
+      assert.ok(afterEdited.head.includes('0. [Activation Guard]'), 'top block should still switch');
+      assert.strictEqual(afterEdited.body, splitGovernanceDoc(editedGov).body, 'edited lower body was rewritten');
+
+      // simulate a body ACM wrote itself (recorded fingerprint) -> provably unmodified -> swapped
+      const recordedBody = '\n\n---\n\n# Custom canonical body written by ACM\n';
+      fs.writeFileSync(govPath, afterEdited.head + recordedBody, 'utf-8');
+      const metaObj = readJson(metaRel);
+      metaObj.governanceBodyHash = hashGovernanceDocBody(recordedBody);
+      fs.writeFileSync(path.join(langDir, metaRel), JSON.stringify(metaObj, null, 2) + '\n', 'utf-8');
+      // customize the top block at the same time: body must still switch independently
+      fs.writeFileSync(
+        govPath,
+        readText(govRel).replace('<!-- ACM_GOVERNANCE_END -->', '6. [Team Rule]\n<!-- ACM_GOVERNANCE_END -->'),
+        'utf-8'
+      );
+      const recJson = JSON.parse((await acm(['config', 'set', 'language', 'ko', '--json'])).stdout);
+      assert.strictEqual(recJson.plan.governance.top, 'preserve');
+      assert.strictEqual(recJson.plan.governance.body, 'update');
+      assert.ok(readText(govRel).includes('6. [Team Rule]'), 'customized top block must be preserved');
+      assert.strictEqual(
+        hashGovernanceDocBody(splitGovernanceDoc(readText(govRel)).body),
+        hashGovernanceDocBody(getGovernanceDocBody('ko')),
+        'recorded-hash lower body should be swapped to the ko template'
+      );
+      assert.strictEqual(readJson(metaRel).governanceBodyHash, hashGovernanceDocBody(getGovernanceDocBody('ko')));
+      fs.writeFileSync(govPath, snapshot.gov, 'utf-8');
+
+      // markdown projection is regenerated in the new language
+      assert.strictEqual((await acm(['task', 'add', 'Language projection probe'])).status, 0);
+      assert.strictEqual((await acm(['config', 'set', 'storage.markdownProjection', 'true'])).status, 0);
+      const taskMd = '.agents/acm/task/task.md';
+      assert.strictEqual((await acm(['config', 'set', 'language', 'ko'])).status, 0);
+      assert.ok(readText(taskMd).includes('상태 전이'), 'task.md projection not regenerated in ko');
+      assert.strictEqual((await acm(['config', 'set', 'language', 'en'])).status, 0);
+      assert.ok(readText(taskMd).includes('Status Flow'), 'task.md projection not regenerated in en');
+      assert.ok(readText(taskMd).includes('Language projection probe'), 'projected task content lost');
+      assert.strictEqual((await acm(['config', 'set', 'storage.markdownProjection', 'false'])).status, 0);
+
+      // acm update: config.json (canonical) wins over a stale meta.json, and --lang is persisted
+      const cfgPath = path.join(langDir, '.agents', 'acm', 'config.json');
+      const cfgObj = readJson('.agents/acm/config.json');
+      cfgObj.language = 'ko';
+      fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2) + '\n', 'utf-8');
+      assert.strictEqual(readJson(metaRel).language, 'en');
+
+      // hand-edited config.json: config show / get / status warn that rule files and meta.json lag behind
+      const driftKeys = (drift) => drift.rules.map((r) => `${r.file}#${r.part}:${r.lang}`).sort();
+      const drift = JSON.parse((await acm(['config', 'show', '--json'])).stdout).languageDrift;
+      assert.strictEqual(drift.mismatch, true, 'hand-edited config.language should be reported as drift');
+      assert.strictEqual(drift.expected, 'ko');
+      assert.deepStrictEqual(
+        { lang: drift.meta.lang, mismatch: drift.meta.mismatch },
+        { lang: 'en', mismatch: true },
+        'stale meta.json language should be reported'
+      );
+      assert.deepStrictEqual(driftKeys(drift), [
+        '.agents/acm/ACM_GOVERNANCE.md#governance:en',
+        '.agents/acm/ACM_GOVERNANCE.md#spec:en',
+        'AGENTS.md#pointer:en',
+      ]);
+      assert.strictEqual(drift.command, 'acm config set language ko');
+      const showText = (await acm(['config', 'show'])).stdout;
+      assert.ok(showText.includes('규칙 파일 언어가 config.json(language: ko)과 다릅니다'), 'config show warning missing');
+      assert.ok(showText.includes('acm config set language ko'), 'config show should print the sync command');
+      assert.strictEqual(
+        JSON.parse((await acm(['config', 'get', 'language', '--json'])).stdout).languageDrift.mismatch,
+        true,
+        'config get language --json should carry languageDrift'
+      );
+      const statusRes = await acm(['status', '--compact']);
+      assert.ok(
+        statusRes.stdout.includes('규칙 파일 언어가 config.json(language: ko)과 다릅니다'),
+        `acm status warning missing:\n${statusRes.stdout}\n${statusRes.stderr}`
+      );
+      // user-modified blocks are never reported (a language sync would not rewrite them anyway)
+      const agentsBeforeCustom = readText('AGENTS.md');
+      fs.writeFileSync(
+        path.join(langDir, 'AGENTS.md'),
+        agentsBeforeCustom.replace('<!-- ACM_GOVERNANCE_END -->', '- [Team Custom]\n<!-- ACM_GOVERNANCE_END -->'),
+        'utf-8'
+      );
+      const customDrift = JSON.parse((await acm(['config', 'show', '--json'])).stdout).languageDrift;
+      assert.ok(!driftKeys(customDrift).some((k) => k.startsWith('AGENTS.md')), 'MODIFIED AGENTS.md was reported');
+      fs.writeFileSync(path.join(langDir, 'AGENTS.md'), agentsBeforeCustom, 'utf-8');
+
+      assert.strictEqual((await acm(['update', '--non-interactive'])).status, 0);
+      assert.strictEqual(readJson(metaRel).language, 'ko', 'acm update let stale meta.json override config.json');
+      const syncedDrift = JSON.parse((await acm(['config', 'show', '--json'])).stdout).languageDrift;
+      assert.strictEqual(syncedDrift.mismatch, false, `drift should clear after acm update: ${JSON.stringify(syncedDrift)}`);
+      assert.ok(
+        !(await acm(['config', 'show'])).stdout.includes('규칙 파일 언어가'),
+        'config show must not warn once rules match config'
+      );
+      // a hand-edited non-language setting changes the composed top block; it is not a language drift
+      const projCfg = readJson('.agents/acm/config.json');
+      projCfg.storage.markdownProjection = true;
+      fs.writeFileSync(cfgPath, JSON.stringify(projCfg, null, 2) + '\n', 'utf-8');
+      assert.strictEqual(
+        JSON.parse((await acm(['config', 'show', '--json'])).stdout).languageDrift.mismatch,
+        false,
+        'profile-only drift must not be reported as a language mismatch'
+      );
+      projCfg.storage.markdownProjection = false;
+      fs.writeFileSync(cfgPath, JSON.stringify(projCfg, null, 2) + '\n', 'utf-8');
+
+      assert.ok(readText('AGENTS.md').includes('열람 규칙'), 'acm update did not re-sync pointer to config language');
+      assert.strictEqual((await acm(['update', '--non-interactive', '--lang=en'])).status, 0);
+      assert.strictEqual(readJson('.agents/acm/config.json').language, 'en', 'update --lang was not persisted');
+      assert.strictEqual(readJson(metaRel).language, 'en');
+
+      // An install from an older release (legacy body, no recorded fingerprint) is refreshed by acm update
+      const oldTpl = spawnSync('git', ['show', '03ecd54:acm-template/.agents/acm/ACM_GOVERNANCE.md'], {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+      });
+      if (oldTpl.status === 0 && oldTpl.stdout) {
+        const {
+          splitGovernanceDoc: splitDoc,
+          hashGovernanceDocBody: hashBody,
+          getGovernanceDocBody: tplBody,
+        } = require('../scripts/acm/acm-manifest.cjs');
+        const legacyBody = splitDoc(oldTpl.stdout).body;
+        assert.notStrictEqual(hashBody(legacyBody), hashBody(tplBody('en')), 'fixture must be an older body');
+        const govFile = path.join(langDir, govRel);
+        fs.writeFileSync(govFile, splitDoc(readText(govRel)).head + legacyBody, 'utf-8');
+        const legacyMeta = readJson(metaRel);
+        delete legacyMeta.governanceBodyHash;
+        fs.writeFileSync(path.join(langDir, metaRel), JSON.stringify(legacyMeta, null, 2) + '\n', 'utf-8');
+        assert.strictEqual((await acm(['update', '--non-interactive'])).status, 0);
+        assert.strictEqual(
+          hashBody(splitDoc(readText(govRel)).body),
+          hashBody(tplBody('en')),
+          'legacy release lower body was not refreshed by acm update'
+        );
+        assert.strictEqual(readJson(metaRel).governanceBodyHash, hashBody(tplBody('en')));
+      } else {
+        console.log('  [SKIP] git history unavailable: legacy body refresh check skipped.');
+      }
+
+      // default language when nothing is stored
+      const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-cli-lang-empty-'));
+      try {
+        const defJson = JSON.parse(
+          (await runAcmInProcess(['config', 'get', 'language', '--json'], emptyDir, noEnv)).stdout
+        );
+        assert.deepStrictEqual({ value: defJson.value, source: defJson.source }, { value: 'en', source: 'default' });
+      } finally {
+        fs.rmSync(emptyDir, { recursive: true, force: true });
+      }
+
+      // ACM package repository itself: plan touches no rule file
+      const { planLanguageSync } = require('../scripts/acm/sync-agent-rules.cjs');
+      const selfPlan = planLanguageSync(ROOT_DIR, { lang: 'ko' });
+      assert.strictEqual(selfPlan.selfRepo, true);
+      assert.strictEqual(selfPlan.governance.top, 'skip');
+      assert.strictEqual(selfPlan.pointers.update.length, 0);
+      // ...and its English canonical sources are never reported as drifting from a ko config
+      const { detectRuleLanguageDrift } = require('../scripts/acm/sync-agent-rules.cjs');
+      const selfDrift = detectRuleLanguageDrift(ROOT_DIR, { lang: 'ko' });
+      assert.strictEqual(selfDrift.selfRepo, true);
+      assert.strictEqual(selfDrift.rules.length, 0, 'self-repo rule sources must not be reported');
+    } finally {
+      fs.rmSync(langDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 8. Language switch (show/get/set, round trip, dry-run, MODIFIED, projection, update) verified.');
   }
 
   console.log('=== All Phase 2 DB CLI & Installer Storage UI Tests Passed (0 errors) ===\n');

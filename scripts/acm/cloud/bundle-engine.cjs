@@ -16,6 +16,7 @@ const {
   normalizeRetentionConfig,
   normalizeOnlineConfig,
   normalizeViewerConfig,
+  normalizeMirrorConfig,
 } = require('../storage/config.cjs');
 const { scrubText, scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
@@ -180,7 +181,7 @@ function extractSharedConfig(config = {}) {
 
 /**
  * 원격에서 받은 공유 설정을 로컬 config에 병합하되,
- * 머신 로컬 전용 필드(storage.provider, dbPath, author, online.provider, githubVault, localFolder)는 100% 보존한다.
+ * 머신 로컬 전용 필드(storage.provider, dbPath, author, mirror, online.provider, githubVault, localFolder)는 100% 보존한다.
  */
 function mergePulledConfig(localConfig = {}, remoteSharedConfig = {}) {
   const base = {
@@ -197,6 +198,8 @@ function mergePulledConfig(localConfig = {}, remoteSharedConfig = {}) {
     },
     online: normalizeOnlineConfig(localConfig.online),
     viewer: normalizeViewerConfig(localConfig.viewer),
+    // Shadow mirror settings (dir, maxHistory, autoScrub) are machine-local and never shared.
+    mirror: normalizeMirrorConfig(localConfig.mirror),
   };
 
   if (typeof localConfig.author === 'string' && localConfig.author.trim()) {

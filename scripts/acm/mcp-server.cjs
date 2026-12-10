@@ -10,9 +10,15 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { fileURLToPath } = require('url');
-const { ACM_MANIFEST } = require('./acm-manifest.cjs');
+const { ACM_MANIFEST, detectLegacyHostInstallation } = require('./acm-manifest.cjs');
 const { composeMcpInstructions } = require('./rule-composer.cjs');
-const { loadConfig } = require('./storage/config.cjs');
+const { loadConfig, resolveGlobalStoreDir, resolveDefaultAuthor } = require('./storage/config.cjs');
+const {
+  openGlobalStore,
+  shouldAllowImplicitGlobalFallback,
+  normalizeSearchScope,
+  searchAcrossScopes,
+} = require('./storage/global-store.cjs');
 const {
   loadRegisteredWorkspaces,
   registerWorkspace,
@@ -35,6 +41,8 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
   isAcmWorkspace,
   isIdeInternalOrPluginDir,
@@ -89,7 +97,7 @@ const TOOLS = [
   {
     name: 'acm_search',
     description:
-      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering and token budget packing.',
+      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and token budget packing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -101,6 +109,21 @@ const TOOLS = [
           type: 'string',
           enum: ['all', 'task', 'pattern', 'adr'],
           description: 'Filter search scope by record kind (default: all).',
+        },
+        searchScope: {
+          type: 'string',
+          enum: ['project', 'global', 'all'],
+          description:
+            'Search scope: "project" (current workspace, default), "global" (~/.acm/global/ reusable patterns), or "all" (daemonless cross-project search across current workspace, ~/.acm/global/, and ~/.acm/mirrors/*).',
+        },
+        includeGlobal: {
+          type: 'boolean',
+          description:
+            'Include ~/.acm/global/ patterns alongside current project search (default: false; automatically true when searchScope is "global" or "all").',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional projectId or project name filter when searchScope is "all".',
         },
         limit: {
           type: 'integer',
@@ -134,6 +157,14 @@ const TOOLS = [
           type: 'boolean',
           description: 'Whether to include completed tasks when status is omitted (default: false).',
         },
+        parentCode: {
+          type: 'string',
+          description: 'Optional parent task UID, code (e.g. TSK-K7M29A), or prefix to filter subtasks.',
+        },
+        groupName: {
+          type: 'string',
+          description: 'Optional logical groupName filter.',
+        },
         rootDir: ROOT_DIR_PROPERTY,
       },
       additionalProperties: false,
@@ -142,7 +173,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true.',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -177,9 +208,18 @@ const TOOLS = [
           type: 'string',
           description: 'Logical group heading for the task.',
         },
+        parentCode: {
+          type: 'string',
+          description:
+            'Optional parent task UID, code (e.g. TSK-K7M29A), or prefix for 1-level subtask grouping. Pass "" or "none" to detach.',
+        },
         owner: {
           type: 'string',
           description: 'Agent or developer owner identifier.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -287,10 +327,15 @@ const TOOLS = [
           type: 'string',
           description: 'Author or agent identifier.',
         },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
         scope: {
           type: 'string',
-          enum: ['shared', 'local'],
-          description: 'Record sharing scope (default: shared).',
+          enum: ['shared', 'local', 'global'],
+          description:
+            'Record sharing scope (default: shared; use "global" to save reusable cross-project patterns into ~/.acm/global/).',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -300,13 +345,24 @@ const TOOLS = [
   },
   {
     name: 'acm_pattern_get',
-    description: 'Retrieve a specific learned pattern record by UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
+    description:
+      'Retrieve a specific learned pattern record by UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
     inputSchema: {
       type: 'object',
       properties: {
         idOrCode: {
           type: 'string',
           description: 'Pattern UID, code (e.g. P-M3N8Q2 or legacy P-01), or unambiguous prefix.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
+        scope: {
+          type: 'string',
+          enum: ['auto', 'project', 'global'],
+          description:
+            'Lookup scope: "auto" (project first, fallback to ~/.acm/global/, default), "project", or "global".',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -359,6 +415,10 @@ const TOOLS = [
         author: {
           type: 'string',
           description: 'Author or agent identifier.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
         },
         scope: {
           type: 'string',
@@ -460,6 +520,15 @@ const TOOLS = [
           type: 'string',
           description: 'Optional search query to pre-filter records.',
         },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
+        scope: {
+          type: 'string',
+          enum: ['project', 'global', 'all', 'all_projects', 'all-projects'],
+          description: 'Optional pattern/search scope (project, global, all, all_projects).',
+        },
         readOnly: {
           type: 'boolean',
           description: 'Disable lightweight write controls in the UI (default: false).',
@@ -485,7 +554,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -499,6 +568,8 @@ const TOOLS = [
             'task_upsert',
             'task_delete',
             'task_complete',
+            'task_commit_preview',
+            'task_commit',
             'compact',
             'workspaces',
             'open_workspace',
@@ -515,6 +586,14 @@ const TOOLS = [
         status: {
           type: 'string',
           description: 'Task status filter for items action.',
+        },
+        parentUid: {
+          type: 'string',
+          description: 'Optional parent task UID alias for parentCode.',
+        },
+        scope: {
+          type: 'string',
+          description: 'Optional scope filter for items/search/detail (project, global, all, all_projects).',
         },
         query: {
           type: 'string',
@@ -665,10 +744,12 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
   const resolvedRoot = path.resolve(rootDir);
   const newRuntimeScript = path.join(resolvedRoot, '.agents', 'acm', 'runtime', 'mcp-server.cjs');
   const legacyV2Script = path.join(resolvedRoot, 'scripts', 'acm', 'mcp-server.cjs');
-  const chosenScript =
-    !fs.existsSync(newRuntimeScript) && fs.existsSync(legacyV2Script)
+  const bundleMcpScript = path.resolve(__dirname, 'mcp-server.cjs');
+  const chosenScript = fs.existsSync(newRuntimeScript)
+    ? newRuntimeScript
+    : fs.existsSync(legacyV2Script)
       ? legacyV2Script
-      : newRuntimeScript;
+      : bundleMcpScript;
   const localScriptPath = chosenScript.replace(/\\/g, '/');
   return {
     recommendedNpx: {
@@ -679,6 +760,14 @@ function buildMcpConfigSnippets(rootDir = process.cwd()) {
           env: {
             ACM_ROOT_DIR: resolvedRoot.replace(/\\/g, '/'),
           },
+        },
+      },
+    },
+    globalCli: {
+      mcpServers: {
+        'agent-context-memory': {
+          command: 'acm',
+          args: ['mcp'],
         },
       },
     },
@@ -824,6 +913,7 @@ function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
 function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
   const tab = args.tab || 'tasks';
   const status = args.status || 'all';
+  const scope = args.scope || 'project';
   const query = typeof args.query === 'string' ? args.query.trim() : '';
   const readOnly = Boolean(args.readOnly);
   const overview = getViewerOverview(effectiveRootDir, { lang });
@@ -831,12 +921,14 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
     ? searchViewerItems(effectiveRootDir, {
         query,
         kind: tab === 'archive' ? 'archive' : 'all',
+        scope,
         limit: 100,
         lang,
       })
     : listViewerItems(effectiveRootDir, {
         tab,
         status,
+        scope,
         limit: 100,
         lang,
       });
@@ -873,6 +965,7 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
       readOnly,
       tab,
       status,
+      scope: listRes.scope || scope,
       query,
       overview,
       items: listRes.items,
@@ -1127,6 +1220,7 @@ function executeToolCall(name, rawArgs, ctx) {
         data = listViewerItems(viewerReadRoot, {
           tab: args.tab || 'tasks',
           status: args.status || 'all',
+          scope: args.scope || 'project',
           limit: args.limit !== undefined ? Number(args.limit) : 200,
           lang: viewerReadLang,
         });
@@ -1135,6 +1229,7 @@ function executeToolCall(name, rawArgs, ctx) {
         data = searchViewerItems(viewerReadRoot, {
           query: args.query || '',
           kind: args.kind || 'all',
+          scope: args.scope || 'project',
           limit: args.limit !== undefined ? Number(args.limit) : 50,
           lang: viewerReadLang,
         });
@@ -1145,6 +1240,7 @@ function executeToolCall(name, rawArgs, ctx) {
           item: getViewerItemDetail(viewerReadRoot, {
             kind: args.kind || '',
             idOrCode: args.idOrCode || '',
+            scope: args.scope || 'auto',
             lang: viewerReadLang,
           }),
         };
@@ -1158,6 +1254,18 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'task_complete':
         data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
+      case 'task_commit_preview':
+        if (payload.readOnly === true) {
+          throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+        }
+        data = previewViewerTaskCommit(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_commit':
+        if (payload.readOnly === true) {
+          throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+        }
+        data = commitViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
       case 'compact':
         data = runViewerCompact(effectiveRootDir, payload, { lang: effectiveLang });
         break;
@@ -1169,6 +1277,83 @@ function executeToolCall(name, rawArgs, ctx) {
       text: JSON.stringify(data, null, 2),
       structuredContent: data,
     };
+  }
+
+  if (name === 'acm_pattern_save' && String(args.scope || '').trim().toLowerCase() === 'global') {
+    const payload = pickDefined(args, [
+      'title',
+      'category',
+      'summary',
+      'symptom',
+      'solution',
+      'relatedFiles',
+      'tags',
+      'supersedesCode',
+      'supersedesUid',
+      'author',
+    ]);
+    const gs = openGlobalStore({
+      lang: effectiveLang,
+      defaultAuthor: resolveDefaultAuthor(loadConfig(effectiveRootDir)),
+    });
+    try {
+      const pattern = gs.upsertPattern({ ...payload, scope: 'global' });
+      return {
+        saved: true,
+        scope: 'global',
+        storePath: gs.storePath,
+        pattern,
+      };
+    } finally {
+      gs.close();
+    }
+  }
+
+  if (name === 'acm_pattern_get' && String(args.scope || '').trim().toLowerCase() === 'global') {
+    const idOrCode = typeof args.idOrCode === 'string' ? args.idOrCode.trim() : '';
+    if (!idOrCode) {
+      throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
+    }
+    const gs = openGlobalStore({ lang: effectiveLang });
+    try {
+      const pattern = gs.getPattern(idOrCode);
+      if (!pattern || pattern.deletedAt) {
+        throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+      }
+      return { pattern, source: 'global' };
+    } finally {
+      gs.close();
+    }
+  }
+
+  if (name === 'acm_search') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      throw new Error(effectiveTr('dbCli.missingArg', { arg: 'query' }));
+    }
+    const { searchScope, includeGlobal } = normalizeSearchScope(args.searchScope, {
+      includeGlobal: Boolean(args.includeGlobal),
+      lang: effectiveLang,
+    });
+    if (searchScope !== 'project' || includeGlobal) {
+      const res = searchAcrossScopes(effectiveRootDir, query, {
+        kind: args.kind || 'all',
+        limit: args.limit !== undefined ? Number(args.limit) : 10,
+        tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
+        searchScope,
+        includeGlobal,
+        projectFilter: args.projectId ? String(args.projectId).trim() : null,
+        lang: effectiveLang,
+      });
+      return {
+        query,
+        searchScope: res.searchScope,
+        includeGlobal: res.includeGlobal,
+        count: res.count,
+        sources: res.sources,
+        results: res.results,
+      };
+    }
   }
 
   const config = loadConfig(effectiveRootDir);
@@ -1194,6 +1379,8 @@ function executeToolCall(name, rawArgs, ctx) {
           status: task.status,
           owner: task.owner || '',
           groupName: task.groupName || '',
+          parentUid: task.parentUid || null,
+          parentCode: task.parentCode || null,
         }));
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
@@ -1214,6 +1401,45 @@ function executeToolCall(name, rawArgs, ctx) {
           },
           gitAvailable: Boolean(gitEnv.available && gitEnv.isRepo),
         };
+        try {
+          const { detectRuleLanguageDrift, formatRuleLanguageDrift } = require('./sync-agent-rules.cjs');
+          const languageDrift = detectRuleLanguageDrift(effectiveRootDir, { config });
+          if (languageDrift.mismatch) {
+            payload.languageDrift = {
+              ...languageDrift,
+              message: formatRuleLanguageDrift(languageDrift, effectiveLang).join('\n'),
+            };
+          }
+        } catch (_) {}
+        const legacyCheck = detectLegacyHostInstallation(effectiveRootDir);
+        if (legacyCheck.upgradeRecommended) {
+          payload.legacyRuntime = {
+            upgradeRecommended: true,
+            hasLegacyRuntimeDir: legacyCheck.hasLegacyRuntimeDir,
+            hasLegacyV2Dir: legacyCheck.hasLegacyV2Dir,
+            hasLegacyV1: legacyCheck.hasLegacyV1,
+            command: 'npx agent-context-memory update',
+          };
+        }
+        payload.storage = {
+          provider: stats.provider,
+          dbPath: stats.dbPath || null,
+          isExternalDb: Boolean(stats.isExternalDb),
+        };
+        let globalStoreSummary = {
+          exists: false,
+          path: resolveGlobalStoreDir(),
+          patterns: { total: 0, active: 0, superseded: 0, archived: 0 },
+        };
+        if (shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
+          const gs = openGlobalStore({ lang: effectiveLang });
+          try {
+            globalStoreSummary = gs.getStats();
+          } finally {
+            gs.close();
+          }
+        }
+        payload.globalStore = globalStoreSummary;
         if (stats.provider === 'sqlite' && typeof store.getLastSyncCommit === 'function') {
           payload.lastSyncCommit = store.getLastSyncCommit() || null;
           payload.lastOnlineSync =
@@ -1236,6 +1462,7 @@ function executeToolCall(name, rawArgs, ctx) {
         });
         return {
           query,
+          searchScope: 'project',
           count: results.length,
           results,
         };
@@ -1245,6 +1472,8 @@ function executeToolCall(name, rawArgs, ctx) {
         const tasks = store.listTasks({
           status: args.status,
           includeDone: Boolean(args.includeDone),
+          parentCode: args.parentCode,
+          groupName: args.groupName,
         });
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
@@ -1272,6 +1501,8 @@ function executeToolCall(name, rawArgs, ctx) {
           'results',
           'targets',
           'groupName',
+          'parentCode',
+          'parentUid',
           'owner',
           'scope',
         ]);
@@ -1360,6 +1591,12 @@ function executeToolCall(name, rawArgs, ctx) {
       }
 
       case 'acm_pattern_save': {
+        if (
+          args.scope !== undefined &&
+          !['shared', 'local', 'global'].includes(String(args.scope).trim().toLowerCase())
+        ) {
+          throw new Error(effectiveTr('dbCli.invalidScope', { scope: args.scope }));
+        }
         const payload = pickDefined(args, [
           'title',
           'category',
@@ -1385,11 +1622,26 @@ function executeToolCall(name, rawArgs, ctx) {
         if (!idOrCode) {
           throw new Error(effectiveTr('dbCli.missingArg', { arg: 'idOrCode' }));
         }
-        const pattern = store.getPattern(idOrCode);
-        if (!pattern || pattern.deletedAt) {
-          throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
+        const lookupScope = args.scope ? String(args.scope).trim().toLowerCase() : 'auto';
+        if (!['auto', 'project', 'global'].includes(lookupScope)) {
+          throw new Error(effectiveTr('dbCli.invalidScope', { scope: args.scope }));
         }
-        return { pattern };
+        const pattern = store.getPattern(idOrCode);
+        if (pattern && !pattern.deletedAt) {
+          return { pattern, source: 'project' };
+        }
+        if (lookupScope === 'auto' && shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
+          const gs = openGlobalStore({ lang: effectiveLang });
+          try {
+            const gPattern = gs.getPattern(idOrCode);
+            if (gPattern && !gPattern.deletedAt) {
+              return { pattern: gPattern, source: 'global' };
+            }
+          } finally {
+            gs.close();
+          }
+        }
+        throw new Error(effectiveTr('dbCli.notFound', { id: idOrCode }));
       }
 
       case 'acm_adr_add': {
@@ -1650,6 +1902,59 @@ function handleJsonRpcMessage(msg, ctx) {
 }
 
 /**
+ * Creates the tool execution context consumed by handleJsonRpcMessage / executeToolCall.
+ * Shared by the stdio MCP server and in-process hosts (e.g. the VS Code extension).
+ *
+ * @param {object} options
+ * @param {string} [options.rootDir] Default workspace root (resolved to an absolute path).
+ * @param {string|null} [options.explicitLang] Pinned language; null re-resolves from config on every access.
+ * @param {() => Promise<string[]>} [options.fetchClientRoots] Returns client roots as file:// URIs or local paths.
+ * @param {boolean} [options.clientSupportsRoots] Initial roots capability (stdio servers enable it on initialize).
+ */
+function createToolContext(options = {}) {
+  const rootDir = path.resolve(options.rootDir || process.env.ACM_ROOT_DIR || process.cwd());
+  const explicitLang = options.explicitLang !== undefined ? options.explicitLang : null;
+  const fetchClientRoots =
+    typeof options.fetchClientRoots === 'function' ? options.fetchClientRoots : null;
+
+  const ctx = {
+    rootDir,
+    explicitLang,
+    // Re-resolved on every access so `acm config set language` (or cloud pull) applies to a running
+    // server without restart. An explicit --lang at startup stays pinned.
+    get lang() {
+      return resolveLanguage(rootDir, explicitLang);
+    },
+    get tr() {
+      return createTranslator(resolveLanguage(rootDir, explicitLang));
+    },
+    clientSupportsRoots: Boolean(options.clientSupportsRoots),
+    clientRoots: [],
+    clientRootsLoaded: false,
+    recentWorkspaces: [],
+    async requestClientRoots(forceRefresh = false) {
+      if (!ctx.clientSupportsRoots || !fetchClientRoots) return [];
+      if (!forceRefresh && ctx.clientRootsLoaded) return ctx.clientRoots;
+      try {
+        const rawRoots = await fetchClientRoots();
+        const resolved = [];
+        for (const raw of Array.isArray(rawRoots) ? rawRoots : []) {
+          const localDir = fileUriToLocalDir(raw);
+          if (localDir) resolved.push(localDir);
+        }
+        ctx.clientRoots = resolved;
+        ctx.clientRootsLoaded = true;
+        return resolved;
+      } catch (_) {
+        ctx.clientRootsLoaded = true;
+        return ctx.clientRoots || [];
+      }
+    },
+  };
+  return ctx;
+}
+
+/**
  * Starts a newline-delimited JSON-RPC 2.0 MCP server bound to input/output streams.
  */
 function createMcpServer(options = {}) {
@@ -1657,8 +1962,6 @@ function createMcpServer(options = {}) {
     options.rootDir || process.env.ACM_ROOT_DIR || process.cwd()
   );
   const explicitLang = options.explicitLang !== undefined ? options.explicitLang : options.lang || null;
-  const lang = resolveLanguage(rootDir, explicitLang);
-  const tr = createTranslator(lang);
 
   const input = options.input || process.stdin;
   const output = options.output || process.stdout;
@@ -1695,36 +1998,15 @@ function createMcpServer(options = {}) {
     });
   };
 
-  const ctx = {
+  const ctx = createToolContext({
     rootDir,
-    lang,
     explicitLang,
-    tr,
-    clientSupportsRoots: false,
-    clientRoots: [],
-    clientRootsLoaded: false,
-    recentWorkspaces: [],
-    async requestClientRoots(forceRefresh = false) {
-      if (!ctx.clientSupportsRoots) return [];
-      if (!forceRefresh && ctx.clientRootsLoaded) return ctx.clientRoots;
-      try {
-        const result = await sendClientRequest('roots/list', {}, 1500);
-        const rawRoots = Array.isArray(result && result.roots) ? result.roots : [];
-        const resolved = [];
-        for (const item of rawRoots) {
-          const uri = item && typeof item.uri === 'string' ? item.uri : '';
-          const localDir = fileUriToLocalDir(uri);
-          if (localDir) resolved.push(localDir);
-        }
-        ctx.clientRoots = resolved;
-        ctx.clientRootsLoaded = true;
-        return resolved;
-      } catch (_) {
-        ctx.clientRootsLoaded = true;
-        return ctx.clientRoots || [];
-      }
+    async fetchClientRoots() {
+      const result = await sendClientRequest('roots/list', {}, 1500);
+      const rawRoots = Array.isArray(result && result.roots) ? result.roots : [];
+      return rawRoots.map((item) => (item && typeof item.uri === 'string' ? item.uri : ''));
     },
-  };
+  });
 
   let pendingCount = 0;
   let streamClosed = false;
@@ -1934,5 +2216,6 @@ module.exports = {
   parseMcpArgs,
   buildMcpConfigSnippets,
   handleJsonRpcMessage,
+  createToolContext,
   createMcpServer,
 };

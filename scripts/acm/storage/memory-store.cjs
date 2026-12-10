@@ -12,6 +12,7 @@ const { t } = require('../i18n.cjs');
 const { SqliteProvider } = require('./sqlite-provider.cjs');
 const { MarkdownProvider } = require('./markdown-provider.cjs');
 const { projectTasksToMarkdown } = require('./markdown-bridge.cjs');
+const { syncToMirror, syncMarkdownMirrorIfStale } = require('./shadow-mirror.cjs');
 
 const providerRegistry = new Map();
 
@@ -83,6 +84,101 @@ function attachMarkdownProjection(rootDir, provider, defaultOptions = {}) {
 }
 
 /**
+ * 원본 저장소(SQLite/Markdown) 쓰기 연산 종료 시 재진입 깊이 가드를 적용해
+ * 최외곽에서 1회만 외부 섀도 미러 스냅샷을 비차단(non-fatal) 기록한다.
+ */
+function attachShadowMirror(rootDir, provider, config, defaultOptions = {}) {
+  let mirrorDepth = 0;
+
+  const runWithMirror = (origFn, args, { allowEmptyOverwrite = false, checkSkip = null } = {}) => {
+    mirrorDepth += 1;
+    let result;
+    let succeeded = false;
+    try {
+      result = origFn(...args);
+      succeeded = true;
+    } finally {
+      mirrorDepth -= 1;
+    }
+    if (succeeded && mirrorDepth === 0 && !(checkSkip && checkSkip())) {
+      try {
+        syncToMirror(rootDir, provider, {
+          config,
+          lang: defaultOptions.lang,
+          allowEmptyOverwrite,
+        });
+      } catch (err) {
+        if (process.env.ACM_DEBUG_MIRROR === '1') {
+          console.error('[ACM Mirror Error]', err && err.message ? err.message : err);
+        }
+      }
+    }
+    return result;
+  };
+
+  if (typeof provider.upsertTask === 'function') {
+    const origUpsertTask = provider.upsertTask.bind(provider);
+    provider.upsertTask = (input, opts = {}) =>
+      runWithMirror(origUpsertTask, [input, opts], {
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.completeTask === 'function') {
+    const origCompleteTask = provider.completeTask.bind(provider);
+    provider.completeTask = (idOrCode, commitSha, opts = {}) =>
+      runWithMirror(origCompleteTask, [idOrCode, commitSha, opts], {
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.deleteTask === 'function') {
+    const origDeleteTask = provider.deleteTask.bind(provider);
+    provider.deleteTask = (idOrCode, opts = {}) =>
+      runWithMirror(origDeleteTask, [idOrCode, opts], {
+        allowEmptyOverwrite: true,
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.upsertPattern === 'function') {
+    const origUpsertPattern = provider.upsertPattern.bind(provider);
+    provider.upsertPattern = (input, opts = {}) =>
+      runWithMirror(origUpsertPattern, [input, opts], {
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.upsertAdr === 'function') {
+    const origUpsertAdr = provider.upsertAdr.bind(provider);
+    provider.upsertAdr = (input, opts = {}) =>
+      runWithMirror(origUpsertAdr, [input, opts], {
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.importSnapshot === 'function') {
+    const origImportSnapshot = provider.importSnapshot.bind(provider);
+    provider.importSnapshot = (snapshot, strategy = 'merge', opts = {}) =>
+      runWithMirror(origImportSnapshot, [snapshot, strategy, opts], {
+        allowEmptyOverwrite: String(strategy || '').toLowerCase() === 'replace',
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.compact === 'function') {
+    const origCompact = provider.compact.bind(provider);
+    provider.compact = (opts = {}) =>
+      runWithMirror(origCompact, [opts], {
+        allowEmptyOverwrite: true,
+        checkSkip: () => Boolean(opts && (opts.dryRun || opts.skipMirror)),
+      });
+  }
+
+  return provider;
+}
+
+/**
  * Creates and opens a MemoryStore instance matching project configuration (.agents/config.json).
  *
  * @param {string} [rootDir=process.cwd()]
@@ -118,7 +214,20 @@ function createMemoryStore(rootDir = process.cwd(), options = {}) {
     !options.skipProjection;
 
   if (shouldProject) {
-    return attachMarkdownProjection(resolvedRoot, provider, options);
+    attachMarkdownProjection(resolvedRoot, provider, options);
+  }
+
+  if (!options.skipMirror) {
+    if (providerName === 'markdown') {
+      try {
+        syncMarkdownMirrorIfStale(resolvedRoot, provider, { config, lang: options.lang });
+      } catch (err) {
+        if (process.env.ACM_DEBUG_MIRROR === '1') {
+          console.error('[ACM Mirror Stale Sync Error]', err && err.message ? err.message : err);
+        }
+      }
+    }
+    attachShadowMirror(resolvedRoot, provider, config, options);
   }
 
   return provider;

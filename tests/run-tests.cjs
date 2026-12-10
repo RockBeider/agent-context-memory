@@ -5,8 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 13 suites in parallel
- *   node tests/run-tests.cjs --fast              # Run fast tier suites only (8 suites)
+ *   node tests/run-tests.cjs                     # Run all 16 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (11 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -145,6 +145,8 @@ const SUITES = [
       'scripts/acm/storage/task-hygiene.cjs',
       'scripts/acm/storage/memory-store.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/global-store.cjs',
+      'scripts/acm/storage/shadow-mirror.cjs',
     ],
   },
   {
@@ -162,6 +164,7 @@ const SUITES = [
       'scripts/acm/storage/markdown-bridge.cjs',
       'scripts/acm/storage/memory-store.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/global-store.cjs',
     ],
   },
   {
@@ -205,6 +208,7 @@ const SUITES = [
     matches: [
       'tests/helpers/',
       'bin/',
+      'viewer-src/',
       'scripts/acm/viewer/',
       'scripts/acm/cli-viewer.cjs',
       'scripts/acm/ui-viewer.cjs',
@@ -215,6 +219,30 @@ const SUITES = [
       'scripts/acm/storage/secret-scrubber.cjs',
       'scripts/acm/storage/memory-store.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/shadow-mirror.cjs',
+      'scripts/acm/storage/global-store.cjs',
+      'scripts/acm/storage/config.cjs',
+    ],
+  },
+  {
+    file: 'tests/vscode-extension.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'extensions/vscode/',
+      'viewer-src/',
+      'scripts/build-viewer.cjs',
+      'scripts/sync-dist-branch.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/viewer/',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'package.json',
+      '.npmignore',
+      '.gitignore',
+      'LICENSE',
     ],
   },
   {
@@ -242,6 +270,41 @@ const SUITES = [
       'scripts/acm/storage/id-utils.cjs',
       'scripts/acm/storage/config.cjs',
       'scripts/acm/storage/task-hygiene.cjs',
+    ],
+  },
+  {
+    file: 'tests/shadow-mirror.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/storage/shadow-mirror.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/secret-scrubber.cjs',
+      'scripts/acm/storage/workspace-registry.cjs',
+      'scripts/acm/cloud/project-identity.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
+    ],
+  },
+  {
+    file: 'tests/global-search-store.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/storage/global-store.cjs',
+      'scripts/acm/storage/shadow-mirror.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/git-orphan-sync.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/install-template.cjs',
+      'scripts/acm/uninstall-template.cjs',
     ],
   },
 ];
@@ -423,7 +486,7 @@ async function main() {
         'Usage: node tests/run-tests.cjs [options] [suite-filters...]',
         '',
         'Options:',
-        '  --fast               Run fast tier suites only (8 core logic/DB/non-Git/rules/UI suites)',
+        '  --fast               Run fast tier suites only (10 core logic/DB/non-Git/rules/UI/mirror/global suites)',
         '  --changed            Run only suites affected by current git working tree changes',
         '  --serial             Run suites sequentially (concurrency=1)',
         '  --concurrency=<N>    Max parallel suites (default: min(5, CPUs) on Windows, min(8, CPUs-1) otherwise)',

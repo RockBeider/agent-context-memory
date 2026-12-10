@@ -1,0 +1,153 @@
+/**
+ * extensions/vscode/src/webview-host.cjs
+ *
+ * 사이드바(WebviewView)와 에디터 탭(WebviewPanel)이 공유하는 웹뷰 연결 계층:
+ * nonce CSP HTML 렌더링, 메시지 라우터 연결, 호스트 API(파일 열기·내보내기·클립보드) 구현, 브로드캐스트.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const vscode = require('vscode');
+const { createMessageRouter } = require('./message-router.cjs');
+
+function createNonce() {
+  return crypto.randomBytes(24).toString('base64');
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function resolveLang() {
+  return String(vscode.env.language || '').toLowerCase().startsWith('ko') ? 'ko' : 'en';
+}
+
+/**
+ * @param {object} services extension.js에서 생성한 공용 서비스
+ */
+function createViewerHost(services) {
+  const { extensionUri, log } = services;
+  const mediaUri = vscode.Uri.joinPath(extensionUri, 'media');
+  /** @type {Set<{ webview: vscode.Webview, render: () => void }>} */
+  const live = new Set();
+
+  function renderFallbackHtml(message) {
+    return `<!DOCTYPE html><html><head><meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'" /></head>
+<body style="font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 12px;">
+<p><strong>ACM Memory</strong></p><p>${escapeHtml(message)}</p></body></html>`;
+  }
+
+  function renderHtml(webview, { surface, initialTab }) {
+    const scriptPath = path.join(mediaUri.fsPath, 'viewer.js');
+    const stylePath = path.join(mediaUri.fsPath, 'viewer.css');
+    if (!fs.existsSync(scriptPath) || !fs.existsSync(stylePath)) {
+      return renderFallbackHtml(
+        'Viewer assets are missing. Run "node extensions/vscode/scripts/build.cjs" and reload the window.'
+      );
+    }
+    let runtimeDir;
+    try {
+      runtimeDir = services.getRuntimeDir();
+    } catch (err) {
+      return renderFallbackHtml(err.message);
+    }
+    const { renderVsCodeWebviewHtml } = require(path.join(runtimeDir, 'viewer', 'ui-template.cjs'));
+    return renderVsCodeWebviewHtml({
+      lang: resolveLang(),
+      readOnly: !vscode.workspace.isTrusted,
+      surface,
+      initialTab,
+      hostLabel: vscode.env.appName || 'VS Code',
+      cspSource: webview.cspSource,
+      nonce: createNonce(),
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaUri, 'viewer.js')).toString(),
+      styleUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaUri, 'viewer.css')).toString(),
+    });
+  }
+
+  function getHostContext() {
+    const folders = services.getWorkspaceFolders();
+    return {
+      locale: vscode.env.language || 'en',
+      activeRootDir: folders[0] || '',
+      readOnly: !vscode.workspace.isTrusted,
+    };
+  }
+
+  async function openFile(filePath, isDirectory) {
+    const uri = vscode.Uri.file(filePath);
+    if (isDirectory) {
+      await vscode.commands.executeCommand('revealInExplorer', uri);
+      return;
+    }
+    await vscode.window.showTextDocument(uri, { preview: true });
+  }
+
+  async function saveExport({ format, rootDir }) {
+    const ext = format === 'html' ? 'html' : 'json';
+    const target = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(rootDir, `acm-snapshot.${ext}`)),
+      filters: ext === 'html' ? { HTML: ['html'] } : { JSON: ['json'] },
+      saveLabel: 'Export',
+    });
+    if (!target) return { ok: true, canceled: true };
+    const backend = await services.getBackend();
+    await backend.runExport({ format: ext, rootDir, outPath: target.fsPath });
+    return { ok: true, path: target.fsPath };
+  }
+
+  /**
+   * 웹뷰 1개에 HTML·라우터를 연결한다.
+   * @returns {vscode.Disposable}
+   */
+  function attach(webview, { surface, initialTab = 'tasks' }) {
+    webview.options = { enableScripts: true, localResourceRoots: [mediaUri] };
+    const render = () => {
+      webview.html = renderHtml(webview, { surface, initialTab });
+    };
+    const router = createMessageRouter({
+      getBackend: services.getBackend,
+      log,
+      host: {
+        getWorkspaceFolders: services.getWorkspaceFolders,
+        isTrusted: () => vscode.workspace.isTrusted,
+        getHostContext,
+        openFile,
+        saveExport,
+        copyText: (text) => vscode.env.clipboard.writeText(text),
+        openInEditor: (viewState) => services.openInEditor(viewState),
+      },
+    });
+    const entry = { webview, render };
+    live.add(entry);
+    const sub = webview.onDidReceiveMessage(async (msg) => {
+      const resp = await router.handle(msg);
+      if (resp) webview.postMessage(resp);
+    });
+    render();
+    return new vscode.Disposable(() => {
+      live.delete(entry);
+      sub.dispose();
+    });
+  }
+
+  function broadcast(method, params) {
+    for (const { webview } of live) {
+      webview.postMessage({ jsonrpc: '2.0', method, params: params || {} });
+    }
+  }
+
+  function rerenderAll() {
+    for (const { render } of live) render();
+  }
+
+  return { attach, broadcast, rerenderAll, getHostContext };
+}
+
+module.exports = { createViewerHost };

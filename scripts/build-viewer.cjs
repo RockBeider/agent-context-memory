@@ -4,6 +4,10 @@
  *
  * viewer-src/ 의 Preact + Lucide + Marked UI 소스를 단일 오프라인 번들
  * (scripts/acm/viewer/ui-bundle.cjs)로 컴파일한다.
+ *
+ * 옵션:
+ *   --emit-assets=<dir>  같은 빌드 결과를 VS Code 웹뷰용 독립 에셋(<dir>/viewer.js, <dir>/viewer.css)으로도 출력
+ *   --assets-only        ui-bundle.cjs는 갱신하지 않고 --emit-assets 출력만 수행
  */
 
 const fs = require('fs');
@@ -26,7 +30,39 @@ function sanitizeInlineStyle(css) {
   return String(css).replace(/<\/(style)/gi, '<\\/$1');
 }
 
-async function buildViewer() {
+/**
+ * CLI 인자를 해석한다. --emit-assets는 출력 디렉터리 값이 반드시 필요하다.
+ */
+function parseBuildArgs(argv) {
+  const opts = { emitAssetsDir: '', assetsOnly: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--assets-only') {
+      opts.assetsOnly = true;
+    } else if (arg === '--emit-assets') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('--emit-assets 옵션에는 출력 디렉터리가 필요합니다 (예: --emit-assets=extensions/vscode/media).');
+      }
+      opts.emitAssetsDir = next;
+      i += 1;
+    } else if (arg.startsWith('--emit-assets=')) {
+      const val = arg.slice('--emit-assets='.length).trim();
+      if (!val) {
+        throw new Error('--emit-assets 옵션에는 출력 디렉터리가 필요합니다 (예: --emit-assets=extensions/vscode/media).');
+      }
+      opts.emitAssetsDir = val;
+    } else {
+      throw new Error(`알 수 없는 옵션: ${arg}`);
+    }
+  }
+  if (opts.assetsOnly && !opts.emitAssetsDir) {
+    throw new Error('--assets-only 옵션은 --emit-assets=<dir>와 함께 사용해야 합니다.');
+  }
+  return opts;
+}
+
+async function buildViewer(opts = {}) {
   const jsEntry = path.join(SRC_DIR, 'main.jsx');
   const cssEntry = path.join(SRC_DIR, 'styles.css');
 
@@ -70,6 +106,21 @@ async function buildViewer() {
   // 인라인 스크립트가 단일 <script> 내에서 파싱 가능한지 사전 검증
   new vm.Script(bundleJs);
 
+  if (opts.emitAssetsDir) {
+    const assetsDir = path.resolve(process.cwd(), opts.emitAssetsDir);
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const jsOut = path.join(assetsDir, 'viewer.js');
+    const cssOut = path.join(assetsDir, 'viewer.css');
+    fs.writeFileSync(jsOut, rawJs, 'utf-8');
+    fs.writeFileSync(cssOut, rawCss, 'utf-8');
+    const displayPath = (p) => {
+      const rel = path.relative(ROOT_DIR, p);
+      return !rel || rel.startsWith('..') || path.isAbsolute(rel) ? p : rel;
+    };
+    console.log(`[build:viewer] 웹뷰 에셋 출력: ${displayPath(jsOut)}, ${displayPath(cssOut)}`);
+    if (opts.assetsOnly) return;
+  }
+
   const output =
     '/**\n' +
     ' * scripts/acm/viewer/ui-bundle.cjs\n' +
@@ -92,7 +143,15 @@ async function buildViewer() {
   console.log(`[build:viewer] 생성 완료: ${path.relative(ROOT_DIR, OUT_FILE)} (JS ${jsKb} KB, CSS ${cssKb} KB, 총 ${totalKb} KB)`);
 }
 
-buildViewer().catch((err) => {
+let buildOpts;
+try {
+  buildOpts = parseBuildArgs(process.argv.slice(2));
+} catch (err) {
+  console.error('[build:viewer] 실패:', err.message);
+  process.exit(1);
+}
+
+buildViewer(buildOpts).catch((err) => {
   console.error('[build:viewer] 실패:', err);
   process.exit(1);
 });

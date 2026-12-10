@@ -13,9 +13,13 @@ const {
   loadConfig,
   normalizeRetentionConfig,
   normalizeViewerConfig,
+  normalizeMirrorConfig,
   validateRetentionValue,
   resolveConfigPath,
   resolveDbPath,
+  resolveMirrorBaseDir,
+  resolveGlobalStoreDir,
+  isExternalDbPath,
 } = require('../storage/config.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('../storage/markdown-bridge.cjs');
 const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
@@ -31,12 +35,65 @@ const {
   isAcmWorkspace,
   isIdeInternalOrPluginDir,
 } = require('../storage/workspace-registry.cjs');
+const {
+  isTempDirectoryPath,
+  hasExplicitMirrorTarget,
+  resolveMirrorProjectId,
+  getMirrorProjectDir,
+  inspectMirrorStatus,
+} = require('../storage/shadow-mirror.cjs');
+const {
+  openGlobalStore,
+  shouldAllowImplicitGlobalFallback,
+  searchAcrossScopes,
+  listPatternsAcrossScopes,
+} = require('../storage/global-store.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
+const { previewTaskCommit, executeTaskCommit } = require('../group-status.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'];
+const ALLOWED_VIEWER_SCOPES = ['project', 'global', 'all', 'all_projects'];
 const WRITABLE_TASK_STATUSES = ['todo', 'in_progress', 'paused', 'ready'];
 const TASK_STATUS_SORT_ORDER = { in_progress: 0, ready: 1, todo: 2, paused: 3, done: 4 };
+
+function normalizeViewerScope(rawScope, lang = 'en') {
+  if (rawScope === undefined || rawScope === null || String(rawScope).trim() === '') {
+    return 'project';
+  }
+  const norm = String(rawScope).trim().toLowerCase();
+  if (norm === 'project' || norm === 'local') return 'project';
+  if (norm === 'global') return 'global';
+  if (
+    norm === 'all' ||
+    norm === 'project+global' ||
+    norm === 'include-global' ||
+    norm === 'include_global'
+  ) {
+    return 'all';
+  }
+  if (
+    norm === 'all_projects' ||
+    norm === 'all-projects' ||
+    norm === 'cross-project' ||
+    norm === 'cross_project'
+  ) {
+    return 'all_projects';
+  }
+  const tr = createTranslator(lang);
+  throw new Error(tr('viewer.invalidScope', { scope: rawScope }));
+}
+
+function createNoopGlobalStore() {
+  return {
+    providerName: 'sqlite',
+    globalDir: '',
+    listPatterns: () => [],
+    getPattern: () => null,
+    search: () => [],
+    close: () => {},
+  };
+}
 
 function parseTimestampMs(raw) {
   if (!raw) return 0;
@@ -152,19 +209,87 @@ function parseExplicitStatus(raw) {
   return null;
 }
 
+function buildTaskHierarchyContext(tasks = []) {
+  const byUid = new Map();
+  const childrenByParentUid = new Map();
+
+  for (const item of Array.isArray(tasks) ? tasks : []) {
+    if (!item || item.deletedAt) continue;
+    const uid = item.uid || item.code;
+    if (uid) byUid.set(uid, item);
+  }
+
+  for (const item of byUid.values()) {
+    const pUid = item.parentUid || null;
+    if (!pUid) continue;
+    if (!childrenByParentUid.has(pUid)) {
+      childrenByParentUid.set(pUid, []);
+    }
+    childrenByParentUid.get(pUid).push(item);
+  }
+
+  const summaryByParentUid = new Map();
+  for (const [pUid, children] of childrenByParentUid.entries()) {
+    children.sort((a, b) => {
+      const ca = parseTimestampMs(a && a.createdAt);
+      const cb = parseTimestampMs(b && b.createdAt);
+      if (cb !== ca) return cb - ca;
+      const ua = String((a && a.uid) || '');
+      const ub = String((b && b.uid) || '');
+      if (ub !== ua) return ub.localeCompare(ua);
+      return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+    });
+
+    const summary = {
+      total: children.length,
+      done: 0,
+      inProgress: 0,
+      ready: 0,
+      todo: 0,
+      paused: 0,
+      allDone: false,
+    };
+    for (const c of children) {
+      const st = normalizeTaskStatus(c.status);
+      if (st === 'done') summary.done += 1;
+      else if (st === 'in_progress') summary.inProgress += 1;
+      else if (st === 'ready') summary.ready += 1;
+      else if (st === 'paused') summary.paused += 1;
+      else summary.todo += 1;
+    }
+    summary.allDone = summary.total > 0 && summary.done === summary.total;
+    summaryByParentUid.set(pUid, summary);
+  }
+
+  return { byUid, childrenByParentUid, summaryByParentUid };
+}
+
 /**
  * Normalizes a task, pattern, or ADR record into a unified viewer DTO.
  */
-function normalizeRecordForViewer(kind, record, lang = 'en') {
+function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, hierarchyCtx = null) {
   if (!record || typeof record !== 'object') return null;
 
+  const source = (sourceMeta && sourceMeta.source) || record.source || 'project';
+  const projectId = (sourceMeta && sourceMeta.projectId) || record.projectId || null;
+  const projectName = (sourceMeta && sourceMeta.projectName) || record.projectName || null;
+  const projectPath = (sourceMeta && sourceMeta.projectPath) || record.projectPath || null;
+
   if (kind === 'task') {
+    const uid = record.uid || record.code;
     const status = normalizeTaskStatus(record.status);
+    const parentUid = record.parentUid || null;
+    const parentRec =
+      parentUid && hierarchyCtx && hierarchyCtx.byUid ? hierarchyCtx.byUid.get(parentUid) || null : null;
+    const summary =
+      hierarchyCtx && hierarchyCtx.summaryByParentUid
+        ? hierarchyCtx.summaryByParentUid.get(uid) || null
+        : record.subtaskSummary || null;
     const meta = record.commitSha
       ? String(record.commitSha).slice(0, 7)
       : String(record.archivedAt || record.completedAt || record.updatedAt || record.createdAt || '').slice(0, 10);
     return {
-      uid: record.uid || record.code,
+      uid,
       kind: 'task',
       code: record.code || '',
       title: record.title || '',
@@ -175,6 +300,11 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
       targets: Array.isArray(record.targets) ? record.targets : [],
       owner: record.owner || '',
       groupName: record.groupName || '',
+      parentUid,
+      parentCode: record.parentCode || (parentRec ? parentRec.code : null),
+      parentTitle: record.parentTitle || (parentRec ? parentRec.title : null),
+      subtaskSummary: summary,
+      isGroupContext: Boolean(record.isGroupContext),
       leaseOwner: record.leaseOwner || null,
       leaseExpiresAt: record.leaseExpiresAt || null,
       commitSha: record.commitSha || null,
@@ -182,6 +312,10 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
       archivedAt: record.archivedAt || null,
       createdAt: record.createdAt || null,
       updatedAt: record.updatedAt || null,
+      source,
+      projectId,
+      projectName,
+      projectPath,
       meta,
     };
   }
@@ -204,6 +338,11 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
       accessCount: Number(record.accessCount) || 0,
       lastAccessedAt: record.lastAccessedAt || null,
       archivedAt: record.archivedAt || null,
+      scope: record.scope || (source === 'global' ? 'global' : 'local'),
+      source,
+      projectId,
+      projectName,
+      projectPath,
       author: record.author || '',
       createdAt: record.createdAt || null,
       updatedAt: record.updatedAt || null,
@@ -230,6 +369,10 @@ function normalizeRecordForViewer(kind, record, lang = 'en') {
       impact: record.impact || '',
       status,
       statusLabel: status,
+      source,
+      projectId,
+      projectName,
+      projectPath,
       author: record.author || '',
       createdAt: record.createdAt || null,
       updatedAt: record.updatedAt || null,
@@ -377,6 +520,23 @@ function computeViewerDataSignature(rootDir = process.cwd(), { config = null, pr
     }
   }
 
+  if (hasExplicitMirrorTarget(cfg) || !isTempDirectoryPath(resolvedRoot)) {
+    try {
+      const identity = resolveMirrorProjectId(resolvedRoot, cfg);
+      const mPaths = getMirrorProjectDir(identity.projectId, cfg);
+      parts.push(`mirrorManifest=${statFileSignature(mPaths.manifestPath)}`);
+    } catch (_) {}
+  }
+
+  if (shouldAllowImplicitGlobalFallback(resolvedRoot)) {
+    const gDir = resolveGlobalStoreDir();
+    parts.push(
+      `globalDb=${statFileSignature(path.join(gDir, 'memory.db'))}`,
+      `globalWal=${statFileSignature(path.join(gDir, 'memory.db-wal'))}`,
+      `globalJson=${statFileSignature(path.join(gDir, 'patterns.json'))}`
+    );
+  }
+
   const digest = crypto.createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 24);
   return `${effProvider}:${initialized ? '1' : '0'}:${digest}`;
 }
@@ -390,6 +550,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   const config = loadConfig(resolvedRoot);
   const retention = normalizeRetentionConfig(config.retention);
   const viewerCfg = normalizeViewerConfig(config.viewer);
+  const mirrorCfg = normalizeMirrorConfig(config.mirror);
   const git = checkGitEnvironment(resolvedRoot);
   const onlineCfg = config && config.online && typeof config.online === 'object' ? config.online : {};
 
@@ -404,6 +565,76 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
     const patArchived = Number(stats.patterns && stats.patterns.archived) || 0;
     resolvedProvider = stats.provider || resolvedProvider;
+
+    const mirrorBaseDir = resolveMirrorBaseDir(config);
+    const allowMirrorInspect = hasExplicitMirrorTarget(config) || !isTempDirectoryPath(resolvedRoot);
+    let mirrorSummary = {
+      enabled: mirrorCfg.enabled !== false,
+      autoScrub: Boolean(mirrorCfg.autoScrub),
+      maxHistory: mirrorCfg.maxHistory,
+      projectId: null,
+      exists: false,
+      healthy: false,
+      updatedAt: null,
+      historyCount: 0,
+      scrubbed: false,
+      redactedCount: 0,
+      counts: null,
+      baseDir: mirrorBaseDir,
+      mirrorDir: null,
+    };
+    try {
+      const identity = resolveMirrorProjectId(resolvedRoot, config);
+      mirrorSummary.projectId = identity.projectId;
+      if (allowMirrorInspect) {
+        const mStatus = inspectMirrorStatus(resolvedRoot, { config, allowTemp: true });
+        mirrorSummary = {
+          ...mirrorSummary,
+          projectId: mStatus.projectId || identity.projectId,
+          exists: Boolean(mStatus.exists),
+          healthy: Boolean(mStatus.healthy),
+          updatedAt: (mStatus.manifest && mStatus.manifest.updatedAt) || null,
+          historyCount: Array.isArray(mStatus.history) ? mStatus.history.length : 0,
+          scrubbed: Boolean(mStatus.manifest && mStatus.manifest.scrubbed),
+          redactedCount: Number(mStatus.manifest && mStatus.manifest.redactedCount) || 0,
+          counts: (mStatus.manifest && mStatus.manifest.counts) || null,
+          baseDir: mStatus.baseDir || mirrorBaseDir,
+          mirrorDir: mStatus.mirrorDir || null,
+        };
+      }
+    } catch (_) {}
+
+    let globalStoreSummary = {
+      exists: false,
+      provider: 'sqlite',
+      path: resolveGlobalStoreDir(),
+      dbSizeBytes: 0,
+      patterns: { total: 0, active: 0, superseded: 0, archived: 0 },
+    };
+    if (shouldAllowImplicitGlobalFallback(resolvedRoot)) {
+      const gs = openGlobalStore({ lang: effLang });
+      try {
+        const gStats = gs.getStats();
+        globalStoreSummary = {
+          exists: Boolean(gStats.exists),
+          provider: gStats.provider || 'sqlite',
+          path: gStats.path || gs.storePath,
+          dbSizeBytes: Number(gStats.dbSizeBytes) || 0,
+          patterns: gStats.patterns || { total: 0, active: 0, superseded: 0, archived: 0 },
+        };
+      } finally {
+        gs.close();
+      }
+    }
+
+    const dbPathResolved =
+      stats.dbPath || (resolvedProvider === 'sqlite' ? resolveDbPath(resolvedRoot, config) : null);
+    const isExtDb = Boolean(
+      stats.isExternalDb ||
+        (resolvedProvider === 'sqlite' &&
+          isExternalDbPath(resolvedRoot, config.storage && config.storage.dbPath))
+    );
+
     overview = {
       acmVersion: ACM_MANIFEST.version,
       rootDir: resolvedRoot,
@@ -415,10 +646,17 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
       dbSizeBytes: Number(stats.dbSizeBytes) || 0,
       markdownProjection: Boolean(config.storage && config.storage.markdownProjection),
       language: effLang,
+      storage: {
+        provider: resolvedProvider,
+        dbPath: dbPathResolved,
+        isExternalDb: isExtDb,
+      },
       retention,
       viewer: {
         autoRefreshIntervalSec: viewerCfg.autoRefreshIntervalSec,
       },
+      mirror: mirrorSummary,
+      globalStore: globalStoreSummary,
       online: {
         configured: Boolean(onlineCfg.provider),
         provider: onlineCfg.provider || null,
@@ -468,7 +706,10 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
 /**
  * Lists normalized records for a specific viewer tab (`tasks`, `patterns`, `adrs`, `archive`).
  */
-function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all', limit = 200, lang = null } = {}) {
+function listViewerItems(
+  rootDir = process.cwd(),
+  { tab = 'tasks', status = 'all', scope = 'project', limit = 200, lang = null } = {}
+) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const tr = createTranslator(effLang);
@@ -483,27 +724,90 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
     throw new Error(tr('viewer.invalidStatus', { status }));
   }
 
+  const normScope = normalizeViewerScope(scope, effLang);
   const maxLimit = Math.max(1, Math.min(1000, Number(limit) || 200));
-  const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
+  const config = loadConfig(resolvedRoot);
+  const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     let items = [];
+    let sources = null;
 
     if (normTab === 'tasks') {
-      let raw = store.listTasks({ includeDone: true, includeArchived: false });
-      raw = raw.filter((item) => item && !item.archivedAt && !item.deletedAt);
-      if (normStatus === 'active') {
-        raw = raw.filter((item) => normalizeTaskStatus(item.status) !== 'done');
-      } else if (normStatus !== 'all') {
-        raw = raw.filter((item) => normalizeTaskStatus(item.status) === normStatus);
-      }
-      items = raw.map((item) => normalizeRecordForViewer('task', item, effLang)).sort(compareViewerTasks);
-    } else if (normTab === 'patterns') {
-      const raw = store
-        .listPatterns({ includeSuperseded: true, includeArchived: false })
+      const allVisible = store
+        .listTasks({ includeDone: true, includeArchived: false })
         .filter((item) => item && !item.archivedAt && !item.deletedAt);
+      const hierarchyCtx = buildTaskHierarchyContext(allVisible);
+
+      let raw = allVisible;
+      if (normStatus === 'active') {
+        const activeGroupParents = new Set();
+        for (const item of allVisible) {
+          if (normalizeTaskStatus(item.status) !== 'done') {
+            if (hierarchyCtx.childrenByParentUid.has(item.uid)) {
+              activeGroupParents.add(item.uid);
+            }
+            if (item.parentUid) {
+              activeGroupParents.add(item.parentUid);
+            }
+          }
+        }
+        raw = allVisible
+          .filter((item) => {
+            const st = normalizeTaskStatus(item.status);
+            if (st !== 'done') return true;
+            if (activeGroupParents.has(item.uid)) return true;
+            if (item.parentUid && activeGroupParents.has(item.parentUid)) return true;
+            return false;
+          })
+          .map((item) =>
+            normalizeTaskStatus(item.status) === 'done'
+              ? { ...item, isGroupContext: true }
+              : item
+          );
+      } else if (normStatus !== 'all') {
+        raw = allVisible.filter((item) => normalizeTaskStatus(item.status) === normStatus);
+      }
       items = raw
-        .map((item) => normalizeRecordForViewer('pattern', item, effLang))
-        .sort(compareViewerPatterns);
+        .map((item) => normalizeRecordForViewer('task', item, effLang, null, hierarchyCtx))
+        .sort(compareViewerTasks);
+    } else if (normTab === 'patterns') {
+      if (normScope === 'project') {
+        const raw = store
+          .listPatterns({ includeSuperseded: true, includeArchived: false })
+          .filter((item) => item && !item.archivedAt && !item.deletedAt);
+        items = raw
+          .map((item) => normalizeRecordForViewer('pattern', item, effLang))
+          .sort(compareViewerPatterns);
+      } else {
+        const allowGlobal = shouldAllowImplicitGlobalFallback(resolvedRoot);
+        const allowMirrors = hasExplicitMirrorTarget(config) || !isTempDirectoryPath(resolvedRoot);
+        const res = listPatternsAcrossScopes(resolvedRoot, {
+          config,
+          scope: normScope === 'global' ? 'global' : 'all',
+          allProjects: normScope === 'all_projects' && allowMirrors,
+          includeSuperseded: true,
+          lang: effLang,
+          store: isAcmWorkspace(resolvedRoot) ? store : null,
+          globalStore: allowGlobal ? undefined : createNoopGlobalStore(),
+        });
+        const seenUids = new Set();
+        const normalized = [];
+        for (const rawItem of res.patterns || []) {
+          if (!rawItem || rawItem.archivedAt || rawItem.deletedAt) continue;
+          const uid = rawItem.uid || rawItem.code;
+          if (uid && seenUids.has(uid)) continue;
+          if (uid) seenUids.add(uid);
+          const normItem = normalizeRecordForViewer('pattern', rawItem, effLang, {
+            source: rawItem.source || (normScope === 'global' ? 'global' : 'project'),
+            projectId: rawItem.projectId || null,
+            projectName: rawItem.projectName || null,
+            projectPath: rawItem.projectPath || null,
+          });
+          if (normItem) normalized.push(normItem);
+        }
+        items = normalized.sort(compareViewerPatterns);
+        sources = res.sources || null;
+      }
     } else if (normTab === 'adrs') {
       const raw = store.listAdrs({}).filter((item) => item && !item.deletedAt);
       items = raw.map((item) => normalizeRecordForViewer('adr', item, effLang)).sort(compareViewerAdrs);
@@ -520,29 +824,36 @@ function listViewerItems(rootDir = process.cwd(), { tab = 'tasks', status = 'all
     }
 
     const total = items.length;
-    return {
+    const out = {
       tab: normTab,
       status: normTab === 'tasks' ? normStatus : 'all',
+      scope: normScope,
       total,
       items: items.slice(0, maxLimit),
     };
+    if (sources) out.sources = sources;
+    return out;
   } finally {
     store.close();
   }
 }
 
 /**
- * Searches records across the store (FTS5 / Markdown fallback) or archived items.
+ * Searches records across the store (FTS5 / Markdown fallback), global store, mirrors, or archived items.
  */
-function searchViewerItems(rootDir = process.cwd(), { query = '', kind = 'all', limit = 50, lang = null } = {}) {
+function searchViewerItems(
+  rootDir = process.cwd(),
+  { query = '', kind = 'all', scope = 'project', projectFilter = null, limit = 50, lang = null } = {}
+) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const cleaned = String(query || '').trim();
   const normKind = String(kind || 'all').trim().toLowerCase();
+  const normScope = normalizeViewerScope(scope, effLang);
   const maxLimit = Math.max(1, Math.min(200, Number(limit) || 50));
 
   if (!cleaned) {
-    return { query: '', kind: normKind, total: 0, items: [] };
+    return { query: '', kind: normKind, scope: normScope, total: 0, items: [] };
   }
 
   if (normKind === 'archive') {
@@ -567,6 +878,7 @@ function searchViewerItems(rootDir = process.cwd(), { query = '', kind = 'all', 
     return {
       query: cleaned,
       kind: 'archive',
+      scope: 'project',
       total: matched.length,
       items: matched.slice(0, maxLimit),
     };
@@ -581,12 +893,59 @@ function searchViewerItems(rootDir = process.cwd(), { query = '', kind = 'all', 
           ? 'adr'
           : 'all';
 
-  const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
+  const config = loadConfig(resolvedRoot);
+  const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
-    const hits = store.search(cleaned, { kind: storeKind, limit: maxLimit });
-    const items = hits
+    if (normScope === 'project') {
+      const hits = store.search(cleaned, { kind: storeKind, limit: maxLimit });
+      const items = hits
+        .map((hit) => {
+          const normalized = normalizeRecordForViewer(hit.kind, hit.record, effLang);
+          if (!normalized) return null;
+          return {
+            ...normalized,
+            score: Number(hit.score) || 0,
+          };
+        })
+        .filter(Boolean);
+      return {
+        query: cleaned,
+        kind: storeKind,
+        scope: 'project',
+        total: items.length,
+        items,
+      };
+    }
+
+    const allowGlobal = shouldAllowImplicitGlobalFallback(resolvedRoot);
+    const allowMirrors = hasExplicitMirrorTarget(config) || !isTempDirectoryPath(resolvedRoot);
+    const mappedSearchScope =
+      normScope === 'global'
+        ? 'global'
+        : normScope === 'all_projects' && allowMirrors
+          ? 'all'
+          : 'project';
+
+    const res = searchAcrossScopes(resolvedRoot, cleaned, {
+      config,
+      kind: storeKind,
+      limit: maxLimit,
+      searchScope: mappedSearchScope,
+      includeGlobal: true,
+      projectFilter: projectFilter ? String(projectFilter).trim() : null,
+      lang: effLang,
+      store: isAcmWorkspace(resolvedRoot) ? store : null,
+      globalStore: allowGlobal ? undefined : createNoopGlobalStore(),
+    });
+
+    const items = (res.results || [])
       .map((hit) => {
-        const normalized = normalizeRecordForViewer(hit.kind, hit.record, effLang);
+        const normalized = normalizeRecordForViewer(hit.kind, hit.record, effLang, {
+          source: hit.source || (normScope === 'global' ? 'global' : 'project'),
+          projectId: hit.projectId || null,
+          projectName: hit.projectName || null,
+          projectPath: hit.projectPath || null,
+        });
         if (!normalized) return null;
         return {
           ...normalized,
@@ -594,11 +953,14 @@ function searchViewerItems(rootDir = process.cwd(), { query = '', kind = 'all', 
         };
       })
       .filter(Boolean);
+
     return {
       query: cleaned,
       kind: storeKind,
+      scope: normScope,
       total: items.length,
       items,
+      sources: res.sources || null,
     };
   } finally {
     store.close();
@@ -613,34 +975,126 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
+function buildViewerTaskDetail(store, task, effLang) {
+  if (!task) return null;
+  const allVisible = store
+    .listTasks({ includeDone: true, includeArchived: false })
+    .filter((item) => item && !item.archivedAt && !item.deletedAt);
+  const hierarchyCtx = buildTaskHierarchyContext(allVisible);
+  const dto = normalizeRecordForViewer('task', task, effLang, null, hierarchyCtx);
+
+  let parentTask = null;
+  if (task.parentUid) {
+    const parentRec = hierarchyCtx.byUid.get(task.parentUid) || store.getTask(task.parentUid);
+    if (parentRec && !parentRec.deletedAt) {
+      const pStatus = normalizeTaskStatus(parentRec.status);
+      parentTask = {
+        uid: parentRec.uid,
+        code: parentRec.code,
+        title: parentRec.title,
+        status: pStatus,
+        statusLabel: toDisplayStatus(pStatus, effLang),
+      };
+      if (!dto.parentCode) dto.parentCode = parentRec.code;
+      if (!dto.parentTitle) dto.parentTitle = parentRec.title;
+    }
+  }
+
+  const subtasks = (hierarchyCtx.childrenByParentUid.get(task.uid) || []).map((child) =>
+    normalizeRecordForViewer('task', child, effLang, null, hierarchyCtx)
+  );
+
+  return {
+    ...dto,
+    parentTask,
+    subtasks,
+  };
+}
+
 /**
- * Fetches a single normalized record detail by kind and UID/code/prefix.
+ * Fetches a single normalized record detail by kind and UID/code/prefix (with optional global fallback).
  */
-function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', lang = null } = {}) {
+function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', scope = 'auto', lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const targetId = String(idOrCode || '').trim();
   if (!targetId) return null;
 
   const normKind = String(kind || '').trim().toLowerCase() || detectKindFromCode(targetId);
+  const normScope = String(scope || 'auto').trim().toLowerCase() || 'auto';
+  const allowGlobal = shouldAllowImplicitGlobalFallback(resolvedRoot);
+
+  if (normScope === 'global') {
+    if (!allowGlobal) return null;
+    const gs = openGlobalStore({ lang: effLang });
+    try {
+      const pat = gs.getPattern(targetId);
+      return pat
+        ? normalizeRecordForViewer('pattern', pat, effLang, {
+            source: 'global',
+            projectId: 'global',
+            projectName: 'global',
+            projectPath: gs.globalDir,
+          })
+        : null;
+    } finally {
+      gs.close();
+    }
+  }
+
   const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
   try {
     if (normKind === 'task' || normKind === 'tasks') {
-      return normalizeRecordForViewer('task', store.getTask(targetId), effLang);
+      return buildViewerTaskDetail(store, store.getTask(targetId), effLang);
     }
     if (normKind === 'pattern' || normKind === 'patterns') {
-      return normalizeRecordForViewer('pattern', store.getPattern(targetId), effLang);
+      const projPat = store.getPattern(targetId);
+      if (projPat) return normalizeRecordForViewer('pattern', projPat, effLang);
+      if (normScope !== 'project' && allowGlobal) {
+        const gs = openGlobalStore({ lang: effLang });
+        try {
+          const gPat = gs.getPattern(targetId);
+          if (gPat) {
+            return normalizeRecordForViewer('pattern', gPat, effLang, {
+              source: 'global',
+              projectId: 'global',
+              projectName: 'global',
+              projectPath: gs.globalDir,
+            });
+          }
+        } finally {
+          gs.close();
+        }
+      }
+      return null;
     }
     if (normKind === 'adr' || normKind === 'adrs') {
       return normalizeRecordForViewer('adr', store.getAdr(targetId), effLang);
     }
 
     const task = store.getTask(targetId);
-    if (task) return normalizeRecordForViewer('task', task, effLang);
+    if (task) return buildViewerTaskDetail(store, task, effLang);
     const pattern = store.getPattern(targetId);
     if (pattern) return normalizeRecordForViewer('pattern', pattern, effLang);
     const adr = store.getAdr(targetId);
     if (adr) return normalizeRecordForViewer('adr', adr, effLang);
+
+    if (normScope !== 'project' && allowGlobal) {
+      const gs = openGlobalStore({ lang: effLang });
+      try {
+        const gPat = gs.getPattern(targetId);
+        if (gPat) {
+          return normalizeRecordForViewer('pattern', gPat, effLang, {
+            source: 'global',
+            projectId: 'global',
+            projectName: 'global',
+            projectPath: gs.globalDir,
+          });
+        }
+      } finally {
+        gs.close();
+      }
+    }
     return null;
   } finally {
     store.close();
@@ -648,7 +1102,7 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
 }
 
 /**
- * Builds an offline snapshot (optionally scrubbed for secrets) containing overview and all tabs.
+ * Builds an offline snapshot (optionally scrubbed for secrets) containing overview, tabs, and global patterns.
  */
 function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
@@ -660,11 +1114,15 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 1000, lang: effLang }).items,
     archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang }).items,
   };
+  const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
+    ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 1000, lang: effLang }).items
+    : [];
 
   if (scrubSecrets === false) {
     return {
       overview,
       tabs: rawTabs,
+      globalPatterns: rawGlobalPatterns,
       scrubbed: false,
       redactedCount: 0,
       redactedTypes: [],
@@ -680,10 +1138,14 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     redactedCount += res.redactedCount;
     res.types.forEach((tp) => typesSet.add(tp));
   }
+  const scrubbedGlobal = scrubRecords(rawGlobalPatterns);
+  redactedCount += scrubbedGlobal.redactedCount;
+  scrubbedGlobal.types.forEach((tp) => typesSet.add(tp));
 
   return {
     overview,
     tabs: scrubbedTabs,
+    globalPatterns: scrubbedGlobal.records,
     scrubbed: true,
     redactedCount,
     redactedTypes: Array.from(typesSet),
@@ -751,7 +1213,21 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
       results: payload.results !== undefined ? payload.results : existing ? existing.results : [],
       targets: payload.targets !== undefined ? payload.targets : existing ? existing.targets : [],
       owner: payload.owner !== undefined ? String(payload.owner) : existing ? existing.owner : '',
+      groupName:
+        payload.groupName !== undefined
+          ? String(payload.groupName).trim()
+          : existing
+            ? existing.groupName
+            : '',
     };
+
+    if (payload.parentUid !== undefined) {
+      input.parentUid = payload.parentUid;
+    } else if (payload.parentCode !== undefined) {
+      input.parentCode = payload.parentCode;
+    } else if (payload.parent !== undefined) {
+      input.parent = payload.parent;
+    }
 
     saved = store.upsertTask(input, { lang: effLang });
   } finally {
@@ -812,6 +1288,9 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   return {
     ok: true,
     deleted: normalizeRecordForViewer('task', deleted, effLang),
+    detachedSubtaskCodes: Array.isArray(deleted && deleted.detachedSubtaskCodes)
+      ? deleted.detachedSubtaskCodes
+      : [],
     notice: getTaskDeleteNonRevertNotice(effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
@@ -859,6 +1338,132 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   return {
     ok: true,
     task: normalizeRecordForViewer('task', completed, effLang),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
+const ACTIVE_COMMIT_LOCKS = new Set();
+
+function normalizeCommitLockKey(resolvedRoot) {
+  return process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
+}
+
+function throwWithStatus(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  throw err;
+}
+
+function assertGitRepoForCommit(resolvedRoot, tr) {
+  const git = checkGitEnvironment(resolvedRoot, { requireVersion: false });
+  if (!git || !git.available || !git.isRepo) {
+    throwWithStatus(tr('viewer.commitNonGitBlocked'), 400);
+  }
+}
+
+function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
+  const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
+  if (!lookupId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+  const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
+  try {
+    const existing = store.getTask(lookupId);
+    if (!existing || existing.deletedAt) {
+      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404);
+    }
+    if (normalizeTaskStatus(existing.status) !== 'ready') {
+      throwWithStatus(
+        tr('viewer.commitNotReady', {
+          code: existing.code,
+          status: toDisplayStatus(existing.status, effLang),
+        }),
+        400
+      );
+    }
+    return existing;
+  } finally {
+    store.close();
+  }
+}
+
+/**
+ * Ready 태스크 커밋 미리보기 (단건 `single` 또는 일괄 `all`). 쓰기 없음.
+ */
+function previewViewerTaskCommit(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const mode = body.mode === 'all' ? 'all' : 'single';
+  assertGitRepoForCommit(resolvedRoot, tr);
+
+  if (mode === 'all') {
+    return previewTaskCommit(resolvedRoot, { mode: 'all', lang: effLang });
+  }
+  const existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
+  const preview = previewTaskCommit(resolvedRoot, {
+    idOrCode: existing.code,
+    mode: 'single',
+    lang: effLang,
+  });
+  return { ...preview, task: normalizeRecordForViewer('task', existing, effLang) };
+}
+
+/**
+ * Ready 태스크 원자적 커밋 + 자동 완료. confirm: true 및 워크스페이스 직렬화 락 필수.
+ */
+function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+  const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const mode = body.mode === 'all' ? 'all' : 'single';
+  assertGitRepoForCommit(resolvedRoot, tr);
+
+  if (body.confirm !== true) {
+    throwWithStatus(tr('viewer.commitConfirmRequired'), 400);
+  }
+
+  let existing = null;
+  if (mode === 'single') {
+    existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
+    if (
+      body.customMessage !== undefined &&
+      body.customMessage !== null &&
+      !String(body.customMessage).trim()
+    ) {
+      throwWithStatus(tr('viewer.commitEmptyMessage'), 400);
+    }
+  }
+
+  const lockKey = normalizeCommitLockKey(resolvedRoot);
+  if (ACTIVE_COMMIT_LOCKS.has(lockKey)) {
+    throwWithStatus(tr('viewer.commitInProgress'), 409);
+  }
+  ACTIVE_COMMIT_LOCKS.add(lockKey);
+  let result;
+  try {
+    result = executeTaskCommit(resolvedRoot, {
+      idOrCode: existing ? existing.code : null,
+      mode,
+      customMessage: mode === 'single' ? body.customMessage : null,
+      lang: effLang,
+    });
+  } finally {
+    ACTIVE_COMMIT_LOCKS.delete(lockKey);
+  }
+
+  if (!result.ok) {
+    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400);
+  }
+  return {
+    ok: true,
+    mode,
+    committed: result.committed || [],
+    preservedFiles: result.preservedFiles || [],
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
 }
@@ -914,7 +1519,9 @@ function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null }
 module.exports = {
   ALLOWED_VIEWER_TABS,
   ALLOWED_TASK_FILTERS,
+  ALLOWED_VIEWER_SCOPES,
   WRITABLE_TASK_STATUSES,
+  normalizeViewerScope,
   normalizeRecordForViewer,
   isAcmWorkspace,
   isIdeInternalOrPluginDir,
@@ -928,5 +1535,7 @@ module.exports = {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
 };

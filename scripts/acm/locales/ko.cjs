@@ -19,19 +19,20 @@ module.exports = {
     unsupportedStorage: '[오류] 지원하지 않는 저장소 방식입니다: "{{storage}}". 지원 방식: sqlite, markdown',
     unsupportedBackupFormat: '[오류] 지원하지 않는 백업 포맷입니다: "{{format}}". 지원 포맷: zip, tar.gz, dir',
     unsupportedBackupTarget: '[오류] 지원하지 않는 백업 저장 위치입니다: "{{target}}". 지원 위치: local, git, both',
+    legacyRuntimeUpdateHint: '[ACM 안내] 이 프로젝트에 구버전 로컬 런타임이 남아 있습니다. "npx agent-context-memory update"를 실행하면 경량 글로벌 모드로 이관됩니다.',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 사용법:
+  acm [명령어] [옵션]
   npx agent-context-memory [명령어] [옵션]
-  npm run acm -- [DB 명령어] [옵션]  (또는: node .agents/acm/runtime/acm-db-cli.cjs [DB 명령어])
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
-  update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 런타임 스크립트(.agents/acm/runtime/**)를 비파괴 업그레이드
+  update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 프로젝트 설정·레거시 자산을 비파괴 업그레이드
   uninstall [경로] [옵션]  지정된 경로(기본값: '.')에서 ACM 자산 및 주입 내용 안전 롤백/제거 (별칭: remove)
   check-git               현재 환경의 Git 설치 유무 및 연동 상태 진단
   status [옵션]           작업 단위 Git 상태 점검 (group-status)
@@ -41,13 +42,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   audit                   원격 브랜치 푸시 전 위생 및 정적 감사 (별칭: audit-push)
   id [task|pattern|adr]   무충돌 6자리 단축 ID 발급 (TSK-XXXXXX / P-XXXXXX / LOG-XXXXXX)
   task [하위명령]         로컬 저장소 태스크 관리 (list, add, update, complete, show, lease)
-  pattern [하위명령]      지식 패턴 관리 (list, add, show)
+  pattern [하위명령]      지식 패턴 관리 (list, add, show, promote, delete; --global)
   adr [하위명령]          아키텍처 결정 기록(ADR) 관리 (list, add, show)
-  search <검색어>         태스크·패턴·ADR 통합 전문 검색
+  search <검색어>         태스크·패턴·ADR 통합 검색 (--all-projects, --global, --include-global 지원)
   migrate [옵션]          sqlite <-> markdown 저장소 양방향 마이그레이션
   export [옵션]           전체 메모리 저장소 JSON, Markdown 또는 정적 HTML 내보내기
   import <파일> [옵션]    JSON 스냅샷을 메모리 저장소로 가져오기
   sync [옵션]             Git orphan 브랜치(acm-memory)와 공유 메모리 동기화
+  mirror [하위명령]       외부 섀도 미러(~/.acm/mirrors/) 관리 및 복구
   cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / local-folder)
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
@@ -63,16 +65,21 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   -l, --lang <en|ko>          설치/실행 언어 지정 (기본값: en)
   --lang=<en|ko>              --lang <en|ko> 와 동일
   --storage=<sqlite|markdown> 초기화 시 저장소 백엔드 지정 (Node >= 22.13 기본값: sqlite)
+  --external-db[=<경로>]      (init/update) SQLite DB를 프로젝트 폴더 외부에 저장 (기본: ~/.acm/projects/<id>/memory.db)
   --markdown-projection       SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
   --non-interactive           init/uninstall/status/pull/resolve 대화형 프롬프트 안전 생략 (ACM_NON_INTERACTIVE=1 / CI=true 감지)
   --dry-run                   실제 조작 없이 결과 미리보기
   --no-backup                 (uninstall 전용) .acm-backup-* 백업 생성 생략
+  --purge-mirror              (uninstall 전용) 외부 섀도 미러(~/.acm/mirrors/<id>)도 함께 삭제
   --backup-format=<포맷>      (uninstall 전용) 백업 포맷: zip(기본값), tar.gz, dir
   --backup-target=<위치>      (uninstall 전용) 백업 저장 위치: local(기본값), git, both
   --backup-branch=<브랜치>    (init/uninstall) 백업용 Git orphan 브랜치 지정 (기본값: acm-backups)
   --backup-remote=<원격>      (init/uninstall) 백업 브랜치 Git 원격 지정 (기본값: origin)
-  --restore-backup[=<대상>]   (init 전용) 기존 백업 복원 (latest, local, git, 파일명 또는 경로)
-  --no-restore-backup         (init 전용) 백업 탐색 및 복원 프롬프트 생략
+  --restore-backup[=<대상>]   (init 전용) 기존 백업 복원 (latest, local, mirror, git, 파일명 또는 경로)
+  --restore-mirror[=<id>]     (init 전용) 외부 섀도 미러(~/.acm/mirrors/)에서 복원
+  --no-restore-backup         (init 전용) 백업/미러 탐색 및 복원 프롬프트 생략
+  --mirror / --no-mirror      (init/update) 외부 섀도 미러 사용 여부 (기본값: 활성)
+  --scrub / --no-scrub        (init/update/sync/mirror/cloud) 민감정보 마스킹(Secret Scrubber) 활성/비활성 지정
   --rule-file=<파일명>        규칙 파일 직접 지정 (쉼표 구분 다중 지정 가능)
   -r <파일명>                 --rule-file 의 축약형
   --agent=<에이전트>          에이전트 프로파일 직접 지정: standard, claude, gemini, cline (쉼표 구분 다중 지정)
@@ -108,10 +115,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --force, -f                 : 이미 존재하는 파일이 있을 경우 강제 덮어쓰기
   --lang=<en|ko>, -l          : 템플릿 및 CLI 언어 지정 (기본값: en)
   --storage=<sqlite|markdown> : 저장소 백엔드 선택 (Node >= 22.13 기본값: sqlite)
+  --external-db[=<경로>]      : SQLite DB를 프로젝트 폴더 외부에 저장 (기본: ~/.acm/projects/<id>/memory.db)
   --markdown-projection       : SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
   --non-interactive           : 대화형 프롬프트 생략 (기본값: en, sqlite, AGENTS.md; ACM_NON_INTERACTIVE=1 / CI=true 지원)
-  --restore-backup[=<대상>]   : 기존 백업에서 복원 (latest, local, git, 파일명 또는 경로)
-  --no-restore-backup         : 백업 자동 탐색 및 복원 프롬프트 건너뛰기
+  --restore-backup[=<대상>]   : 기존 백업에서 복원 (latest, local, mirror, git, 파일명 또는 경로)
+  --restore-mirror[=<id>]     : 외부 섀도 미러(~/.acm/mirrors/)에서 복원
+  --no-restore-backup         : 백업/미러 자동 탐색 및 복원 프롬프트 건너뛰기
+  --mirror / --no-mirror      : 외부 섀도 미러 사용 여부 지정 (기본값: 활성)
+  --scrub / --no-scrub        : 섀도 미러 민감정보 자동 가림 여부 지정 (기본값: --no-scrub)
   --backup-branch=<이름>      : 백업용 Git orphan 브랜치 이름 재정의 (기본값: acm-backups)
   --backup-remote=<이름>      : 백업용 Git 원격 저장소 재정의 (기본값: origin)
   --rule-file=<파일명>        : 규칙을 적용할 대상 파일 직접 지정 (쉼표 구분 다중 지정 가능)
@@ -144,6 +155,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     storageSelected: '선택된 저장소: {{label}}',
     storageFallbackMarkdownWarn: '  [안내] 내장 node:sqlite는 Node.js >= 22.13.0이 필요합니다(현재: {{version}}). markdown 모드로 폴백합니다.',
     storageMigrated: '  [이관] 기존 Markdown 데이터를 SQLite DB로 자동 적재했습니다 (태스크: {{tasks}}, 완료: {{completedTasks}}, 패턴: {{patterns}}, ADR: {{adrs}}).',
+    externalDbMarkdownConflict: '[오류] --external-db 옵션은 --storage=markdown과 함께 사용할 수 없습니다. 외부 DB 경로를 사용하려면 SQLite 저장소를 선택하십시오.',
+    externalDbConfigured: '  [외부 DB] 프로젝트 외부 경로에 SQLite 저장소를 설정했습니다: {{path}}',
+    externalDbReconnected: '  [외부 DB] 기존 외부 SQLite 데이터베이스에 다시 연결했습니다: {{path}}',
+    externalDbMigrated: '  [외부 DB] SQLite 데이터베이스를 이관했습니다 {{from}} -> {{to}} (태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}).',
     backupPromptMessage: '기존 ACM 백업이 감지되었습니다. 복원하시겠습니까?',
     backupOptionRestoreLabel: '{{name}} 복원',
     backupOptionRestoreHint: '{{source}} | {{format}} | {{size}} | {{date}}',
@@ -151,13 +166,17 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     backupOptionFreshHint: '이전 메모리를 복원하지 않고 새 템플릿으로 설치합니다',
     backupPromptFallback: '  기존 백업이 발견되었습니다:\n{{list}}\n  복원할 백업을 선택하세요 [1-{{count}}] (신규 설치: 0, 기본값: 1): ',
     backupSourceLocal: '로컬',
+    backupSourceMirror: '외부 섀도 미러 (~/.acm/mirrors)',
     backupSourceGit: 'Git: {{branch}}',
     backupSelected: '선택된 복원 백업: {{name}} ({{source}})',
     backupRestored: '  [복원] {{name}} ({{source}})에서 {{count}}개 파일을 복원했습니다.',
+    mirrorRestored: '  [미러 복원] 외부 섀도 미러({{projectId}})에서 복원 완료: 태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}.',
+    mirrorSeeded: '  [미러 시딩] 최초 외부 섀도 미러 생성 완료 ({{projectId}}) -> {{dir}}',
     backupDetectedHint: '  [안내] ACM 백업 {{count}}건이 감지되었습니다 (최신: {{name}}, {{source}}). 복원하려면 --restore-backup 옵션을 함께 실행하세요.',
     backupNotFound: '지정한 복원 대상 백업을 찾을 수 없습니다: "{{spec}}"',
     backupInvalid: '유효하지 않거나 손상된 백업 "{{name}}": {{detail}}',
     summaryBackupRestored: '백업 복원 완료: {{name}} ({{source}}, {{count}}개 파일)',
+    summaryMirrorRestored: '섀도 미러 복원 완료: {{projectId}} (태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}})',
     targetAndMode: '대상 경로: {{targetDir}}\n모드: {{mode}}',
     modeForce: '강제 덮어쓰기 (--force)',
     modeSafe: '안전 보존 모드',
@@ -218,19 +237,40 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gitignoreAppended: '  [동기화] .gitignore ({{entries}} 등록 추가)',
     nextCd: '대상 프로젝트 이동: cd "{{dir}}"',
     nextTask: '작업 기억 정본 확인: .agents/acm/task/task.md',
-    nextDbTip: '로컬 메모리 DB 관리: npm run acm -- task list / npm run acm -- search "<검색어>" (Markdown 내보내기: npm run acm -- export --format=md)',
+    nextDbTip: '로컬 메모리 DB 관리: acm task list / acm search "<검색어>" (Markdown 내보내기: acm export --format=md)',
     nextRules: '거버넌스 규칙 점검: {{files}} 및 .agents/acm/ACM_GOVERNANCE.md',
-    nextGitStatus: '작업 단위 커밋 상태 확인: npm run acm:status',
+    nextGitStatus: '작업 단위 커밋 상태 확인: acm status',
     nextNonGitNote: '[주의] Git 미설치 환경이므로 Git 커밋 도구는 제한 모드입니다.',
     postinstallStart: '\n[ACM postinstall] 호스트 프로젝트 감지에 따른 자동 초기화를 시작합니다...',
     postinstallWarn: '[ACM postinstall 경고] 자동 초기화 중 예외가 발생하여 건너뜁니다: {{message}}',
     postinstallUpgradeStart: '\n[ACM postinstall] 호스트 ACM 런타임 비파괴 자동 업그레이드를 시작합니다 ({{from}} -> {{to}})...',
     postinstallUpgradeDone: '[ACM postinstall] 런타임 업그레이드 완료: 갱신 {{overwritten}}건 / 신규 {{created}}건 / 보존 {{skipped}}건.',
-    updateStart: '[ACM 업데이트] {{dir}} 런타임 스크립트 업그레이드 중 ({{from}} -> {{to}})...',
-    updateDone: '[ACM 업데이트] v{{to}} 업그레이드 완료: 신규 {{created}}건 / 갱신 {{overwritten}}건 / 보존 {{skipped}}건.',
+    updateStart: '[ACM 업데이트] {{dir}} 프로젝트 ACM 설정 업그레이드 중 ({{from}} -> {{to}})...',
+    updateDone: '[ACM 업데이트] v{{to}} (글로벌 엔진 모드) 업그레이드 완료: 구 런타임 {{removedRuntime}}건 정리 / 구 스크립트 {{removedScripts}}건 제거 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
     selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
+    updateCancelled: '[취소] ACM 업데이트를 취소했습니다. 기존 프로젝트 파일은 그대로 유지됩니다.',
+    mirrorPromptMessage: '외부 섀도 미러 백업 정책(~/.acm/mirrors/)을 선택하세요:',
+    mirrorOptionRawLabel: '외부 미러 자동 백업 사용 - 원문 그대로 보관 (권장)',
+    mirrorOptionRawHint: '폴더 삭제 시 100% 원문 복구 및 전 프로젝트 통합 검색 지원',
+    mirrorOptionScrubLabel: '외부 미러 자동 백업 사용 - 비밀번호·API 키 자동 가림',
+    mirrorOptionScrubHint: '미러 사본에서 인증 키 문자열을 자동 마스킹',
+    mirrorOptionDisabledLabel: '외부 미러 사용 안 함',
+    mirrorOptionDisabledHint: '현재 프로젝트 폴더 내부에만 메모리 저장',
+    mirrorPromptFallback: '\n[ACM 업데이트] 외부 섀도 미러 백업 정책 (~/.acm/mirrors/):\n  1) 사용 - 원문 그대로 보관 (권장)\n  2) 사용 - 비밀번호·API 키 자동 가림\n  3) 외부 미러 사용 안 함\n선택 [1-3, 기본값 1]: ',
+    updateCleanupPreviewHeader: '\n[ACM 업데이트] 구버전 로컬 런타임 이관 요약 (기존 데이터 및 [보존] 파일은 100% 유지됩니다):',
+    updateCleanupPreviewRuntime: '  - 구 로컬 복사 런타임 파일 정리 : {{count}}개 파일',
+    updateCleanupPreviewPkg: '  - package.json 내 미수정 구 스크립트 정리 : {{keys}}',
+    updateCleanupPreviewMcp: '  - 로컬 경로 MCP/Hook 설정 글로벌(npx) 자동 전환 : {{files}}',
+    updateCleanupPreviewV1: '  - 초기 v1 .agents/ 구조를 .agents/acm/ 구조로 승격 이관',
+    updateCleanupConfirmMessage: '위 레거시 정리 및 글로벌 모드 전환을 일괄 적용할까요?',
+    updateCleanupConfirmFallback: '위 레거시 정리 및 글로벌 모드 전환을 일괄 적용할까요? [Y/n]: ',
+    legacyRuntimePruned: '  [정리] .agents/acm/runtime/ 하위 구 로컬 런타임 파일 {{count}}개를 제거했습니다.',
+    legacyPkgPruned: '  [정리] package.json 내 미수정 구 ACM 스크립트 {{count}}개를 제거했습니다.',
+    localMcpMigrated: '  [전환] {{file}} 내 로컬 런타임 참조를 표준 글로벌/npx 명령으로 전환했습니다 (백업 생성됨).',
+    customRuleLegacyPathHint: '  [안내] 사용자 수정 규칙 파일 {{file}} ({{line}}행)에 구 로컬 런타임 경로 참조가 남아 있습니다. "acm <cmd>" 형식으로 변경을 권장합니다.',
+    v1Promoted: '  [이관] 초기 v1 .agents/ 메모리 자산을 격리된 .agents/acm/ 경로로 승격 이관했습니다.',
   },
 
   uninstall: {
@@ -246,6 +286,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --non-interactive        : 프롬프트 안전 생략 (기본 백업 수행 및 수정된 규칙 블록 보존)
   --force, -f              : 대화형 확인 프롬프트 생략 및 수정된 규칙 블록까지 강제 제거
   --no-backup              : .acm-backup-* 백업 생성 건너뛰기
+  --purge-mirror           : 외부 섀도 미러(~/.acm/mirrors/<projectId>/)도 함께 삭제
   --backup-format=<포맷>   : 백업 포맷: zip(기본값), tar.gz, dir
   --backup-target=<위치>   : 백업 저장 위치: local(기본값), git, both
   --backup-branch=<이름>   : 백업용 Git orphan 브랜치 이름 (기본값: acm-backups)
@@ -339,6 +380,12 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     doneDryRun2: '  실제 파일은 변경되지 않았습니다.',
     doneReal: '  Agent Context Memory 제거 및 롤백이 완료되었습니다.',
     backupListHeader: '보관된 백업 목록:',
+    purgeMirrorPrompt: '외부 섀도 미러({{projectId}}, {{dir}})도 함께 삭제하시겠습니까?',
+    purgeMirrorFallback: '외부 섀도 미러({{projectId}}, {{dir}})도 함께 삭제하시겠습니까? (y/N): ',
+    dryMirrorPurge: '  [미리보기] 외부 섀도 미러 삭제 예정: {{projectId}} ({{dir}})',
+    mirrorPurged: '  [미러 삭제] 외부 섀도 미러를 영구 삭제했습니다: {{projectId}} ({{dir}})',
+    mirrorPreserved: '  [미러 보존] 외부 섀도 미러를 보존했습니다: {{projectId}} ({{dir}}). 복원: `acm init --restore-mirror` / 삭제: `--purge-mirror`',
+    mirrorNotFound: '  [미러 안내] 이 프로젝트에 해당하는 외부 섀도 미러가 없습니다.',
   },
 
   rules: {
@@ -382,6 +429,13 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     autoFallbackUnreadable: '  [자동 폴백] 비대화형 환경에서 디렉터리를 탐색할 수 없어 AGENTS.md에 열람 포인터를 적용합니다.',
     ruleCreated: '  [규칙 생성] {{file}} (Agent Context Memory 거버넌스 주입)',
     ruleSynced: '  [규칙 동기화] {{file}} (기존 내용 보존 및 거버넌스 갱신)',
+    langDriftWarn: '[경고] 규칙 파일 언어가 config.json(language: {{lang}})과 다릅니다:',
+    langDriftItem: '{{file}} ({{part}}): {{lang}}',
+    langDriftPart_pointer: '진입 포인터',
+    langDriftPart_governance: '상단 규칙 블록',
+    langDriftPart_spec: '하단 Canonical Spec',
+    langDriftPart_meta: 'language 항목',
+    langDriftFix: '  동기화: {{command}} (또는 `acm update`)',
   },
 
   checkGit: {
@@ -671,6 +725,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     hygienePauseFirstHint:
       '("{{status}}" 상태는 직접 삭제 불가 — 삭제하려면 먼저 보류/대기로 전환하십시오.)',
     taskNotFound: '태스크를 찾을 수 없습니다: {{id}}',
+    parentTaskNotFound: '상위 태스크를 찾을 수 없거나 삭제되었습니다: {{id}}',
+    parentSelfReference: '태스크 {{code}}는 자기 자신을 상위 태스크로 지정할 수 없습니다.',
+    parentMaxDepthExceeded:
+      '{{code}}는 이미 서브태스크이므로 하위에 다시 중첩할 수 없습니다 (1단계 부모-서브태스크 계층만 지원).',
+    parentHasChildrenCannotNest:
+      '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
+    taskDeleteActiveSubtasksBlocked:
+      '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
     leaseTaskNotFoundRelease: 'Lease를 해제할 태스크를 찾을 수 없습니다: {{id}}',
@@ -700,6 +762,7 @@ ACM 메모리 DB CLI
   export [--format=json|md] [--out=<경로>]           메모리 저장소 스냅샷 내보내기
   import <파일> [--strategy=merge|skip|replace]        스냅샷을 메모리 저장소로 가져오기
   sync [--pull|--push|--status] [--dry-run]          Git orphan 브랜치를 통한 공유 메모리 동기화
+  mirror [status|list|sync|restore|purge]            외부 섀도 미러(~/.acm/mirrors/) 관리
   compact [--dry-run] [--days=N]                     오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
   config [show|get|set]                              .agents/acm/config.json 설정 조회 및 변경
   stats [--json]                                     DB 건수, 용량 및 보존 설정 현황 출력
@@ -713,10 +776,10 @@ ACM 메모리 DB CLI
 사용법: acm task <하위명령> [옵션]
 
 하위명령:
-  list [--status=todo|in_progress|ready|done|paused] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
-  add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -729,9 +792,11 @@ ACM 메모리 DB CLI
 사용법: acm pattern <하위명령> [옵션]
 
 하위명령:
-  list [--category=...] [--include-superseded] [--json]
-  show <idOrCode> [--json]
-  add [제목] [--title=...] [--category=...] [--summary=...] [--symptom=...] [--solution=...] [--file=...] [--tag=...] [--supersedes=<uid|code>] [--author=...] [--stdin] [--json]
+  list [--category=...] [--scope=project|global|all] [--global] [--include-global] [--all-projects] [--include-superseded] [--json]
+  show <idOrCode> [--scope=auto|project|global] [--global] [--json]
+  add [제목] [--scope=shared|local|global] [--global] [--title=...] [--category=...] [--summary=...] [--symptom=...] [--solution=...] [--file=...] [--tag=...] [--supersedes=<uid|code>] [--author=...] [--stdin] [--json]
+  promote <idOrCode> [--supersedes=<uid|code>] [--author=...] [--json]
+  delete <idOrCode> --global [-y|--yes] [--json]   (별칭: rm, remove)
 `,
     adrHelp: `
 사용법: acm adr <하위명령> [옵션]
@@ -754,10 +819,15 @@ ACM 메모리 DB CLI
 사용법: acm search <검색어> [옵션]
 
 옵션:
-  --kind=all|task|pattern|adr   엔티티 유형 필터 (기본값: all)
-  --limit=10                    최대 결과 수
-  --budget=0                    토큰 예산 상한 (0 = 무제한)
-  --json                        JSON 형식으로 출력
+  --kind=all|task|pattern|adr      엔티티 유형 필터 (기본값: all)
+  --scope=project|global|all       검색 범위 (기본값: project)
+  --all-projects                   현재 프로젝트 + ~/.acm/global/ + ~/.acm/mirrors/* 통합 검색
+  --global                         ~/.acm/global/ 전역 공통 패턴만 검색
+  --include-global                 현재 프로젝트 검색에 ~/.acm/global/ 포함
+  --project=<idOrName>             전 프로젝트 검색 시 특정 프로젝트 ID 또는 이름으로 필터
+  --limit=10                       최대 결과 수
+  --budget=0                       토큰 예산 상한 (0 = 무제한)
+  --json                           JSON 형식으로 출력
 `,
     migrateHelp: `
 사용법: acm migrate --to=<sqlite|markdown> [옵션]
@@ -798,8 +868,13 @@ ACM 메모리 DB CLI
     noResults: '(일치하는 레코드가 없습니다.)',
     taskListHeader: '[태스크] ({{provider}}) - 총 {{count}}건:',
     patternListHeader: '[패턴] ({{provider}}) - 총 {{count}}건:',
+    patternListGlobalHeader: '[전역 패턴] ({{provider}}) - 총 {{count}}건:',
+    patternListAllHeader: '[패턴] (범위={{scope}}) - 총 {{count}}건:',
     adrListHeader: '[ADR] ({{provider}}) - 총 {{count}}건:',
     searchHeader: '[검색: "{{query}}"] - {{count}}건 일치:',
+    searchScopeHeader: '[검색: "{{query}}"] (범위={{scope}}) - {{count}}건 일치:',
+    invalidScope: '[오류] 유효하지 않은 scope 값입니다: "{{scope}}".',
+    invalidSearchScope: '[오류] 유효하지 않은 검색 범위입니다: "{{scope}}". project, global, all 중 하나를 지정하십시오.',
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
@@ -807,6 +882,8 @@ ACM 메모리 DB CLI
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
     taskDeleteConfirmHeader: '[태스크 삭제 재확인] {{code}}: {{title}} [{{status}}]',
+    taskDeleteDetachNotice:
+      '안내: 이 상위 태스크에 연결된 서브태스크 {{count}}건은 함께 삭제되지 않고 독립 태스크로 전환됩니다.',
     taskDeleteConfirmPrompt: '이 ACM 태스크 기록을 삭제하시겠습니까? (y/N): ',
     taskDeleteNeedsYes:
       '[재확인 필요] {{code}}({{title}}) 삭제를 확정하려면 --yes(-y) 옵션을 함께 지정하십시오. 안내: ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.',
@@ -821,6 +898,13 @@ ACM 메모리 DB CLI
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
     patternSaved: '[패턴 저장] {{code}} (v{{version}}): {{title}}',
+    patternSavedGlobal: '[전역 패턴 저장] {{code}} (v{{version}}): {{title}} ({{path}})',
+    patternPromoted: '[패턴 전역 승격] {{fromCode}} -> {{code}}: {{title}} ({{path}})',
+    patternDeleteGlobalOnly: '[오류] 패턴 삭제는 전역 패턴(--global 또는 --scope=global)에서만 지원됩니다.',
+    patternDeleteConfirmPrompt: '~/.acm/global/에서 이 전역 패턴을 삭제하시겠습니까? (y/N): ',
+    patternDeleteNeedsYes: '[재확인 필요] 전역 패턴 {{code}}({{title}}) 삭제를 확정하려면 --yes(-y) 옵션을 함께 지정하십시오.',
+    patternDeleteCancelled: '[취소] 전역 패턴 삭제가 취소되었습니다: {{code}}',
+    patternDeletedGlobal: '[전역 패턴 삭제] {{code}}: {{title}}',
     adrSaved: '[ADR 저장] {{code}} [{{date}}]: {{title}}',
     migrateDryRun: '[미리보기] 마이그레이션 예정 ({{from}} -> {{to}}): 태스크={{tasks}}, 완료={{completedTasks}}, 패턴={{patterns}}, ADR={{adrs}}',
     migrateDone: '[이관 완료] 저장소가 "{{to}}"(으)로 전환되었습니다: 태스크={{tasks}}, 완료={{completedTasks}}, 패턴={{patterns}}, ADR={{adrs}}',
@@ -839,6 +923,7 @@ ACM 메모리 DB CLI
   --dry-run              실제 커밋/DB 변경 없이 병합·마스킹 예정 건수만 미리보기
   --branch=<이름>        동기화 대상 브랜치 지정 (기본값: acm-memory)
   --remote=<이름>        원격 저장소 지정 (기본값: origin)
+  --scrub                이번 실행에 아웃바운드 Secret Scrubber 강제 활성화
   --no-scrub             아웃바운드 Secret Scrubber 비활성화 (비권장)
   --json                 JSON 형식으로 출력
 `,
@@ -865,13 +950,31 @@ ACM 메모리 DB CLI
 
 하위명령:
   show                        현재 설정 전체 보기 (기본값)
-  get <key>                   특정 설정 값 조회 (예: retention.doneTaskFtsDays)
+  get <key>                   특정 설정 값 조회 (예: retention.doneTaskFtsDays, language)
   set <key> <value>           .agents/acm/config.json 설정 값 변경
-                              변경 가능 키: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
-                              retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.markdownProjection,
+                              변경 가능 키: language, retention.doneTaskFtsDays,
+                              retention.doneTaskProjectionLimit, retention.syncLogMaxRows,
+                              retention.stalePatternDays, retention.tombstoneRetentionDays,
+                              storage.dbPath, storage.markdownProjection, sync.autoScrub,
+                              mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
                               viewer.autoRefreshIntervalSec
+  set language <en|ko>        언어 전환: 수정되지 않은 ACM 규칙 블록, meta.json, task.md 투영만
+                              다시 동기화 (메모리 데이터는 번역·변경하지 않음)
+  --dry-run                   (set language) 파일을 쓰지 않고 변경/유지 대상만 미리 보기
   --json                      JSON 형식으로 출력
+`,
+    mirrorHelp: `
+사용법: acm mirror <하위명령> [옵션]
+
+하위명령:
+  status                        현재 프로젝트의 섀도 미러 상태 조회 (기본값)
+  list                          ~/.acm/mirrors/ 전체 프로젝트 미러 목록 조회
+  sync [--scrub|--no-scrub]     즉시 섀도 미러 스냅샷 기록 (별칭: now, backup)
+  restore [projectId]           섀도 미러 스냅샷을 현재 프로젝트로 복원
+                                옵션: --project=<id>, --history=<파일명>, --strategy=merge|skip|replace, --dry-run
+  purge [projectId]             프로젝트 섀도 미러 영구 삭제
+                                옵션: --project=<id>, --all, -y|--yes, --dry-run
+  --json                        JSON 형식으로 출력
 `,
     statsHelp: `
 사용법: acm stats [옵션]
@@ -889,11 +992,44 @@ ACM 메모리 DB CLI
     configInvalidValue: '[오류] "{{key}}"에 대한 잘못된 설정 값입니다: "{{value}}"',
     configImmutableOrUnknown: '[오류] 알 수 없거나 읽기 전용 설정 키입니다: "{{key}}"',
     configUpdated: '[설정 변경] {{key}} = {{value}}',
+    configLanguageDryRun: '[미리 보기] language: {{from}} -> {{to}} (파일 변경 없음)',
+    configLanguageMeta: '  [meta.json] language: {{from}} -> {{to}}',
+    configLanguageWillUpdate: '  변경 예정: {{files}}',
+    configLanguageWillKeep: '  유지 예정 (사용자 수정됨): {{files}}',
+    configLanguageRulesSynced: '  [규칙 동기화] {{files}}',
+    configLanguageRulesPreserved: '  [유지: 사용자 수정됨] {{files}}',
+    configLanguageProjectionPlanned: '  task.md 투영을 "{{lang}}"(으)로 다시 생성할 예정',
+    configLanguageProjection: '  [투영] task.md를 "{{lang}}"(으)로 다시 생성함',
+    configLanguageSelfRepo:
+      '  [건너뜀] ACM 패키지 저장소로 감지되어 규칙 파일은 변경하지 않음 (config.json만 변경).',
+    configLanguageEnvOverride:
+      '  [경고] 실행 시 ACM_LANG={{env}}가 config.language보다 우선 적용됩니다. "{{lang}}"을(를) 쓰려면 ACM_LANG을 해제하세요.',
+    externalDbSqliteOnly: '[오류] storage.dbPath는 storage.provider가 "sqlite"일 때만 변경할 수 있습니다.',
+    configDbPathMigrated: '  [DB 이관] {{from}} -> {{to}} (태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}})',
     statsHeader: '[ACM 현황] 저장소={{provider}} 스키마=v{{schemaVersion}} DB크기={{size}}',
+    statsExternalDb: '  DB 경로  : {{path}} (외부 저장소)',
     statsTasks: '  태스크   : 전체={{total}}, 활성={{active}}, 대기={{ready}}, 완료={{done}}, 아카이브={{archived}}',
     statsPatterns: '  패턴     : 전체={{total}}, 활성={{active}}, 대체됨={{superseded}}, 아카이브={{archived}}',
     statsAdrs: '  ADR      : 전체={{total}} | sync_log={{syncLogs}}',
+    statsGlobal: '  전역패턴 : 전체={{total}}, 활성={{active}} ({{path}})',
     statsRetention: '  보존정책 : doneTaskFtsDays={{doneTaskFtsDays}}, doneTaskProjectionLimit={{doneTaskProjectionLimit}}, syncLogMaxRows={{syncLogMaxRows}}',
+    mirrorStatusHeader: '[섀도 미러] projectId={{projectId}} enabled={{enabled}} autoScrub={{autoScrub}}',
+    mirrorStatusMissing: '(이 프로젝트에 아직 생성된 섀도 미러 스냅샷이 없습니다.)',
+    mirrorListHeader: '[섀도 미러 목록] ({{dir}}) - 총 {{count}}개 프로젝트:',
+    mirrorSyncDone: '[미러 동기화 완료] {{projectId}} -> {{dir}} (태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}, 마스킹={{scrubbed}})',
+    mirrorSyncUnchanged: '[미러 최신 상태] {{projectId}} ({{dir}}) 스냅샷이 이미 최신입니다.',
+    mirrorSyncSkipped: '[미러 동기화 건너뜀] 사유: {{reason}}',
+    mirrorSyncScrubWarn: '[Secret Scrubber] 미러 사본에서 민감정보 {{count}}건을 자동 마스킹했습니다 ({{types}}).',
+    mirrorRestoreDone: '[미러 복원 완료] {{projectId}} (전략={{strategy}}): 태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}',
+    mirrorRestoreDryRun: '[미리보기] 미러 복원 예정 {{projectId}} (전략={{strategy}}): 태스크={{tasks}}, 패턴={{patterns}}, ADR={{adrs}}',
+    mirrorRestoreHistoryNotice: '  [이력 폴백] 주 스냅샷을 읽을 수 없거나 손상되어 이력 스냅샷({{file}})으로 자동 복구했습니다.',
+    mirrorPurgeDone: '[미러 삭제 완료] {{projectId}} 제거됨 ({{dir}}, 확보 {{size}})',
+    mirrorPurgeDryRun: '[미리보기] 미러 삭제 예정: {{projectId}} ({{dir}}, {{size}})',
+    mirrorPurgeAllDone: '[전체 미러 삭제 완료] {{count}}개 프로젝트 미러 삭제됨 (확보 {{size}})',
+    mirrorPurgeConfirmPrompt: '이 외부 섀도 미러를 영구 삭제하시겠습니까? (y/N): ',
+    mirrorPurgeNeedsYes: '[재확인 필요] 섀도 미러를 영구 삭제하려면 --yes (-y) 또는 --force (-f) 옵션을 함께 지정하십시오.',
+    mirrorPurgeCancelled: '[취소] 섀도 미러 삭제가 취소되었습니다.',
+    mirrorNotFound: '[미러 안내] "{{id}}"에 해당하는 섀도 미러를 찾을 수 없습니다.',
   },
 
   mcp: {
@@ -933,6 +1069,11 @@ ACM Stdio MCP 서버
 옵션:
   --tab=<tasks|patterns|adrs|archive>  조회할 탭 선택 (기본값: tasks)
   --status=<all|active|ready|done|...> 태스크 상태 필터 (기본값: all)
+  --scope=<project|global|all|all-projects>  패턴/검색 범위 (기본값: project)
+  --global                             --scope=global 축약 (전역 공통 패턴만)
+  --include-global                     --scope=all 축약 (현재 프로젝트 + ~/.acm/global/)
+  --all-projects                       --scope=all_projects 축약 (+ ~/.acm/mirrors/*)
+  --project=<idOrName>                 전 프로젝트 검색 시 특정 projectId/이름 필터
   --search=<검색어>, -q <검색어>       저장소 내 키워드 검색
   --id=<코드|UID>                      단일 레코드 상세 조회
   --limit=<N>                          최대 표시 건수 (기본값: 50)
@@ -953,8 +1094,9 @@ ACM Stdio MCP 서버
 `,
     invalidTab: '[오류] 잘못된 뷰어 탭입니다: "{{tab}}". tasks, patterns, adrs, archive 중 하나를 지정하십시오.',
     invalidStatus: '[오류] 잘못된 태스크 상태 필터 또는 값입니다: "{{status}}".',
+    invalidScope: '[오류] 잘못된 뷰어 범위입니다: "{{scope}}". project, global, all, all_projects 중 하나를 지정하십시오.',
     invalidPort: '[오류] 잘못된 포트 번호입니다: "{{port}}". 0에서 65535 사이의 정수를 지정하십시오.',
-    doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(npm run acm:commit)을 사용하십시오.',
+    doneTransitionBlocked: '[오류] 뷰어에서는 태스크를 직접 "done" 상태로 전환할 수 없습니다. 명시적 Git 커밋(acm commit)을 사용하십시오.',
     doneTaskImmutable: '[오류] 이미 완료된 태스크({{code}})는 뷰어에서 수정할 수 없습니다.',
     readOnlyBlocked: '[오류] 뷰어가 읽기 전용(--read-only) 모드로 실행 중입니다.',
     uninitializedWorkspaceBlocked:
@@ -964,6 +1106,16 @@ ACM Stdio MCP 서버
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
+    commitConfirmRequired:
+      '[오류] 뷰어에서 커밋을 실행하려면 명시적 재확인(confirm: true)이 필요합니다.',
+    commitNonGitBlocked:
+      '[오류] Git 저장소가 아닌 워크스페이스에서는 커밋을 실행할 수 없습니다.',
+    commitNotReady:
+      '[오류] 태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitInProgress:
+      '[오류] 이 워크스페이스에서 다른 커밋이 이미 실행 중입니다. 잠시 후 다시 시도하세요.',
+    commitEmptyMessage: '[오류] 커밋 메시지는 비어 있을 수 없습니다.',
+    commitFailed: '[오류] 커밋 실패: {{detail}}',
     nonTtyFallback: '[안내] 비대화형 터미널이 감지되어 TUI 대신 정적 뷰어 출력을 표시합니다.',
     clackUnavailableFallback:
       '[안내] 현재 환경에서 @clack/prompts를 불러올 수 없어 대화형 TUI 대신 정적 뷰어 출력을 표시합니다.',
@@ -996,6 +1148,7 @@ setup 옵션:
   --project-id=<ID>         자동 생성되는 프로젝트 식별자 직접 지정
   --include-custom-config   ACM 기본 자산 외 프로젝트별 커스텀 규칙/스킬/에이전트 설정도 함께 동기화
   --no-custom-config        프로젝트별 커스텀 설정 제외 (기본값)
+  --scrub                   업로드 전 민감정보 마스킹(Secret Scrubber) 활성화
   --no-scrub                업로드 전 민감정보 마스킹(Secret Scrubber) 비활성화 (기본: 활성)
   --non-interactive         프롬프트 없이 비대화형 실행
   --dry-run                 원격/로컬 변경 없이 미리보기

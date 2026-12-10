@@ -34,7 +34,11 @@ const {
   toDisplayStatus,
 } = require('./storage/id-utils.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
-const { isInteractiveTerminal } = require('./sync-agent-rules.cjs');
+const {
+  isInteractiveTerminal,
+  detectRuleLanguageDrift,
+  formatRuleLanguageDrift,
+} = require('./sync-agent-rules.cjs');
 
 const BULLET_TASK_HEADER_RE = new RegExp(
   `^-\\s*\\[([^\\]]*)\\]\\s*\\*\\*(?:(${TASK_ID_REGEX_SOURCE})[\\.:]\\s*)(.+?)\\*\\*`,
@@ -114,21 +118,104 @@ function resolveGitSubdirPrefix(gitToplevel, rootDir) {
   return rel.replace(/\/+$/, '');
 }
 
-const ROOT_DIR = resolveProjectRoot();
-const GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
-const GIT_SUBDIR_PREFIX = resolveGitSubdirPrefix(GIT_TOPLEVEL, ROOT_DIR);
-const ACTIVE_LANG = resolveLanguage(ROOT_DIR, parseLangFlag(process.argv.slice(2)).lang);
-const tr = createTranslator(ACTIVE_LANG);
+let _cachedPatterns = null;
+let ROOT_DIR;
+let GIT_TOPLEVEL;
+let GIT_SUBDIR_PREFIX;
+let ACTIVE_LANG;
+let tr;
+let TASK_FILE;
+let TASK_COMPLETED_FILE;
+let CHANGELOG_FILE;
+let PATTERNS_INDEX_FILE;
+let PATTERNS_DIR;
 
-const {
-  taskFile: TASK_FILE,
-  completedFile: TASK_COMPLETED_FILE,
-} = resolveTaskFiles(ROOT_DIR);
-const {
-  changelogFile: CHANGELOG_FILE,
-  patternsIndexFile: PATTERNS_INDEX_FILE,
-  patternsDir: PATTERNS_DIR,
-} = resolveMemoryFiles(ROOT_DIR);
+// 출력 채널: CLI 모드는 console, 프로그래매틱(silent) 모드는 내부 버퍼로 수집한다.
+const out = {
+  silent: false,
+  logs: [],
+  warnings: [],
+  errors: [],
+  log(msg) {
+    if (this.silent) this.logs.push(String(msg));
+    else console.log(msg);
+  },
+  warn(...args) {
+    if (this.silent) this.warnings.push(args.map(String).join(' '));
+    else console.warn(...args);
+  },
+  error(msg) {
+    if (this.silent) this.errors.push(String(msg));
+    else console.error(msg);
+  },
+};
+
+function gitStdio() {
+  return out.silent ? ['ignore', 'pipe', 'pipe'] : 'inherit';
+}
+
+function spawnDetail(res) {
+  if (!out.silent || !res) return '';
+  const detail = String(res.stderr || res.stdout || '').trim();
+  return detail ? '\n' + detail : '';
+}
+
+/**
+ * 모듈 전역 컨텍스트(루트 경로, 언어, 파일 경로)를 지정 workspace 기준으로 초기화한다.
+ */
+function initContext(rootDir, { lang = null, silent = false } = {}) {
+  ROOT_DIR = path.resolve(rootDir);
+  GIT_TOPLEVEL = resolveGitToplevel(ROOT_DIR);
+  GIT_SUBDIR_PREFIX = resolveGitSubdirPrefix(GIT_TOPLEVEL, ROOT_DIR);
+  ACTIVE_LANG = resolveLanguage(ROOT_DIR, lang);
+  tr = createTranslator(ACTIVE_LANG);
+  const taskFiles = resolveTaskFiles(ROOT_DIR);
+  TASK_FILE = taskFiles.taskFile;
+  TASK_COMPLETED_FILE = taskFiles.completedFile;
+  const memFiles = resolveMemoryFiles(ROOT_DIR);
+  CHANGELOG_FILE = memFiles.changelogFile;
+  PATTERNS_INDEX_FILE = memFiles.patternsIndexFile;
+  PATTERNS_DIR = memFiles.patternsDir;
+  _cachedPatterns = null;
+  out.silent = silent;
+  out.logs = [];
+  out.warnings = [];
+  out.errors = [];
+}
+
+/**
+ * 동기 컨텍스트 격리 실행: 이전 컨텍스트를 저장·복원하여 중첩 호출 및 다중 workspace 전환에 안전하다.
+ */
+function withContext(rootDir, opts, fn) {
+  const saved = {
+    ROOT_DIR, GIT_TOPLEVEL, GIT_SUBDIR_PREFIX, ACTIVE_LANG, tr, TASK_FILE,
+    TASK_COMPLETED_FILE, CHANGELOG_FILE, PATTERNS_INDEX_FILE, PATTERNS_DIR,
+    cachedPatterns: _cachedPatterns,
+    silent: out.silent, logs: out.logs, warnings: out.warnings, errors: out.errors,
+  };
+  initContext(rootDir, opts);
+  try {
+    return fn();
+  } finally {
+    ROOT_DIR = saved.ROOT_DIR;
+    GIT_TOPLEVEL = saved.GIT_TOPLEVEL;
+    GIT_SUBDIR_PREFIX = saved.GIT_SUBDIR_PREFIX;
+    ACTIVE_LANG = saved.ACTIVE_LANG;
+    tr = saved.tr;
+    TASK_FILE = saved.TASK_FILE;
+    TASK_COMPLETED_FILE = saved.TASK_COMPLETED_FILE;
+    CHANGELOG_FILE = saved.CHANGELOG_FILE;
+    PATTERNS_INDEX_FILE = saved.PATTERNS_INDEX_FILE;
+    PATTERNS_DIR = saved.PATTERNS_DIR;
+    _cachedPatterns = saved.cachedPatterns;
+    out.silent = saved.silent;
+    out.logs = saved.logs;
+    out.warnings = saved.warnings;
+    out.errors = saved.errors;
+  }
+}
+
+initContext(resolveProjectRoot(), { lang: parseLangFlag(process.argv.slice(2)).lang });
 
 /**
  * 1. Parses Git working tree changes. Returns null when outside a Git repo or Git is unavailable.
@@ -364,7 +451,7 @@ function parseTaskMd() {
     if (currentTask) tasks.push(currentTask);
     return tasks;
   } catch (err) {
-    console.warn(tr('groupStatus.taskParseWarn'), err.message);
+    out.warn(tr('groupStatus.taskParseWarn'), err.message);
     return [];
   }
 }
@@ -443,7 +530,6 @@ function parseChangelog() {
   }
 }
 
-let _cachedPatterns = null;
 
 /**
  * 4. Parses .agents/memory/patterns/*.md sharded patterns (excludes P-00 sample).
@@ -742,6 +828,21 @@ function loadTasksFromStore() {
   return parseTaskMd();
 }
 
+/**
+ * 사용자 지정 커밋 메시지를 header/body/full 구조로 정규화한다. 비어 있으면 null.
+ */
+function normalizeCustomCommitMessage(rawMessage) {
+  const text = String(rawMessage === undefined || rawMessage === null ? '' : rawMessage)
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!text) return null;
+  const lines = text.split('\n');
+  const headerIdx = lines.findIndex((l) => l.trim().length > 0);
+  const header = lines[headerIdx].trim();
+  const body = lines.slice(headerIdx + 1).join('\n').trim();
+  return { header, body, full: body ? header + '\n\n' + body : header };
+}
+
 function isTaskGroup(group) {
   return Boolean(group && (group.source === 'task.md' || group.source === 'sqlite'));
 }
@@ -958,9 +1059,9 @@ function autoCompleteTask(group, sha) {
       store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG });
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
-      console.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
+      out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
     } catch (err) {
-      console.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
+      out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
     } finally {
       if (store) store.close();
     }
@@ -1215,21 +1316,30 @@ function autoCompleteTask(group, sha) {
     const updatedCompletedMd = updateMetaLine(compLines.join('\n'));
     fs.writeFileSync(TASK_COMPLETED_FILE, updatedCompletedMd, 'utf-8');
 
-    console.log(
+    out.log(
       tr('groupStatus.autoCompleteMd', {
         tskId: group.tskId,
         file: path.basename(TASK_COMPLETED_FILE),
       })
     );
   } catch (err) {
-    console.warn(tr('groupStatus.autoCompleteMdWarn', { message: err.message }));
+    out.warn(tr('groupStatus.autoCompleteMdWarn', { message: err.message }));
   }
 }
 
 /**
  * 8-2. Commits a single task group safely and auto-archives on success.
  */
-function executeCommitGroup(group) {
+function executeCommitGroup(group, { customMessage } = {}) {
+  let msg = group.message;
+  if (customMessage !== undefined && customMessage !== null) {
+    const normalized = normalizeCustomCommitMessage(customMessage);
+    if (!normalized) {
+      out.error(tr('viewer.commitEmptyMessage'));
+      return false;
+    }
+    msg = normalized;
+  }
   let targetFiles = group.files || [];
 
   if (group.sharedOnly && targetFiles.length === 0) {
@@ -1241,19 +1351,19 @@ function executeCommitGroup(group) {
     if (remainingDirty.length === 0) {
       const sha = getShortHeadSha();
       if (!sha) {
-        console.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
+        out.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
         return false;
       }
-      console.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
+      out.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
       autoCompleteTask(group, sha);
-      console.log('');
+      out.log('');
       return sha;
     }
 
     targetFiles = remainingDirty;
   }
 
-  console.log(tr('groupStatus.commitExecLog', { title: group.title, count: targetFiles.length }));
+  out.log(tr('groupStatus.commitExecLog', { title: group.title, count: targetFiles.length }));
 
   const filesToAdd = [];
   const filesToRemove = [];
@@ -1336,7 +1446,7 @@ function executeCommitGroup(group) {
           encoding: 'utf-8',
         });
         if (readTreeRes.status !== 0) {
-          console.error(tr('groupStatus.errTempIndexInit', { detail: readTreeRes.stderr || readTreeRes.stdout }));
+          out.error(tr('groupStatus.errTempIndexInit', { detail: readTreeRes.stderr || readTreeRes.stdout }));
           return false;
         }
       }
@@ -1345,10 +1455,11 @@ function executeCommitGroup(group) {
         const rmRes = spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
-          stdio: 'inherit',
+          stdio: gitStdio(),
+          encoding: 'utf-8',
         });
         if (rmRes.status !== 0) {
-          console.error(tr('groupStatus.errTempIndexRm', { title: group.title }));
+          out.error(tr('groupStatus.errTempIndexRm', { title: group.title }) + spawnDetail(rmRes));
           return false;
         }
       }
@@ -1357,10 +1468,11 @@ function executeCommitGroup(group) {
         const addRes = spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
           cwd: GIT_TOPLEVEL,
           env: tempEnv,
-          stdio: 'inherit',
+          stdio: gitStdio(),
+          encoding: 'utf-8',
         });
         if (addRes.status !== 0) {
-          console.error(tr('groupStatus.errTempIndexAdd', { title: group.title }));
+          out.error(tr('groupStatus.errTempIndexAdd', { title: group.title }) + spawnDetail(addRes));
           return false;
         }
 
@@ -1371,7 +1483,7 @@ function executeCommitGroup(group) {
         });
         const checkOut = `${checkRes.stdout || ''}${checkRes.stderr || ''}`;
         if (checkOut.includes('leftover conflict marker')) {
-          console.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
+          out.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
           return false;
         }
       }
@@ -1382,7 +1494,7 @@ function executeCommitGroup(group) {
         encoding: 'utf-8',
       });
       if (writeTreeRes.status !== 0) {
-        console.error(tr('groupStatus.errWriteTree', { detail: writeTreeRes.stderr || writeTreeRes.stdout }));
+        out.error(tr('groupStatus.errWriteTree', { detail: writeTreeRes.stderr || writeTreeRes.stdout }));
         return false;
       }
       const treeHash = writeTreeRes.stdout.trim();
@@ -1391,7 +1503,7 @@ function executeCommitGroup(group) {
         const headTreeRes = spawnSync(getGitBin(), ['rev-parse', 'HEAD^{tree}'], { cwd: GIT_TOPLEVEL, encoding: 'utf-8' });
         const headTree = (headTreeRes.stdout || '').trim();
         if (headTreeRes.status === 0 && treeHash === headTree) {
-          console.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
+          out.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
           return false;
         }
       }
@@ -1400,21 +1512,21 @@ function executeCommitGroup(group) {
       const commitTreeRes = spawnSync(getGitBin(), commitTreeArgs, {
         cwd: GIT_TOPLEVEL,
         env: tempEnv,
-        input: group.message.full,
+        input: msg.full,
         encoding: 'utf-8',
       });
       if (commitTreeRes.status !== 0) {
-        console.error(tr('groupStatus.errCommitTree', { detail: commitTreeRes.stderr || commitTreeRes.stdout }));
+        out.error(tr('groupStatus.errCommitTree', { detail: commitTreeRes.stderr || commitTreeRes.stdout }));
         return false;
       }
       const newCommitHash = commitTreeRes.stdout.trim();
 
-      const updateRefRes = spawnSync(getGitBin(), ['update-ref', '-m', `commit: ${group.message.header}`, 'HEAD', newCommitHash], {
+      const updateRefRes = spawnSync(getGitBin(), ['update-ref', '-m', `commit: ${msg.header}`, 'HEAD', newCommitHash], {
         cwd: GIT_TOPLEVEL,
         encoding: 'utf-8',
       });
       if (updateRefRes.status !== 0) {
-        console.error(tr('groupStatus.errUpdateRef', { detail: updateRefRes.stderr || updateRefRes.stdout }));
+        out.error(tr('groupStatus.errUpdateRef', { detail: updateRefRes.stderr || updateRefRes.stdout }));
         return false;
       }
 
@@ -1444,10 +1556,11 @@ function executeCommitGroup(group) {
     if (uniqueFilesToRemove.length > 0) {
       const rmRes = spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
         cwd: GIT_TOPLEVEL,
-        stdio: 'inherit',
+        stdio: gitStdio(),
+          encoding: 'utf-8',
       });
       if (rmRes.status !== 0) {
-        console.error(tr('groupStatus.errGitRm', { title: group.title }));
+        out.error(tr('groupStatus.errGitRm', { title: group.title }) + spawnDetail(rmRes));
         return false;
       }
     }
@@ -1455,10 +1568,11 @@ function executeCommitGroup(group) {
     if (uniqueFilesToAdd.length > 0) {
       const addRes = spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
         cwd: GIT_TOPLEVEL,
-        stdio: 'inherit',
+        stdio: gitStdio(),
+          encoding: 'utf-8',
       });
       if (addRes.status !== 0) {
-        console.error(tr('groupStatus.errGitAdd', { title: group.title }));
+        out.error(tr('groupStatus.errGitAdd', { title: group.title }) + spawnDetail(addRes));
         return false;
       }
 
@@ -1469,7 +1583,7 @@ function executeCommitGroup(group) {
       });
       const checkOut = `${checkRes.stdout || ''}${checkRes.stderr || ''}`;
       if (checkOut.includes('leftover conflict marker')) {
-        console.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
+        out.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
         return false;
       }
     }
@@ -1510,29 +1624,29 @@ function executeCommitGroup(group) {
 
     const commitPaths = Array.from(new Set([...uniqueFilesToAdd, ...trackedRemovals]));
     if (commitPaths.length === 0) {
-      console.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
+      out.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
       return false;
     }
 
     const commitRes = spawnSync(getGitBin(), ['commit', '-F', '-', '--', ...commitPaths], {
       cwd: GIT_TOPLEVEL,
-      input: group.message.full,
+      input: msg.full,
       encoding: 'utf-8',
     });
 
     if (commitRes.status !== 0) {
-      console.error(tr('groupStatus.errGitCommit', { detail: commitRes.stderr || commitRes.stdout }));
+      out.error(tr('groupStatus.errGitCommit', { detail: commitRes.stderr || commitRes.stdout }));
       return false;
     }
 
     sha = getShortHeadSha();
   }
 
-  console.log(tr('groupStatus.commitSuccess', { sha }));
-  console.log(tr('groupStatus.commitHeader', { header: group.message.header }));
+  out.log(tr('groupStatus.commitSuccess', { sha }));
+  out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
   autoCompleteTask(group, sha);
-  console.log('');
+  out.log('');
   return sha;
 }
 
@@ -1642,6 +1756,22 @@ function reportNonGitMemoryStatus(isCompact) {
 /**
  * 10. CLI Entry Point.
  */
+/**
+ * Warns (status reports only) when meta.json or ACM-generated rule files are not in config.json's language,
+ * e.g. after config.json was edited by hand. Never blocks the report.
+ */
+function printLanguageDriftWarning() {
+  let lines = [];
+  try {
+    lines = formatRuleLanguageDrift(detectRuleLanguageDrift(ROOT_DIR), ACTIVE_LANG);
+  } catch (_) {
+    lines = [];
+  }
+  if (lines.length === 0) return;
+  lines.forEach((line) => console.log(line));
+  console.log('');
+}
+
 function main() {
   const args = process.argv.slice(2);
   const isDryRun = args.includes('--dry-run') || args.includes('--status');
@@ -1651,6 +1781,10 @@ function main() {
   const commitArg = args.find((a) => a.startsWith('--commit='));
 
   const { groups, totalFiles, isNonGit } = classifyChanges();
+
+  if (!commitArg && !isAll) {
+    printLanguageDriftWarning();
+  }
 
   if (isNonGit) {
     if (commitArg || isAll) {
@@ -1901,4 +2035,176 @@ function main() {
   });
 }
 
-main();
+function serializeGroupPreview(g) {
+  const fileList = g.sharedOnly ? g.sharedFiles || [] : g.files || [];
+  return {
+    code: g.tskId,
+    title: g.rawTitle || g.title,
+    displayTitle: g.title,
+    status: g.canonicalStatus,
+    purpose: g.purpose || '',
+    sharedOnly: Boolean(g.sharedOnly),
+    files: fileList.map((f) => ({
+      code: f.code,
+      file: f.file,
+      oldFile: f.oldFile || null,
+      isRename: Boolean(f.isRename),
+    })),
+    message: {
+      header: g.message.header,
+      body: g.message.body || '',
+      full: g.message.full,
+    },
+  };
+}
+
+function isReadyTaskGroup(g) {
+  return isTaskGroup(g) && g.canonicalStatus === 'ready';
+}
+
+function findReadyGroup(groups, idOrCode) {
+  const raw = String(idOrCode || '').trim();
+  if (!raw) return null;
+  const ready = groups.filter(isReadyTaskGroup);
+  const { exactCode, prefixQuery } = normalizeCodeInput(raw, 'TSK');
+  if (exactCode) {
+    return ready.find((g) => g.tskId && g.tskId.toUpperCase() === exactCode.toUpperCase()) || null;
+  }
+  if (prefixQuery) {
+    const matches = ready.filter((g) => g.tskId && g.tskId.toUpperCase().startsWith(prefixQuery));
+    return matches.length === 1 ? matches[0] : null;
+  }
+  return null;
+}
+
+/**
+ * 뷰어/MCP용 커밋 미리보기 (출력 오염 없음, 구조화 JSON 반환).
+ */
+function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = null } = {}) {
+  return withContext(rootDir, { lang, silent: true }, () => {
+    const { groups, totalFiles, isNonGit } = classifyChanges();
+    if (isNonGit) {
+      return {
+        ok: true,
+        mode,
+        isNonGit: true,
+        canCommit: false,
+        reason: 'non_git',
+        totalDirtyFiles: 0,
+        readyGroups: [],
+        preservedFiles: [],
+      };
+    }
+    const readyGroups = groups.filter(isReadyTaskGroup);
+    if (mode === 'all') {
+      const preservedFiles = groups
+        .filter((g) => !isReadyTaskGroup(g))
+        .flatMap((g) => (g.files || []).map((f) => f.file));
+      const canCommit = readyGroups.length > 0;
+      return {
+        ok: true,
+        mode: 'all',
+        isNonGit: false,
+        canCommit,
+        reason: canCommit ? null : totalFiles === 0 ? 'clean_working_tree' : 'no_ready_changes',
+        totalDirtyFiles: totalFiles,
+        readyGroups: readyGroups.map(serializeGroupPreview),
+        preservedFiles,
+      };
+    }
+    const matched = findReadyGroup(groups, idOrCode);
+    const preservedFiles = groups
+      .filter((g) => g !== matched)
+      .flatMap((g) => (g.files || []).map((f) => f.file));
+    const group = matched ? serializeGroupPreview(matched) : null;
+    return {
+      ok: true,
+      mode: 'single',
+      isNonGit: false,
+      canCommit: Boolean(matched),
+      reason: matched ? null : totalFiles === 0 ? 'clean_working_tree' : 'no_matched_files',
+      totalDirtyFiles: totalFiles,
+      group,
+      files: group ? group.files : [],
+      sharedOnly: group ? group.sharedOnly : false,
+      message: group ? group.message : null,
+      preservedFiles,
+    };
+  });
+}
+
+/**
+ * 뷰어/MCP용 커밋 실행. 성공 시 per-task 원자적 커밋 + 자동 완료/아카이브를 수행한다.
+ */
+function executeTaskCommit(
+  rootDir,
+  { idOrCode = null, mode = 'single', customMessage = null, lang = null } = {}
+) {
+  return withContext(rootDir, { lang, silent: true }, () => {
+    const { groups, isNonGit } = classifyChanges();
+    if (isNonGit) {
+      return { ok: false, committed: [], error: tr('groupStatus.nonGitCommitBlocked') };
+    }
+    const errorText = (fallback) => out.errors.join('\n').trim() || fallback;
+    const readyGroups = groups.filter(isReadyTaskGroup);
+    const preservedFiles = groups
+      .filter((g) => !readyGroups.includes(g))
+      .flatMap((g) => (g.files || []).map((f) => f.file));
+    const committed = [];
+
+    if (mode === 'all') {
+      if (readyGroups.length === 0) {
+        return { ok: false, committed, error: tr('groupStatus.errNoReadyAll') };
+      }
+      for (const g of readyGroups) {
+        const sha = executeCommitGroup(g);
+        if (!sha) {
+          return { ok: false, committed, error: errorText(tr('viewer.commitFailed', { detail: g.title })) };
+        }
+        committed.push({
+          code: g.tskId,
+          title: g.rawTitle || g.title,
+          sha,
+          header: g.message.header,
+          fileCount: (g.sharedOnly ? g.sharedFiles || [] : g.files || []).length,
+        });
+      }
+      return { ok: true, mode: 'all', committed, preservedFiles };
+    }
+
+    const target = findReadyGroup(groups, idOrCode);
+    if (!target) {
+      return { ok: false, committed, error: tr('groupStatus.errNoMatchingGroup', { arg: idOrCode }) };
+    }
+    let usedHeader = target.message.header;
+    if (customMessage !== undefined && customMessage !== null) {
+      const normalized = normalizeCustomCommitMessage(customMessage);
+      if (!normalized) {
+        return { ok: false, committed, error: tr('viewer.commitEmptyMessage') };
+      }
+      usedHeader = normalized.header;
+    }
+    const sha = executeCommitGroup(target, { customMessage });
+    if (!sha) {
+      return { ok: false, committed, error: errorText(tr('viewer.commitFailed', { detail: target.title })) };
+    }
+    committed.push({
+      code: target.tskId,
+      title: target.rawTitle || target.title,
+      sha,
+      header: usedHeader,
+      fileCount: (target.sharedOnly ? target.sharedFiles || [] : target.files || []).length,
+    });
+    return { ok: true, mode: 'single', committed, preservedFiles };
+  });
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  normalizeCustomCommitMessage,
+  previewTaskCommit,
+  executeTaskCommit,
+};

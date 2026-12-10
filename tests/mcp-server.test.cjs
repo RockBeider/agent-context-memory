@@ -231,11 +231,18 @@ async function runTests() {
 
     const hostSnippets = buildMcpConfigSnippets(tempRoot);
     assert.ok(
+      hostSnippets.globalCli &&
+        hostSnippets.globalCli.mcpServers &&
+        hostSnippets.globalCli.mcpServers['agent-context-memory'] &&
+        hostSnippets.globalCli.mcpServers['agent-context-memory'].command === 'acm',
+      'Invalid globalCli config snippet for host project'
+    );
+    assert.ok(
       hostSnippets.localNodeScript &&
         hostSnippets.localNodeScript.mcpServers &&
         hostSnippets.localNodeScript.mcpServers['agent-context-memory'] &&
-        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/.agents/acm/runtime/mcp-server.cjs'),
-      'Invalid localNodeScript config snippet for host project (expected .agents/acm/runtime/mcp-server.cjs)'
+        hostSnippets.localNodeScript.mcpServers['agent-context-memory'].args[0].endsWith('/scripts/acm/mcp-server.cjs'),
+      'Invalid localNodeScript config snippet for global-mode host project (expected package bundle scripts/acm/mcp-server.cjs)'
     );
     assert.ok(
       snippets.globalMultiWorkspace &&
@@ -821,6 +828,61 @@ async function runTests() {
     );
     assert.ok(Array.isArray(statusWithSug.cleanupSuggestions));
     assert.ok(statusWithSug.cleanupSuggestions.some((s) => s.code === mcpEmptyPaused.code && s.reasonCode === 'empty_paused'));
+
+    // 3-11b2. Parent-subtask via acm_task_upsert, acm_task_list, and acm_status
+    const mcpParentTask = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: { title: 'MCP Parent Group', status: 'in_progress', groupName: 'McpGroup' },
+        },
+        4801
+      )
+    ).task;
+    const mcpChildTask = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: {
+            title: 'MCP Child Phase 1',
+            status: 'todo',
+            parentCode: mcpParentTask.code,
+            groupName: 'McpGroup',
+          },
+        },
+        4802
+      )
+    ).task;
+    assert.strictEqual(mcpChildTask.parentCode, mcpParentTask.code);
+    assert.strictEqual(mcpChildTask.parentUid, mcpParentTask.uid);
+
+    const mcpChildList = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_list', arguments: { parentCode: mcpParentTask.code, groupName: 'McpGroup' } },
+        4803
+      )
+    );
+    assert.strictEqual(mcpChildList.count, 1);
+    assert.strictEqual(mcpChildList.tasks[0].code, mcpChildTask.code);
+
+    const mcpStatusHier = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, 4804)
+    );
+    const activeChildMeta = mcpStatusHier.activeTasks.find((t) => t.code === mcpChildTask.code);
+    assert.ok(activeChildMeta && activeChildMeta.parentCode === mcpParentTask.code);
+
+    const mcpChildDetached = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { idOrCode: mcpChildTask.code, parentCode: '' } },
+        4805
+      )
+    ).task;
+    assert.strictEqual(mcpChildDetached.parentCode, null);
+    assert.strictEqual(mcpChildDetached.parentUid, null);
     assert.ok(
       statusWithSug.cleanupSuggestions.some(
         (s) =>
@@ -995,6 +1057,132 @@ async function runTests() {
     );
     assert.strictEqual(cloudRoPush.result.isError, true, 'cloud_push must block readOnly=true');
 
+    // 3-11d. Phase 3: Global pattern store (scope:'global'), auto fallback get, and daemonless searchScope
+    const globalPatSave = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_pattern_save',
+          arguments: {
+            title: 'MCP Global Reusable Backoff',
+            category: 'resilience',
+            summary: 'Reusable global backoff pattern across projects',
+            solution: 'Exponential backoff with jitter',
+            tags: ['mcp-global-needle', 'backoff'],
+            scope: 'global',
+          },
+        },
+        66
+      )
+    );
+    assert.strictEqual(globalPatSave.saved, true);
+    assert.strictEqual(globalPatSave.scope, 'global');
+    assert.strictEqual(globalPatSave.pattern.scope, 'global');
+    const globalMcpCode = globalPatSave.pattern.code;
+
+    const globalPatGetExplicit = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_pattern_get', arguments: { idOrCode: globalMcpCode, scope: 'global' } },
+        67
+      )
+    );
+    assert.strictEqual(globalPatGetExplicit.source, 'global');
+    assert.strictEqual(globalPatGetExplicit.pattern.code, globalMcpCode);
+
+    const globalPatGetAuto = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_pattern_get', arguments: { idOrCode: globalMcpCode } },
+        68
+      )
+    );
+    assert.strictEqual(globalPatGetAuto.source, 'global');
+    assert.strictEqual(globalPatGetAuto.pattern.uid, globalPatSave.pattern.uid);
+
+    const searchGlobalOnly = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'mcp-global-needle', searchScope: 'global' } },
+        69
+      )
+    );
+    assert.strictEqual(searchGlobalOnly.searchScope, 'global');
+    assert.strictEqual(searchGlobalOnly.count, 1);
+    assert.strictEqual(searchGlobalOnly.results[0].source, 'global');
+
+    const searchWithGlobal = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'mcp-global-needle', includeGlobal: true } },
+        70
+      )
+    );
+    assert.strictEqual(searchWithGlobal.includeGlobal, true);
+    assert.ok(searchWithGlobal.results.some((r) => r.code === globalMcpCode));
+
+    const searchAllProjects = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_search', arguments: { query: 'MultiWorkspace', searchScope: 'all' } },
+        71
+      )
+    );
+    assert.strictEqual(searchAllProjects.searchScope, 'all');
+    assert.ok(searchAllProjects.results.some((r) => r.code === taskBCode && r.source === 'mirror'));
+
+    const statusPhase3 = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, 72)
+    );
+    assert.strictEqual(statusPhase3.storage.isExternalDb, false);
+    assert.strictEqual(statusPhase3.globalStore.exists, true);
+    assert.ok(statusPhase3.globalStore.patterns.total >= 1);
+
+    // 3-11e. Phase 4: acm_viewer_data mirror/globalStore overview & cross-project scopes
+    const viewerOvP4 = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_viewer_data', arguments: { action: 'overview' } }, 73)
+    );
+    assert.strictEqual(viewerOvP4.storage.isExternalDb, false);
+    assert.ok(viewerOvP4.mirror && typeof viewerOvP4.mirror.enabled === 'boolean');
+    assert.strictEqual(viewerOvP4.globalStore.exists, true);
+    assert.ok(viewerOvP4.globalStore.patterns.total >= 1);
+
+    const viewerPatGlobal = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'patterns', scope: 'global' } },
+        74
+      )
+    );
+    assert.strictEqual(viewerPatGlobal.scope, 'global');
+    assert.ok(
+      viewerPatGlobal.items.some((p) => p.code === globalMcpCode && p.source === 'global'),
+      'acm_viewer_data items scope=global must return global pattern'
+    );
+
+    const viewerPatAll = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'items', tab: 'patterns', scope: 'all_projects' } },
+        75
+      )
+    );
+    assert.strictEqual(viewerPatAll.scope, 'all_projects');
+    assert.ok(viewerPatAll.items.some((p) => p.code === globalMcpCode && p.source === 'global'));
+
+    const viewerSearchCross = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'search', query: 'MultiWorkspace', scope: 'all_projects' } },
+        76
+      )
+    );
+    assert.strictEqual(viewerSearchCross.scope, 'all_projects');
+    assert.ok(
+      viewerSearchCross.items.some((i) => i.code === taskBCode && i.source === 'mirror'),
+      'acm_viewer_data search scope=all_projects must surface cross-project mirror task'
+    );
+
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping
     const unknownToolResp = await client.sendRequest(
       'tools/call',
@@ -1073,7 +1261,7 @@ async function runTests() {
         autoViewer.workspaces.some((w) => path.resolve(w.path) === path.resolve(repoB) && w.active),
       'workspaces list missing active repoB'
     );
-    assert.strictEqual(autoViewer.overview.acmVersion, '0.6.0');
+    assert.strictEqual(autoViewer.overview.acmVersion, '0.7.0');
 
     advertisedRoots = [repoDir];
     rootsClient.sendNotification('notifications/roots/list_changed', {});
@@ -1376,6 +1564,55 @@ async function runTests() {
     assert.strictEqual(await restartClient.close(), 0);
     console.log('[PASS] IDE plugin cwd exclusion and uninitialized write guards verified.');
 
+    // 3-13b. A running server picks up `acm config set language` for its default root without restart
+    {
+      const liveLangDir = path.join(tempRoot, 'live-lang-proj');
+      fs.mkdirSync(liveLangDir, { recursive: true });
+      assert.strictEqual(
+        (await runAcmInProcess(['init', '--force', '--non-interactive', '--storage=sqlite', '--lang=ko'], liveLangDir))
+          .status,
+        0
+      );
+      const prevAcmLang = process.env.ACM_LANG;
+      delete process.env.ACM_LANG;
+      const liveClient = createInMemoryMcpClient({ rootDir: liveLangDir, acmHome: path.join(tempRoot, 'live-lang-home') });
+      try {
+        await liveClient.sendRequest(
+          'initialize',
+          { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'live-lang', version: '1.0' } },
+          151
+        );
+        liveClient.sendNotification('notifications/initialized', {});
+        const overviewLang = async (id) =>
+          (await liveClient.sendRequest('tools/call', { name: 'acm_viewer_data', arguments: { action: 'overview' } }, id))
+            .result.structuredContent.language;
+        assert.strictEqual(await overviewLang(152), 'ko');
+        const liveStatus = async (id) =>
+          parseToolPayload(await liveClient.sendRequest('tools/call', { name: 'acm_status', arguments: {} }, id));
+        assert.strictEqual((await liveStatus(1521)).languageDrift, undefined, 'fresh install must not report drift');
+        // config.json edited by hand: acm_status reports rule files / meta.json still in ko
+        const liveCfgPath = path.join(liveLangDir, '.agents', 'acm', 'config.json');
+        const liveCfg = JSON.parse(fs.readFileSync(liveCfgPath, 'utf-8'));
+        fs.writeFileSync(liveCfgPath, JSON.stringify({ ...liveCfg, language: 'en' }, null, 2) + '\n', 'utf-8');
+        const driftStatus = await liveStatus(1522);
+        assert.ok(driftStatus.languageDrift && driftStatus.languageDrift.mismatch, 'acm_status should report languageDrift');
+        assert.strictEqual(driftStatus.languageDrift.expected, 'en');
+        assert.strictEqual(driftStatus.languageDrift.command, 'acm config set language en');
+        assert.ok(driftStatus.languageDrift.message.includes('[WARN]'), 'languageDrift.message should be localized (en)');
+        assert.strictEqual(
+          (await runAcmInProcess(['config', 'set', 'language', 'en'], liveLangDir, { env: { ACM_LANG: null } })).status,
+          0
+        );
+        assert.strictEqual(await overviewLang(153), 'en', 'running MCP server did not pick up the language change');
+        assert.strictEqual((await liveStatus(1531)).languageDrift, undefined, 'drift should clear after language sync');
+      } finally {
+        assert.strictEqual(await liveClient.close(), 0);
+        if (prevAcmLang === undefined) delete process.env.ACM_LANG;
+        else process.env.ACM_LANG = prevAcmLang;
+      }
+      console.log('[PASS] Running MCP server follows config.language changes without restart.');
+    }
+
     // 3-14. Phase 3: Multi-IDE MCP & Antigravity plugin sync (--sync-plugin, --dedupe-global, parse protection)
     console.log('[Stage 5] Verify multi-IDE MCP config and Antigravity plugin sync (--sync-plugin)');
     const ideHome = path.join(tempRoot, 'ide-home');
@@ -1429,7 +1666,7 @@ async function runTests() {
       )
     );
     assert.strictEqual(pluginJson.name, 'agent-context-memory');
-    assert.strictEqual(pluginJson.version, '0.6.0');
+    assert.strictEqual(pluginJson.version, '0.7.0');
 
     // Dry-run dedupe must leave global mcp_config.json unchanged
     const dryDedupeJson = syncIdePlugins({
@@ -1483,7 +1720,7 @@ async function runTests() {
       env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
     });
     assert.strictEqual(existingSyncRes.skipped, false);
-    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.6.0');
+    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.7.0');
 
     // VS Code, Cursor, Claude, Windsurf non-destructive sync
     const vscodePath = path.join(ideProj, '.vscode', 'mcp.json');
@@ -1531,6 +1768,105 @@ async function runTests() {
     assert.strictEqual(fs.readFileSync(vscodePath, 'utf-8'), badJson, 'Malformed .vscode/mcp.json was overwritten');
 
     console.log('[PASS] Multi-IDE MCP & Antigravity plugin sync, dedupe backup, and parse protection verified.');
+
+    // Phase 6. acm_viewer_data task_commit_preview / task_commit (stdio JSON-RPC must stay clean)
+    {
+      const cDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-commit-'));
+      const cHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-mcp-commit-home-'));
+      const cGit = (args) => runGit(args, cDir);
+      let cProc = null;
+      try {
+        cGit(['init']);
+        cGit(['config', 'user.email', 'acm-test@example.com']);
+        cGit(['config', 'user.name', 'ACM Test']);
+        cGit(['config', 'commit.gpgsign', 'false']);
+        fs.writeFileSync(path.join(cDir, '.gitignore'), '.agents/\n');
+        const { saveConfig: saveCfg } = require('../scripts/acm/storage/config.cjs');
+        const { createMemoryStore: mkStore } = require('../scripts/acm/storage/memory-store.cjs');
+        saveCfg(cDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        fs.writeFileSync(path.join(cDir, 'seed.txt'), 'seed\n');
+        cGit(['add', '-A']);
+        cGit(['commit', '-m', 'init']);
+
+        const cs = mkStore(cDir, { lang: 'en', skipProjection: true });
+        let cReady;
+        try {
+          cReady = cs.upsertTask({
+            title: 'MCP ready commit task',
+            status: 'ready',
+            purpose: 'p',
+            results: ['r'],
+            targets: ['mcp-a.txt'],
+          });
+        } finally {
+          cs.close();
+        }
+        fs.writeFileSync(path.join(cDir, 'mcp-a.txt'), 'a\n');
+
+        cProc = spawn(process.execPath, [MCP_SERVER_PATH], {
+          cwd: cDir,
+          env: { ...process.env, ACM_HOME: cHome, ACM_ROOT_DIR: cDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const cClient = createMcpClient(cProc);
+        await cClient.sendRequest('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'commit-test', version: '1' } }, 9001);
+
+        const pvResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit_preview', payload: { mode: 'single', idOrCode: cReady.code }, rootDir: cDir } },
+          9002
+        );
+        assert.ok(!pvResp.result.isError, JSON.stringify(pvResp));
+        assert.strictEqual(pvResp.result.structuredContent.canCommit, true);
+        assert.ok(pvResp.result.structuredContent.files.some((f) => f.file === 'mcp-a.txt'));
+
+        const noConfirmResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code }, rootDir: cDir } },
+          9003
+        );
+        assert.strictEqual(noConfirmResp.result.isError, true, 'task_commit must require confirm');
+
+        const roResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code, confirm: true, readOnly: true }, rootDir: cDir } },
+          9004
+        );
+        assert.strictEqual(roResp.result.isError, true, 'task_commit must honor readOnly');
+
+        const commitResp = await cClient.sendRequest(
+          'tools/call',
+          { name: 'acm_viewer_data', arguments: { action: 'task_commit', payload: { mode: 'single', idOrCode: cReady.code, confirm: true, customMessage: 'feat: mcp commit' }, rootDir: cDir } },
+          9005
+        );
+        assert.ok(!commitResp.result.isError, JSON.stringify(commitResp));
+        assert.strictEqual(commitResp.result.structuredContent.ok, true);
+        assert.strictEqual(commitResp.result.structuredContent.committed.length, 1);
+        assert.ok(commitResp.result.structuredContent.committed[0].sha);
+        const cLog = cGit(['log', '-1', '--pretty=%s']);
+        assert.strictEqual(String(cLog && cLog.stdout !== undefined ? cLog.stdout : cLog).trim(), 'feat: mcp commit');
+
+        const doneStore = mkStore(cDir, { lang: 'en', skipProjection: true });
+        try {
+          assert.strictEqual(doneStore.getTask(cReady.code).status, 'done');
+        } finally {
+          doneStore.close();
+        }
+        console.log('[PASS] acm_viewer_data task_commit_preview/task_commit verified over stdio.');
+      } finally {
+        if (cProc && cProc.exitCode === null) {
+          try {
+            cProc.stdin.end();
+            cProc.kill();
+          } catch (_) {}
+        }
+        for (const d of [cDir, cHome]) {
+          try {
+            fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          } catch (_) {}
+        }
+      }
+    }
 
     console.log('=== All stdio MCP Server E2E tests passed (0 errors) ===\n');
   } finally {

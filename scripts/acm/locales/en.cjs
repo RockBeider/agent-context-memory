@@ -19,19 +19,20 @@ module.exports = {
     unsupportedStorage: '[Error] Unsupported storage provider: "{{storage}}". Supported providers: sqlite, markdown',
     unsupportedBackupFormat: '[Error] Unsupported backup format: "{{format}}". Supported formats: zip, tar.gz, dir',
     unsupportedBackupTarget: '[Error] Unsupported backup target: "{{target}}". Supported targets: local, git, both',
+    legacyRuntimeUpdateHint: '[ACM Notice] Legacy local runtime detected in this project. Run "npx agent-context-memory update" to migrate to lightweight global mode.',
     help: `
 Agent Context Memory CLI (v{{version}})
 Three-Tier Context Memory Governance & Task-Centric Engine
 
 Usage:
+  acm [command] [options]
   npx agent-context-memory [command] [options]
-  npm run acm -- [db-command] [options]  (or: node .agents/acm/runtime/acm-db-cli.cjs [db-command])
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
-  update [path] [options]     Non-destructively upgrade ACM runtime scripts (.agents/acm/runtime/**) while preserving data & [KEEP] files
+  update [path] [options]     Non-destructively migrate/update ACM project setup while preserving data & [KEEP] files
   uninstall [path] [options]  Safely remove and roll back ACM assets & injected rules (alias: remove)
   check-git                   Diagnose Git installation and repository status
   status [options]            Inspect task-centric Git status (group-status)
@@ -41,13 +42,14 @@ Commands:
   audit                       Pre-push hygiene and static audit gate (alias: audit-push)
   id [task|pattern|adr]       Generate collision-free 6-char short IDs (TSK-XXXXXX / P-XXXXXX / LOG-XXXXXX)
   task [subcommand]           Manage tasks in local storage (list, add, update, complete, show, lease)
-  pattern [subcommand]        Manage learned patterns (list, add, show)
+  pattern [subcommand]        Manage learned patterns (list, add, show, promote, delete; --global)
   adr [subcommand]            Manage architecture decision records (list, add, show)
-  search <query> [options]    Full-text search across tasks, patterns, and ADRs
+  search <query> [options]    Full-text search (supports --all-projects, --global, --include-global)
   migrate [options]           Migrate storage between sqlite and markdown (--to=sqlite|markdown)
   export [options]            Export full memory store as JSON, Markdown, or static HTML
   import <file> [options]     Import a JSON snapshot into memory store
   sync [options]              Sync shared memories with Git orphan branch (acm-memory)
+  mirror [subcommand]         Manage external shadow mirror (~/.acm/mirrors/) & recovery
   cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / local-folder)
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
@@ -63,16 +65,21 @@ Options:
   -l, --lang <en|ko>          Set installation/runtime language (default: en)
   --lang=<en|ko>              Same as --lang <en|ko>
   --storage=<sqlite|markdown> Select storage backend during init (default: sqlite on Node >= 22.13)
+  --external-db[=<path>]      (init/update) Store SQLite DB outside project folder (default: ~/.acm/projects/<id>/memory.db)
   --markdown-projection       Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
   --non-interactive           Skip prompts on init/uninstall/status/pull/resolve safely (also ACM_NON_INTERACTIVE=1 / CI=true)
   --dry-run                   Preview actions without modifying files
   --no-backup                 (uninstall only) Skip creating .acm-backup-* backup
+  --purge-mirror              (uninstall only) Also delete external shadow mirror (~/.acm/mirrors/<id>)
   --backup-format=<fmt>       (uninstall only) Backup format: zip (default), tar.gz, dir
   --backup-target=<target>    (uninstall only) Backup destination: local (default), git, both
   --backup-branch=<branch>    (init/uninstall) Git orphan branch for backups (default: acm-backups)
   --backup-remote=<remote>    (init/uninstall) Git remote for backup branch (default: origin)
-  --restore-backup[=<ref>]    (init only) Restore from existing backup (latest, local, git, name, path)
-  --no-restore-backup         (init only) Skip backup discovery/restore prompts
+  --restore-backup[=<ref>]    (init only) Restore from existing backup (latest, local, mirror, git, name, path)
+  --restore-mirror[=<id>]     (init only) Restore from external shadow mirror (~/.acm/mirrors/)
+  --no-restore-backup         (init only) Skip backup/mirror discovery and restore prompts
+  --mirror / --no-mirror      (init/update) Enable or disable external shadow mirror (default: enabled)
+  --scrub / --no-scrub        (init/update/sync/mirror/cloud) Enable or disable Secret Scrubber redaction
   --rule-file=<files>         Explicitly specify rule file(s) (comma-separated)
   -r <files>                  Shorthand for --rule-file
   --agent=<ids>               Explicitly specify AI agent profile(s): standard, claude, gemini, cline (comma-separated)
@@ -108,10 +115,14 @@ Options:
   --force, -f                 : Force overwrite existing files
   --lang=<en|ko>, -l          : Select template & CLI language (default: en)
   --storage=<sqlite|markdown> : Select storage backend (default: sqlite on Node >= 22.13)
+  --external-db[=<path>]      : Store SQLite DB outside project folder (default: ~/.acm/projects/<id>/memory.db)
   --markdown-projection       : Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
   --non-interactive           : Skip interactive prompts (default: en, sqlite, AGENTS.md; also ACM_NON_INTERACTIVE=1 / CI=true)
-  --restore-backup[=<ref>]    : Restore existing backup (latest, local, git, filename, or path)
-  --no-restore-backup         : Skip backup detection and restore prompts
+  --restore-backup[=<ref>]    : Restore existing backup (latest, local, mirror, git, filename, or path)
+  --restore-mirror[=<id>]     : Restore from external shadow mirror (~/.acm/mirrors/)
+  --no-restore-backup         : Skip backup/mirror detection and restore prompts
+  --mirror / --no-mirror      : Enable or disable external shadow mirror (default: enabled)
+  --scrub / --no-scrub        : Enable or disable Secret Scrubber on shadow mirror (default: --no-scrub)
   --backup-branch=<name>      : Override Git backup orphan branch (default: acm-backups)
   --backup-remote=<name>      : Override Git remote for backup branch (default: origin)
   --rule-file=<files>         : Explicitly specify target rule file(s) (comma-separated)
@@ -144,6 +155,10 @@ Examples:
     storageSelected: 'Storage backend: {{label}}',
     storageFallbackMarkdownWarn: '  [Notice] Built-in node:sqlite requires Node.js >= 22.13.0 (current: {{version}}); falling back to markdown.',
     storageMigrated: '  [Migrate] Imported existing Markdown records into SQLite (tasks: {{tasks}}, completed: {{completedTasks}}, patterns: {{patterns}}, adrs: {{adrs}}).',
+    externalDbMarkdownConflict: '[Error] --external-db cannot be combined with --storage=markdown. Use SQLite storage for external DB paths.',
+    externalDbConfigured: '  [External DB] SQLite storage configured outside project folder: {{path}}',
+    externalDbReconnected: '  [External DB] Reconnected to existing external SQLite database: {{path}}',
+    externalDbMigrated: '  [External DB] Migrated SQLite database {{from}} -> {{to}} (tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}).',
     backupPromptMessage: 'Existing ACM backup(s) detected. Restore one?',
     backupOptionRestoreLabel: 'Restore {{name}}',
     backupOptionRestoreHint: '{{source}} | {{format}} | {{size}} | {{date}}',
@@ -151,13 +166,17 @@ Examples:
     backupOptionFreshHint: 'Install clean ACM templates without restoring previous memory',
     backupPromptFallback: '  Existing backup(s) found:\n{{list}}\n  Select backup to restore [1-{{count}}] or 0 for fresh install (default: 1): ',
     backupSourceLocal: 'Local',
+    backupSourceMirror: 'Shadow Mirror (~/.acm/mirrors)',
     backupSourceGit: 'Git: {{branch}}',
     backupSelected: 'Backup restore selected: {{name}} ({{source}})',
     backupRestored: '  [Restore] Restored {{count}} file(s) from {{name}} ({{source}}).',
+    mirrorRestored: '  [Mirror Restore] Restored shadow mirror ({{projectId}}): tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}.',
+    mirrorSeeded: '  [Mirror] Seeded initial shadow mirror ({{projectId}}) -> {{dir}}',
     backupDetectedHint: '  [Notice] {{count}} ACM backup(s) found (latest: {{name}}, {{source}}). Re-run with --restore-backup to restore.',
     backupNotFound: 'Backup not found for restore specification: "{{spec}}"',
     backupInvalid: 'Invalid or corrupted backup "{{name}}": {{detail}}',
     summaryBackupRestored: 'Restored backup: {{name}} ({{source}}, {{count}} file(s))',
+    summaryMirrorRestored: 'Restored shadow mirror: {{projectId}} (tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}})',
     targetAndMode: 'Target path: {{targetDir}}\nMode: {{mode}}',
     modeForce: 'Force overwrite (--force)',
     modeSafe: 'Safe preserve mode',
@@ -218,19 +237,40 @@ Examples:
     gitignoreAppended: '  [SYNC] .gitignore (appended {{entries}})',
     nextCd: 'Move to project: cd "{{dir}}"',
     nextTask: 'Check working memory: .agents/acm/task/task.md',
-    nextDbTip: 'Manage local memory DB: npm run acm -- task list / npm run acm -- search "<query>" (export MD: npm run acm -- export --format=md)',
+    nextDbTip: 'Manage local memory DB: acm task list / acm search "<query>" (export MD: acm export --format=md)',
     nextRules: 'Inspect governance rules: {{files}} and .agents/acm/ACM_GOVERNANCE.md',
-    nextGitStatus: 'Check task-centric commit status: npm run acm:status',
+    nextGitStatus: 'Check task-centric commit status: acm status',
     nextNonGitNote: '[Note] Git is unavailable; commit tools run in limited mode.',
     postinstallStart: '\n[ACM postinstall] Host project detected; starting automatic initialization...',
     postinstallWarn: '[ACM postinstall Warn] Skipping auto-init due to exception: {{message}}',
     postinstallUpgradeStart: '\n[ACM postinstall] Upgrading host ACM runtime ({{from}} -> {{to}}) non-destructively...',
     postinstallUpgradeDone: '[ACM postinstall] Runtime upgrade complete: {{overwritten}} updated / {{created}} created / {{skipped}} preserved.',
-    updateStart: '[ACM Update] Upgrading runtime scripts in {{dir}} ({{from}} -> {{to}})...',
-    updateDone: '[ACM Update] Runtime upgraded to v{{to}}: {{created}} created / {{overwritten}} updated / {{skipped}} preserved.',
+    updateStart: '[ACM Update] Updating ACM project configuration in {{dir}} ({{from}} -> {{to}})...',
+    updateDone: '[ACM Update] Upgraded to v{{to}} (Global Engine Mode): {{removedRuntime}} legacy runtime file(s) pruned / {{removedScripts}} legacy script(s) cleaned / {{skipped}} preserved.',
     updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
     updateException: '[Error] Exception during runtime update:',
     selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files.',
+    updateCancelled: '[Cancelled] ACM update cancelled; existing project files were left untouched.',
+    mirrorPromptMessage: 'Select external shadow mirror backup policy (~/.acm/mirrors/):',
+    mirrorOptionRawLabel: 'Enable shadow mirror - keep full original content (Recommended)',
+    mirrorOptionRawHint: '100% lossless local recovery & cross-project search',
+    mirrorOptionScrubLabel: 'Enable shadow mirror - auto-redact API keys & passwords',
+    mirrorOptionScrubHint: 'Redacts secret tokens in mirror copies',
+    mirrorOptionDisabledLabel: 'Disable external shadow mirror',
+    mirrorOptionDisabledHint: 'Store memory only inside this project folder',
+    mirrorPromptFallback: '\n[ACM Update] External shadow mirror policy (~/.acm/mirrors/):\n  1) Enable - keep full original content (Recommended)\n  2) Enable - auto-redact API keys & passwords\n  3) Disable external shadow mirror\nSelect [1-3, default 1]: ',
+    updateCleanupPreviewHeader: '\n[ACM Update] Legacy local runtime migration summary (data & [KEEP] files stay 100% intact):',
+    updateCleanupPreviewRuntime: '  - Prune legacy copied runtime files : {{count}} file(s)',
+    updateCleanupPreviewPkg: '  - Clean unmodified legacy package.json scripts : {{keys}}',
+    updateCleanupPreviewMcp: '  - Migrate local MCP/hook path(s) to global/npx : {{files}}',
+    updateCleanupPreviewV1: '  - Promote legacy v1 .agents/ layout into .agents/acm/',
+    updateCleanupConfirmMessage: 'Apply these legacy cleanup and global-mode migration changes now?',
+    updateCleanupConfirmFallback: 'Apply these legacy cleanup and global-mode migration changes now? [Y/n]: ',
+    legacyRuntimePruned: '  [CLEAN] Removed {{count}} legacy copied runtime file(s) from .agents/acm/runtime/.',
+    legacyPkgPruned: '  [CLEAN] Removed {{count}} unmodified legacy ACM script(s) from package.json.',
+    localMcpMigrated: '  [MIGRATE] Switched local runtime path in {{file}} to standard global/npx command (backup created).',
+    customRuleLegacyPathHint: '  [Notice] Custom rule file {{file}} (line {{line}}) still references legacy local runtime path; consider updating it to "acm <cmd>".',
+    v1Promoted: '  [MIGRATE] Promoted legacy v1 .agents/ memory layout into isolated .agents/acm/.',
   },
 
   uninstall: {
@@ -246,6 +286,7 @@ Options:
   --non-interactive        : Skip prompts safely (keeps default backup and preserves modified rule blocks)
   --force, -f              : Skip prompts and force-remove modified rule blocks
   --no-backup              : Skip creating .acm-backup-* backup
+  --purge-mirror           : Also delete external shadow mirror (~/.acm/mirrors/<projectId>/)
   --backup-format=<fmt>    : Backup format: zip (default), tar.gz, dir
   --backup-target=<target> : Backup destination: local (default), git, both
   --backup-branch=<name>   : Git backup orphan branch name (default: acm-backups)
@@ -339,6 +380,12 @@ Examples:
     doneDryRun2: '  No files were modified on disk.',
     doneReal: '  Agent Context Memory uninstall and rollback complete.',
     backupListHeader: 'Created backups:',
+    purgeMirrorPrompt: 'Also delete external shadow mirror ({{projectId}} at {{dir}})?',
+    purgeMirrorFallback: 'Also delete external shadow mirror ({{projectId}} at {{dir}})? (y/N): ',
+    dryMirrorPurge: '  [DRY-RUN] Would purge external shadow mirror: {{projectId}} ({{dir}})',
+    mirrorPurged: '  [MIRROR PURGED] Deleted external shadow mirror: {{projectId}} ({{dir}})',
+    mirrorPreserved: '  [MIRROR PRESERVED] Kept external shadow mirror: {{projectId}} ({{dir}}). Re-install with `acm init --restore-mirror` or purge with `--purge-mirror`.',
+    mirrorNotFound: '  [MIRROR] No external shadow mirror found for this project.',
   },
 
   rules: {
@@ -382,6 +429,13 @@ Examples:
     autoFallbackUnreadable: '  [Auto-Fallback] Project directory unreadable in non-interactive mode; defaulting pointer to AGENTS.md.',
     ruleCreated: '  [CREATE RULE] {{file}} (injected Agent Context Memory governance)',
     ruleSynced: '  [SYNC RULE] {{file}} (preserved existing content and updated governance)',
+    langDriftWarn: '[WARN] Rule file language differs from config.json (language: {{lang}}):',
+    langDriftItem: '{{file}} ({{part}}): {{lang}}',
+    langDriftPart_pointer: 'entry pointer',
+    langDriftPart_governance: 'composed rules block',
+    langDriftPart_spec: 'Canonical Spec',
+    langDriftPart_meta: 'language field',
+    langDriftFix: '  To sync: {{command}} (or `acm update`)',
   },
 
   checkGit: {
@@ -671,6 +725,14 @@ Examples:
     hygienePauseFirstHint:
       '(Status "{{status}}" cannot be deleted directly — switch to paused/todo first to delete.)',
     taskNotFound: 'Task not found: {{id}}',
+    parentTaskNotFound: 'Parent task not found or deleted: {{id}}',
+    parentSelfReference: 'Task {{code}} cannot reference itself as its parent.',
+    parentMaxDepthExceeded:
+      'Cannot nest under {{code}} because it is already a subtask (only 1-level parent-subtask hierarchy is allowed).',
+    parentHasChildrenCannotNest:
+      'Cannot set a parent on {{code}} because it already has active subtasks.',
+    taskDeleteActiveSubtasksBlocked:
+      'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
     leaseTaskNotFoundRelease: 'Task not found for lease release: {{id}}',
@@ -700,6 +762,7 @@ Commands:
   export [--format=json|md] [--out=<path>]           Export memory store snapshot
   import <file> [--strategy=merge|skip|replace]        Import snapshot into memory store
   sync [--pull|--push|--status] [--dry-run]          Sync shared memories via Git orphan branch
+  mirror [status|list|sync|restore|purge]            Manage external shadow mirror (~/.acm/mirrors/)
   compact [--dry-run] [--days=N]                     Archive aged done tasks, prune sync_log, and vacuum DB
   config [show|get|set]                              Inspect or update .agents/acm/config.json settings
   stats [--json]                                     Show DB counts, size, and retention settings
@@ -713,10 +776,10 @@ Common options:
 Usage: acm task <subcommand> [options]
 
 Subcommands:
-  list [--status=todo|in_progress|ready|done|paused] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
-  add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
+  update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -729,9 +792,11 @@ Notes:
 Usage: acm pattern <subcommand> [options]
 
 Subcommands:
-  list [--category=...] [--include-superseded] [--json]
-  show <idOrCode> [--json]
-  add [title] [--title=...] [--category=...] [--summary=...] [--symptom=...] [--solution=...] [--file=...] [--tag=...] [--supersedes=<uid|code>] [--author=...] [--stdin] [--json]
+  list [--category=...] [--scope=project|global|all] [--global] [--include-global] [--all-projects] [--include-superseded] [--json]
+  show <idOrCode> [--scope=auto|project|global] [--global] [--json]
+  add [title] [--scope=shared|local|global] [--global] [--title=...] [--category=...] [--summary=...] [--symptom=...] [--solution=...] [--file=...] [--tag=...] [--supersedes=<uid|code>] [--author=...] [--stdin] [--json]
+  promote <idOrCode> [--supersedes=<uid|code>] [--author=...] [--json]
+  delete <idOrCode> --global [-y|--yes] [--json]   (aliases: rm, remove)
 `,
     adrHelp: `
 Usage: acm adr <subcommand> [options]
@@ -754,10 +819,15 @@ Options:
 Usage: acm search <query> [options]
 
 Options:
-  --kind=all|task|pattern|adr   Filter entity kind (default: all)
-  --limit=10                    Max number of results
-  --budget=0                    Token budget cap (0 = unlimited)
-  --json                        Output machine-readable JSON
+  --kind=all|task|pattern|adr      Filter entity kind (default: all)
+  --scope=project|global|all       Search scope (default: project)
+  --all-projects                   Search across current project, ~/.acm/global/, and all ~/.acm/mirrors/*
+  --global                         Search only ~/.acm/global/ reusable patterns
+  --include-global                 Include ~/.acm/global/ alongside current project search
+  --project=<idOrName>             Filter cross-project search by projectId or name
+  --limit=10                       Max number of results
+  --budget=0                       Token budget cap (0 = unlimited)
+  --json                           Output machine-readable JSON
 `,
     migrateHelp: `
 Usage: acm migrate --to=<sqlite|markdown> [options]
@@ -798,8 +868,13 @@ Options:
     noResults: '(No matching records found.)',
     taskListHeader: '[Tasks] ({{provider}}) - {{count}} record(s):',
     patternListHeader: '[Patterns] ({{provider}}) - {{count}} record(s):',
+    patternListGlobalHeader: '[Global Patterns] ({{provider}}) - {{count}} record(s):',
+    patternListAllHeader: '[Patterns] (scope={{scope}}) - {{count}} record(s):',
     adrListHeader: '[ADRs] ({{provider}}) - {{count}} record(s):',
     searchHeader: '[Search: "{{query}}"] - {{count}} match(es):',
+    searchScopeHeader: '[Search: "{{query}}"] (scope={{scope}}) - {{count}} match(es):',
+    invalidScope: '[Error] Invalid scope: "{{scope}}".',
+    invalidSearchScope: '[Error] Invalid search scope: "{{scope}}". Expected project, global, or all.',
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
@@ -807,6 +882,8 @@ Options:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
     taskDeleteConfirmHeader: '[Confirm Task Delete] {{code}}: {{title}} [{{status}}]',
+    taskDeleteDetachNotice:
+      'Note: {{count}} subtask(s) under this parent will NOT be deleted and will become standalone tasks.',
     taskDeleteConfirmPrompt: 'Delete this ACM task record? (y/N): ',
     taskDeleteNeedsYes:
       '[Confirmation Required] Re-run with --yes (-y) to confirm deleting {{code}} ({{title}}). Note: Deleting a task removes only the ACM tracking record; code changes and Git commits are NOT reverted.',
@@ -821,6 +898,13 @@ Options:
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
     patternSaved: '[Pattern Saved] {{code}} (v{{version}}): {{title}}',
+    patternSavedGlobal: '[Global Pattern Saved] {{code}} (v{{version}}): {{title}} ({{path}})',
+    patternPromoted: '[Pattern Promoted] {{fromCode}} -> {{code}}: {{title}} ({{path}})',
+    patternDeleteGlobalOnly: '[Error] Deleting patterns is supported only for global patterns (--global or --scope=global).',
+    patternDeleteConfirmPrompt: 'Delete this global pattern from ~/.acm/global/? (y/N): ',
+    patternDeleteNeedsYes: '[Confirmation Required] Re-run with --yes (-y) to confirm deleting global pattern {{code}} ({{title}}).',
+    patternDeleteCancelled: '[Cancelled] Global pattern deletion cancelled: {{code}}',
+    patternDeletedGlobal: '[Global Pattern Deleted] {{code}}: {{title}}',
     adrSaved: '[ADR Saved] {{code}} [{{date}}]: {{title}}',
     migrateDryRun: '[Dry-Run] Migration preview ({{from}} -> {{to}}): tasks={{tasks}}, completed={{completedTasks}}, patterns={{patterns}}, adrs={{adrs}}',
     migrateDone: '[Migrated] Storage switched to "{{to}}": tasks={{tasks}}, completed={{completedTasks}}, patterns={{patterns}}, adrs={{adrs}}',
@@ -839,6 +923,7 @@ Options:
   --dry-run              Preview sync counts and secret redactions without writing
   --branch=<name>        Override sync branch (default: acm-memory)
   --remote=<name>        Override Git remote (default: origin)
+  --scrub                Force-enable outbound Secret Scrubber for this run
   --no-scrub             Disable outbound Secret Scrubber (not recommended)
   --json                 Output machine-readable JSON
 `,
@@ -865,13 +950,31 @@ Usage: acm config <subcommand> [options]
 
 Subcommands:
   show                        Show current configuration (default)
-  get <key>                   Get a configuration value (e.g. retention.doneTaskFtsDays)
+  get <key>                   Get a configuration value (e.g. retention.doneTaskFtsDays, language)
   set <key> <value>           Update a setting in .agents/acm/config.json
-                              Writable keys: retention.doneTaskFtsDays, retention.doneTaskProjectionLimit,
-                              retention.syncLogMaxRows, retention.stalePatternDays,
-                              retention.tombstoneRetentionDays, storage.markdownProjection,
+                              Writable keys: language, retention.doneTaskFtsDays,
+                              retention.doneTaskProjectionLimit, retention.syncLogMaxRows,
+                              retention.stalePatternDays, retention.tombstoneRetentionDays,
+                              storage.dbPath, storage.markdownProjection, sync.autoScrub,
+                              mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
                               viewer.autoRefreshIntervalSec
+  set language <en|ko>        Switch language: re-syncs only unmodified ACM rule blocks,
+                              meta.json and the task.md projection (memory data is never translated)
+  --dry-run                   (set language) Preview changed/preserved files without writing
   --json                      Output machine-readable JSON
+`,
+    mirrorHelp: `
+Usage: acm mirror <subcommand> [options]
+
+Subcommands:
+  status                        Show shadow mirror status for current project (default)
+  list                          List all project shadow mirrors under ~/.acm/mirrors/
+  sync [--scrub|--no-scrub]     Write shadow mirror snapshot immediately (aliases: now, backup)
+  restore [projectId]           Restore mirror snapshot into current project
+                                Options: --project=<id>, --history=<file>, --strategy=merge|skip|replace, --dry-run
+  purge [projectId]             Delete project shadow mirror permanently
+                                Options: --project=<id>, --all, -y|--yes, --dry-run
+  --json                        Output machine-readable JSON
 `,
     statsHelp: `
 Usage: acm stats [options]
@@ -889,11 +992,44 @@ Options:
     configInvalidValue: '[Error] Invalid value "{{value}}" for "{{key}}".',
     configImmutableOrUnknown: '[Error] Unknown or read-only config key: "{{key}}"',
     configUpdated: '[Config Updated] {{key}} = {{value}}',
+    configLanguageDryRun: '[Dry-Run] language: {{from}} -> {{to}} (no files written)',
+    configLanguageMeta: '  [meta.json] language: {{from}} -> {{to}}',
+    configLanguageWillUpdate: '  Will update: {{files}}',
+    configLanguageWillKeep: '  Will keep (user-modified): {{files}}',
+    configLanguageRulesSynced: '  [Rules Synced] {{files}}',
+    configLanguageRulesPreserved: '  [Preserved: user-modified] {{files}}',
+    configLanguageProjectionPlanned: '  task.md projection will be regenerated in "{{lang}}"',
+    configLanguageProjection: '  [Projection] task.md regenerated in "{{lang}}"',
+    configLanguageSelfRepo:
+      '  [Skipped] ACM package repository detected: rule files are not rewritten (config.json only).',
+    configLanguageEnvOverride:
+      '  [Warning] ACM_LANG={{env}} overrides config.language at runtime. Unset ACM_LANG to use "{{lang}}".',
+    externalDbSqliteOnly: '[Error] storage.dbPath can be updated only when storage.provider is "sqlite".',
+    configDbPathMigrated: '  [Migrated DB] {{from}} -> {{to}} (tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}})',
     statsHeader: '[ACM Stats] provider={{provider}} schema=v{{schemaVersion}} dbSize={{size}}',
+    statsExternalDb: '  DB Path  : {{path}} (external)',
     statsTasks: '  Tasks    : total={{total}}, active={{active}}, ready={{ready}}, done={{done}}, archived={{archived}}',
     statsPatterns: '  Patterns : total={{total}}, active={{active}}, superseded={{superseded}}, archived={{archived}}',
     statsAdrs: '  ADRs     : total={{total}} | sync_log={{syncLogs}}',
+    statsGlobal: '  Global   : total={{total}}, active={{active}} ({{path}})',
     statsRetention: '  Retention: doneTaskFtsDays={{doneTaskFtsDays}}, doneTaskProjectionLimit={{doneTaskProjectionLimit}}, syncLogMaxRows={{syncLogMaxRows}}',
+    mirrorStatusHeader: '[Shadow Mirror] projectId={{projectId}} enabled={{enabled}} autoScrub={{autoScrub}}',
+    mirrorStatusMissing: '(No shadow mirror snapshot created yet for this project.)',
+    mirrorListHeader: '[Shadow Mirrors] ({{dir}}) - {{count}} project(s):',
+    mirrorSyncDone: '[Mirror Synced] {{projectId}} -> {{dir}} (tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}, scrubbed={{scrubbed}})',
+    mirrorSyncUnchanged: '[Mirror Up-to-Date] {{projectId}} ({{dir}}) already matches current snapshot.',
+    mirrorSyncSkipped: '[Mirror Sync Skipped] Reason: {{reason}}',
+    mirrorSyncScrubWarn: '[Secret Scrubber] Redacted {{count}} sensitive token(s) in mirror copy ({{types}}).',
+    mirrorRestoreDone: '[Mirror Restored] {{projectId}} (strategy={{strategy}}): tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}',
+    mirrorRestoreDryRun: '[Dry-Run] Would restore mirror {{projectId}} (strategy={{strategy}}): tasks={{tasks}}, patterns={{patterns}}, adrs={{adrs}}',
+    mirrorRestoreHistoryNotice: '  [Fallback] Primary snapshot was unavailable or corrupted; recovered from history ({{file}}).',
+    mirrorPurgeDone: '[Mirror Purged] Deleted {{projectId}} ({{dir}}, freed {{size}})',
+    mirrorPurgeDryRun: '[Dry-Run] Would purge mirror {{projectId}} ({{dir}}, {{size}})',
+    mirrorPurgeAllDone: '[Mirror Purged All] Deleted {{count}} project mirror(s) (freed {{size}})',
+    mirrorPurgeConfirmPrompt: 'Permanently delete this external shadow mirror? (y/N): ',
+    mirrorPurgeNeedsYes: '[Confirmation Required] Re-run with --yes (-y) or --force (-f) to purge shadow mirror(s).',
+    mirrorPurgeCancelled: '[Cancelled] Shadow mirror purge cancelled.',
+    mirrorNotFound: '[Mirror] No shadow mirror found for "{{id}}".',
   },
 
   mcp: {
@@ -933,6 +1069,11 @@ Usage: acm view [options]
 Options:
   --tab=<tasks|patterns|adrs|archive>  Select viewer tab (default: tasks)
   --status=<all|active|ready|done|...> Filter task status (default: all)
+  --scope=<project|global|all|all-projects>  Pattern/search scope (default: project)
+  --global                             Shortcut for --scope=global
+  --include-global                     Shortcut for --scope=all (project + ~/.acm/global/)
+  --all-projects                       Shortcut for --scope=all_projects (+ ~/.acm/mirrors/*)
+  --project=<idOrName>                 Filter cross-project search by projectId or name
   --search=<query>, -q <query>         Search records across store
   --id=<code|uid>                      Show detailed view for a single record
   --limit=<N>                          Maximum records to display (default: 50)
@@ -953,8 +1094,9 @@ Options:
 `,
     invalidTab: '[Error] Invalid viewer tab: "{{tab}}". Expected tasks, patterns, adrs, or archive.',
     invalidStatus: '[Error] Invalid task status filter or value: "{{status}}".',
+    invalidScope: '[Error] Invalid viewer scope: "{{scope}}". Expected project, global, all, or all_projects.',
     invalidPort: '[Error] Invalid port number: "{{port}}". Expected an integer between 0 and 65535.',
-    doneTransitionBlocked: '[Error] Viewer cannot transition tasks directly to "done". Run an explicit Git commit (npm run acm:commit).',
+    doneTransitionBlocked: '[Error] Viewer cannot transition tasks directly to "done". Run an explicit Git commit (acm commit).',
     doneTaskImmutable: '[Error] Completed task {{code}} is immutable in the viewer.',
     readOnlyBlocked: '[Error] Viewer is running in read-only mode.',
     uninitializedWorkspaceBlocked:
@@ -964,6 +1106,16 @@ Options:
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
+    commitConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to commit from the viewer.',
+    commitNonGitBlocked:
+      '[Error] Commit is unavailable because this workspace is not a Git repository.',
+    commitNotReady:
+      '[Error] Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitInProgress:
+      '[Error] Another commit is already running in this workspace. Please retry shortly.',
+    commitEmptyMessage: '[Error] Commit message must not be empty.',
+    commitFailed: '[Error] Commit failed: {{detail}}',
     nonTtyFallback: '[Notice] Non-interactive terminal detected; showing static view output instead of TUI.',
     clackUnavailableFallback:
       '[Notice] @clack/prompts is unavailable in this environment; showing static view output instead of interactive TUI.',
@@ -996,6 +1148,7 @@ Setup Options:
   --project-id=<id>         Override auto-derived project identifier
   --include-custom-config   Include project custom rules/skills/agents outside ACM defaults
   --no-custom-config        Do not include project custom rules/skills/agents (default)
+  --scrub                   Enable outbound secret redaction (default on setup)
   --no-scrub                Disable outbound secret redaction (default: enabled)
   --non-interactive         Run without interactive prompts
   --dry-run                 Preview actions without remote/local writes

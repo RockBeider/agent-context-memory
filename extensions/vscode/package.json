@@ -1,0 +1,145 @@
+{
+  "name": "acm-memory-viewer",
+  "displayName": "ACM Memory Viewer",
+  "description": "Browse and manage Agent Context Memory (tasks, patterns, ADRs) from the VS Code Activity Bar sidebar.",
+  "version": "0.7.0",
+  "publisher": "agent-context-memory",
+  "license": "MIT",
+  "icon": "media/acm-icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
+  "homepage": "https://github.com/rockbeider/agent-context-memory#readme",
+  "bugs": {
+    "url": "https://github.com/rockbeider/agent-context-memory/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rockbeider/agent-context-memory.git",
+    "directory": "extensions/vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "vscode:prepublish": "node scripts/build.cjs",
+    "package": "vsce package --no-dependencies",
+    "publish:vsce": "vsce publish --oidc --skip-duplicate --packagePath",
+    "publish:ovsx": "ovsx publish --skip-duplicate --packagePath"
+  },
+  "categories": [
+    "AI",
+    "Visualization"
+  ],
+  "keywords": [
+    "agent",
+    "ai",
+    "memory",
+    "context",
+    "mcp",
+    "task",
+    "adr",
+    "pattern",
+    "knowledge base",
+    "sqlite",
+    "viewer"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onView:acm.viewer"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In untrusted workspaces the ACM viewer is read-only: task edits, deletion, compaction, and commits are disabled."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "acm",
+          "title": "ACM Memory",
+          "icon": "media/acm-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "acm": [
+        {
+          "type": "webview",
+          "id": "acm.viewer",
+          "name": "ACM Memory",
+          "icon": "media/acm-activity.svg",
+          "contextualTitle": "ACM Memory"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "acm.openInEditor",
+        "title": "Open ACM Memory in Editor",
+        "category": "ACM",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "acm.refresh",
+        "title": "Refresh ACM Memory",
+        "category": "ACM",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "acm.showBackendInfo",
+        "title": "Show ACM Viewer Backend Info",
+        "category": "ACM"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "acm.refresh",
+          "when": "view == acm.viewer",
+          "group": "navigation@1"
+        },
+        {
+          "command": "acm.openInEditor",
+          "when": "view == acm.viewer",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "ACM Memory Viewer",
+      "properties": {
+        "acm.backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "inProcess",
+            "worker"
+          ],
+          "enumDescriptions": [
+            "Run in the extension host when node:sqlite is available (or storage is Markdown); otherwise use a Node.js worker process.",
+            "Always run ACM inside the extension host.",
+            "Always run ACM in a separate Node.js (>= 22.13) worker process."
+          ],
+          "default": "auto",
+          "description": "Where the ACM memory backend runs."
+        },
+        "acm.nodePath": {
+          "type": "string",
+          "default": "node",
+          "scope": "machine",
+          "description": "Node.js (>= 22.13) executable used by the worker backend. Machine-scoped so workspace settings cannot override it."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.4.0"
+  }
+}

@@ -18,6 +18,10 @@
 # Dependencies
 node_modules/
 
+# VS Code Extension Build Artifacts (extensions/*/scripts/build.cjs, vsce package)
+*.vsix
+/extensions/*/dist/
+
 # Logs
 *.log
 npm-debug.log*

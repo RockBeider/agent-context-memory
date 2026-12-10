@@ -21,6 +21,8 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  previewViewerTaskCommit,
+  commitViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -183,8 +185,6 @@ function listenOnPort(server, port) {
  */
 async function startViewerServer(rootDir = process.cwd(), options = {}) {
   const resolvedRoot = path.resolve(rootDir);
-  const effLang = resolveLanguage(resolvedRoot, options.lang || null);
-  const tr = createTranslator(effLang);
   const readOnly = Boolean(options.readOnly);
   const initialTab = ALLOWED_VIEWER_TABS.includes(String(options.tab || 'tasks').toLowerCase())
     ? String(options.tab).toLowerCase()
@@ -202,6 +202,10 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
 
     const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${actualPort}`);
     const pathname = parsedUrl.pathname;
+    // Resolved per request so a language switch (acm config set language / cloud pull) applies to a
+    // running viewer; an explicit --lang stays pinned.
+    const effLang = resolveLanguage(resolvedRoot, options.lang || null);
+    const tr = createTranslator(effLang);
 
     try {
       if (req.method === 'GET' && pathname === '/') {
@@ -239,8 +243,9 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/items') {
         const tab = parsedUrl.searchParams.get('tab') || 'tasks';
         const status = parsedUrl.searchParams.get('status') || 'all';
+        const scope = parsedUrl.searchParams.get('scope') || 'project';
         const limit = parsedUrl.searchParams.get('limit') || '200';
-        const data = listViewerItems(resolvedRoot, { tab, status, limit, lang: effLang });
+        const data = listViewerItems(resolvedRoot, { tab, status, scope, limit, lang: effLang });
         sendJson(res, 200, data);
         return;
       }
@@ -248,8 +253,17 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/search') {
         const query = parsedUrl.searchParams.get('q') || '';
         const kind = parsedUrl.searchParams.get('kind') || 'all';
+        const scope = parsedUrl.searchParams.get('scope') || 'project';
+        const projectFilter = parsedUrl.searchParams.get('project') || null;
         const limit = parsedUrl.searchParams.get('limit') || '50';
-        const data = searchViewerItems(resolvedRoot, { query, kind, limit, lang: effLang });
+        const data = searchViewerItems(resolvedRoot, {
+          query,
+          kind,
+          scope,
+          projectFilter,
+          limit,
+          lang: effLang,
+        });
         sendJson(res, 200, data);
         return;
       }
@@ -257,7 +271,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       if (req.method === 'GET' && pathname === '/api/item') {
         const kind = parsedUrl.searchParams.get('kind') || '';
         const idOrCode = parsedUrl.searchParams.get('id') || '';
-        const item = getViewerItemDetail(resolvedRoot, { kind, idOrCode, lang: effLang });
+        const scope = parsedUrl.searchParams.get('scope') || 'auto';
+        const item = getViewerItemDetail(resolvedRoot, { kind, idOrCode, scope, lang: effLang });
         if (!item) {
           sendJson(res, 404, { ok: false, error: tr('dbCli.notFound', { id: idOrCode }) });
           return;
@@ -300,6 +315,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         (pathname === '/api/tasks' ||
           pathname === '/api/tasks/delete' ||
           pathname === '/api/tasks/complete' ||
+          pathname === '/api/tasks/commit-preview' ||
+          pathname === '/api/tasks/commit' ||
           pathname === '/api/compact' ||
           pathname === '/api/cloud/push' ||
           pathname === '/api/cloud/pull')
@@ -335,6 +352,16 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         }
         if (pathname === '/api/tasks/complete') {
           const out = completeViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/commit-preview') {
+          const out = previewViewerTaskCommit(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/commit') {
+          const out = commitViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
           return;
         }

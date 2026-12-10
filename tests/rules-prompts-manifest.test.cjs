@@ -56,6 +56,7 @@ const requiredFiles = [
   'scripts/acm/sync-agent-rules.cjs',
   'scripts/acm/storage/id-utils.cjs',
   'scripts/acm/storage/config.cjs',
+  'scripts/acm/storage/shadow-mirror.cjs',
   'scripts/acm/storage/memory-store.cjs',
   'scripts/acm/storage/sqlite-provider.cjs',
   'scripts/acm/storage/markdown-bridge.cjs',
@@ -176,6 +177,59 @@ function collectKeys(obj, prefix = '') {
 }
 assert.deepStrictEqual(collectKeys(koCatalog), collectKeys(enCatalog), 'en.cjs and ko.cjs locale keys are out of sync');
 console.log('[PASS] Required files, sample isolation, EN/KO template parity, and 1:1 script sync verified.');
+
+// Governance lower-body fingerprints: registry format + "previous release body is still recognized" guard
+{
+  const {
+    LEGACY_GOVERNANCE_DOC_BODY_HASHES,
+    GOVERNANCE_DOC_TEMPLATE_PATHS,
+    splitGovernanceDoc,
+    getGovernanceDocBody,
+    hashGovernanceDocBody,
+    isCanonicalGovernanceDocBody,
+  } = require('../scripts/acm/acm-manifest.cjs');
+  assert.ok(LEGACY_GOVERNANCE_DOC_BODY_HASHES.length > 0, 'legacy governance body hash registry is empty');
+  assert.ok(
+    LEGACY_GOVERNANCE_DOC_BODY_HASHES.every((h) => /^[0-9a-f]{64}$/.test(h)),
+    'legacy governance body hashes must be lowercase SHA-256 hex'
+  );
+  assert.strictEqual(
+    new Set(LEGACY_GOVERNANCE_DOC_BODY_HASHES).size,
+    LEGACY_GOVERNANCE_DOC_BODY_HASHES.length,
+    'legacy governance body hashes must be unique'
+  );
+  for (const lang of ['en', 'ko']) {
+    const body = getGovernanceDocBody(lang);
+    assert.ok(body && body.includes('Canonical Spec'), `template lower body missing for ${lang}`);
+    assert.ok(isCanonicalGovernanceDocBody(body), `current ${lang} template body must be canonical`);
+    assert.ok(
+      isCanonicalGovernanceDocBody(body.replace(/\n/g, '\r\n') + '  \n'),
+      `${lang} body fingerprint must ignore CRLF/trailing whitespace`
+    );
+    assert.ok(!isCanonicalGovernanceDocBody(`${body}\n- [Team Custom] extra rule\n`), `edited ${lang} body must not be canonical`);
+    assert.ok(isCanonicalGovernanceDocBody('custom', hashGovernanceDocBody('custom')), 'recorded hash must be honored');
+  }
+
+  // Guard: the body shipped in the last commit (HEAD) must stay recognized after a template edit,
+  // i.e. whoever changes the template lower body must append the previous hash to the registry.
+  const { spawnSync } = require('child_process');
+  for (const [lang, absPath] of Object.entries(GOVERNANCE_DOC_TEMPLATE_PATHS)) {
+    const rel = path.relative(ROOT_DIR, absPath).replace(/\\/g, '/');
+    const res = spawnSync('git', ['show', `HEAD:${rel}`], { cwd: ROOT_DIR, encoding: 'utf-8' });
+    if (res.status !== 0 || !res.stdout) {
+      console.log(`[SKIP] git HEAD lookup unavailable for ${rel}; legacy hash guard skipped.`);
+      continue;
+    }
+    const headParts = splitGovernanceDoc(res.stdout);
+    if (!headParts) continue;
+    assert.ok(
+      isCanonicalGovernanceDocBody(headParts.body),
+      `HEAD ${lang} template lower body (${hashGovernanceDocBody(headParts.body)}) is not recognized: ` +
+        'append it to LEGACY_GOVERNANCE_DOC_BODY_HASHES in scripts/acm/acm-manifest.cjs'
+    );
+  }
+  console.log('[PASS] Governance lower-body fingerprint registry and HEAD-release guard verified.');
+}
 
 // 2. Verify package.json metadata
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));

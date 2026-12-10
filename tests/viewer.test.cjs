@@ -13,7 +13,13 @@ const assert = require('assert');
 const { spawnSync } = require('child_process');
 
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
-const { saveConfig } = require('../scripts/acm/storage/config.cjs');
+const { saveConfig, loadConfig } = require('../scripts/acm/storage/config.cjs');
+const { openGlobalStore } = require('../scripts/acm/storage/global-store.cjs');
+const {
+  resolveMirrorProjectId,
+  resolveDefaultExternalDbPath,
+  syncToMirror,
+} = require('../scripts/acm/storage/shadow-mirror.cjs');
 const {
   getWorkspaceRegistryPath,
   loadRegisteredWorkspaces,
@@ -303,8 +309,8 @@ async function runTests() {
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
     assert.ok(
-      fs.statSync(bundlePath).size < 180 * 1024,
-      `ui-bundle.cjs must stay under 180KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 220 * 1024,
+      `ui-bundle.cjs must stay under 220KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -594,6 +600,38 @@ async function runTests() {
 
     console.log('[PASS] ui-viewer.cjs HTTP server, security tokens, governance guards, and --read-only verified.');
 
+    // 5b. A running viewer follows config.language changes per request; an explicit --lang stays pinned
+    {
+      const prevAcmLang = process.env.ACM_LANG;
+      delete process.env.ACM_LANG;
+      const setLang = (value) => saveConfig(sqliteDir, { ...loadConfig(sqliteDir), language: value });
+      const liveSrv = await startViewerServer(sqliteDir, { port: 0 });
+      const pinnedSrv = await startViewerServer(sqliteDir, { port: 0, lang: 'en' });
+      try {
+        setLang('en');
+        assert.strictEqual((await requestHttp(`${liveSrv.url}/api/overview`)).json.language, 'en');
+        setLang('ko');
+        assert.strictEqual(
+          (await requestHttp(`${liveSrv.url}/api/overview`)).json.language,
+          'ko',
+          'running viewer did not pick up config.language change'
+        );
+        assert.ok((await requestHttp(`${liveSrv.url}/`)).text.includes('<html lang="ko">'));
+        assert.strictEqual(
+          (await requestHttp(`${pinnedSrv.url}/api/overview`)).json.language,
+          'en',
+          'viewer started with explicit --lang must stay pinned'
+        );
+      } finally {
+        setLang('en');
+        await liveSrv.close();
+        await pinnedSrv.close();
+        if (prevAcmLang === undefined) delete process.env.ACM_LANG;
+        else process.env.ACM_LANG = prevAcmLang;
+      }
+      console.log('[PASS] Running viewer follows config.language per request; explicit --lang stays pinned.');
+    }
+
     // 6. Test MarkdownProvider parity
     saveConfig(mdDir, {
       storage: { provider: 'markdown' },
@@ -678,6 +716,14 @@ async function runTests() {
       'autoRefreshTurnOn',
       'autoRefreshTurnOff',
       'lastSyncedLabel',
+      'copyRunPrompt',
+      'copyResumePrompt',
+      'runPromptCopied',
+      'copyPromptFailed',
+      'globalViewRunHint',
+      'localViewRunHint',
+      'openFileUnsupportedHint',
+      'openFileFailedHint',
     ];
     assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
     for (const k of runCopyKeys) {
@@ -701,16 +747,42 @@ async function runTests() {
     assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
+    assert.ok(bundleMod.BUNDLE_JS.includes('globalViewRunHint'), 'Bundle missing globalViewRunHint fallback');
+    assert.ok(bundleMod.BUNDLE_JS.includes('localViewRunHint'), 'Bundle missing localViewRunHint fallback');
+    assert.ok(bundleMod.BUNDLE_JS.includes('openFileUnsupportedHint'), 'Bundle missing openFileUnsupportedHint');
     assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
     assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
     assert.ok(bundleMod.BUNDLE_CSS.includes('tone-ready'), 'CSS missing tone-ready');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-fallback'), 'CSS missing task-run-fallback');
 
     const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
     const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
     assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
-    assert.ok(detailPaneSrc.includes("config.mode === 'mcp-app' && Boolean(rootDir)"), 'Targets Open action must stay IDE mcp-app only');
+    assert.ok(
+      detailPaneSrc.includes('Boolean(canOpenWorkspaceFile) && Boolean(rootDir)') &&
+        detailPaneSrc.includes('canOpenWorkspaceFile = false'),
+      'Targets Open action must be opt-in via host capability (IDE hosts only)'
+    );
+    assert.ok(
+      appSrc.includes('hostFeatures.openFile') && appSrc.includes('hostCapabilities.openFile'),
+      'App.jsx must gate Targets Open action by host feature + capability'
+    );
+    assert.ok(
+      appSrc.includes('canCopyRunPrompt') &&
+        appSrc.includes('!hostFeatures.bridge') &&
+        appSrc.includes('hostFeatures.chatDispatch') &&
+        appSrc.includes('canOpenWorkspaceFile') &&
+        appSrc.includes('auxPaneUnsupported'),
+      'App.jsx missing global surface capability guards or local prompt copy support'
+    );
+    assert.ok(
+      detailPaneSrc.includes('showRunFallback') &&
+        detailPaneSrc.includes('localViewRunHint') &&
+        detailPaneSrc.includes('canOpenWorkspaceFile'),
+      'DetailPane.jsx missing global/local fallback or file-open guard'
+    );
 
     const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
     assert.strictEqual(getStatusTone('ready'), 'ready');
@@ -880,6 +952,71 @@ async function runTests() {
     assert.strictEqual(globalBridge.canSendMessage(), false);
     globalBridge.destroy();
 
+    // openWorkspaceFile outcome classification (ok, host_error, unsupported -32601, invalid_path)
+    const fileOpenHarness = loadEsmViewerModule('viewer-src/transport.js');
+    let nextAuxBehavior = 'ok';
+    fileOpenHarness.mockWindow.__onParentPost = (msg, emit) => {
+      queueMicrotask(() => {
+        if (msg.method === 'ui/initialize') {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: '2026-01-26', hostCapabilities: { message: {} } },
+          });
+          return;
+        }
+        if (msg.method === 'com.google.antigravity/toggle-aux-pane') {
+          if (nextAuxBehavior === 'host_error') {
+            emit({ jsonrpc: '2.0', id: msg.id, result: { isError: true } });
+            return;
+          }
+          if (nextAuxBehavior === 'unsupported') {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32601, message: 'Method not found' },
+            });
+            return;
+          }
+          emit({ jsonrpc: '2.0', id: msg.id, result: {} });
+        }
+      });
+    };
+    const fileOpenBridge = fileOpenHarness.exports.createMcpBridge({
+      config: { mode: 'mcp-app', readOnly: false },
+    });
+    await fileOpenBridge.connect();
+    const invalidFileRes = await fileOpenBridge.openWorkspaceFile('', 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(invalidFileRes)), {
+      ok: false,
+      reason: 'invalid_path',
+    });
+
+    const okFileRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(okFileRes)), { ok: true });
+    const auxReq = fileOpenHarness.postedMessages.find(
+      (m) => m.method === 'com.google.antigravity/toggle-aux-pane'
+    );
+    assert.ok(auxReq);
+    assert.strictEqual(auxReq.params.tabType, 'fileView');
+    assert.ok(String(auxReq.params.uri || '').startsWith('file:///'));
+
+    nextAuxBehavior = 'host_error';
+    const hostErrRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(hostErrRes)), {
+      ok: false,
+      reason: 'host_error',
+    });
+
+    nextAuxBehavior = 'unsupported';
+    const unsupportedRes = await fileOpenBridge.openWorkspaceFile(sqliteDir, 'viewer-src/App.jsx');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(unsupportedRes)), {
+      ok: false,
+      reason: 'unsupported',
+      error: 'Method not found',
+    });
+    fileOpenBridge.destroy();
+
     const httpTransport = globalHarness.exports.createTransport({
       config: { mode: 'http', readOnly: false },
       mcpBridge: null,
@@ -922,11 +1059,11 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.6.0');
+    assert.strictEqual(distInfo.version, '0.7.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.6.0');
+    assert.strictEqual(sanitizedPkg.version, '0.7.0');
     assert.strictEqual(sanitizedPkg.scripts['test:fast'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
@@ -937,7 +1074,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.6.0 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.7.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -959,7 +1096,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.6.0');
+    assert.strictEqual(dynInitAppVersion, '0.7.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -978,19 +1115,331 @@ async function runTests() {
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
 
-    // 13. 버전 0.6.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
+    {
+      const plain = (v) => JSON.parse(JSON.stringify(v));
+      const vsHarness = loadEsmViewerModule('viewer-src/transport.js');
+      const { getHostFeatures, getVsCodeApi, createVsCodeBridge, createTransport: createVsTransport } =
+        vsHarness.exports;
+
+      // (1) 기존 3개 모드의 기능 값 불변 + vscode 모드 값
+      const fHttp = plain(getHostFeatures('http'));
+      const fSnap = plain(getHostFeatures('snapshot'));
+      const fMcp = plain(getHostFeatures('mcp-app'));
+      const fVs = plain(getHostFeatures('vscode'));
+      for (const f of [fHttp, fSnap]) {
+        assert.strictEqual(f.bridge, false);
+        assert.strictEqual(f.openFile, false);
+        assert.strictEqual(f.chatDispatch, false);
+        assert.strictEqual(f.prefStore, 'local');
+        assert.strictEqual(f.themeToggle, true);
+        assert.strictEqual(f.ctrlKSearch, true);
+      }
+      assert.strictEqual(fHttp.exportHtml, true);
+      assert.strictEqual(fSnap.exportHtml, false);
+      assert.deepStrictEqual(
+        [fMcp.bridge, fMcp.chatDispatch, fMcp.openFile, fMcp.nativeExport, fMcp.prefStore],
+        [true, true, true, false, 'none']
+      );
+      assert.deepStrictEqual(
+        [fMcp.themeToggle, fMcp.workspacePathInput, fMcp.ctrlKSearch, fMcp.openInEditor, fMcp.exportHtml],
+        [true, true, true, false, false]
+      );
+      assert.deepStrictEqual(
+        [fVs.bridge, fVs.chatDispatch, fVs.openFile, fVs.nativeExport, fVs.exportHtml, fVs.prefStore],
+        [true, false, true, true, true, 'vscode']
+      );
+      assert.deepStrictEqual(
+        [fVs.themeToggle, fVs.workspacePathInput, fVs.ctrlKSearch, fVs.openInEditor],
+        [false, false, false, true]
+      );
+      assert.deepStrictEqual(plain(getHostFeatures('unknown-mode')), fHttp);
+      const mutated = getHostFeatures('vscode');
+      mutated.chatDispatch = true;
+      assert.strictEqual(getHostFeatures('vscode').chatDispatch, false, 'getHostFeatures must return a copy');
+
+      // (2) acquireVsCodeApi 1회 호출 캐시
+      assert.strictEqual(getVsCodeApi(), null, 'No VS Code API outside webview');
+      let acquireCalls = 0;
+      let webviewState = null;
+      vsHarness.mockWindow.acquireVsCodeApi = () => {
+        acquireCalls += 1;
+        return {
+          postMessage: (m) => vsHarness.mockWindow.parent.postMessage(m),
+          getState: () => webviewState,
+          setState: (st) => {
+            webviewState = st;
+          },
+        };
+      };
+      const apiA = getVsCodeApi();
+      const apiB = getVsCodeApi();
+      assert.ok(apiA && apiA === apiB, 'getVsCodeApi must cache the acquired API');
+      assert.strictEqual(acquireCalls, 1);
+
+      // (3) 생성 가드
+      assert.strictEqual(createVsCodeBridge({ config: { mode: 'mcp-app' } }), null);
+      assert.strictEqual(
+        createVsCodeBridge({ config: { mode: 'vscode' }, vscodeApi: { notPostMessage: true } }),
+        null
+      );
+
+      // (4) 브릿지 왕복: acm/ready, tools/call, acm/* 요청, 알림
+      const hostCalls = [];
+      vsHarness.mockWindow.__onParentPost = (msg, emit) => {
+        hostCalls.push(msg);
+        const reply = (payload) => queueMicrotask(() => emit({ jsonrpc: '2.0', id: msg.id, ...payload }));
+        if (msg.method === 'acm/ready') {
+          reply({
+            result: {
+              capabilities: { openFile: true },
+              hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
+            },
+          });
+        } else if (msg.method === 'tools/call') {
+          const a = msg.params.arguments || {};
+          if (a.action === 'boom') {
+            reply({
+              result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'Host denied' }) }] },
+            });
+          } else if (a.action === 'hang') {
+            // 응답하지 않음 (timeout 검증)
+          } else {
+            reply({ result: { structuredContent: { ok: true, echo: a, tool: msg.params.name } } });
+          }
+        } else if (msg.method === 'acm/openFile') {
+          if (msg.params.relPath === 'missing.txt') {
+            reply({ result: { ok: false, reason: 'not_found' } });
+          } else if (msg.params.relPath === 'legacy.txt') {
+            reply({ error: { code: -32601, message: 'Method not found' } });
+          } else {
+            reply({ result: { ok: true } });
+          }
+        } else if (msg.method === 'acm/export') {
+          reply({ result: { ok: true, path: `C:/tmp/acm-snapshot.${msg.params.format}` } });
+        } else if (msg.method === 'acm/openInEditor') {
+          reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/copyText') {
+          reply({ result: { ok: true } });
+        }
+      };
+
+      let vsCaps = null;
+      const vsHostCtx = [];
+      const vsDataChanged = [];
+      const vsBridge = createVsCodeBridge({
+        config: { mode: 'vscode', readOnly: false },
+        onHostCapabilities: (c) => {
+          vsCaps = plain(c);
+        },
+        onHostContext: (c) => vsHostCtx.push(plain(c)),
+        onDataChanged: (p) => vsDataChanged.push(plain(p)),
+      });
+      assert.ok(vsBridge, 'createVsCodeBridge should fall back to cached acquireVsCodeApi');
+      assert.strictEqual(vsBridge.kind, 'vscode');
+      assert.strictEqual(vsBridge.canSendMessage(), false);
+      assert.strictEqual(vsBridge.hasInitialToolResult(), false);
+      await vsBridge.connect();
+      const readyReq = hostCalls.find((m) => m.method === 'acm/ready');
+      assert.ok(readyReq && readyReq.jsonrpc === '2.0');
+      assert.strictEqual(readyReq.params.appInfo.version, '0.7.0');
+      assert.strictEqual(readyReq.params.surface, 'sidebar');
+      assert.deepStrictEqual(vsCaps, { message: false, openFile: true });
+      assert.strictEqual(vsHostCtx[0].theme, 'dark');
+      assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
+
+      const vsTransport = createVsTransport({
+        config: { mode: 'vscode', readOnly: false },
+        mcpBridge: vsBridge,
+        getRootDir: () => sqliteDir,
+        getSessionToken: () => '',
+        getReadOnly: () => false,
+      });
+      const ovRes = plain(await vsTransport.loadOverview());
+      assert.strictEqual(ovRes.tool, 'acm_viewer_data');
+      assert.strictEqual(ovRes.echo.action, 'overview');
+      assert.strictEqual(ovRes.echo.rootDir, sqliteDir);
+      const itemsRes = plain(await vsTransport.loadItems('tasks', 'active', '', 'project'));
+      assert.deepStrictEqual([itemsRes.echo.action, itemsRes.echo.tab, itemsRes.echo.status], ['items', 'tasks', 'active']);
+      const searchRes = plain(await vsTransport.loadItems('patterns', 'all', 'sqlite', 'all'));
+      assert.deepStrictEqual([searchRes.echo.action, searchRes.echo.query, searchRes.echo.scope], ['search', 'sqlite', 'all']);
+      const saveRes = plain(await vsTransport.saveTask({ title: 'VS Code task' }));
+      assert.strictEqual(saveRes.echo.action, 'task_upsert');
+      assert.strictEqual(saveRes.echo.payload.title, 'VS Code task');
+      const wsRes = plain(await vsTransport.loadWorkspaces());
+      assert.strictEqual(wsRes.echo.action, 'workspaces');
+      await assert.rejects(() => vsTransport.dispatchTask('Run TSK-1'), /only available/i);
+      await assert.rejects(() => vsTransport.openWorkspace('C:/elsewhere'), /only available/i);
+      await assert.rejects(() => vsBridge.callServerTool('acm_viewer_data', { action: 'boom' }), /Host denied/);
+      await assert.rejects(
+        () => vsBridge.callServerTool('acm_viewer_data', { action: 'hang' }, { timeoutMs: 30 }),
+        /VS Code bridge timeout: tools\/call/
+      );
+      await assert.rejects(() => vsBridge.sendMessage('x'), /not available/i);
+
+      assert.deepStrictEqual(plain(await vsBridge.openWorkspaceFile(sqliteDir, 'README.md')), { ok: true });
+      assert.deepStrictEqual(plain(await vsBridge.openWorkspaceFile(sqliteDir, 'missing.txt')), {
+        ok: false,
+        reason: 'not_found',
+        error: '',
+      });
+      assert.strictEqual((await vsBridge.openWorkspaceFile(sqliteDir, 'legacy.txt')).reason, 'unsupported');
+      const callsBeforeInvalid = hostCalls.length;
+      assert.strictEqual((await vsBridge.openWorkspaceFile('', 'a.txt')).reason, 'invalid_path');
+      assert.strictEqual(hostCalls.length, callsBeforeInvalid, 'invalid path must not reach the host');
+      const openReq = hostCalls.find((m) => m.method === 'acm/openFile');
+      assert.deepStrictEqual(plain(openReq.params), { rootDir: sqliteDir, relPath: 'README.md' });
+
+      const expJson = plain(await vsBridge.exportFile('xml', null, sqliteDir));
+      assert.deepStrictEqual(expJson, { ok: true, path: 'C:/tmp/acm-snapshot.json' });
+      const expHtml = plain(await vsBridge.exportFile('html', null, sqliteDir));
+      assert.strictEqual(expHtml.path, 'C:/tmp/acm-snapshot.html');
+      const expReq = hostCalls.filter((m) => m.method === 'acm/export');
+      assert.deepStrictEqual(expReq.map((m) => m.params.format), ['json', 'html']);
+      assert.strictEqual(expReq[0].params.rootDir, sqliteDir);
+
+      assert.strictEqual((await vsBridge.openInEditor({ tab: 'patterns', selectedUid: 'U1' })).ok, true);
+      const editorReq = hostCalls.find((m) => m.method === 'acm/openInEditor');
+      assert.deepStrictEqual(plain(editorReq.params.viewState), { tab: 'patterns', selectedUid: 'U1' });
+      assert.strictEqual((await vsBridge.copyText('TSK-1')).ok, true);
+      assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
+
+      const emitToWebview = (data) => {
+        vsHarness.mockWindow.__onParentPost = (msg, emit) => emit(data);
+        vsHarness.mockWindow.parent.postMessage({ probe: true });
+      };
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/dataChanged', params: { reason: 'watch' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/hostContext', params: { theme: 'light' } });
+      emitToWebview({ jsonrpc: '1.0', method: 'acm/dataChanged', params: { reason: 'ignored' } });
+      emitToWebview({ jsonrpc: '2.0', id: 9999, result: { stray: true } });
+      assert.deepStrictEqual(vsDataChanged, [{ reason: 'watch' }]);
+      assert.strictEqual(vsHostCtx[vsHostCtx.length - 1].theme, 'light');
+
+      vsBridge.setState({ prefs: { a: '1' } });
+      vsBridge.setState({ view: { tab: 'adrs' } });
+      assert.deepStrictEqual(plain(vsBridge.getState()), { prefs: { a: '1' }, view: { tab: 'adrs' } });
+
+      vsHarness.mockWindow.__onParentPost = () => {};
+      const pendingCall = vsBridge.callServerTool('acm_viewer_data', { action: 'hang' }, { timeoutMs: 5000 });
+      assert.ok(vsHarness.getListenerCount() >= 1);
+      vsBridge.destroy();
+      await assert.rejects(() => pendingCall, /destroyed/);
+      assert.strictEqual(vsHarness.getListenerCount(), 0, 'destroy must remove the message listener');
+
+      const throwingBridge = createVsCodeBridge({
+        config: { mode: 'vscode' },
+        vscodeApi: {
+          postMessage() {
+            throw new Error('webview disposed');
+          },
+        },
+      });
+      await assert.rejects(() => throwingBridge.connect(), /webview disposed/);
+      throwingBridge.destroy();
+
+      // (5) VS Code 웹뷰 HTML: 엄격한 CSP + nonce + 외부 에셋
+      const { renderVsCodeWebviewHtml } = require('../scripts/acm/viewer/ui-template.cjs');
+      const nonce = 'AbCdEfGhIjKlMnOpQrStUv0123456789';
+      const vsHtml = renderVsCodeWebviewHtml({
+        lang: 'ko',
+        cspSource: 'https://*.vscode-cdn.net',
+        nonce,
+        scriptUri: 'https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.js',
+        styleUri: 'https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.css',
+        hostLabel: '</script><script>alert(1)</script>',
+      });
+      const cspMatch = vsHtml.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/);
+      assert.ok(cspMatch, 'Webview HTML must declare a CSP meta tag');
+      const cspVal = cspMatch[1].replace(/&#39;/g, "'");
+      assert.ok(cspVal.includes("default-src 'none'"));
+      assert.ok(cspVal.includes(`script-src 'nonce-${nonce}'`));
+      assert.ok(cspVal.includes(`style-src https://*.vscode-cdn.net 'nonce-${nonce}'`));
+      assert.ok(!/unsafe-inline|unsafe-eval/.test(cspVal), 'CSP must not allow unsafe-inline/unsafe-eval');
+      assert.ok(vsHtml.includes('data-host="vscode"') && vsHtml.includes('data-surface="sidebar"'));
+      assert.strictEqual((vsHtml.match(/<script nonce="/g) || []).length, 2);
+      assert.strictEqual((vsHtml.match(/<script/g) || []).length, 2, 'Only nonce-bearing scripts are allowed');
+      assert.ok(vsHtml.includes('src="https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.js"'));
+      assert.ok(vsHtml.includes('href="https://file+.vscode-resource.vscode-cdn.net/ext/media/viewer.css"'));
+      assert.ok(!vsHtml.includes('<style>'), 'Webview HTML must not inline the CSS bundle');
+      assert.ok(vsHtml.length < bundleMod.BUNDLE_JS.length / 2, 'Webview HTML must not inline the JS bundle');
+      assert.ok(!vsHtml.includes('</script><script>alert(1)'), 'hostLabel must not break out of the config script');
+      const cfgMatch = vsHtml.match(/window\.__ACM_CONFIG__ = (.+?);<\/script>/);
+      const vsCfg = JSON.parse(cfgMatch[1]);
+      assert.deepStrictEqual(
+        [vsCfg.mode, vsCfg.surface, vsCfg.lang, vsCfg.readOnly, vsCfg.sessionToken],
+        ['vscode', 'sidebar', 'ko', false, '']
+      );
+      assert.ok(vsCfg.copyMap.en.openInEditor && vsCfg.copyMap.ko.openInEditor);
+      const vsEditorHtml = renderVsCodeWebviewHtml({
+        surface: 'editor',
+        readOnly: true,
+        cspSource: "'self' vscode-resource:",
+        nonce,
+        scriptUri: 'a.js',
+        styleUri: 'a.css',
+      });
+      assert.ok(vsEditorHtml.includes('data-surface="editor"'));
+      assert.ok(vsEditorHtml.includes('"readOnly":true'));
+      const baseArgs = { cspSource: 'https://*.vscode-cdn.net', nonce, scriptUri: 'a.js', styleUri: 'a.css' };
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, nonce: 'short' }), /Invalid webview nonce/);
+      assert.throws(
+        () => renderVsCodeWebviewHtml({ ...baseArgs, cspSource: "https://x; script-src 'unsafe-inline'" }),
+        /Invalid webview cspSource/
+      );
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, cspSource: '' }), /Invalid webview cspSource/);
+      assert.throws(() => renderVsCodeWebviewHtml({ ...baseArgs, scriptUri: '' }), /requires scriptUri/);
+
+      // (6) build:viewer --emit-assets 독립 에셋 출력 (ui-bundle.cjs는 건드리지 않음)
+      const assetsTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-assets-'));
+      try {
+        const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
+        const bundleMtimeBefore = fs.statSync(bundlePath).mtimeMs;
+        const buildScript = path.join(ROOT_DIR, 'scripts', 'build-viewer.cjs');
+        const emitRes = spawnSync(
+          process.execPath,
+          [buildScript, `--emit-assets=${path.join(assetsTmp, 'media')}`, '--assets-only'],
+          { cwd: ROOT_DIR, encoding: 'utf-8' }
+        );
+        assert.strictEqual(emitRes.status, 0, `--emit-assets failed: ${emitRes.stderr}`);
+        const assetJs = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.js'), 'utf-8');
+        const assetCss = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.css'), 'utf-8');
+        new vm.Script(assetJs);
+        assert.ok(assetJs.includes('acm/openInEditor') && assetJs.includes('acm/dataChanged'));
+        assert.ok(assetCss.includes('--vscode-sideBar-background'));
+        assert.strictEqual(fs.statSync(bundlePath).mtimeMs, bundleMtimeBefore, '--assets-only must not rewrite ui-bundle.cjs');
+        for (const badArgs of [['--emit-assets'], ['--emit-assets='], ['--assets-only'], ['--bogus']]) {
+          const bad = spawnSync(process.execPath, [buildScript, ...badArgs], { cwd: ROOT_DIR, encoding: 'utf-8' });
+          assert.strictEqual(bad.status, 1, `build-viewer ${badArgs.join(' ')} should fail`);
+        }
+      } finally {
+        fs.rmSync(assetsTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+
+      // (7) 번들·문구·스타일 정합성
+      for (const k of ['openInEditor', 'hostBridgeUnavailable', 'openInEditorFailed', 'exportSaved', 'exportFailed', 'vscodeRunHint']) {
+        assert.ok(UI_COPY.en[k] && UI_COPY.ko[k], `Missing VS Code copy key: ${k}`);
+      }
+      assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('mode-vscode'), 'CSS missing VS Code shell layout');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('data-host'), 'CSS missing VS Code theme mapping');
+      assert.ok(appSrc.includes('hostFeatures.ctrlKSearch'), 'Ctrl/Cmd+K must be gated for VS Code');
+      assert.ok(topHeaderSrc.includes('openInEditorBtn') && topHeaderSrc.includes('features.themeToggle'));
+      console.log('[PASS] VS Code webview mode (features, bridge, transport, CSP HTML, --emit-assets) verified.');
+    }
+
+    // 13. 버전 0.7.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.6.0');
-    assert.strictEqual(lockPkg.version, '0.6.0');
-    assert.strictEqual(lockPkg.packages[''].version, '0.6.0');
-    assert.strictEqual(ACM_MANIFEST.version, '0.6.0');
+    assert.strictEqual(rootPkg.version, '0.7.0');
+    assert.strictEqual(lockPkg.version, '0.7.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.7.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.7.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.6.0'));
+    assert.ok(bundleContent.includes('0.7.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
     ]) {
@@ -1000,7 +1449,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.6.0 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.7.0 parity verified.');
 
     // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
     {
@@ -1044,10 +1493,10 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
     }
 
-    // 15. Phase 2: getViewerOverview v0.6.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    // 15. Phase 2: getViewerOverview v0.7.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
-      assert.strictEqual(ovMeta.acmVersion, '0.6.0');
+      assert.strictEqual(ovMeta.acmVersion, '0.7.0');
       assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
       assert.strictEqual(ovMeta.online.configured, false);
 
@@ -1117,7 +1566,7 @@ async function runTests() {
           fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch (_) {}
       }
-      console.log('[PASS] Phase 2 overview v0.6.0 meta, workspaces, and HTTP Cloud APIs verified.');
+      console.log('[PASS] Phase 2 overview v0.7.0 meta, workspaces, and HTTP Cloud APIs verified.');
     }
 
     // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증
@@ -1867,6 +2316,542 @@ async function runTests() {
         } catch (_) {}
       }
       console.log('[PASS] dataSignature, auto-refresh controller, and simplified header layout verified.');
+    }
+
+    // 17. Phase 4: Shadow mirror overview, external DB, global store, cross-project viewer scopes & CLI/HTTP E2E
+    {
+      const phase4Root = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-phase4-'));
+      const phase4Home = path.join(phase4Root, 'acm-home');
+      const projA = path.join(phase4Root, 'proj-alpha');
+      const projB = path.join(phase4Root, 'proj-beta');
+      const isoTmp = path.join(phase4Root, 'isolated-tmp');
+      fs.mkdirSync(projA, { recursive: true });
+      fs.mkdirSync(projB, { recursive: true });
+      fs.mkdirSync(isoTmp, { recursive: true });
+
+      const prevAcmHome = process.env.ACM_HOME;
+      try {
+        // 17-1. Temporary workspace without ACM_HOME or mirror.dir must never touch host ~/.acm/
+        delete process.env.ACM_HOME;
+        saveConfig(isoTmp, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        const isoStore = createMemoryStore(isoTmp, { lang: 'en', skipProjection: true });
+        isoStore.close();
+        const isoOv = getViewerOverview(isoTmp, { lang: 'en' });
+        assert.strictEqual(isoOv.mirror.exists, false, 'os.tmpdir() without ACM_HOME must isolate mirror overview');
+        assert.strictEqual(isoOv.globalStore.exists, false, 'os.tmpdir() without ACM_HOME must isolate globalStore overview');
+        assert.strictEqual(
+          listViewerItems(isoTmp, { tab: 'patterns', scope: 'global' }).total,
+          0,
+          'os.tmpdir() without ACM_HOME must not expose host global patterns'
+        );
+
+        // 17-2. Configure isolated ACM_HOME with External DB (ProjA), Mirror (ProjB), and GlobalStore
+        process.env.ACM_HOME = phase4Home;
+        const extDbInfo = resolveDefaultExternalDbPath(projA, null, process.env);
+        saveConfig(projA, {
+          storage: { provider: 'sqlite', dbPath: extDbInfo.dbPath, markdownProjection: false },
+          mirror: { enabled: true, autoScrub: false, maxHistory: 3 },
+          language: 'en',
+        });
+        const storeA = createMemoryStore(projA, { lang: 'en', skipProjection: true });
+        let projPatA;
+        try {
+          projPatA = storeA.upsertPattern({
+            category: 'Storage',
+            title: 'Alpha Local Storage Pattern',
+            summary: 'Keep local project pattern isolated',
+            solution: 'Use scoped project store',
+            tags: ['phase4-needle', 'alpha'],
+          });
+          storeA.upsertTask({
+            title: 'Alpha Active Task',
+            status: 'in_progress',
+            purpose: 'Verify Phase 4 mirror and external DB overview',
+          });
+          syncToMirror(projA, storeA, { explicit: true, env: process.env });
+        } finally {
+          storeA.close();
+        }
+
+        saveConfig(projB, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          mirror: { enabled: true, autoScrub: false, maxHistory: 3 },
+          language: 'en',
+        });
+        const storeB = createMemoryStore(projB, { lang: 'en', skipProjection: true });
+        let mirrorPatB;
+        let mirrorTaskB;
+        try {
+          mirrorPatB = storeB.upsertPattern({
+            category: 'Resilience',
+            title: 'Beta Mirror Pattern',
+            summary: 'Cross-project phase4-needle pattern from beta mirror',
+            solution: 'Retry idempotently across boundaries',
+            tags: ['phase4-needle', 'beta'],
+          });
+          mirrorTaskB = storeB.upsertTask({
+            title: 'Beta Mirror Task',
+            status: 'todo',
+            purpose: 'Cross-project phase4-needle task lookup',
+          });
+          syncToMirror(projB, storeB, { explicit: true, env: process.env });
+        } finally {
+          storeB.close();
+        }
+
+        const gs = openGlobalStore({ env: process.env, lang: 'en' });
+        let globalPat;
+        let globalSecretPat;
+        try {
+          globalPat = gs.upsertPattern({
+            category: 'Concurrency',
+            title: 'Global Backoff Pattern',
+            summary: 'Shared phase4-needle global backoff recipe',
+            solution: 'Exponential backoff with jitter',
+            tags: ['phase4-needle', 'global'],
+          });
+          globalSecretPat = gs.upsertPattern({
+            category: 'Security',
+            title: 'Global Token Handling',
+            summary: 'Never commit ghp_abcdefghijklmnopqrstuvwxyz123456',
+            solution: 'Store tokens outside repo',
+            tags: ['secret'],
+          });
+        } finally {
+          gs.close();
+        }
+
+        // 17-3. Overview & dataSignature reflect external DB, mirror health, and globalStore counts
+        const ovA = getViewerOverview(projA, { lang: 'en' });
+        assert.strictEqual(ovA.storage.isExternalDb, true, 'Overview must report external DB');
+        assert.ok(fs.existsSync(ovA.storage.dbPath), 'External DB path must exist');
+        assert.strictEqual(ovA.mirror.enabled, true);
+        assert.strictEqual(ovA.mirror.exists, true);
+        assert.strictEqual(ovA.mirror.healthy, true);
+        assert.strictEqual(ovA.mirror.projectId, resolveMirrorProjectId(projA).projectId);
+        assert.strictEqual(ovA.globalStore.exists, true);
+        assert.ok(ovA.globalStore.patterns.total >= 2);
+        assert.strictEqual(ovA.counts.patterns.total, 1, 'Project pattern count must stay scoped to projA');
+
+        const sigBefore = computeViewerDataSignature(projA);
+        const gs2 = openGlobalStore({ env: process.env, lang: 'en' });
+        try {
+          gs2.upsertPattern({
+            category: 'CLI',
+            title: 'Signature Bump Global Pattern',
+            summary: 'Trigger signature update',
+            solution: 'Touch global memory.db',
+          });
+        } finally {
+          gs2.close();
+        }
+        const sigAfter = computeViewerDataSignature(projA);
+        assert.notStrictEqual(sigBefore, sigAfter, 'Adding global pattern must update dataSignature');
+
+        // 17-4. Scoped listViewerItems, searchViewerItems, getViewerItemDetail & offline snapshot
+        const listProj = listViewerItems(projA, { tab: 'patterns', scope: 'project' });
+        assert.strictEqual(listProj.total, 1);
+        assert.strictEqual(listProj.items[0].code, projPatA.code);
+        assert.strictEqual(listProj.items[0].source, 'project');
+
+        const listGlobal = listViewerItems(projA, { tab: 'patterns', scope: 'global' });
+        assert.ok(listGlobal.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(!listGlobal.items.some((p) => p.code === projPatA.code));
+
+        const listAll = listViewerItems(projA, { tab: 'patterns', scope: 'all' });
+        assert.ok(listAll.items.some((p) => p.code === projPatA.code && p.source === 'project'));
+        assert.ok(listAll.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(!listAll.items.some((p) => p.code === mirrorPatB.code));
+
+        const listCross = listViewerItems(projA, { tab: 'patterns', scope: 'all_projects' });
+        assert.ok(listCross.items.some((p) => p.code === projPatA.code && p.source === 'project'));
+        assert.ok(listCross.items.some((p) => p.code === globalPat.code && p.source === 'global'));
+        assert.ok(listCross.items.some((p) => p.code === mirrorPatB.code && p.source === 'mirror'));
+
+        const searchProj = searchViewerItems(projA, { query: 'phase4-needle', scope: 'project' });
+        assert.strictEqual(searchProj.items.length, 1);
+        assert.strictEqual(searchProj.items[0].code, projPatA.code);
+
+        const searchWithGlobal = searchViewerItems(projA, { query: 'phase4-needle', scope: 'all' });
+        assert.ok(searchWithGlobal.items.some((i) => i.code === projPatA.code && i.source === 'project'));
+        assert.ok(searchWithGlobal.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+
+        const searchCross = searchViewerItems(projA, { query: 'phase4-needle', scope: 'all_projects' });
+        assert.ok(searchCross.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+        assert.ok(searchCross.items.some((i) => i.code === mirrorTaskB.code && i.source === 'mirror'));
+
+        const detailAuto = getViewerItemDetail(projA, { idOrCode: globalPat.code, scope: 'auto' });
+        assert.ok(detailAuto && detailAuto.code === globalPat.code && detailAuto.source === 'global');
+
+        const snapWithGlobal = buildViewerSnapshot(projA, { scrubSecrets: true });
+        assert.ok(Array.isArray(snapWithGlobal.globalPatterns) && snapWithGlobal.globalPatterns.length >= 2);
+        const scrubbedGlobal = snapWithGlobal.globalPatterns.find((p) => p.code === globalSecretPat.code);
+        assert.ok(scrubbedGlobal && !scrubbedGlobal.summary.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'));
+
+        // 17-5. acm view CLI scope flags & output
+        const viewCrossJson = spawnSync(
+          process.execPath,
+          [CLI_PATH, 'view', '--tab=patterns', '--all-projects', '--json'],
+          {
+            cwd: projA,
+            encoding: 'utf-8',
+            env: { ...process.env, ACM_HOME: phase4Home, ACM_SILENCE_LEGACY_HINT: '1' },
+          }
+        );
+        assert.strictEqual(viewCrossJson.status, 0, viewCrossJson.stderr || viewCrossJson.stdout);
+        const parsedViewJson = JSON.parse(viewCrossJson.stdout);
+        assert.strictEqual(parsedViewJson.overview.storage.isExternalDb, true);
+        assert.strictEqual(parsedViewJson.overview.mirror.exists, true);
+        assert.ok(parsedViewJson.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+        assert.ok(parsedViewJson.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+
+        const viewCrossText = spawnSync(
+          process.execPath,
+          [CLI_PATH, 'view', '--search=phase4-needle', '--all-projects', '--no-color'],
+          {
+            cwd: projA,
+            encoding: 'utf-8',
+            env: { ...process.env, ACM_HOME: phase4Home, ACM_SILENCE_LEGACY_HINT: '1' },
+          }
+        );
+        assert.strictEqual(viewCrossText.status, 0, viewCrossText.stderr || viewCrossText.stdout);
+        assert.ok(viewCrossText.stdout.includes('Mirror: ok'));
+        assert.ok(viewCrossText.stdout.includes('[global]'));
+        assert.ok(viewCrossText.stdout.includes('[mirror:proj-beta]'));
+
+        // 17-6. acm ui HTTP API scope & overview endpoints
+        const srv = await startViewerServer(projA, { port: 0, lang: 'en' });
+        try {
+          const httpOv = await requestHttp(`${srv.url}/api/overview`);
+          assert.strictEqual(httpOv.status, 200);
+          assert.strictEqual(httpOv.json.storage.isExternalDb, true);
+          assert.strictEqual(httpOv.json.mirror.exists, true);
+          assert.strictEqual(httpOv.json.globalStore.exists, true);
+
+          const httpCrossItems = await requestHttp(`${srv.url}/api/items?tab=patterns&scope=all_projects`);
+          assert.strictEqual(httpCrossItems.status, 200);
+          assert.strictEqual(httpCrossItems.json.scope, 'all_projects');
+          assert.ok(httpCrossItems.json.items.some((i) => i.code === globalPat.code && i.source === 'global'));
+          assert.ok(httpCrossItems.json.items.some((i) => i.code === mirrorPatB.code && i.source === 'mirror'));
+
+          const httpCrossSearch = await requestHttp(
+            `${srv.url}/api/search?q=phase4-needle&scope=all_projects`
+          );
+          assert.strictEqual(httpCrossSearch.status, 200);
+          assert.ok(httpCrossSearch.json.items.some((i) => i.code === mirrorTaskB.code && i.source === 'mirror'));
+        } finally {
+          await srv.close();
+        }
+
+        // 17-7. Phase 4 UI source & bundle symbol assertions + UI_COPY symmetry
+        assert.deepStrictEqual(Object.keys(UI_COPY.en).sort(), Object.keys(UI_COPY.ko).sort());
+        const recordListSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'RecordList.jsx'),
+          'utf-8'
+        );
+        const topHeaderP4Src = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'),
+          'utf-8'
+        );
+        const detailPaneP4Src = fs.readFileSync(
+          path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'),
+          'utf-8'
+        );
+        assert.ok(
+          topHeaderP4Src.includes('id="metaMirrorRow"') && topHeaderP4Src.includes('id="metaGlobalRow"'),
+          'TopHeader popover must include mirror and global pattern rows'
+        );
+        assert.ok(
+          recordListSrc.includes('patternScopeOptions') &&
+            recordListSrc.includes('searchScopeOptions') &&
+            recordListSrc.includes('source-pill'),
+          'RecordList must include pattern/search scope filter chips and source badges'
+        );
+        assert.ok(
+          detailPaneP4Src.includes('isExternalSource') &&
+            detailPaneP4Src.includes('sourceExternalReadOnlyHint'),
+          'DetailPane must guard global/mirror records as read-only'
+        );
+        const p4Bundle = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('metaMirrorRow'), 'Bundle missing metaMirrorRow');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('metaGlobalRow'), 'Bundle missing metaGlobalRow');
+        assert.ok(p4Bundle.BUNDLE_JS.includes('all_projects'), 'Bundle missing all_projects scope');
+        assert.ok(p4Bundle.BUNDLE_CSS.includes('source-pill'), 'Bundle CSS missing source-pill');
+      } finally {
+        if (prevAcmHome === undefined) {
+          delete process.env.ACM_HOME;
+        } else {
+          process.env.ACM_HOME = prevAcmHome;
+        }
+        try {
+          fs.rmSync(phase4Root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 4 viewer mirror overview, external DB, global/cross-project scopes, and CLI/HTTP E2E verified.');
+    }
+
+    // 18. Phase 5: Parent-subtask tree grouping, groupName, detail, upsert/delete, utils & bundle checks
+    {
+      const p5Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-p5-'));
+      try {
+        saveConfig(p5Dir, {
+          version: 1,
+          storage: { provider: 'sqlite', dbPath: '.agents/acm/local/memory.db', markdownProjection: false },
+          language: 'ko',
+        });
+        const p5Parent = upsertViewerTask(
+          p5Dir,
+          { title: '대규모 리팩토링', status: 'in_progress', groupName: 'Core' },
+          { lang: 'ko' }
+        ).task;
+        const p5Sub1 = upsertViewerTask(
+          p5Dir,
+          {
+            title: 'Phase 1 완료분',
+            status: 'ready',
+            purpose: 'P1 목적',
+            results: ['R1'],
+            targets: ['a.js'],
+            parentUid: p5Parent.uid,
+            groupName: 'Core',
+          },
+          { lang: 'ko' }
+        ).task;
+        const p5Sub2 = upsertViewerTask(
+          p5Dir,
+          {
+            title: 'Phase 2 진행분',
+            status: 'in_progress',
+            parentUid: p5Parent.uid,
+            groupName: 'Core',
+          },
+          { lang: 'ko' }
+        ).task;
+
+        // Complete sub1 so it is 'done' while group remains active
+        completeViewerTask(p5Dir, { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111' }, { lang: 'ko' });
+
+        // active filter preserves completed subtask as isGroupContext=true
+        const activeList = listViewerItems(p5Dir, { tab: 'tasks', status: 'active', lang: 'ko' });
+        const listedParent = activeList.items.find((i) => i.uid === p5Parent.uid);
+        const listedSub1 = activeList.items.find((i) => i.uid === p5Sub1.code || i.uid === p5Sub1.uid);
+        assert.ok(listedParent && listedParent.subtaskSummary);
+        assert.strictEqual(listedParent.subtaskSummary.total, 2);
+        assert.strictEqual(listedParent.subtaskSummary.done, 1);
+        assert.strictEqual(listedParent.subtaskSummary.allDone, false);
+        assert.ok(listedSub1 && listedSub1.isGroupContext === true);
+
+        // getViewerItemDetail includes subtasks & parentTask
+        const parentDetail = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Parent.code, lang: 'ko' });
+        assert.strictEqual(parentDetail.subtasks.length, 2);
+        const sub2Detail = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Sub2.code, lang: 'ko' });
+        assert.ok(sub2Detail.parentTask && sub2Detail.parentTask.code === p5Parent.code);
+
+        // Active subtask blocks parent deletion
+        upsertViewerTask(p5Dir, { idOrCode: p5Parent.code, status: 'paused' }, { lang: 'ko' });
+        assert.throws(
+          () => deleteViewerTask(p5Dir, { idOrCode: p5Parent.code, confirm: true }, { lang: 'ko' }),
+          /서브태스크/i
+        );
+        // Pause sub2 and delete parent -> detaches sub2
+        upsertViewerTask(p5Dir, { idOrCode: p5Sub2.code, status: 'paused' }, { lang: 'ko' });
+        const delRes = deleteViewerTask(p5Dir, { idOrCode: p5Parent.code, confirm: true }, { lang: 'ko' });
+        assert.ok(delRes.detachedSubtaskCodes.includes(p5Sub2.code));
+        const sub2After = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Sub2.code, lang: 'ko' });
+        assert.strictEqual(sub2After.parentUid, null);
+
+        // viewer-src/utils.js buildTaskDisplayGroups, flattenVisibleTaskUids & buildTaskRunPrompt
+        const {
+          buildTaskDisplayGroups,
+          flattenVisibleTaskUids,
+          buildTaskRunPrompt: buildPromptP5,
+        } = loadEsmViewerModule('viewer-src/utils.js').exports;
+
+        const mockItems = [
+          { uid: 'p1', code: 'TSK-P00001', title: 'Parent', status: 'todo', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'c2', code: 'TSK-C00002', title: 'Phase 2', status: 'in_progress', parentUid: 'p1', parentCode: 'TSK-P00001', parentTitle: 'Parent', createdAt: '2026-01-01T00:02:00Z' },
+          { uid: 'c1', code: 'TSK-C00001', title: 'Phase 1', status: 'done', parentUid: 'p1', parentCode: 'TSK-P00001', parentTitle: 'Parent', createdAt: '2026-01-01T00:01:00Z' },
+          { uid: 'g1', code: 'TSK-G00001', title: 'Grp Item 1', status: 'todo', groupName: 'UI', createdAt: '2026-01-01T00:03:00Z' },
+          { uid: 'g2', code: 'TSK-G00002', title: 'Grp Item 2', status: 'todo', groupName: 'UI', createdAt: '2026-01-01T00:04:00Z' },
+          { uid: 'd1', code: 'TSK-D00001', title: 'Done Parent', status: 'done', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'd2', code: 'TSK-D00002', title: 'Done Child', status: 'done', parentUid: 'd1', createdAt: '2026-01-01T00:01:00Z' },
+        ];
+        const grouped = buildTaskDisplayGroups(mockItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko });
+        // p1 group moves into in_progress bucket because c2 is in_progress
+        const inProgBucket = grouped.find((g) => g.status === 'in_progress');
+        assert.ok(inProgBucket && inProgBucket.entries.some((e) => e.type === 'parent' && e.key === 'p1'));
+        const p1Entry = inProgBucket.entries.find((e) => e.key === 'p1');
+        assert.strictEqual(
+          p1Entry.children.map((c) => c.uid).join(','),
+          'c2,c1',
+          'Subtasks must sort by createdAt DESC'
+        );
+        assert.strictEqual(p1Entry.summary.done, 1);
+
+        // groupName virtual group in todo bucket
+        const todoBucket = grouped.find((g) => g.status === 'todo');
+        const uiGroupEntry = todoBucket && todoBucket.entries.find((e) => e.type === 'group' && e.groupName === 'UI');
+        assert.ok(uiGroupEntry);
+        assert.strictEqual(
+          uiGroupEntry.children.map((c) => c.uid).join(','),
+          'g2,g1',
+          'Virtual group members must sort by createdAt DESC'
+        );
+
+        // Done parent group is collapsed by default unless child selected
+        const visibleDefault = flattenVisibleTaskUids(grouped, {}, null);
+        assert.ok(visibleDefault.includes('d1') && !visibleDefault.includes('d2'));
+        const visibleSelected = flattenVisibleTaskUids(grouped, {}, 'd2');
+        assert.ok(visibleSelected.includes('d2'));
+
+        // Flat mode separates by individual status
+        const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
+        assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
+
+        const runPromptText = buildPromptP5(mockItems[1], 'ko');
+        assert.ok(runPromptText.includes('TSK-P00001'), 'Subtask run prompt must include parent context');
+
+        // Bundle & UI_COPY parity checks (reloaded fresh after build:viewer)
+        const bundlePathP5 = require.resolve('../scripts/acm/viewer/ui-bundle.cjs');
+        delete require.cache[bundlePathP5];
+        const p5Bundle = require(bundlePathP5);
+        assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('subtask-branch'), 'Bundle CSS missing subtask-branch');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('parent-breadcrumb'), 'Bundle CSS missing parent-breadcrumb');
+      } finally {
+        try {
+          fs.rmSync(p5Dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+      console.log('[PASS] Phase 5 parent-subtask viewer tree, detail, delete guard, utils, and bundle verified.');
+    }
+
+    // Phase 6. Ready task commit preview/execute via viewer HTTP API
+    {
+      const { previewViewerTaskCommit, commitViewerTask } = require('../scripts/acm/viewer/read-model.cjs');
+      const gDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-commit-'));
+      const ngDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-commit-nongit-'));
+      const git = (args) => spawnSync('git', args, { cwd: gDir, encoding: 'utf-8' });
+      const post = (srv, route, body, token) =>
+        requestHttp(`${srv.url}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token === undefined ? srv.sessionToken : token },
+          body,
+        });
+      try {
+        git(['init']);
+        git(['config', 'user.email', 'acm-test@example.com']);
+        git(['config', 'user.name', 'ACM Test']);
+        git(['config', 'commit.gpgsign', 'false']);
+        fs.writeFileSync(path.join(gDir, '.gitignore'), '.agents/\n');
+        saveConfig(gDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        fs.writeFileSync(path.join(gDir, 'seed.txt'), 'seed\n');
+        git(['add', '-A']);
+        git(['commit', '-m', 'init']);
+
+        const gs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+        let readyA;
+        let readyB;
+        let readyC;
+        let todoT;
+        try {
+          readyA = gs.upsertTask({ title: 'Ready commit task A', status: 'ready', purpose: 'p', results: ['r'], targets: ['a.txt'] });
+          readyB = gs.upsertTask({ title: 'Ready commit task B', status: 'ready', purpose: 'p', results: ['r'], targets: ['b.txt'] });
+          readyC = gs.upsertTask({ title: 'Ready commit task C', status: 'ready', purpose: 'p', results: ['r'], targets: ['d.txt'] });
+          todoT = gs.upsertTask({ title: 'Todo commit task', status: 'todo' });
+        } finally {
+          gs.close();
+        }
+        fs.writeFileSync(path.join(gDir, 'a.txt'), 'a\n');
+        fs.writeFileSync(path.join(gDir, 'b.txt'), 'b\n');
+        fs.writeFileSync(path.join(gDir, 'c.txt'), 'c\n');
+
+        const srv = await startViewerServer(gDir, { port: 0, lang: 'en' });
+        try {
+          const pv = await post(srv, '/api/tasks/commit-preview', { mode: 'single', idOrCode: readyA.code });
+          assert.strictEqual(pv.status, 200);
+          assert.strictEqual(pv.json.canCommit, true);
+          assert.ok(pv.json.files.some((f) => f.file === 'a.txt'));
+          assert.ok(pv.json.message.header.includes(readyA.code));
+
+          const noConfirm = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: readyA.code });
+          assert.strictEqual(noConfirm.status, 400);
+          const badToken = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: readyA.code, confirm: true }, 'wrong');
+          assert.strictEqual(badToken.status, 403);
+          const notReady = await post(srv, '/api/tasks/commit', { mode: 'single', idOrCode: todoT.code, confirm: true });
+          assert.strictEqual(notReady.status, 400);
+
+          const okSingle = await post(srv, '/api/tasks/commit', {
+            mode: 'single',
+            idOrCode: readyA.code,
+            confirm: true,
+            customMessage: 'feat: custom commit A\n\ncustom body',
+          });
+          assert.strictEqual(okSingle.status, 200, okSingle.text);
+          assert.strictEqual(okSingle.json.ok, true);
+          assert.strictEqual(okSingle.json.committed.length, 1);
+          assert.ok(okSingle.json.committed[0].sha);
+          assert.ok(okSingle.json.preservedFiles.includes('c.txt'));
+          assert.ok(git(['log', '-1', '--pretty=%B']).stdout.startsWith('feat: custom commit A'));
+          const afterA = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+          try {
+            assert.strictEqual(afterA.getTask(readyA.code).status, 'done');
+          } finally {
+            afterA.close();
+          }
+
+          fs.writeFileSync(path.join(gDir, 'd.txt'), 'd\n');
+          const emptyMsg = await post(srv, '/api/tasks/commit', {
+            mode: 'single',
+            idOrCode: readyC.code,
+            confirm: true,
+            customMessage: '   ',
+          });
+          assert.strictEqual(emptyMsg.status, 400);
+
+          const allPv = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
+          assert.strictEqual(allPv.status, 200);
+          assert.strictEqual(allPv.json.readyGroups.length, 2);
+          const allRes = await post(srv, '/api/tasks/commit', { mode: 'all', confirm: true });
+          assert.strictEqual(allRes.status, 200, allRes.text);
+          assert.strictEqual(allRes.json.committed.length, 2);
+          const porcelain = git(['status', '--porcelain']).stdout;
+          assert.ok(porcelain.includes('c.txt'));
+          assert.ok(!porcelain.includes('b.txt'));
+          assert.ok(!porcelain.includes('d.txt'));
+          assert.ok(readyB.code);
+
+          const emptyAll = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
+          assert.strictEqual(emptyAll.json.canCommit, false);
+        } finally {
+          await srv.close();
+        }
+
+        const roSrvC = await startViewerServer(gDir, { port: 0, readOnly: true, lang: 'en' });
+        try {
+          const roRes = await post(roSrvC, '/api/tasks/commit', { mode: 'all', confirm: true }, 'any');
+          assert.strictEqual(roRes.status, 403);
+        } finally {
+          await roSrvC.close();
+        }
+
+        saveConfig(ngDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        assert.throws(() => previewViewerTaskCommit(ngDir, { mode: 'all' }, { lang: 'en' }), /Git/);
+        assert.throws(() => commitViewerTask(ngDir, { mode: 'all', confirm: true }, { lang: 'en' }), /Git/);
+
+        const { BUNDLE_JS } = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(BUNDLE_JS.includes('/api/tasks/commit-preview'));
+        assert.ok(UI_COPY.en.commitTask && UI_COPY.ko.commitTask);
+        assert.ok(UI_COPY.en.commitSuccessAll && UI_COPY.ko.commitSuccessAll);
+      } finally {
+        for (const d of [gDir, ngDir]) {
+          try {
+            fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          } catch (_) {}
+        }
+      }
+      console.log('[PASS] Phase 6 Ready task commit preview/execute, guards, and bundle verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

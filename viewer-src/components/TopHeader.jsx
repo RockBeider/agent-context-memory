@@ -25,8 +25,10 @@ import {
   Sun,
   Moon,
   X,
+  ExternalLink,
 } from 'lucide-preact';
 import { fmt, fmtBytes, formatSyncTime } from '../utils.js';
+import { getHostFeatures } from '../transport.js';
 
 function MiniAcmLogo() {
   return (
@@ -75,8 +77,11 @@ export function TopHeader({
   onExportJson,
   onExportHtml,
   onToggleTheme,
+  hostFeatures = null,
+  onOpenInEditor = null,
 }) {
   const moreWrapRef = useRef(null);
+  const features = hostFeatures || getHostFeatures(config.mode);
 
   useEffect(() => {
     if (!moreOpen) return undefined;
@@ -108,11 +113,48 @@ export function TopHeader({
   ];
 
   const ret = (overview && overview.retention) || {};
+  const isExternalDb = Boolean(overview && overview.storage && overview.storage.isExternalDb);
+  const dbPathTitle = (overview && overview.storage && overview.storage.dbPath) || '';
   const storageText = overview
     ? overview.provider === 'sqlite'
-      ? `sqlite (${fmtBytes(overview.dbSizeBytes)})`
+      ? `sqlite (${isExternalDb ? `${copy.externalDbTag || 'external'} · ` : ''}${fmtBytes(overview.dbSizeBytes)})`
       : overview.provider
     : '-';
+  const mirrorInfo = (overview && overview.mirror) || null;
+  const mirrorEnabled = mirrorInfo ? mirrorInfo.enabled !== false : true;
+  const mirrorWarning = Boolean(
+    mirrorInfo && mirrorEnabled && mirrorInfo.exists && !mirrorInfo.healthy
+  );
+  const mirrorText = !mirrorInfo
+    ? '-'
+    : !mirrorEnabled
+      ? copy.mirrorStatusDisabled || 'Disabled'
+      : !mirrorInfo.exists
+        ? copy.mirrorStatusNone || 'Not synced'
+        : !mirrorInfo.healthy
+          ? copy.mirrorStatusUnhealthy || 'Check required'
+          : (mirrorInfo.historyCount || 0) > 0
+            ? fmt(copy.mirrorStatusActiveHist || 'Active ({count} hist)', {
+                count: mirrorInfo.historyCount,
+              })
+            : copy.mirrorStatusActive || 'Active';
+  const mirrorTitle = mirrorInfo
+    ? [mirrorInfo.projectId, mirrorInfo.mirrorDir || mirrorInfo.baseDir]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const globalInfo = (overview && overview.globalStore) || null;
+  const globalTotal =
+    globalInfo && globalInfo.patterns ? Number(globalInfo.patterns.total) || 0 : 0;
+  const globalActive =
+    globalInfo && globalInfo.patterns ? Number(globalInfo.patterns.active) || 0 : 0;
+  const globalText =
+    globalTotal > 0
+      ? fmt(copy.globalPatternsCount || '{active} active', {
+          active: globalActive,
+          total: globalTotal,
+        })
+      : '0';
   const retentionText = fmt(copy.retentionLabel, {
     days: ret.doneTaskFtsDays !== undefined ? ret.doneTaskFtsDays : 90,
     limit: ret.doneTaskProjectionLimit !== undefined ? ret.doneTaskProjectionLimit : 50,
@@ -121,8 +163,13 @@ export function TopHeader({
   const badgeText =
     config.mode === 'snapshot'
       ? copy.snapshotBadge
-      : config.hostLabel || (config.mode === 'mcp-app' ? 'MCP App' : '127.0.0.1');
-  const acmVer = (overview && overview.acmVersion) || '0.6.0';
+      : config.hostLabel ||
+        (config.mode === 'mcp-app'
+          ? 'MCP App'
+          : config.mode === 'vscode'
+            ? 'VS Code'
+            : '127.0.0.1');
+  const acmVer = (overview && overview.acmVersion) || '0.7.0';
   const wsList = Array.isArray(workspaces) ? workspaces : [];
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
   const hideInternalWsName =
@@ -246,6 +293,19 @@ export function TopHeader({
           </button>
         )}
 
+        {onOpenInEditor && (
+          <button
+            type="button"
+            id="openInEditorBtn"
+            class="btn btn-sm btn-icon"
+            aria-label={copy.openInEditor || 'Open in Editor'}
+            title={copy.openInEditor || 'Open in Editor'}
+            onClick={onOpenInEditor}
+          >
+            <ExternalLink size={14} class="icon" />
+          </button>
+        )}
+
         <button
           type="button"
           id="moreMenuBtn"
@@ -275,7 +335,25 @@ export function TopHeader({
               )}
               <div class="popover-meta-row">
                 <span>{copy.storageLabel || 'Storage'}</span>
-                <span class="popover-meta-val">{storageText}</span>
+                <span class="popover-meta-val" title={dbPathTitle || undefined}>{storageText}</span>
+              </div>
+              <div class="popover-meta-row" id="metaMirrorRow">
+                <span>{copy.mirrorLabel || 'Mirror'}</span>
+                <span
+                  class={`popover-meta-val ${mirrorWarning ? 'is-warn' : ''}`}
+                  title={mirrorTitle || undefined}
+                >
+                  {mirrorText}
+                </span>
+              </div>
+              <div class="popover-meta-row" id="metaGlobalRow">
+                <span>{copy.globalPatternsLabel || 'Global'}</span>
+                <span
+                  class="popover-meta-val"
+                  title={(globalInfo && globalInfo.path) || undefined}
+                >
+                  {globalText}
+                </span>
               </div>
               <div class="popover-meta-row">
                 <span>{copy.cloudProvider || 'Cloud'}</span>
@@ -311,7 +389,7 @@ export function TopHeader({
               </button>
             )}
 
-            {config.mode === 'mcp-app' && onOpenWorkspaceModal && (
+            {features.workspacePathInput && onOpenWorkspaceModal && (
               <button
                 type="button"
                 class="menu-item"
@@ -385,7 +463,7 @@ export function TopHeader({
               <span>{copy.exportJson}</span>
             </button>
 
-            {config.mode === 'http' && (
+            {features.exportHtml && (
               <button
                 type="button"
                 class="menu-item"
@@ -399,27 +477,29 @@ export function TopHeader({
               </button>
             )}
 
-            <div class="menu-divider" />
+            {features.themeToggle && <div class="menu-divider" />}
 
-            <button
-              type="button"
-              class="menu-item"
-              onClick={() => {
-                onCloseMore();
-                onToggleTheme();
-              }}
-            >
-              {theme === 'dark' ? (
-                <Sun size={14} class="icon" />
-              ) : (
-                <Moon size={14} class="icon" />
-              )}
-              <span>
-                {theme === 'dark'
-                  ? copy.modeThemeLight || copy.theme
-                  : copy.modeThemeDark || copy.theme}
-              </span>
-            </button>
+            {features.themeToggle && (
+              <button
+                type="button"
+                class="menu-item"
+                onClick={() => {
+                  onCloseMore();
+                  onToggleTheme();
+                }}
+              >
+                {theme === 'dark' ? (
+                  <Sun size={14} class="icon" />
+                ) : (
+                  <Moon size={14} class="icon" />
+                )}
+                <span>
+                  {theme === 'dark'
+                    ? copy.modeThemeLight || copy.theme
+                    : copy.modeThemeDark || copy.theme}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -124,7 +124,9 @@ const UI_COPY = {
     author: 'Author',
     accessCount: 'Views',
     archivedAt: 'Archived',
-    updatedAt: 'Updated',
+    updatedAt: 'Last Changed',
+    createdAt: 'Created',
+    completedAt: 'Completed',
     retentionLabel: 'FTS {days}d / Proj {limit}',
     modalCreateTitle: 'New Task',
     modalEditTitle: 'Edit Task',
@@ -134,7 +136,7 @@ const UI_COPY = {
     fieldResults: 'Results (one bullet per line)',
     fieldTargets: 'Targets (one file path per line)',
     fieldOwner: 'Owner (optional)',
-    doneHint: 'Transitioning to Done requires an explicit Git commit (npm run acm:commit).',
+    doneHint: 'Transitioning to Done requires an explicit Git commit (acm commit).',
     cancel: 'Cancel',
     save: 'Save',
     compactTitle: 'Compact Preview (Dry-Run)',
@@ -227,7 +229,26 @@ const UI_COPY = {
     targetsCount: '{count} targets',
     targetCountSingle: '1 target',
     notStartedMeta: 'not started',
-    commitRequiresHint: 'Commit requires: npm run acm:commit',
+    commitRequiresHint: 'Commit requires: acm commit',
+    commitTask: 'Commit',
+    commitAllReady: 'Commit All Ready ({count})',
+    commitModalTitle: 'Commit Task',
+    commitAllModalTitle: 'Commit All Ready Tasks',
+    commitPreviewLoading: 'Loading commit preview...',
+    commitFilesLabel: 'Files to commit',
+    commitGroupsLabel: 'Ready tasks to commit',
+    commitMessageLabel: 'Commit message',
+    commitMessagePlaceholder: 'type(scope): [TSK-XXXXXX] summary',
+    commitConfirmBtn: 'Commit',
+    commitAllConfirmBtn: 'Commit All',
+    committingBtn: 'Committing...',
+    commitPreservedHint: '{count} unrelated changed file(s) will be left uncommitted.',
+    commitSharedOnlyHint: 'These files are already shared; committing will archive the task with the current HEAD.',
+    commitNoChangesHint: 'No matching changed files were found for this task. You can mark it done without a new commit.',
+    commitAllNoReadyHint: 'There are no Ready tasks with changes to commit.',
+    commitFallbackCompleteBtn: 'Mark Done Instead',
+    commitSuccessSingle: 'Committed {code} ({sha}) and marked it done.',
+    commitSuccessAll: 'Committed {count} Ready task(s).',
     ideThemeSynced: 'Synced with IDE theme & CSS variables',
     storageSqliteBadge: 'SQLite · {size}',
     storageMarkdownBadge: 'Markdown',
@@ -247,6 +268,56 @@ const UI_COPY = {
     autoRefreshTurnOn: 'Turn on Auto-Refresh',
     autoRefreshTurnOff: 'Turn off Auto-Refresh',
     lastSyncedLabel: 'Last Updated',
+    copyRunPrompt: 'Copy Run Prompt',
+    copyResumePrompt: 'Copy Resume Prompt',
+    runPromptCopied: 'Copied execution prompt for {code}. Paste it into a conversation to run.',
+    copyPromptFailed: 'Failed to copy execution prompt to clipboard.',
+    globalViewRunHint: 'Direct chat dispatch and file open are unavailable in the global sidebar view. Copy the prompt into a conversation, or open ACM Memory in a conversation Side Panel.',
+    localViewRunHint: 'Copy this prompt and paste it into your AI agent conversation to run or resume the task.',
+    openFileUnsupportedHint: 'This host surface does not support opening workspace files directly. Use Copy to copy the file path instead.',
+    openFileFailedHint: 'Could not open "{path}" in the side pane. Verify the file exists or use Copy instead.',
+    mirrorLabel: 'Mirror',
+    mirrorStatusActive: 'Active',
+    mirrorStatusActiveHist: 'Active ({count} hist)',
+    mirrorStatusDisabled: 'Disabled',
+    mirrorStatusUnhealthy: 'Check required',
+    mirrorStatusNone: 'Not synced',
+    globalPatternsLabel: 'Global',
+    globalPatternsCount: '{active} active',
+    externalDbTag: 'external',
+    scopeProject: 'Project',
+    scopeThisProject: 'This Project',
+    scopeProjectGlobal: '+ Global',
+    scopeGlobal: 'Global',
+    scopeAllProjects: 'All Projects',
+    sourceLabel: 'Source',
+    sourceGlobalBadge: 'Global',
+    sourceMirrorBadge: 'Mirror',
+    sourceExternalReadOnlyHint: 'Global or cross-project mirror records are read-only here. Switch workspace to edit project records.',
+    viewModeLabel: 'Task View Mode',
+    viewModeGrouped: 'Grouped',
+    viewModeFlat: 'Flat',
+    expandGroup: 'Expand group',
+    collapseGroup: 'Collapse group',
+    subtasksProgressTitle: '{done} of {total} subtasks done',
+    groupLabel: 'Group',
+    addSubtask: 'Add Subtask',
+    subtasksTitle: 'Subtasks',
+    allSubtasksDoneTitle: 'All subtasks are complete',
+    allSubtasksDoneHint: 'All {total} subtask(s) are done. You can mark this parent task as complete.',
+    completeParentTask: 'Mark Parent Done',
+    fieldGroup: 'Group (optional)',
+    fieldGroupPlaceholder: 'e.g. Auth Refactor',
+    fieldParent: 'Parent Task (optional)',
+    fieldParentNone: '(None — standalone task)',
+    fieldParentHasChildrenHint: 'Tasks with subtasks cannot be nested under another parent.',
+    deleteDetachSubtasksNotice: '{count} linked subtask(s) will NOT be deleted and will become standalone tasks.',
+    openInEditor: 'Open in Editor',
+    hostBridgeUnavailable: 'The host bridge is unavailable in this viewer surface. Reopen the ACM view.',
+    openInEditorFailed: 'Could not open the viewer in an editor tab.',
+    exportSaved: 'Saved export to {path}.',
+    exportFailed: 'Export failed: {error}',
+    vscodeRunHint: 'Copy this prompt and paste it into your AI agent chat (e.g. Claude Code, Copilot Chat) to run or resume the task.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -292,7 +363,9 @@ const UI_COPY = {
     author: '작성자',
     accessCount: '조회수',
     archivedAt: '아카이브 일시',
-    updatedAt: '수정 일시',
+    updatedAt: '최종 변경 일시',
+    createdAt: '생성 일시',
+    completedAt: '완료 일시',
     retentionLabel: 'FTS {days}일 · 투영 {limit}건',
     modalCreateTitle: '새 태스크 등록',
     modalEditTitle: '태스크 편집',
@@ -302,7 +375,7 @@ const UI_COPY = {
     fieldResults: '수행 결과 (줄바꿈으로 항목 구분)',
     fieldTargets: '대상 경로 (줄바꿈으로 파일 구분)',
     fieldOwner: '담당자 (선택)',
-    doneHint: '완료(Done) 전환은 명시적 Git 커밋(npm run acm:commit)으로만 수행할 수 있습니다.',
+    doneHint: '완료(Done) 전환은 명시적 Git 커밋(acm commit)으로만 수행할 수 있습니다.',
     cancel: '취소',
     save: '저장',
     compactTitle: 'DB 정리 미리보기 (Dry-Run)',
@@ -395,7 +468,26 @@ const UI_COPY = {
     targetsCount: '대상 {count}건',
     targetCountSingle: '대상 1건',
     notStartedMeta: '시작 전',
-    commitRequiresHint: '커밋 실행 필요: npm run acm:commit',
+    commitRequiresHint: '커밋 실행 필요: acm commit',
+    commitTask: '커밋',
+    commitAllReady: 'Ready 전체 커밋 ({count})',
+    commitModalTitle: '태스크 커밋',
+    commitAllModalTitle: 'Ready 태스크 전체 커밋',
+    commitPreviewLoading: '커밋 미리보기를 불러오는 중...',
+    commitFilesLabel: '커밋 대상 파일',
+    commitGroupsLabel: '커밋할 Ready 태스크',
+    commitMessageLabel: '커밋 메시지',
+    commitMessagePlaceholder: 'type(scope): [TSK-XXXXXX] 요약',
+    commitConfirmBtn: '커밋',
+    commitAllConfirmBtn: '전체 커밋',
+    committingBtn: '커밋 중...',
+    commitPreservedHint: '관련 없는 변경 파일 {count}개는 커밋하지 않고 그대로 유지됩니다.',
+    commitSharedOnlyHint: '이미 공유된 파일이므로 현재 HEAD 기준으로 태스크를 완료 처리합니다.',
+    commitNoChangesHint: '이 태스크와 매칭되는 변경 파일이 없습니다. 새 커밋 없이 완료 처리할 수 있습니다.',
+    commitAllNoReadyHint: '커밋할 변경이 있는 Ready 태스크가 없습니다.',
+    commitFallbackCompleteBtn: '대신 완료 처리',
+    commitSuccessSingle: '{code} 태스크를 커밋({sha})하고 완료 처리했습니다.',
+    commitSuccessAll: 'Ready 태스크 {count}건을 커밋했습니다.',
     ideThemeSynced: 'IDE 테마 및 CSS 변수와 실시간 동기화됨',
     storageSqliteBadge: 'SQLite · {size}',
     storageMarkdownBadge: 'Markdown',
@@ -415,6 +507,56 @@ const UI_COPY = {
     autoRefreshTurnOn: '자동 갱신 켜기',
     autoRefreshTurnOff: '자동 갱신 끄기',
     lastSyncedLabel: '최종 갱신',
+    copyRunPrompt: '실행 프롬프트 복사',
+    copyResumePrompt: '재개 프롬프트 복사',
+    runPromptCopied: '태스크 {code} 실행 프롬프트를 복사했습니다. 대화창에 붙여넣어 실행하세요.',
+    copyPromptFailed: '실행 프롬프트를 클립보드에 복사하지 못했습니다.',
+    globalViewRunHint: '전역 사이드바 뷰에서는 대화 직접 전송과 파일 열기가 지원되지 않습니다. 프롬프트를 복사해 대화창에 붙여넣거나 대화 내 Side Panel에서 바로 실행하세요.',
+    localViewRunHint: '프롬프트를 복사해 AI 에이전트 대화창에 붙여넣어 태스크를 실행하거나 재개하세요.',
+    openFileUnsupportedHint: '현재 호스트 표면에서는 워크스페이스 파일 직접 열기를 지원하지 않습니다. 복사 버튼으로 경로를 복사해 사용하세요.',
+    openFileFailedHint: '사이드 패널에서 "{path}" 파일을 열지 못했습니다. 파일 존재 여부를 확인하거나 복사 버튼을 사용하세요.',
+    mirrorLabel: '미러',
+    mirrorStatusActive: '활성',
+    mirrorStatusActiveHist: '활성 (이력 {count}건)',
+    mirrorStatusDisabled: '비활성',
+    mirrorStatusUnhealthy: '점검 필요',
+    mirrorStatusNone: '미생성',
+    globalPatternsLabel: '전역 패턴',
+    globalPatternsCount: '{active}건',
+    externalDbTag: '외부',
+    scopeProject: '현재 프로젝트',
+    scopeThisProject: '현재 프로젝트',
+    scopeProjectGlobal: '+ 전역',
+    scopeGlobal: '전역만',
+    scopeAllProjects: '전체 프로젝트',
+    sourceLabel: '출처',
+    sourceGlobalBadge: '전역',
+    sourceMirrorBadge: '미러',
+    sourceExternalReadOnlyHint: '전역 또는 타 프로젝트 미러 레코드는 읽기 전용입니다. 수정하려면 해당 워크스페이스로 전환하세요.',
+    viewModeLabel: '태스크 보기 방식',
+    viewModeGrouped: '그룹',
+    viewModeFlat: '목록',
+    expandGroup: '그룹 펼치기',
+    collapseGroup: '그룹 접기',
+    subtasksProgressTitle: '서브태스크 {total}건 중 {done}건 완료',
+    groupLabel: '그룹',
+    addSubtask: '서브태스크 추가',
+    subtasksTitle: '서브태스크',
+    allSubtasksDoneTitle: '모든 서브태스크가 완료되었습니다',
+    allSubtasksDoneHint: '하위 서브태스크 {total}건이 모두 완료되었습니다. 상위 태스크를 완료 처리할 수 있습니다.',
+    completeParentTask: '상위 태스크 완료 처리',
+    fieldGroup: '그룹명 (선택)',
+    fieldGroupPlaceholder: '예: 인증 리팩토링',
+    fieldParent: '상위 태스크 (선택)',
+    fieldParentNone: '(없음 — 독립 태스크)',
+    fieldParentHasChildrenHint: '하위 서브태스크를 보유한 태스크는 다른 태스크의 서브태스크로 이동할 수 없습니다.',
+    deleteDetachSubtasksNotice: '연결된 서브태스크 {count}건은 함께 삭제되지 않고 독립 태스크로 전환됩니다.',
+    openInEditor: '에디터에서 열기',
+    hostBridgeUnavailable: '현재 뷰어 화면에서 호스트 연결을 사용할 수 없습니다. ACM 뷰를 다시 열어 주세요.',
+    openInEditorFailed: '뷰어를 에디터 탭으로 열지 못했습니다.',
+    exportSaved: '{path}에 저장했습니다.',
+    exportFailed: '내보내기 실패: {error}',
+    vscodeRunHint: '프롬프트를 복사해 AI 에이전트 대화창(예: Claude Code, Copilot Chat)에 붙여넣어 태스크를 실행하거나 재개하세요.',
   },
 };
 
@@ -463,10 +605,88 @@ function renderViewerHtml({
 `;
 }
 
+const CSP_SOURCE_PATTERN = /^[A-Za-z0-9+.\-]+:(?:\/\/)?[^\s;'",]*$/;
+const NONCE_PATTERN = /^[A-Za-z0-9+/=_-]{16,}$/;
+
+/**
+ * VS Code 웹뷰용 HTML 문서를 렌더링한다.
+ *
+ * 인라인 번들 대신 `asWebviewUri`로 변환된 외부 에셋(viewer.js / viewer.css, `build:viewer --emit-assets`)을
+ * 참조하고, 설정 주입 스크립트와 번들 스크립트에만 nonce를 부여하는 엄격한 CSP를 적용한다.
+ */
+function renderVsCodeWebviewHtml({
+  lang = 'en',
+  readOnly = false,
+  surface = 'sidebar',
+  initialTab = 'tasks',
+  hostLabel = '',
+  cspSource,
+  nonce,
+  scriptUri,
+  styleUri,
+} = {}) {
+  const src = String(cspSource || '').trim().replace(/\s+/g, ' ');
+  const srcTokens = src ? src.split(' ') : [];
+  if (
+    srcTokens.length === 0 ||
+    !srcTokens.every((tok) => tok === "'self'" || CSP_SOURCE_PATTERN.test(tok))
+  ) {
+    throw new Error(`Invalid webview cspSource: "${src}"`);
+  }
+  const nonceVal = String(nonce || '');
+  if (!NONCE_PATTERN.test(nonceVal)) {
+    throw new Error('Invalid webview nonce: expected at least 16 base64/alphanumeric characters.');
+  }
+  if (!scriptUri || !styleUri) {
+    throw new Error('renderVsCodeWebviewHtml requires scriptUri and styleUri.');
+  }
+
+  const effLang = lang === 'ko' ? 'ko' : 'en';
+  const effSurface = surface === 'editor' ? 'editor' : 'sidebar';
+  const copy = UI_COPY[effLang];
+  const configObj = {
+    mode: 'vscode',
+    surface: effSurface,
+    lang: effLang,
+    readOnly: Boolean(readOnly),
+    sessionToken: '',
+    initialTab: ['tasks', 'patterns', 'adrs', 'archive'].includes(initialTab) ? initialTab : 'tasks',
+    hostLabel: String(hostLabel || ''),
+    snapshot: null,
+    copy,
+    copyMap: UI_COPY,
+  };
+  const csp = [
+    "default-src 'none'",
+    `img-src ${src} data:`,
+    `font-src ${src}`,
+    `style-src ${src} 'nonce-${nonceVal}'`,
+    `script-src 'nonce-${nonceVal}'`,
+  ].join('; ');
+
+  return `<!DOCTYPE html>
+<html lang="${escapeHtml(effLang)}" data-host="vscode" data-surface="${effSurface}">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${escapeHtml(csp)}" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(copy.appTitle)}</title>
+  <link rel="stylesheet" nonce="${escapeHtml(nonceVal)}" href="${escapeHtml(styleUri)}" />
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${escapeHtml(nonceVal)}">window.__ACM_CONFIG__ = ${serializeInlineJson(configObj)};</script>
+  <script nonce="${escapeHtml(nonceVal)}" src="${escapeHtml(scriptUri)}"></script>
+</body>
+</html>
+`;
+}
+
 module.exports = {
   escapeHtml,
   serializeInlineJson,
   loadViewerBundle,
   renderViewerHtml,
+  renderVsCodeWebviewHtml,
   UI_COPY,
 };
