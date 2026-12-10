@@ -632,7 +632,9 @@ function syncWithGitOrphan(rootDir = process.cwd(), options = {}) {
     const remoteSnap = readSnapshotFromRef(resolvedRoot, baselineSha);
     const localSnap = store.exportSnapshot({ includeDeleted: true });
 
-    const localSharedPatterns = (localSnap.patterns || []).filter((p) => p.scope !== 'local');
+    const localSharedPatterns = (localSnap.patterns || []).filter(
+      (p) => p.scope !== 'local' && p.scope !== 'global'
+    );
     const localSharedAdrs = (localSnap.adrs || []).filter((a) => a.scope !== 'local');
     const localAllTasks = localSnap.tasks || [];
 

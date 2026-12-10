@@ -63,6 +63,38 @@ function jaccardSimilarity(tokensA, tokensB) {
   return union === 0 ? 0 : intersection / union;
 }
 
+function areRelatedHierarchyTasks(a, b) {
+  if (!a || !b) return false;
+  const aUid = a.uid ? String(a.uid).trim() : '';
+  const bUid = b.uid ? String(b.uid).trim() : '';
+  const aCode = a.code ? String(a.code).trim().toUpperCase() : '';
+  const bCode = b.code ? String(b.code).trim().toUpperCase() : '';
+  const aParentUid = a.parentUid ? String(a.parentUid).trim() : '';
+  const bParentUid = b.parentUid ? String(b.parentUid).trim() : '';
+  const aParentCode = a.parentCode ? String(a.parentCode).trim().toUpperCase() : '';
+  const bParentCode = b.parentCode ? String(b.parentCode).trim().toUpperCase() : '';
+
+  // 부모-자식 관계
+  if (
+    (aParentUid && (aParentUid === bUid || (bCode && aParentUid.toUpperCase() === bCode))) ||
+    (aParentCode && bCode && aParentCode === bCode) ||
+    (bParentUid && (bParentUid === aUid || (aCode && bParentUid.toUpperCase() === aCode))) ||
+    (bParentCode && aCode && bParentCode === aCode)
+  ) {
+    return true;
+  }
+
+  // 동일 부모를 공유하는 형제 서브태스크
+  if (
+    (aParentUid && bParentUid && aParentUid === bParentUid) ||
+    (aParentCode && bParentCode && aParentCode === bParentCode)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Analyzes visible tasks and identifies candidates that can likely be resolved only via completion or deletion.
  * Never mutates records automatically; returns structured suggestions for user confirmation.
@@ -132,8 +164,11 @@ function detectTaskCleanupSuggestions(tasks = [], options = {}) {
     for (const rawRef of codeMatches) {
       const upperRef = rawRef.toUpperCase();
       if (upperRef !== selfUpper && doneByCode.has(upperRef)) {
-        relatedTask = doneByCode.get(upperRef);
-        break;
+        const candidate = doneByCode.get(upperRef);
+        if (!areRelatedHierarchyTasks(task, candidate)) {
+          relatedTask = candidate;
+          break;
+        }
       }
     }
 
@@ -142,6 +177,9 @@ function detectTaskCleanupSuggestions(tasks = [], options = {}) {
       if (normTitle.length >= 6) {
         const titleTokens = tokenizeTitle(normTitle);
         for (const dt of doneTitles) {
+          if (areRelatedHierarchyTasks(task, dt.task)) {
+            continue;
+          }
           if (
             dt.norm === normTitle ||
             (titleTokens.length >= 3 &&

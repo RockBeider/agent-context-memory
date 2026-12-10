@@ -19,7 +19,7 @@ const {
  * Resolves the ACM package version only when reading ACM's own package.json (never host package.json).
  */
 function resolveAcmVersion() {
-  const fallback = '0.6.0';
+  const fallback = '0.7.0';
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -91,6 +91,20 @@ const RUNTIME_RELATIVE_FILES = [
   'cloud/cloud-sync.cjs',
 ];
 
+const LEGACY_RUNTIME_SCRIPTS = {
+  acm: 'node .agents/acm/runtime/acm-db-cli.cjs',
+  'acm:mcp': 'node .agents/acm/runtime/mcp-server.cjs',
+  'acm:view': 'node .agents/acm/runtime/cli-viewer.cjs',
+  'acm:ui': 'node .agents/acm/runtime/ui-viewer.cjs',
+  'acm:status': 'node .agents/acm/runtime/group-status.cjs --dry-run',
+  'acm:summary': 'node .agents/acm/runtime/group-status.cjs --compact',
+  'acm:commit': 'node .agents/acm/runtime/group-status.cjs --all',
+  'acm:pull': 'node .agents/acm/runtime/smart-pull.cjs',
+  'acm:resolve': 'node .agents/acm/runtime/smart-pull.cjs --resolve',
+  'acm:audit-push': 'node .agents/acm/runtime/audit-push.cjs',
+  'acm:cloud': 'node .agents/acm/runtime/cloud-cli.cjs',
+};
+
 const LEGACY_V2_SCRIPTS = {
   acm: 'node scripts/acm/acm-db-cli.cjs',
   'acm:mcp': 'node scripts/acm/mcp-server.cjs',
@@ -107,10 +121,13 @@ const LEGACY_V2_SCRIPTS = {
 
 const ACM_MANIFEST = {
   version: resolveAcmVersion(),
+  schemaVersion: 3,
 
   runtime: {
+    mode: 'global',
     sourceDir: 'scripts/acm',
-    targetDir: '.agents/acm/runtime',
+    targetDir: null,
+    legacyRuntimeDir: '.agents/acm/runtime',
     legacyV2Dir: 'scripts/acm',
   },
 
@@ -118,18 +135,13 @@ const ACM_MANIFEST = {
   directories: [
     {
       path: '.agents/acm',
-      description: 'Agent Context Memory isolated governance, task, memory, runtime, and local DB workspace',
+      description: 'Agent Context Memory isolated governance, task, memory, and local DB workspace',
       backupRequired: true,
     },
   ],
 
-  // 2. ACM-deployed individual files (copied from package scripts/acm/ into isolated .agents/acm/runtime/)
-  files: RUNTIME_RELATIVE_FILES.map((rel) => ({
-    src: `scripts/acm/${rel}`,
-    path: `.agents/acm/runtime/${rel}`,
-    legacyPath: `scripts/acm/${rel}`,
-    parentDirCleanup: true,
-  })),
+  // 2. ACM-deployed individual runtime files (empty in v0.7+ global-engine architecture)
+  files: [],
 
   // 2b. ACM-owned IDE discovery files inside shared .agents/ subdirectories (empty: isolated inside .agents/acm/)
   ideFiles: [],
@@ -176,26 +188,17 @@ const ACM_MANIFEST = {
     },
   },
 
-  // 5. package.json injected scripts spec
+  // 5. package.json injected scripts spec (empty in global-engine mode; host package.json stays unpolluted)
   packageJson: {
-    scripts: {
-      acm: 'node .agents/acm/runtime/acm-db-cli.cjs',
-      'acm:mcp': 'node .agents/acm/runtime/mcp-server.cjs',
-      'acm:view': 'node .agents/acm/runtime/cli-viewer.cjs',
-      'acm:ui': 'node .agents/acm/runtime/ui-viewer.cjs',
-      'acm:status': 'node .agents/acm/runtime/group-status.cjs --dry-run',
-      'acm:summary': 'node .agents/acm/runtime/group-status.cjs --compact',
-      'acm:commit': 'node .agents/acm/runtime/group-status.cjs --all',
-      'acm:pull': 'node .agents/acm/runtime/smart-pull.cjs',
-      'acm:resolve': 'node .agents/acm/runtime/smart-pull.cjs --resolve',
-      'acm:audit-push': 'node .agents/acm/runtime/audit-push.cjs',
-      'acm:cloud': 'node .agents/acm/runtime/cloud-cli.cjs',
-    },
+    scripts: {},
   },
 
-  // 6. Legacy v1, v2 (scripts/acm/), and pre-v0.5.2 IDE discovery assets for non-destructive migration & rollback
+  // 6. Legacy v1, early v2 (scripts/acm/), and v2.1 (.agents/acm/runtime/) assets for non-destructive migration & rollback
   legacy: {
     directories: ['.agents/task', '.agents/memory', '.agents/local'],
+    runtimeDir: '.agents/acm/runtime',
+    runtimeScriptFiles: RUNTIME_RELATIVE_FILES.map((rel) => `.agents/acm/runtime/${rel}`),
+    runtimeScripts: LEGACY_RUNTIME_SCRIPTS,
     ideFiles: [
       '.agents/rules/acm-task-memory-adr.md',
       '.agents/agents/acm-context-compactor.md',
@@ -329,6 +332,125 @@ function getAllGovernanceBodies() {
   return getAllValidGovernanceBodies();
 }
 
+// ---------------------------------------------------------------------------
+// ACM_GOVERNANCE.md lower body (Canonical Spec below the marker block)
+// ---------------------------------------------------------------------------
+
+const GOVERNANCE_DOC_TEMPLATE_PATHS = {
+  en: path.join(__dirname, '..', '..', 'acm-template', '.agents', 'acm', 'ACM_GOVERNANCE.md'),
+  ko: path.join(__dirname, '..', '..', 'acm-template', 'locales', 'ko', '.agents', 'acm', 'ACM_GOVERNANCE.md'),
+};
+
+/**
+ * SHA-256 hashes (normalized text) of every lower body ACM shipped before `meta.json.governanceBodyHash`
+ * existed, in both languages. Installs from those releases carry no recorded hash, so these frozen
+ * fingerprints are the only proof that their lower body is still an unmodified ACM original.
+ * When the template lower body changes, append the previous hash here
+ * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
+ */
+const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // en: lower body after the marker block
+  'be779b53dfebc2d973fb2e79c534bae9863def36e09234ebbc731839adffdd2c', // 2026-12-10 (9fd5b91)
+  '4b1ac3b253808b3aa9ea4ec56f096b5f116ff79eaf0e9ff26f5a869208e3b892', // 2026-12-09 (6dcbba0)
+  'ca1706ddf09eb01339d7ca58fd77cb24faae34c8d0e1dfa9347d9c27f4d1a0a5', // 2026-12-08 (03ecd54)
+  '650dd64880aa3440e322c6cf8ff33cc6f2c686b45f16fcd067414b47661be431', // 2026-12-07 (f5aa49f)
+  // en: pre-marker spec files, as left after `acm update` injected the marker block above them
+  'e319fc5017e8d5adebf633bc1cb791340be3750c00e03679d5ae78a7e9542a99', // 2026-12-02 (59778ad)
+  '5d9523f19bbe62bca31c6d982fdb46f5abbb03ce2a6c400e69451d026c47212d', // 2026-12-01 (1a68dc0)
+  'e6892366365d438dd843df85d2cfebe59ed517a56bc02f0403daf000272b1c23', // 2026-11-30 (d6360b7)
+  'b055a4d84d9316809649e4a324cffc033415f8877893a38d190790b2762ce97e', // 2026-11-26 (d4b7f29)
+  'f05c2c7aeb0ab1610bc95fa2437f163ecb059e100cad72b5d2ad6a918141fb4f', // 2026-11-25 (d66abe0)
+  // ko: lower body after the marker block
+  '557525be1bc93167c46e916ac4b1d9939f8dbe3860cf443fe9178671766071cf', // 2026-12-10 (9fd5b91)
+  'a499a6c8b0a7f7bace3571757580b153afb5b95fcb35a163373b877aa12e820e', // 2026-12-09 (6dcbba0)
+  'ebf1f06bed3ad0251a3f5174af3829ff628454985f20489a009211c601e4be3e', // 2026-12-08 (03ecd54)
+  '31a89cf4d5fbeaff6510524b774f94183aa2bc092ea46d4215ab5267e0bb8312', // 2026-12-07 (f5aa49f)
+  // ko: pre-marker spec files, as left after `acm update` injected the marker block above them
+  '8d9a0effd317ef6ca2377fffb149b9319c8e0f6b1f455e63035dff1c137b6e30', // 2026-12-02 (59778ad)
+  '6bdb69d599e40511d4750285e7eadfdcc2b58d2675ad5935e1992a7d0358757a', // 2026-12-01 (1a68dc0)
+  '005987617fb2ce85c3dbddf9138190bab8de64ba2d86b4dd3f800c5ebdeec319', // 2026-11-30 (d6360b7)
+  '423b798abefbc89c22131698b4aab24663d3e3cc750c64d292f245a81c7e4f46', // 2026-11-26 (d4b7f29)
+  '92b7f8bf54dc9bfd9156613a42c5550c892a6ada1026c3ef5bc595226c359f77', // 2026-11-25 (d66abe0)
+]);
+
+const governanceDocBodyCache = new Map();
+
+function normalizeGovernanceDocText(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Splits an ACM_GOVERNANCE.md document at the end marker.
+ *
+ * @param {string} content
+ * @returns {{ head: string, body: string }|null} null when the marker block is missing
+ */
+function splitGovernanceDoc(content) {
+  const { endMarker } = ACM_MANIFEST.governanceRules;
+  const src = String(content || '');
+  const endIndex = src.indexOf(endMarker);
+  if (endIndex === -1) return null;
+  const cut = endIndex + endMarker.length;
+  return { head: src.slice(0, cut), body: src.slice(cut) };
+}
+
+/**
+ * Returns the current canonical lower body (text after the end marker, LF line endings)
+ * of the packaged ACM_GOVERNANCE.md template for a language, or null if unavailable.
+ *
+ * @param {string} [lang='en']
+ * @returns {string|null}
+ */
+function getGovernanceDocBody(lang = DEFAULT_LANGUAGE) {
+  const norm = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  if (governanceDocBodyCache.has(norm)) return governanceDocBodyCache.get(norm);
+  let body = null;
+  try {
+    const parts = splitGovernanceDoc(fs.readFileSync(GOVERNANCE_DOC_TEMPLATE_PATHS[norm], 'utf-8'));
+    body = parts ? parts.body.replace(/\r\n/g, '\n') : null;
+  } catch (_) {
+    body = null;
+  }
+  governanceDocBodyCache.set(norm, body);
+  return body;
+}
+
+/**
+ * Line-ending/whitespace-insensitive SHA-256 fingerprint of a lower body.
+ *
+ * @param {string} bodyText
+ * @returns {string}
+ */
+function hashGovernanceDocBody(bodyText) {
+  return require('crypto')
+    .createHash('sha256')
+    .update(normalizeGovernanceDocText(bodyText), 'utf-8')
+    .digest('hex');
+}
+
+/**
+ * True when a lower body is provably an unmodified ACM original: it matches the hash ACM recorded
+ * when writing it, a current packaged template (any language), or a frozen legacy release hash.
+ *
+ * @param {string} bodyText
+ * @param {string|null} [recordedHash=null] meta.json governanceBodyHash
+ * @returns {boolean}
+ */
+function isCanonicalGovernanceDocBody(bodyText, recordedHash = null) {
+  const hash = hashGovernanceDocBody(bodyText);
+  if (recordedHash && hash === recordedHash) return true;
+  for (const lang of ['en', 'ko']) {
+    const tpl = getGovernanceDocBody(lang);
+    if (tpl !== null && hashGovernanceDocBody(tpl) === hash) return true;
+  }
+  return LEGACY_GOVERNANCE_DOC_BODY_HASHES.includes(hash);
+}
+
 /**
  * Detects whether targetDir is the agent-context-memory source repository itself
  * (never false-positives on legacy v2 host projects).
@@ -361,13 +483,120 @@ function isSelfAcmRepository(targetDir) {
   return { isSelf: false, reason: null };
 }
 
+/**
+ * Inspects a host project directory for pre-global legacy runtime installations (v1, scripts/acm/, or .agents/acm/runtime/).
+ *
+ * @param {string} targetDir
+ * @returns {{
+ *   isSelf: boolean,
+ *   isInitialized: boolean,
+ *   hasLegacyRuntimeDir: boolean,
+ *   hasLegacyV2Dir: boolean,
+ *   hasLegacyV1: boolean,
+ *   hasLegacyPackageScripts: boolean,
+ *   schemaVersion: number|null,
+ *   upgradeRecommended: boolean
+ * }}
+ */
+function detectLegacyHostInstallation(targetDir) {
+  const empty = {
+    isSelf: false,
+    isInitialized: false,
+    hasLegacyRuntimeDir: false,
+    hasLegacyV2Dir: false,
+    hasLegacyV1: false,
+    hasLegacyPackageScripts: false,
+    schemaVersion: null,
+    upgradeRecommended: false,
+  };
+  if (!targetDir) return empty;
+  const resolvedTarget = path.resolve(targetDir);
+  if (!fs.existsSync(resolvedTarget)) return empty;
+
+  if (isSelfAcmRepository(resolvedTarget).isSelf) {
+    return { ...empty, isSelf: true };
+  }
+
+  const hasV2Gov = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'ACM_GOVERNANCE.md'));
+  const metaPath = path.join(resolvedTarget, '.agents', 'acm', 'meta.json');
+  const legacyMetaPath = path.join(resolvedTarget, '.agents', '.acm-meta.json');
+  const hasConfig = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'config.json'));
+  const hasLegacyV1 =
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'MEMORY_GOVERNANCE.md')) ||
+    fs.existsSync(path.join(resolvedTarget, '.agents', 'task', 'task.md')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm-manifest.cjs'));
+
+  const hasLegacyRuntimeDir = fs.existsSync(path.join(resolvedTarget, '.agents', 'acm', 'runtime'));
+  const hasLegacyV2Dir =
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'acm-manifest.cjs')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'group-status.cjs')) ||
+    fs.existsSync(path.join(resolvedTarget, 'scripts', 'acm', 'acm-db-cli.cjs'));
+
+  let schemaVersion = null;
+  const readMeta = fs.existsSync(metaPath) ? metaPath : fs.existsSync(legacyMetaPath) ? legacyMetaPath : null;
+  if (readMeta) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(readMeta, 'utf-8'));
+      if (parsed && Number.isInteger(parsed.schemaVersion)) {
+        schemaVersion = parsed.schemaVersion;
+      }
+    } catch (_) {}
+  }
+
+  let hasLegacyPackageScripts = false;
+  const pkgPath = path.join(resolvedTarget, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg && pkg.scripts && typeof pkg.scripts === 'object') {
+        const legacyValues = new Set([
+          ...Object.values(LEGACY_RUNTIME_SCRIPTS),
+          ...Object.values(LEGACY_V2_SCRIPTS),
+          ...Object.values(ACM_MANIFEST.legacy.scripts),
+        ]);
+        hasLegacyPackageScripts = Object.values(pkg.scripts).some(
+          (val) => typeof val === 'string' && legacyValues.has(val.trim())
+        );
+      }
+    } catch (_) {}
+  }
+
+  const isInitialized = Boolean(hasV2Gov || readMeta || hasConfig || hasLegacyV1);
+  const upgradeRecommended =
+    isInitialized &&
+    (hasLegacyRuntimeDir ||
+      hasLegacyV2Dir ||
+      hasLegacyV1 ||
+      hasLegacyPackageScripts ||
+      (schemaVersion !== null && schemaVersion < ACM_MANIFEST.schemaVersion));
+
+  return {
+    isSelf: false,
+    isInitialized,
+    hasLegacyRuntimeDir,
+    hasLegacyV2Dir,
+    hasLegacyV1,
+    hasLegacyPackageScripts,
+    schemaVersion,
+    upgradeRecommended,
+  };
+}
+
 module.exports = {
+  RUNTIME_RELATIVE_FILES,
   ACM_MANIFEST,
   CMS_MANIFEST: ACM_MANIFEST,
   getGovernancePointerSnippet,
   getFullGovernanceSnippet,
   getAllGovernanceBodies,
+  GOVERNANCE_DOC_TEMPLATE_PATHS,
+  LEGACY_GOVERNANCE_DOC_BODY_HASHES,
+  splitGovernanceDoc,
+  getGovernanceDocBody,
+  hashGovernanceDocBody,
+  isCanonicalGovernanceDocBody,
   getGitignoreEntries,
   buildGitignoreTemplate,
   isSelfAcmRepository,
+  detectLegacyHostInstallation,
 };

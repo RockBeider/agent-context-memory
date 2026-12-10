@@ -10,16 +10,42 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const {
+  DEFAULT_CONFIG,
   isNodeSqliteAvailable,
   normalizeStorageProvider,
   loadConfig,
   saveConfig,
+  resolveStoragePath,
   resolveDbPath,
   resolveMetaPath,
+  isExternalDbPath,
+  validateDbPath,
+  resolveDefaultAuthor,
   RETENTION_KEYS,
   validateRetentionValue,
   validateViewerRefreshIntervalSec,
+  validateMirrorMaxHistory,
+  validateMirrorDir,
+  resolveMirrorBaseDir,
+  validateLanguageValue,
 } = require('./storage/config.cjs');
+const {
+  syncToMirror,
+  inspectMirrorStatus,
+  listAllMirrors,
+  restoreFromMirror,
+  purgeMirror,
+  resolveDefaultExternalDbPath,
+} = require('./storage/shadow-mirror.cjs');
+const {
+  openGlobalStore,
+  shouldAllowImplicitGlobalFallback,
+  normalizeSearchScope,
+  searchAcrossScopes,
+  listPatternsAcrossScopes,
+  resolveExternalDbOption,
+} = require('./storage/global-store.cjs');
+const { isAcmWorkspace } = require('./storage/workspace-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { generateShortCode, toDisplayStatus } = require('./storage/id-utils.cjs');
 const {
@@ -37,8 +63,21 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
-const { isInteractiveTerminal, syncRulesFromCurrentConfig } = require('./sync-agent-rules.cjs');
-const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
+const {
+  isInteractiveTerminal,
+  syncRulesFromCurrentConfig,
+  planLanguageSync,
+  applyLanguageSync,
+  detectRuleLanguageDrift,
+  formatRuleLanguageDrift,
+} = require('./sync-agent-rules.cjs');
+const {
+  parseLangFlag,
+  resolveLanguage,
+  resolveLanguageWithSource,
+  normalizeLanguage,
+  createTranslator,
+} = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
@@ -50,6 +89,7 @@ const VALUE_FLAGS = new Set([
   'title',
   'purpose',
   'group',
+  'parent',
   'owner',
   'sha',
   'ttl',
@@ -79,6 +119,10 @@ const VALUE_FLAGS = new Set([
   'count',
   'days',
   'sync-log-max',
+  'project',
+  'project-id',
+  'history',
+  'scope',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -96,9 +140,13 @@ const BOOLEAN_FLAGS = new Set([
   'release',
   'pull',
   'push',
+  'scrub',
   'no-scrub',
   'no-vacuum',
   'export-archive',
+  'global',
+  'include-global',
+  'all-projects',
   'force',
   'f',
   'yes',
@@ -336,14 +384,30 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       const tasks = store.listTasks({
         status: flags.status,
         includeDone,
+        parentCode: flags.parent,
+        groupName: flags.group,
       });
       const allTasksForHygiene = store.listTasks({ includeDone: true });
       const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
+
+      const summaryMap = new Map();
+      for (const item of allTasksForHygiene) {
+        if (!item || !item.parentUid) continue;
+        const entry = summaryMap.get(item.parentUid) || { total: 0, done: 0 };
+        entry.total += 1;
+        if (item.status === 'done') entry.done += 1;
+        summaryMap.set(item.parentUid, entry);
+      }
+
       if (flags.json) {
+        const enrichedTasks = tasks.map((t) => {
+          const sum = summaryMap.get(t.uid);
+          return sum ? { ...t, subtaskSummary: sum } : t;
+        });
         emitOutput(flags, {
           provider: store.providerName,
-          count: tasks.length,
-          tasks,
+          count: enrichedTasks.length,
+          tasks: enrichedTasks,
           cleanupSuggestions,
         });
         return 0;
@@ -353,10 +417,42 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       );
       if (tasks.length === 0) {
         console.log(`  ${tr('dbCli.noResults')}`);
+      } else if (!flags.parent) {
+        const presentUids = new Set(tasks.map((t) => t.uid));
+        const childrenByParent = new Map();
+        for (const t of tasks) {
+          if (t.parentUid && presentUids.has(t.parentUid)) {
+            if (!childrenByParent.has(t.parentUid)) childrenByParent.set(t.parentUid, []);
+            childrenByParent.get(t.parentUid).push(t);
+          }
+        }
+        for (const list of childrenByParent.values()) {
+          list.sort((a, b) => {
+            const ta = Date.parse(a.createdAt || '') || 0;
+            const tb = Date.parse(b.createdAt || '') || 0;
+            if (ta !== tb) return ta - tb;
+            return String(a.code || '').localeCompare(String(b.code || ''));
+          });
+        }
+        for (const task of tasks) {
+          if (task.parentUid && presentUids.has(task.parentUid)) continue;
+          const displayStatus = toDisplayStatus(task.status, lang);
+          const sum = summaryMap.get(task.uid);
+          const progSuffix = sum ? ` [${sum.done}/${sum.total}]` : '';
+          const groupPrefix = task.groupName ? `[${task.groupName}] ` : '';
+          const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
+          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
+          const subs = childrenByParent.get(task.uid) || [];
+          for (const subTask of subs) {
+            const subStatus = toDisplayStatus(subTask.status, lang);
+            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
+          }
+        }
       } else {
         for (const task of tasks) {
           const displayStatus = toDisplayStatus(task.status, lang);
-          console.log(`- [${displayStatus}] ${task.code}: ${task.title}`);
+          const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
+          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}`);
         }
       }
       for (const line of buildCleanupSuggestionLines(cleanupSuggestions, lang, tr)) {
@@ -376,16 +472,39 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
-      emitOutput(flags, task, [
+      const subtasks = store
+        .listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid })
+        .sort((a, b) => {
+          const ta = Date.parse(a.createdAt || '') || 0;
+          const tb = Date.parse(b.createdAt || '') || 0;
+          if (ta !== tb) return ta - tb;
+          return String(a.code || '').localeCompare(String(b.code || ''));
+        });
+      const doneSubCount = subtasks.filter((s) => s.status === 'done').length;
+      const subtaskSummary =
+        subtasks.length > 0 ? { total: subtasks.length, done: doneSubCount } : null;
+      const jsonPayload = subtaskSummary
+        ? { ...task, subtaskSummary, subtasks }
+        : task;
+      const lines = [
         `${task.code}: ${task.title} [${toDisplayStatus(task.status, lang)}]`,
         `  UID       : ${task.uid}`,
+        `  Group     : ${task.groupName || '-'}`,
+        `  Parent    : ${task.parentCode || '-'}`,
         `  Owner     : ${task.owner || '-'}`,
         `  Purpose   : ${task.purpose || '-'}`,
         `  Results   : ${task.results.length ? task.results.join(' | ') : '-'}`,
         `  Targets   : ${task.targets.length ? task.targets.join(', ') : '-'}`,
         `  Lease     : ${task.leaseOwner ? `${task.leaseOwner} (${task.leaseExpiresAt})` : '-'}`,
         `  CommitSHA : ${task.commitSha || '-'}`,
-      ]);
+      ];
+      if (subtasks.length > 0) {
+        lines.push(`  Subtasks  : ${doneSubCount}/${subtasks.length}`);
+        for (const s of subtasks) {
+          lines.push(`    - [${toDisplayStatus(s.status, lang)}] ${s.code}: ${s.title}`);
+        }
+      }
+      emitOutput(flags, jsonPayload, lines);
       return 0;
     }
 
@@ -411,6 +530,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         ...(results.length > 0 || stdinData.results !== undefined ? { results } : {}),
         ...(targets.length > 0 || stdinData.targets !== undefined ? { targets } : {}),
         ...(flags.group !== undefined ? { groupName: flags.group } : {}),
+        ...(flags.parent !== undefined ? { parentCode: flags.parent } : {}),
         ...(flags.owner !== undefined ? { owner: flags.owner } : {}),
       };
 
@@ -453,6 +573,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         ...(flags.results.length > 0 ? { results: flags.results } : {}),
         ...(flags.targets.length > 0 ? { targets: flags.targets } : {}),
         ...(flags.group !== undefined ? { groupName: flags.group } : {}),
+        ...(flags.parent !== undefined ? { parentCode: flags.parent } : {}),
         ...(flags.owner !== undefined ? { owner: flags.owner } : {}),
       };
 
@@ -515,6 +636,22 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       }
 
       const notice = getTaskDeleteNonRevertNotice(lang);
+      const childSubtasks = store.listTasks({ includeDone: true, includeArchived: true, parentUid: target.uid });
+      const activeChildren = childSubtasks.filter((c) => !isTaskDeletable(c));
+      if (activeChildren.length > 0) {
+        emitError(
+          flags,
+          tr('storage.taskDeleteActiveSubtasksBlocked', {
+            code: target.code,
+            children: activeChildren.map((c) => c.code).join(', '),
+          })
+        );
+        return 1;
+      }
+      const detachNotice =
+        childSubtasks.length > 0
+          ? tr('dbCli.taskDeleteDetachNotice', { count: childSubtasks.length })
+          : null;
       const doneWarning =
         target.status === 'done'
           ? tr('storage.taskDeleteDoneWarning', {
@@ -537,8 +674,10 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
                   title: target.title,
                   status: target.status,
                   commitSha: target.commitSha || null,
+                  subtaskCount: childSubtasks.length,
                 },
                 notice,
+                detachNotice,
                 warning: doneWarning,
                 error: tr('dbCli.taskDeleteNeedsYes', {
                   code: target.code,
@@ -570,6 +709,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           })
         );
         console.log(`  ${notice}`);
+        if (detachNotice) {
+          console.log(`  ${detachNotice}`);
+        }
         if (doneWarning) {
           console.log(`  ${doneWarning}`);
         }
@@ -653,94 +795,254 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
   return 0;
 }
 
-function handlePatternCommand(rootDir, positionals, flags, lang, tr) {
+function promptPatternDeleteConfirm(tr) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(Boolean(val));
+    };
+    rl.on('SIGINT', () => finish(false));
+    rl.on('close', () => finish(false));
+    rl.question(tr('dbCli.patternDeleteConfirmPrompt'), (answer) => {
+      const trimmed = String(answer || '').trim().toLowerCase();
+      finish(trimmed === 'y' || trimmed === 'yes');
+    });
+  });
+}
+
+function formatPatternSourceBadge(item) {
+  if (!item || !item.source) return '';
+  if (item.source === 'global') return '[global] ';
+  if (item.source === 'mirror') return `[mirror:${item.projectId}] `;
+  if (item.source === 'project') return `[project:${item.projectName || item.projectId}] `;
+  return '';
+}
+
+async function handlePatternCommand(rootDir, positionals, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.patternHelp'));
     return 0;
   }
 
-  const sub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
-  const validSubs = new Set(['list', 'show', 'add']);
+  const rawSub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
+  const sub = rawSub === 'rm' || rawSub === 'remove' ? 'delete' : rawSub;
+  const validSubs = new Set(['list', 'show', 'add', 'promote', 'delete']);
   if (!validSubs.has(sub)) {
-    emitError(flags, tr('dbCli.unknownSubcommand', { command: 'pattern', subcommand: sub }));
+    emitError(flags, tr('dbCli.unknownSubcommand', { command: 'pattern', subcommand: rawSub }));
     return 1;
   }
 
-  const store = createMemoryStore(rootDir, { lang });
-  try {
-    if (sub === 'list') {
-      const patterns = store.listPatterns({
-        category: flags.category,
-        includeSuperseded: Boolean(flags['include-superseded']),
+  if (sub === 'list') {
+    let allProjects = Boolean(flags['all-projects']);
+    let listScope = 'project';
+    if (allProjects) {
+      listScope = 'all';
+    } else if (flags.global) {
+      listScope = 'global';
+    } else if (flags['include-global']) {
+      listScope = 'all';
+    } else if (flags.scope !== undefined) {
+      const norm = String(flags.scope).trim().toLowerCase();
+      if (norm === 'project' || norm === 'local') listScope = 'project';
+      else if (norm === 'global') listScope = 'global';
+      else if (norm === 'all') listScope = 'all';
+      else if (norm === 'all-projects') {
+        listScope = 'all';
+        allProjects = true;
+      } else {
+        emitError(flags, tr('dbCli.invalidScope', { scope: flags.scope }));
+        return 1;
+      }
+    }
+
+    const res = listPatternsAcrossScopes(rootDir, {
+      scope: listScope,
+      allProjects,
+      category: flags.category,
+      includeSuperseded: Boolean(flags['include-superseded']),
+      projectFilter: flags.project || flags['project-id'] || null,
+      lang,
+    });
+
+    const isDefaultProjectOnly =
+      listScope === 'project' && !allProjects && !flags.project && !flags['project-id'];
+    if (flags.json) {
+      if (isDefaultProjectOnly) {
+        emitOutput(flags, { provider: res.provider, count: res.count, patterns: res.patterns });
+      } else {
+        emitOutput(flags, {
+          provider: res.provider,
+          scope: res.scope,
+          allProjects,
+          count: res.count,
+          sources: res.sources,
+          patterns: res.patterns,
+        });
+      }
+      return 0;
+    }
+
+    if (isDefaultProjectOnly) {
+      console.log(tr('dbCli.patternListHeader', { provider: res.provider, count: res.count }));
+    } else if (listScope === 'global') {
+      console.log(tr('dbCli.patternListGlobalHeader', { provider: res.provider, count: res.count }));
+    } else {
+      console.log(tr('dbCli.patternListAllHeader', { scope: res.scope, count: res.count }));
+    }
+
+    if (res.patterns.length === 0) {
+      console.log(`  ${tr('dbCli.noResults')}`);
+      return 0;
+    }
+    for (const p of res.patterns) {
+      const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(p);
+      console.log(`- ${badge}${p.code} [${p.category}] (v${p.version}): ${p.title}`);
+    }
+    return 0;
+  }
+
+  if (sub === 'show') {
+    const id = positionals[1] || flags.id;
+    if (!id) {
+      emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
+      return 1;
+    }
+
+    let showScope = 'auto';
+    if (flags.global) {
+      showScope = 'global';
+    } else if (flags.scope !== undefined) {
+      const norm = String(flags.scope).trim().toLowerCase();
+      if (norm === 'auto') showScope = 'auto';
+      else if (norm === 'project' || norm === 'local') showScope = 'project';
+      else if (norm === 'global') showScope = 'global';
+      else {
+        emitError(flags, tr('dbCli.invalidScope', { scope: flags.scope }));
+        return 1;
+      }
+    }
+
+    let pattern = null;
+    if (showScope === 'project' || showScope === 'auto') {
+      const hasProjectDir =
+        isAcmWorkspace(rootDir) || fs.existsSync(path.join(rootDir, '.agents'));
+      if (showScope === 'project' || hasProjectDir) {
+        const store = createMemoryStore(rootDir, { lang, skipProjection: true });
+        try {
+          pattern = store.getPattern(id);
+        } finally {
+          store.close();
+        }
+      }
+    }
+
+    if (
+      (!pattern || pattern.deletedAt) &&
+      (showScope === 'global' ||
+        (showScope === 'auto' && shouldAllowImplicitGlobalFallback(rootDir)))
+    ) {
+      const gs = openGlobalStore({ lang });
+      try {
+        pattern = gs.getPattern(id);
+      } finally {
+        gs.close();
+      }
+    }
+
+    if (!pattern || pattern.deletedAt) {
+      emitError(flags, tr('dbCli.notFound', { id }));
+      return 1;
+    }
+
+    emitOutput(flags, pattern, [
+      `${pattern.code} (v${pattern.version}): ${pattern.title}`,
+      `  UID       : ${pattern.uid}`,
+      `  Scope     : ${pattern.scope || 'shared'}`,
+      `  Author    : ${pattern.author || '-'}`,
+      `  Category  : ${pattern.category || '-'}`,
+      `  Summary   : ${pattern.summary || '-'}`,
+      `  Symptom   : ${pattern.symptom || '-'}`,
+      `  Solution  : ${pattern.solution || '-'}`,
+      `  Files     : ${pattern.relatedFiles.length ? pattern.relatedFiles.join(', ') : '-'}`,
+      `  Tags      : ${pattern.tags.length ? pattern.tags.join(', ') : '-'}`,
+    ]);
+    return 0;
+  }
+
+  if (sub === 'add') {
+    const stdinData = flags.stdin ? readJsonFromStdin(tr) : {};
+    const title =
+      flags.title !== undefined
+        ? String(flags.title)
+        : stdinData.title !== undefined
+          ? String(stdinData.title)
+          : positionals.slice(1).join(' ').trim();
+
+    const rawScope = flags.global
+      ? 'global'
+      : flags.scope !== undefined
+        ? flags.scope
+        : stdinData.scope;
+    let normScope;
+    if (rawScope !== undefined && rawScope !== null && String(rawScope).trim() !== '') {
+      normScope = String(rawScope).trim().toLowerCase();
+      if (!['shared', 'local', 'global'].includes(normScope)) {
+        emitError(flags, tr('dbCli.invalidScope', { scope: rawScope }));
+        return 1;
+      }
+    }
+
+    const relatedFiles =
+      flags.files.length > 0 ? flags.files : normalizeInputArray(stdinData.relatedFiles);
+    const tags = flags.tags.length > 0 ? flags.tags : normalizeInputArray(stdinData.tags);
+
+    const payload = {
+      ...stdinData,
+      ...(title ? { title } : {}),
+      ...(flags.category !== undefined ? { category: flags.category } : {}),
+      ...(flags.summary !== undefined ? { summary: flags.summary } : {}),
+      ...(flags.symptom !== undefined ? { symptom: flags.symptom } : {}),
+      ...(flags.solution !== undefined ? { solution: flags.solution } : {}),
+      ...(relatedFiles.length > 0 || stdinData.relatedFiles !== undefined ? { relatedFiles } : {}),
+      ...(tags.length > 0 || stdinData.tags !== undefined ? { tags } : {}),
+      ...(flags.supersedes !== undefined ? { supersedesCode: flags.supersedes } : {}),
+      ...(flags.author !== undefined ? { author: flags.author } : {}),
+      ...(normScope ? { scope: normScope } : {}),
+    };
+
+    if (normScope === 'global') {
+      const cfg = loadConfig(rootDir);
+      const gs = openGlobalStore({
+        lang,
+        defaultAuthor: resolveDefaultAuthor(cfg),
       });
-      if (flags.json) {
-        emitOutput(flags, { provider: store.providerName, count: patterns.length, patterns });
+      try {
+        const saved = gs.upsertPattern(payload);
+        emitOutput(
+          flags,
+          { ok: true, scope: 'global', storePath: gs.storePath, pattern: saved },
+          tr('dbCli.patternSavedGlobal', {
+            code: saved.code,
+            version: saved.version,
+            title: saved.title,
+            path: gs.storePath,
+          })
+        );
         return 0;
+      } finally {
+        gs.close();
       }
-      console.log(
-        tr('dbCli.patternListHeader', { provider: store.providerName, count: patterns.length })
-      );
-      if (patterns.length === 0) {
-        console.log(`  ${tr('dbCli.noResults')}`);
-        return 0;
-      }
-      for (const p of patterns) {
-        console.log(`- ${p.code} [${p.category}] (v${p.version}): ${p.title}`);
-      }
-      return 0;
     }
 
-    if (sub === 'show') {
-      const id = positionals[1] || flags.id;
-      if (!id) {
-        emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
-        return 1;
-      }
-      const pattern = store.getPattern(id);
-      if (!pattern) {
-        emitError(flags, tr('dbCli.notFound', { id }));
-        return 1;
-      }
-      emitOutput(flags, pattern, [
-        `${pattern.code} (v${pattern.version}): ${pattern.title}`,
-        `  UID       : ${pattern.uid}`,
-        `  Author    : ${pattern.author || '-'}`,
-        `  Category  : ${pattern.category || '-'}`,
-        `  Summary   : ${pattern.summary || '-'}`,
-        `  Symptom   : ${pattern.symptom || '-'}`,
-        `  Solution  : ${pattern.solution || '-'}`,
-        `  Files     : ${pattern.relatedFiles.length ? pattern.relatedFiles.join(', ') : '-'}`,
-        `  Tags      : ${pattern.tags.length ? pattern.tags.join(', ') : '-'}`,
-      ]);
-      return 0;
-    }
-
-    if (sub === 'add') {
-      const stdinData = flags.stdin ? readJsonFromStdin(tr) : {};
-      const title =
-        flags.title !== undefined
-          ? String(flags.title)
-          : stdinData.title !== undefined
-            ? String(stdinData.title)
-            : positionals.slice(1).join(' ').trim();
-
-      const relatedFiles =
-        flags.files.length > 0 ? flags.files : normalizeInputArray(stdinData.relatedFiles);
-      const tags = flags.tags.length > 0 ? flags.tags : normalizeInputArray(stdinData.tags);
-
-      const payload = {
-        ...stdinData,
-        ...(title ? { title } : {}),
-        ...(flags.category !== undefined ? { category: flags.category } : {}),
-        ...(flags.summary !== undefined ? { summary: flags.summary } : {}),
-        ...(flags.symptom !== undefined ? { symptom: flags.symptom } : {}),
-        ...(flags.solution !== undefined ? { solution: flags.solution } : {}),
-        ...(relatedFiles.length > 0 || stdinData.relatedFiles !== undefined ? { relatedFiles } : {}),
-        ...(tags.length > 0 || stdinData.tags !== undefined ? { tags } : {}),
-        ...(flags.supersedes !== undefined ? { supersedesCode: flags.supersedes } : {}),
-        ...(flags.author !== undefined ? { author: flags.author } : {}),
-      };
-
+    const store = createMemoryStore(rootDir, { lang });
+    try {
       const saved = store.upsertPattern(payload, { lang });
       emitOutput(
         flags,
@@ -752,11 +1054,149 @@ function handlePatternCommand(rootDir, positionals, flags, lang, tr) {
         })
       );
       return 0;
+    } finally {
+      store.close();
     }
-  } finally {
-    store.close();
   }
-  return 0;
+
+  if (sub === 'promote') {
+    const id = positionals[1] || flags.id;
+    if (!id) {
+      emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
+      return 1;
+    }
+
+    const store = createMemoryStore(rootDir, { lang, skipProjection: true });
+    let src;
+    try {
+      src = store.getPattern(id);
+    } finally {
+      store.close();
+    }
+    if (!src || src.deletedAt) {
+      emitError(flags, tr('dbCli.notFound', { id }));
+      return 1;
+    }
+
+    const cfg = loadConfig(rootDir);
+    const gs = openGlobalStore({
+      lang,
+      defaultAuthor: resolveDefaultAuthor(cfg),
+    });
+    try {
+      const saved = gs.upsertPattern({
+        title: src.title,
+        category: src.category,
+        summary: src.summary,
+        symptom: src.symptom,
+        solution: src.solution,
+        relatedFiles: src.relatedFiles,
+        tags: src.tags,
+        author: flags.author !== undefined ? flags.author : src.author,
+        provenance: src.provenance || 'user',
+        scope: 'global',
+        ...(flags.supersedes !== undefined ? { supersedesCode: flags.supersedes } : {}),
+      });
+      emitOutput(
+        flags,
+        {
+          ok: true,
+          promotedFrom: src.code,
+          scope: 'global',
+          storePath: gs.storePath,
+          pattern: saved,
+        },
+        tr('dbCli.patternPromoted', {
+          fromCode: src.code,
+          code: saved.code,
+          title: saved.title,
+          path: gs.storePath,
+        })
+      );
+      return 0;
+    } finally {
+      gs.close();
+    }
+  }
+
+  // sub === 'delete'
+  const isGlobalDelete =
+    Boolean(flags.global) || String(flags.scope || '').trim().toLowerCase() === 'global';
+  if (!isGlobalDelete) {
+    emitError(flags, tr('dbCli.patternDeleteGlobalOnly'));
+    return 1;
+  }
+
+  const id = positionals[1] || flags.id;
+  if (!id) {
+    emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
+    return 1;
+  }
+
+  const gs = openGlobalStore({ lang });
+  try {
+    const target = gs.getPattern(id);
+    if (!target || target.deletedAt) {
+      emitError(flags, tr('dbCli.notFound', { id }));
+      return 1;
+    }
+
+    if (!flags.yes && !flags.force) {
+      if (flags.json) {
+        console.error(
+          JSON.stringify(
+            {
+              ok: false,
+              deleted: false,
+              requiresConfirmation: true,
+              scope: 'global',
+              pattern: {
+                uid: target.uid,
+                code: target.code,
+                title: target.title,
+                version: target.version,
+              },
+              error: tr('dbCli.patternDeleteNeedsYes', {
+                code: target.code,
+                title: target.title,
+              }),
+            },
+            null,
+            2
+          )
+        );
+        return 1;
+      }
+      if (!isInteractiveTerminal()) {
+        emitError(
+          flags,
+          tr('dbCli.patternDeleteNeedsYes', {
+            code: target.code,
+            title: target.title,
+          })
+        );
+        return 1;
+      }
+      const confirmed = await promptPatternDeleteConfirm(tr);
+      if (!confirmed) {
+        console.log(tr('dbCli.patternDeleteCancelled', { code: target.code }));
+        return 0;
+      }
+    }
+
+    const deleted = gs.deletePattern(target.uid, { lang });
+    emitOutput(
+      flags,
+      { ok: true, deleted: true, scope: 'global', pattern: deleted },
+      tr('dbCli.patternDeletedGlobal', {
+        code: deleted.code,
+        title: deleted.title,
+      })
+    );
+    return 0;
+  } finally {
+    gs.close();
+  }
 }
 
 function handleAdrCommand(rootDir, positionals, flags, lang, tr) {
@@ -878,25 +1318,61 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
       ? Number(flags['token-budget'])
       : 0;
 
-  const store = createMemoryStore(rootDir, { lang });
-  try {
-    const results = store.search(query, { kind, limit, tokenBudget });
-    if (flags.json) {
-      emitOutput(flags, { provider: store.providerName, query, count: results.length, results });
-      return 0;
-    }
-    console.log(tr('dbCli.searchHeader', { query, count: results.length }));
-    if (results.length === 0) {
-      console.log(`  ${tr('dbCli.noResults')}`);
-      return 0;
-    }
-    for (const r of results) {
-      console.log(`- [${r.kind}] ${r.code}: ${r.title}`);
+  const { searchScope, includeGlobal } = normalizeSearchScope(flags.scope, { ...flags, lang });
+  const projectFilter = flags.project || flags['project-id'] || null;
+
+  const res = searchAcrossScopes(rootDir, query, {
+    kind,
+    limit,
+    tokenBudget,
+    searchScope,
+    includeGlobal,
+    projectFilter,
+    lang,
+  });
+
+  const isDefaultProjectOnly =
+    searchScope === 'project' && !includeGlobal && !projectFilter;
+
+  if (flags.json) {
+    if (isDefaultProjectOnly) {
+      emitOutput(flags, {
+        provider: res.provider,
+        query,
+        count: res.count,
+        results: res.results,
+      });
+    } else {
+      emitOutput(flags, {
+        provider: res.provider,
+        searchScope: res.searchScope,
+        includeGlobal: res.includeGlobal,
+        query,
+        count: res.count,
+        sources: res.sources,
+        results: res.results,
+      });
     }
     return 0;
-  } finally {
-    store.close();
   }
+
+  if (isDefaultProjectOnly) {
+    console.log(tr('dbCli.searchHeader', { query, count: res.count }));
+  } else {
+    const scopeLabel =
+      res.searchScope === 'project' && res.includeGlobal ? 'project+global' : res.searchScope;
+    console.log(tr('dbCli.searchScopeHeader', { query, scope: scopeLabel, count: res.count }));
+  }
+
+  if (res.results.length === 0) {
+    console.log(`  ${tr('dbCli.noResults')}`);
+    return 0;
+  }
+  for (const r of res.results) {
+    const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(r);
+    console.log(`- ${badge}[${r.kind}] ${r.code}: ${r.title}`);
+  }
+  return 0;
 }
 
 function handleMigrateCommand(rootDir, flags, lang, tr) {
@@ -1180,7 +1656,7 @@ function handleSyncCommand(rootDir, flags, lang, tr) {
     dryRun: Boolean(flags['dry-run']),
     branch: flags.branch,
     remote: flags.remote,
-    autoScrub: flags['no-scrub'] ? false : undefined,
+    autoScrub: flags['no-scrub'] ? false : flags.scrub ? true : undefined,
     lang,
   });
 
@@ -1377,6 +1853,139 @@ function getNestedValue(obj, dottedKey) {
   return curr;
 }
 
+/**
+ * Describes the effective runtime language, the source that decided it, and the stored config value.
+ */
+function describeConfigLanguage(rootDir, cfg) {
+  const resolved = resolveLanguageWithSource(rootDir, null);
+  const stored = normalizeLanguage(cfg && cfg.language) || null;
+  return { lang: resolved.lang, source: resolved.source, stored };
+}
+
+function formatConfigLanguage(info) {
+  let out = `${info.lang} (source: ${info.source})`;
+  if (info.source === 'env' && info.stored && info.stored !== info.lang) {
+    out += ` [config.language=${info.stored}]`;
+  }
+  return out;
+}
+
+/**
+ * Summarizes which rule files a language plan rewrites and which it preserves.
+ */
+function summarizeLanguagePlan(plan) {
+  const update = [];
+  const keep = [];
+  if (plan.governance.top === 'update' || plan.governance.body === 'update') {
+    update.push(plan.governance.file);
+  }
+  if (plan.governance.top === 'preserve' || plan.governance.body === 'preserve') {
+    keep.push(
+      plan.governance.top === 'preserve' && plan.governance.body === 'preserve'
+        ? plan.governance.file
+        : `${plan.governance.file} (${plan.governance.top === 'preserve' ? 'top' : 'body'})`
+    );
+  }
+  update.push(...plan.pointers.update);
+  keep.push(...plan.pointers.preserve);
+  return { update, keep };
+}
+
+/**
+ * acm config set language <en|ko> [--dry-run]
+ * Saves config.language, mirrors it into meta.json, re-syncs only canonical (unmodified) rule blocks,
+ * and regenerates the derived task.md projection. Memory data is never translated or rewritten.
+ */
+function handleConfigSetLanguage(rootDir, cfg, rawVal, flags, lang, tr) {
+  const check = validateLanguageValue(rawVal);
+  if (!check.valid) {
+    emitError(flags, tr('dbCli.configInvalidValue', { key: 'language', value: rawVal }));
+    return 1;
+  }
+  const nextLang = check.value;
+  const fromLang = normalizeLanguage(cfg.language) || resolveLanguageWithSource(rootDir, null).lang;
+  const dryRun = Boolean(flags['dry-run']);
+  const outTr = createTranslator(nextLang);
+  const envLang = normalizeLanguage(process.env.ACM_LANG);
+  const envOverride = Boolean(envLang && envLang !== nextLang);
+
+  const plan = planLanguageSync(rootDir, { lang: nextLang, config: cfg });
+  const willProject = Boolean(
+    cfg.storage &&
+      cfg.storage.provider === 'sqlite' &&
+      cfg.storage.markdownProjection === true &&
+      fs.existsSync(resolveDbPath(rootDir, cfg))
+  );
+  const summary = summarizeLanguagePlan(plan);
+  const planPayload = {
+    selfRepo: plan.selfRepo,
+    meta: plan.meta,
+    governance: plan.governance,
+    pointers: plan.pointers,
+    projection: willProject,
+  };
+
+  const tailLines = [];
+  if (plan.selfRepo) tailLines.push(outTr('dbCli.configLanguageSelfRepo'));
+  if (envOverride) tailLines.push(outTr('dbCli.configLanguageEnvOverride', { env: envLang, lang: nextLang }));
+
+  if (dryRun) {
+    const lines = [outTr('dbCli.configLanguageDryRun', { from: fromLang, to: nextLang })];
+    if (plan.meta.action === 'update') {
+      lines.push(outTr('dbCli.configLanguageMeta', { from: plan.meta.from || '-', to: nextLang }));
+    }
+    if (summary.update.length) lines.push(outTr('dbCli.configLanguageWillUpdate', { files: summary.update.join(', ') }));
+    if (summary.keep.length) lines.push(outTr('dbCli.configLanguageWillKeep', { files: summary.keep.join(', ') }));
+    if (willProject) lines.push(outTr('dbCli.configLanguageProjectionPlanned', { lang: nextLang }));
+    lines.push(...tailLines);
+    emitOutput(
+      flags,
+      { ok: true, dryRun: true, key: 'language', from: fromLang, value: nextLang, envOverride, plan: planPayload },
+      lines
+    );
+    return 0;
+  }
+
+  const saved = saveConfig(rootDir, { ...cfg, language: nextLang });
+  const applied = applyLanguageSync(rootDir, plan);
+  let projected = false;
+  if (willProject) {
+    const store = createMemoryStore(rootDir, { config: saved, skipProjection: true, lang: nextLang });
+    try {
+      projectTasksToMarkdown(rootDir, store, { lang: nextLang });
+      projected = true;
+    } finally {
+      store.close();
+    }
+  }
+
+  const lines = [outTr('dbCli.configUpdated', { key: 'language', value: nextLang })];
+  if (applied.meta && applied.meta.status === 'UPDATED') {
+    lines.push(outTr('dbCli.configLanguageMeta', { from: plan.meta.from || '-', to: nextLang }));
+  }
+  if (summary.update.length) lines.push(outTr('dbCli.configLanguageRulesSynced', { files: summary.update.join(', ') }));
+  if (summary.keep.length) lines.push(outTr('dbCli.configLanguageRulesPreserved', { files: summary.keep.join(', ') }));
+  if (projected) lines.push(outTr('dbCli.configLanguageProjection', { lang: nextLang }));
+  lines.push(...tailLines);
+
+  emitOutput(
+    flags,
+    {
+      ok: true,
+      key: 'language',
+      from: fromLang,
+      value: nextLang,
+      envOverride,
+      plan: planPayload,
+      meta: applied.meta ? applied.meta.status : null,
+      projected,
+      config: saved,
+    },
+    lines
+  );
+  return 0;
+}
+
 function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.configHelp'));
@@ -1391,22 +2000,46 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   }
 
   const cfg = loadConfig(rootDir);
+  const langInfo = describeConfigLanguage(rootDir, cfg);
+  const readLanguageDrift = () => {
+    try {
+      return detectRuleLanguageDrift(rootDir, { config: cfg });
+    } catch (_) {
+      return null;
+    }
+  };
 
   if (sub === 'show') {
+    const languageDrift = readLanguageDrift();
     if (flags.json) {
-      emitOutput(flags, { ok: true, explicit: Boolean(cfg.explicit), config: cfg });
+      emitOutput(flags, {
+        ok: true,
+        explicit: Boolean(cfg.explicit),
+        config: cfg,
+        effectiveLanguage: langInfo.lang,
+        languageSource: langInfo.source,
+        languageDrift,
+      });
       return 0;
     }
     const lines = [
       tr('dbCli.configHeader', { provider: cfg.storage.provider, explicit: String(Boolean(cfg.explicit)) }),
+      `  language                   : ${formatConfigLanguage(langInfo)}`,
       `  storage.provider           : ${cfg.storage.provider}`,
+      `  storage.dbPath             : ${cfg.storage.dbPath}${isExternalDbPath(rootDir, cfg.storage.dbPath) ? ' (external)' : ''}`,
       `  storage.markdownProjection : ${cfg.storage.markdownProjection}`,
       ...RETENTION_KEYS.map((k) => `  retention.${k.padEnd(23)}: ${cfg.retention[k]}`),
       `  online.provider            : ${(cfg.online && cfg.online.provider) || 'none'}`,
       `  online.projectId           : ${(cfg.online && cfg.online.projectId) || 'auto'}`,
       `  online.includeCustomConfig : ${Boolean(cfg.online && cfg.online.includeCustomConfig)}`,
       `  online.autoScrub           : ${cfg.online ? cfg.online.autoScrub !== false : true}`,
+      `  sync.autoScrub             : ${cfg.sync ? cfg.sync.autoScrub !== false : true}`,
+      `  mirror.enabled             : ${cfg.mirror ? cfg.mirror.enabled !== false : true}`,
+      `  mirror.autoScrub           : ${Boolean(cfg.mirror && cfg.mirror.autoScrub)}`,
+      `  mirror.maxHistory          : ${(cfg.mirror && cfg.mirror.maxHistory) || 3}`,
+      `  mirror.dir                 : ${(cfg.mirror && cfg.mirror.dir) || resolveMirrorBaseDir(cfg)}`,
       `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
+      ...formatRuleLanguageDrift(languageDrift, lang),
     ];
     emitOutput(flags, cfg, lines);
     return 0;
@@ -1416,6 +2049,16 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (!key) {
     emitError(flags, tr('dbCli.missingArg', { arg: '<key>' }));
     return 1;
+  }
+
+  if (sub === 'get' && key === 'language') {
+    const languageDrift = readLanguageDrift();
+    emitOutput(
+      flags,
+      { ok: true, key, value: langInfo.lang, source: langInfo.source, stored: langInfo.stored, languageDrift },
+      [`${key} = ${formatConfigLanguage(langInfo)}`, ...formatRuleLanguageDrift(languageDrift, lang)]
+    );
+    return 0;
   }
 
   if (sub === 'get') {
@@ -1437,6 +2080,10 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
   if (rawVal === undefined) {
     emitError(flags, tr('dbCli.missingArg', { arg: '<value>' }));
     return 1;
+  }
+
+  if (key === 'language') {
+    return handleConfigSetLanguage(rootDir, cfg, rawVal, flags, lang, tr);
   }
 
   const allowedRetention = new Set(RETENTION_KEYS.map((k) => `retention.${k}`));
@@ -1585,8 +2232,484 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
     return 0;
   }
 
+  if (key === 'sync.autoScrub') {
+    const norm = String(rawVal).trim().toLowerCase();
+    if (!['true', 'false', '1', '0'].includes(norm)) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const boolVal = norm === 'true' || norm === '1';
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      sync: {
+        ...(cfg.sync || {}),
+        autoScrub: boolVal,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: boolVal, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'mirror.enabled' || key === 'mirror.autoScrub') {
+    const norm = String(rawVal).trim().toLowerCase();
+    if (!['true', 'false', '1', '0'].includes(norm)) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const boolVal = norm === 'true' || norm === '1';
+    const subKey = key.slice('mirror.'.length);
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      mirror: {
+        ...(cfg.mirror || {}),
+        [subKey]: boolVal,
+      },
+    });
+
+    // autoScrub을 활성화한 경우 기존 원문 미러 사본이 노출되지 않도록 즉시 마스킹 재동기화
+    if (key === 'mirror.autoScrub' && boolVal && saved.mirror && saved.mirror.enabled !== false) {
+      try {
+        const statusBefore = inspectMirrorStatus(rootDir, { config: saved, allowTemp: true });
+        if (statusBefore && statusBefore.exists) {
+          const store = createMemoryStore(rootDir, {
+            config: saved,
+            lang,
+            skipProjection: true,
+            skipMirror: true,
+          });
+          try {
+            syncToMirror(rootDir, store, {
+              config: saved,
+              lang,
+              explicit: true,
+              allowTemp: true,
+              force: true,
+              autoScrub: true,
+            });
+          } finally {
+            store.close();
+          }
+        }
+      } catch (_) {}
+    }
+
+    emitOutput(
+      flags,
+      { ok: true, key, value: boolVal, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(boolVal) })
+    );
+    return 0;
+  }
+
+  if (key === 'mirror.maxHistory') {
+    const check = validateMirrorMaxHistory(rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      mirror: {
+        ...(cfg.mirror || {}),
+        maxHistory: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(check.value) })
+    );
+    return 0;
+  }
+
+  if (key === 'mirror.dir') {
+    const check = validateMirrorDir(rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      mirror: {
+        ...(cfg.mirror || {}),
+        dir: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: check.value === null ? 'null' : String(check.value) })
+    );
+    return 0;
+  }
+
+  if (key === 'storage.dbPath') {
+    if (!cfg.storage || cfg.storage.provider !== 'sqlite') {
+      emitError(flags, tr('dbCli.externalDbSqliteOnly'));
+      return 1;
+    }
+    const check = validateDbPath(rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+
+    let targetDbPath;
+    if (check.mode === 'default') {
+      targetDbPath = DEFAULT_CONFIG.storage.dbPath;
+    } else if (check.mode === 'external') {
+      targetDbPath = resolveDefaultExternalDbPath(rootDir, cfg).dbPath;
+    } else {
+      targetDbPath = resolveExternalDbOption(rootDir, check.value, {
+        config: cfg,
+        cwd: process.cwd(),
+      }).dbPath;
+    }
+
+    const oldFullPath = resolveDbPath(rootDir, cfg);
+    const newFullPath = resolveStoragePath(rootDir, targetDbPath);
+    let migrated = false;
+    let migratedCounts = null;
+    let saved;
+
+    if (
+      path.resolve(oldFullPath) !== path.resolve(newFullPath) &&
+      fs.existsSync(oldFullPath) &&
+      !fs.existsSync(newFullPath)
+    ) {
+      const oldStore = createMemoryStore(rootDir, {
+        config: cfg,
+        lang,
+        skipProjection: true,
+        skipMirror: true,
+      });
+      let snapshot;
+      try {
+        snapshot = oldStore.exportSnapshot({ includeDeleted: true });
+      } finally {
+        oldStore.close();
+      }
+
+      saved = saveConfig(rootDir, {
+        ...cfg,
+        storage: {
+          ...cfg.storage,
+          dbPath: targetDbPath,
+        },
+      });
+
+      const newStore = createMemoryStore(rootDir, {
+        config: saved,
+        lang,
+        skipProjection: true,
+        skipMirror: true,
+      });
+      try {
+        migratedCounts = newStore.importSnapshot(snapshot, 'merge');
+        migrated = true;
+      } finally {
+        newStore.close();
+      }
+    } else {
+      saved = saveConfig(rootDir, {
+        ...cfg,
+        storage: {
+          ...cfg.storage,
+          dbPath: targetDbPath,
+        },
+      });
+    }
+
+    const lines = [tr('dbCli.configUpdated', { key, value: targetDbPath })];
+    if (migrated && migratedCounts) {
+      lines.push(
+        tr('dbCli.configDbPathMigrated', {
+          from: oldFullPath,
+          to: newFullPath,
+          tasks: migratedCounts.tasks || 0,
+          patterns: migratedCounts.patterns || 0,
+          adrs: migratedCounts.adrs || 0,
+        })
+      );
+    }
+
+    emitOutput(
+      flags,
+      {
+        ok: true,
+        key,
+        value: targetDbPath,
+        migrated,
+        counts: migratedCounts,
+        config: saved,
+      },
+      lines
+    );
+    return 0;
+  }
+
   emitError(flags, tr('dbCli.configImmutableOrUnknown', { key }));
   return 1;
+}
+
+function promptMirrorPurgeConfirm(tr) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(Boolean(val));
+    };
+    rl.on('SIGINT', () => finish(false));
+    rl.on('close', () => finish(false));
+    rl.question(tr('dbCli.mirrorPurgeConfirmPrompt'), (answer) => {
+      const trimmed = String(answer || '').trim().toLowerCase();
+      finish(trimmed === 'y' || trimmed === 'yes');
+    });
+  });
+}
+
+async function handleMirrorCommand(rootDir, positionals, flags, lang, tr) {
+  if (flags.help) {
+    console.log(tr('dbCli.mirrorHelp'));
+    return 0;
+  }
+
+  const rawSub = positionals[0] ? String(positionals[0]).toLowerCase() : 'status';
+  const sub =
+    rawSub === 'now' || rawSub === 'backup'
+      ? 'sync'
+      : rawSub === 'rm' || rawSub === 'delete'
+        ? 'purge'
+        : rawSub;
+  const validSubs = new Set(['status', 'list', 'sync', 'restore', 'purge']);
+  if (!validSubs.has(sub)) {
+    emitError(flags, tr('dbCli.unknownSubcommand', { command: 'mirror', subcommand: rawSub }));
+    return 1;
+  }
+
+  const cfg = loadConfig(rootDir);
+
+  if (sub === 'status') {
+    const status = inspectMirrorStatus(rootDir, { config: cfg, allowTemp: true });
+    if (flags.json) {
+      emitOutput(flags, { ok: true, ...status });
+      return 0;
+    }
+    const lines = [
+      tr('dbCli.mirrorStatusHeader', {
+        projectId: status.projectId,
+        enabled: String(Boolean(status.config && status.config.enabled !== false)),
+        autoScrub: String(Boolean(status.config && status.config.autoScrub)),
+      }),
+      `  mirrorDir    : ${status.mirrorDir}`,
+      `  exists       : ${status.exists} (healthy=${status.healthy})`,
+      `  maxHistory   : ${(status.config && status.config.maxHistory) || 3} (stored=${status.history.length})`,
+    ];
+    if (status.exists && status.manifest) {
+      const c = status.manifest.counts || {};
+      lines.push(
+        `  counts       : tasks=${c.tasks || 0}, patterns=${c.patterns || 0}, adrs=${c.adrs || 0}`,
+        `  scrubbed     : ${Boolean(status.manifest.scrubbed)} (redacted=${status.manifest.redactedCount || 0})`,
+        `  updatedAt    : ${status.manifest.updatedAt || '-'}`,
+        `  sourceMtimeMs: ${status.manifest.sourceMtimeMs || 0}`
+      );
+    } else {
+      lines.push(`  ${tr('dbCli.mirrorStatusMissing')}`);
+    }
+    emitOutput(flags, status, lines);
+    return 0;
+  }
+
+  if (sub === 'list') {
+    const baseDir = resolveMirrorBaseDir(cfg);
+    const mirrors = listAllMirrors({ config: cfg });
+    if (flags.json) {
+      emitOutput(flags, { ok: true, baseDir, count: mirrors.length, mirrors });
+      return 0;
+    }
+    const lines = [tr('dbCli.mirrorListHeader', { dir: baseDir, count: mirrors.length })];
+    if (mirrors.length === 0) {
+      lines.push(`  ${tr('dbCli.noResults')}`);
+    } else {
+      for (const m of mirrors) {
+        const c = m.counts || {};
+        const pathTag = m.pathExists ? 'exists' : 'missing-folder';
+        const scrubTag = m.scrubbed ? 'scrubbed' : 'raw';
+        lines.push(
+          `- ${m.projectId} [${m.storageProvider}, ${scrubTag}, ${pathTag}] tasks=${c.tasks || 0} patterns=${c.patterns || 0} adrs=${c.adrs || 0} hist=${m.historyCount} (${m.updatedAt || '-'})`
+        );
+        if (m.projectPath) {
+          lines.push(`    path: ${m.projectPath}`);
+        }
+      }
+    }
+    emitOutput(flags, { baseDir, mirrors }, lines);
+    return 0;
+  }
+
+  if (sub === 'sync') {
+    const autoScrubOverride = flags['no-scrub'] ? false : flags.scrub ? true : undefined;
+    const store = createMemoryStore(rootDir, {
+      config: cfg,
+      lang,
+      skipProjection: true,
+      skipMirror: true,
+    });
+    let result;
+    try {
+      result = syncToMirror(rootDir, store, {
+        config: cfg,
+        lang,
+        explicit: true,
+        allowTemp: true,
+        allowDisabled: true,
+        force: Boolean(flags.force),
+        autoScrub: autoScrubOverride,
+      });
+    } finally {
+      store.close();
+    }
+
+    if (flags.json) {
+      emitOutput(flags, result);
+      return 0;
+    }
+    if (result.skipped) {
+      console.log(tr('dbCli.mirrorSyncSkipped', { reason: result.reason || 'skipped' }));
+      return 0;
+    }
+    const lines = [];
+    if (result.redactedCount > 0) {
+      lines.push(
+        tr('dbCli.mirrorSyncScrubWarn', {
+          count: result.redactedCount,
+          types: (result.redactedTypes || []).join(', '),
+        })
+      );
+    }
+    if (result.unchanged) {
+      lines.push(
+        tr('dbCli.mirrorSyncUnchanged', {
+          projectId: result.projectId,
+          dir: result.mirrorDir,
+        })
+      );
+    } else {
+      const c = result.counts || {};
+      lines.push(
+        tr('dbCli.mirrorSyncDone', {
+          projectId: result.projectId,
+          dir: result.mirrorDir,
+          tasks: c.tasks || 0,
+          patterns: c.patterns || 0,
+          adrs: c.adrs || 0,
+          scrubbed: String(Boolean(result.scrubbed)),
+        })
+      );
+    }
+    emitOutput(flags, result, lines);
+    return 0;
+  }
+
+  if (sub === 'restore') {
+    const strategy = String(flags.strategy || 'merge').toLowerCase();
+    if (!['merge', 'skip', 'replace'].includes(strategy)) {
+      emitError(flags, tr('dbCli.invalidStrategy', { strategy: flags.strategy }));
+      return 1;
+    }
+    const targetProject = positionals[1] || flags.project || flags['project-id'] || null;
+    const result = restoreFromMirror(rootDir, targetProject, {
+      config: cfg,
+      strategy,
+      historyFile: flags.history ? String(flags.history) : null,
+      dryRun: Boolean(flags['dry-run']),
+      lang,
+    });
+
+    if (flags.json) {
+      emitOutput(flags, result);
+      return 0;
+    }
+    const lines = [];
+    if (result.recoveredFromHistory) {
+      lines.push(
+        tr('dbCli.mirrorRestoreHistoryNotice', {
+          file: result.recoveredFromFile || 'history',
+        })
+      );
+    }
+    const c = result.counts || {};
+    lines.push(
+      tr(result.dryRun ? 'dbCli.mirrorRestoreDryRun' : 'dbCli.mirrorRestoreDone', {
+        projectId: result.projectId,
+        strategy: result.strategy,
+        tasks: c.tasks || 0,
+        patterns: c.patterns || 0,
+        adrs: c.adrs || 0,
+      })
+    );
+    emitOutput(flags, result, lines);
+    return 0;
+  }
+
+  // sub === 'purge'
+  const purgeAll = Boolean(flags.all);
+  const targetArg = positionals[1] || flags.project || flags['project-id'] || rootDir;
+  const dryRun = Boolean(flags['dry-run']);
+
+  if (!dryRun && !flags.yes && !flags.force) {
+    if (flags.json || !isInteractiveTerminal()) {
+      emitError(flags, tr('dbCli.mirrorPurgeNeedsYes'));
+      return 1;
+    }
+    const confirmed = await promptMirrorPurgeConfirm(tr);
+    if (!confirmed) {
+      console.log(tr('dbCli.mirrorPurgeCancelled'));
+      return 0;
+    }
+  }
+
+  const result = purgeMirror(purgeAll ? null : targetArg, {
+    all: purgeAll,
+    dryRun,
+    config: cfg,
+  });
+
+  if (flags.json) {
+    emitOutput(flags, result);
+    return 0;
+  }
+  if (result.all) {
+    console.log(
+      tr('dbCli.mirrorPurgeAllDone', {
+        count: result.purgedCount,
+        size: formatBytes(result.freedBytes),
+      })
+    );
+    return 0;
+  }
+  if (!result.purged) {
+    console.log(tr('dbCli.mirrorNotFound', { id: result.projectId }));
+    return 0;
+  }
+  console.log(
+    tr(result.dryRun ? 'dbCli.mirrorPurgeDryRun' : 'dbCli.mirrorPurgeDone', {
+      projectId: result.projectId,
+      dir: result.mirrorDir,
+      size: formatBytes(result.freedBytes),
+    })
+  );
+  return 0;
 }
 
 function handleStatsCommand(rootDir, flags, lang, tr) {
@@ -1601,10 +2724,20 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
     const stats = store.getStats();
     const allTasksForHygiene = store.listTasks({ includeDone: true });
     const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
+    let globalStats = null;
+    if (shouldAllowImplicitGlobalFallback(rootDir)) {
+      const gs = openGlobalStore({ lang });
+      try {
+        globalStats = gs.getStats();
+      } finally {
+        gs.close();
+      }
+    }
     const payload = {
       ok: true,
       provider: stats.provider,
       stats,
+      globalStore: globalStats,
       retention: cfg.retention,
       cleanupSuggestions,
     };
@@ -1618,9 +2751,21 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
         schemaVersion: stats.schemaVersion,
         size: formatBytes(stats.dbSizeBytes),
       }),
+      ...(stats.isExternalDb && stats.dbPath
+        ? [tr('dbCli.statsExternalDb', { path: stats.dbPath })]
+        : []),
       tr('dbCli.statsTasks', stats.tasks),
       tr('dbCli.statsPatterns', stats.patterns),
       tr('dbCli.statsAdrs', { total: stats.adrs.total, syncLogs: stats.syncLogCount || 0 }),
+      ...(globalStats && globalStats.exists
+        ? [
+            tr('dbCli.statsGlobal', {
+              total: globalStats.patterns.total,
+              active: globalStats.patterns.active,
+              path: globalStats.path,
+            }),
+          ]
+        : []),
       tr('dbCli.statsRetention', cfg.retention),
       ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
@@ -1670,7 +2815,7 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
         case 'task':
           return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
         case 'pattern':
-          return handlePatternCommand(rootDir, positionals, flags, lang, tr);
+          return await handlePatternCommand(rootDir, positionals, flags, lang, tr);
         case 'adr':
           return handleAdrCommand(rootDir, positionals, flags, lang, tr);
         case 'search':
@@ -1687,6 +2832,8 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
           return handleCompactCommand(rootDir, flags, lang, tr);
         case 'config':
           return handleConfigCommand(rootDir, positionals, flags, lang, tr);
+        case 'mirror':
+          return await handleMirrorCommand(rootDir, positionals, flags, lang, tr);
         case 'stats':
           return handleStatsCommand(rootDir, flags, lang, tr);
         default:

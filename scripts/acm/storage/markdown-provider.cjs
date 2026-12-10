@@ -43,6 +43,12 @@ function normalizeArray(val) {
   return [];
 }
 
+function parseParentRefCode(rawVal) {
+  if (!rawVal) return null;
+  const parsed = parseCode(String(rawVal).trim(), 'TSK');
+  return parsed ? parsed.code : null;
+}
+
 function allocateUniqueShortCode(records, prefix) {
   const existingCodes = new Set(
     records.map((r) => String((r && r.code) || '').toUpperCase()).filter(Boolean)
@@ -167,6 +173,8 @@ class MarkdownProvider {
       return {
         uid: task.code,
         ...task,
+        parentCode: task.parentCode || null,
+        parentUid: task.parentCode || null,
         owner: task.owner || '',
         leaseOwner: lease ? lease.owner : null,
         leaseExpiresAt: lease ? lease.expiresAt : null,
@@ -182,6 +190,8 @@ class MarkdownProvider {
     const done = parseTaskCompletedMdFile(completedFile).map((task) => ({
       uid: task.code,
       ...task,
+      parentCode: task.parentCode || null,
+      parentUid: task.parentCode || null,
       owner: task.owner || '',
       leaseOwner: null,
       leaseExpiresAt: null,
@@ -201,13 +211,31 @@ class MarkdownProvider {
     );
   }
 
-  listTasks({ status, includeDone = false } = {}) {
+  listTasks({ status, includeDone = false, parentUid, parentCode, groupName } = {}) {
     let tasks = this._loadAllTasks();
     if (status) {
       const target = normalizeTaskStatus(status);
       tasks = tasks.filter((item) => item.status === target);
     } else if (!includeDone) {
       tasks = tasks.filter((item) => item.status !== 'done');
+    }
+    const parentRef =
+      parentUid !== undefined && parentUid !== null && String(parentUid).trim()
+        ? String(parentUid).trim()
+        : parentCode !== undefined && parentCode !== null && String(parentCode).trim()
+          ? String(parentCode).trim()
+          : '';
+    if (parentRef) {
+      const parentTask = findRecordByIdOrCode(this._loadAllTasks(), 'TSK', parentRef);
+      if (!parentTask) return [];
+      const targetCode = parentTask.code.toUpperCase();
+      tasks = tasks.filter(
+        (item) => item.parentCode && item.parentCode.toUpperCase() === targetCode
+      );
+    }
+    if (groupName !== undefined && groupName !== null && String(groupName).trim()) {
+      const targetGroup = String(groupName).trim().toLowerCase();
+      tasks = tasks.filter((item) => String(item.groupName || '').trim().toLowerCase() === targetGroup);
     }
     return tasks;
   }
@@ -263,6 +291,51 @@ class MarkdownProvider {
     const code = existing
       ? existing.code
       : lookupCode || allocateUniqueShortCode(all, 'TSK');
+
+    const rawParentProvided =
+      input.parentUid !== undefined
+        ? input.parentUid
+        : input.parentCode !== undefined
+          ? input.parentCode
+          : input.parent !== undefined
+            ? input.parent
+            : undefined;
+
+    let parentCode = existing ? existing.parentCode || null : null;
+    if (rawParentProvided !== undefined) {
+      const trimmedParent =
+        rawParentProvided === null ? '' : String(rawParentProvided).trim();
+      if (!trimmedParent || trimmedParent.toLowerCase() === 'none') {
+        parentCode = null;
+      } else if (options.skipParentValidation) {
+        const foundParent = findRecordByIdOrCode(all, 'TSK', trimmedParent);
+        parentCode = foundParent ? foundParent.code : trimmedParent;
+      } else {
+        const parentTask = findRecordByIdOrCode(all, 'TSK', trimmedParent);
+        if (!parentTask || parentTask.deletedAt) {
+          throw new Error(t('storage.parentTaskNotFound', { id: trimmedParent }, lang));
+        }
+        if (parentTask.code.toUpperCase() === code.toUpperCase()) {
+          throw new Error(t('storage.parentSelfReference', { code }, lang));
+        }
+        if (parentTask.parentCode || parentTask.parentUid) {
+          throw new Error(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+        }
+        if (existing) {
+          const hasChildren = all.some(
+            (item) =>
+              !item.deletedAt &&
+              item.parentCode &&
+              item.parentCode.toUpperCase() === existing.code.toUpperCase()
+          );
+          if (hasChildren) {
+            throw new Error(t('storage.parentHasChildrenCannotNest', { code }, lang));
+          }
+        }
+        parentCode = parentTask.code;
+      }
+    }
+
     const now = new Date().toISOString();
 
     const updated = {
@@ -276,6 +349,8 @@ class MarkdownProvider {
       owner: input.owner !== undefined ? String(input.owner).trim() : existing ? existing.owner : '',
       groupName:
         input.groupName !== undefined ? input.groupName : existing ? existing.groupName : '',
+      parentCode,
+      parentUid: parentCode,
       leaseOwner: null,
       leaseExpiresAt: null,
       commitSha:
@@ -345,8 +420,30 @@ class MarkdownProvider {
       );
     }
 
+    const allVisible = this.listTasks({ includeDone: true });
+    const children = allVisible.filter(
+      (item) => item.parentCode && item.parentCode.toUpperCase() === task.code.toUpperCase()
+    );
+    const activeChildren = children.filter((c) => !isTaskDeletable(c));
+    if (activeChildren.length > 0) {
+      throw new Error(
+        t(
+          'storage.taskDeleteActiveSubtasksBlocked',
+          { code: task.code, children: activeChildren.map((c) => c.code).join(', ') },
+          lang
+        )
+      );
+    }
+
     this._clearTaskLease(task.code);
-    const all = this.listTasks({ includeDone: true }).filter((item) => item.code !== task.code);
+    const targetUpper = task.code.toUpperCase();
+    const all = allVisible
+      .filter((item) => item.code !== task.code)
+      .map((item) =>
+        item.parentCode && item.parentCode.toUpperCase() === targetUpper
+          ? { ...item, parentCode: null, parentUid: null }
+          : item
+      );
     const viewStore = {
       providerName: 'markdown',
       listTasks: () => all,
@@ -367,6 +464,7 @@ class MarkdownProvider {
       leaseExpiresAt: null,
       updatedAt: now,
       deletedAt: now,
+      detachedSubtaskCodes: children.map((c) => c.code),
     };
   }
 
@@ -723,6 +821,16 @@ class MarkdownProvider {
 
     const counts = { tasks: 0, patterns: 0, adrs: 0, skipped: 0 };
     const now = new Date().toISOString();
+    const snapshotUidToCode = new Map();
+    for (const rawTask of snapshot.tasks || []) {
+      if (!rawTask || rawTask.deletedAt) continue;
+      const parsed = parseCode(rawTask.code, 'TSK');
+      const fallbackRaw = String(rawTask.code || '').trim().toUpperCase();
+      const code = parsed ? parsed.code : !isSampleCode(fallbackRaw) ? fallbackRaw : '';
+      if (code && rawTask.uid) {
+        snapshotUidToCode.set(String(rawTask.uid).trim(), code);
+      }
+    }
 
     for (const rawTask of snapshot.tasks || []) {
       if (!rawTask || rawTask.deletedAt) continue;
@@ -736,6 +844,12 @@ class MarkdownProvider {
         continue;
       }
 
+      const rawParentCode = rawTask.parentCode
+        ? parseParentRefCode(rawTask.parentCode)
+        : rawTask.parentUid
+          ? snapshotUidToCode.get(String(rawTask.parentUid).trim()) || parseParentRefCode(rawTask.parentUid)
+          : null;
+
       const status = normalizeTaskStatus(rawTask.status);
       taskMap.set(code, {
         uid: rawTask.uid || code,
@@ -747,6 +861,8 @@ class MarkdownProvider {
         targets: normalizeArray(rawTask.targets).map((p) => p.replace(/\\/g, '/')),
         owner: rawTask.owner || '',
         groupName: rawTask.groupName || '',
+        parentCode: rawParentCode,
+        parentUid: rawParentCode,
         leaseOwner: null,
         leaseExpiresAt: null,
         commitSha: rawTask.commitSha || null,

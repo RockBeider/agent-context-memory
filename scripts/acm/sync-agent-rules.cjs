@@ -14,15 +14,26 @@ const {
   getGovernancePointerSnippet,
   getFullGovernanceSnippet,
   getAllGovernanceBodies,
+  splitGovernanceDoc,
+  getGovernanceDocBody,
+  hashGovernanceDocBody,
+  isCanonicalGovernanceDocBody,
 } = require('./acm-manifest.cjs');
-const { resolveRuleProfileFromProject } = require('./rule-composer.cjs');
+const { resolveRuleProfileFromProject, isAcmSelfRepository } = require('./rule-composer.cjs');
 const {
   detectProjectAgents,
   parseAgentFlag,
   inferAgentsFromRuleFiles,
 } = require('./agent-profiles.cjs');
-const { resolveMetaPath } = require('./storage/config.cjs');
-const { t, createTranslator, resolveLanguage, DEFAULT_LANGUAGE } = require('./i18n.cjs');
+const { resolveMetaPath, writeFileAtomic, updateMetaFields } = require('./storage/config.cjs');
+const {
+  t,
+  createTranslator,
+  resolveLanguage,
+  normalizeLanguage,
+  DEFAULT_LANGUAGE,
+  SUPPORTED_LANGUAGES,
+} = require('./i18n.cjs');
 
 const AGENT_RULE_ADAPTERS = [
   {
@@ -327,8 +338,12 @@ function injectRuleToFile(filePath, options = {}) {
   if (startIndex !== -1 && endIndex !== -1) {
     const before = content.slice(0, startIndex).trimEnd();
     const after = content.slice(endIndex + END_MARKER.length).trimStart();
-    const newContent = (before ? before + '\n\n' : '') + snippet + (after ? '\n\n' + after : '') + '\n';
-    fs.writeFileSync(filePath, newContent, 'utf-8');
+    // `after` keeps the file's original ending; appending another '\n' would grow the file on every re-sync.
+    const newContent = (before ? before + '\n\n' : '') + snippet + (after ? '\n\n' + after : '\n');
+    if (newContent === content) {
+      return { file: filePath, created: false, updated: false };
+    }
+    writeFileAtomic(filePath, newContent);
     return { file: filePath, created: false, updated: true };
   }
 
@@ -337,12 +352,12 @@ function injectRuleToFile(filePath, options = {}) {
     const fm = frontmatterMatch[1].trimEnd();
     const rest = content.slice(frontmatterMatch[1].length).trimStart();
     const newContent = `${fm}\n\n${snippet}${rest ? `\n\n---\n\n${rest}` : ''}\n`;
-    fs.writeFileSync(filePath, newContent, 'utf-8');
+    writeFileAtomic(filePath, newContent);
     return { file: filePath, created: false, updated: true };
   }
 
   const newContent = snippet + '\n\n---\n\n' + content.trimStart();
-  fs.writeFileSync(filePath, newContent, 'utf-8');
+  writeFileAtomic(filePath, newContent);
   return { file: filePath, created: false, updated: true };
 }
 
@@ -772,20 +787,72 @@ function syncComposedGovernanceDoc(targetDir, options = {}) {
 
   const profile = options.profile || resolveRuleProfileFromProject(resolvedRoot, options);
   const drift = checkRuleContentDrift(govPath);
+  let status;
   if (drift.status === 'MODIFIED' && !options.force) {
-    return { status: 'PRESERVED', file: govRel, profile };
+    status = 'PRESERVED';
+  } else {
+    injectRuleToFile(govPath, {
+      lang: profile.lang,
+      profile,
+      mode: 'full',
+    });
+    status = drift.status === 'NOT_FOUND' ? 'INJECTED' : 'UPDATED';
   }
+  // The lower body is judged independently of the top block: a customized top block must not
+  // block the body language switch, and vice versa.
+  const body = syncGovernanceDocBody(resolvedRoot, govPath, profile.lang);
+  return { status, file: govRel, profile, body: body.status, bodyHash: body.hash };
+}
 
-  injectRuleToFile(govPath, {
-    lang: profile.lang,
-    profile,
-    mode: 'full',
-  });
+function readRecordedGovernanceBodyHash(resolvedRoot) {
+  const { meta } = readRuleTargetsFromMeta(resolvedRoot);
+  return meta && typeof meta.governanceBodyHash === 'string' ? meta.governanceBodyHash : null;
+}
+
+/**
+ * Classifies the lower body (Canonical Spec after the marker block) of ACM_GOVERNANCE.md against
+ * the target language template without writing.
+ * @returns {{ action: 'update'|'unchanged'|'preserve'|'skip', hash: string|null, targetHash: string|null }}
+ */
+function classifyGovernanceDocBody(resolvedRoot, govPath, lang) {
+  if (!fs.existsSync(govPath)) return { action: 'skip', hash: null, targetHash: null };
+  const parts = splitGovernanceDoc(fs.readFileSync(govPath, 'utf-8'));
+  const targetBody = getGovernanceDocBody(lang);
+  if (!parts || targetBody === null) return { action: 'skip', hash: null, targetHash: null };
+  const hash = hashGovernanceDocBody(parts.body);
+  const targetHash = hashGovernanceDocBody(targetBody);
+  if (hash === targetHash) return { action: 'unchanged', hash, targetHash };
+  const recorded = readRecordedGovernanceBodyHash(resolvedRoot);
   return {
-    status: drift.status === 'NOT_FOUND' ? 'INJECTED' : 'UPDATED',
-    file: govRel,
-    profile,
+    action: isCanonicalGovernanceDocBody(parts.body, recorded) ? 'update' : 'preserve',
+    hash,
+    targetHash,
   };
+}
+
+/**
+ * Replaces the lower body with the target language template only when it is provably an unmodified
+ * ACM original (recorded hash, current template, or frozen legacy hash). User-edited bodies are never
+ * touched, even with --force. Keeps the file's existing line-ending style so switching back restores
+ * the original bytes, and records the written fingerprint in meta.json.
+ */
+function syncGovernanceDocBody(resolvedRoot, govPath, lang) {
+  const verdict = classifyGovernanceDocBody(resolvedRoot, govPath, lang);
+  if (verdict.action === 'skip') return { status: 'SKIPPED', hash: null };
+  if (verdict.action === 'preserve') return { status: 'PRESERVED', hash: verdict.hash };
+  if (verdict.action === 'update') {
+    const content = fs.readFileSync(govPath, 'utf-8');
+    const parts = splitGovernanceDoc(content);
+    // Keep the existing separator after the marker and the file's line-ending style; swap only the text.
+    const leading = parts.body.match(/^\s*/)[0];
+    let nextBody = getGovernanceDocBody(lang).replace(/^\s+/, '');
+    if (parts.body.includes('\r\n')) {
+      nextBody = nextBody.replace(/\n/g, '\r\n');
+    }
+    writeFileAtomic(govPath, parts.head + leading + nextBody);
+  }
+  updateMetaFields(resolvedRoot, { governanceBodyHash: verdict.targetHash });
+  return { status: verdict.action === 'update' ? 'UPDATED' : 'UNCHANGED', hash: verdict.targetHash };
 }
 
 /**
@@ -830,6 +897,11 @@ function applyGovernanceRules(targetDir, targetFiles, options = {}) {
 function syncRulesFromCurrentConfig(targetDir, options = {}) {
   const resolvedRoot = path.resolve(targetDir || process.cwd());
   const profile = options.profile || resolveRuleProfileFromProject(resolvedRoot, options);
+  // The ACM package repository keeps the canonical (English) governance sources; never rewrite
+  // them from a host-style config change (e.g. config.language set inside the self-repo).
+  if (!options.allowSelfRepo && isAcmSelfRepository(resolvedRoot)) {
+    return { updated: [], preserved: [], skipped: [], profile, governanceDoc: null, selfRepo: true };
+  }
   const metaPath = resolveMetaPath(resolvedRoot);
   let targetFiles = [];
   let govProtectedInMeta = false;
@@ -855,6 +927,7 @@ function syncRulesFromCurrentConfig(targetDir, options = {}) {
   });
 
   const updated = [];
+  const unchanged = [];
   const preserved = [];
   const skipped = [];
   const tr = createTranslator(profile.lang);
@@ -868,8 +941,12 @@ function syncRulesFromCurrentConfig(targetDir, options = {}) {
     }
     const drift = checkRuleContentDrift(fullPath);
     if (drift.status === 'EXACT_MATCH') {
-      injectRuleToFile(fullPath, { lang: profile.lang, profile, mode: 'pointer' });
-      updated.push(relFile);
+      const res = injectRuleToFile(fullPath, { lang: profile.lang, profile, mode: 'pointer' });
+      if (res.updated || res.created) {
+        updated.push(relFile);
+      } else {
+        unchanged.push(relFile);
+      }
       if (!silent) {
         console.log(tr('rules.ruleSynced', { file: relFile }));
       }
@@ -880,7 +957,268 @@ function syncRulesFromCurrentConfig(targetDir, options = {}) {
     }
   }
 
-  return { updated, preserved, skipped, profile, governanceDoc };
+  return { updated, unchanged, preserved, skipped, profile, governanceDoc };
+}
+
+function extractMarkerBody(text) {
+  const src = String(text || '');
+  const startIndex = src.indexOf(START_MARKER);
+  const endIndex = src.indexOf(END_MARKER);
+  if (startIndex === -1 || endIndex === -1 || endIndex <= startIndex) return null;
+  return src.slice(startIndex + START_MARKER.length, endIndex);
+}
+
+function readRuleTargetsFromMeta(resolvedRoot) {
+  const metaPath = resolveMetaPath(resolvedRoot);
+  const out = { meta: null, metaPath, ruleFiles: [], govProtected: false };
+  if (!fs.existsSync(metaPath)) return out;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+      out.meta = meta;
+      if (Array.isArray(meta.ruleFiles)) out.ruleFiles = meta.ruleFiles.filter(Boolean);
+      if (Array.isArray(meta.skippedExistingFiles)) {
+        out.govProtected = meta.skippedExistingFiles.includes('.agents/acm/ACM_GOVERNANCE.md');
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+
+/**
+ * Classifies a rule file's marker block against the target composed snippet without writing.
+ * @returns {'update'|'unchanged'|'preserve'|'skip'}
+ */
+function classifyMarkerTarget(fullPath, targetSnippet) {
+  const drift = checkRuleContentDrift(fullPath);
+  if (drift.status === 'EXACT_MATCH') {
+    const targetBody = extractMarkerBody(targetSnippet);
+    return normalizeText(drift.actualBody) === normalizeText(targetBody) ? 'unchanged' : 'update';
+  }
+  if (drift.status === 'MODIFIED') return 'preserve';
+  return 'skip';
+}
+
+/**
+ * Computes (without writing anything) what a language switch would change:
+ * meta.json language, the composed governance block, and entry rule pointers.
+ * Only canonical (EXACT_MATCH) blocks are scheduled for rewrite; user-modified blocks are preserved.
+ *
+ * @param {string} targetDir
+ * @param {{ lang: string, config?: object }} options
+ */
+function planLanguageSync(targetDir, options = {}) {
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const lang = normalizeLanguage(options.lang) || resolveLanguage(resolvedRoot);
+  const config = options.config ? { ...options.config, language: lang } : null;
+  const profile = resolveRuleProfileFromProject(resolvedRoot, {
+    ...(config ? { config } : {}),
+    lang,
+  });
+  const selfRepo = isAcmSelfRepository(resolvedRoot);
+  const { meta, metaPath, ruleFiles, govProtected } = readRuleTargetsFromMeta(resolvedRoot);
+
+  const metaFrom = meta && typeof meta.language === 'string' ? normalizeLanguage(meta.language) : null;
+  const plan = {
+    lang,
+    selfRepo,
+    profile,
+    meta: {
+      file: path.relative(resolvedRoot, metaPath).replace(/\\/g, '/'),
+      exists: Boolean(meta),
+      from: metaFrom,
+      action: !meta ? 'skip' : metaFrom === lang ? 'unchanged' : 'update',
+    },
+    governance: {
+      file: '.agents/acm/ACM_GOVERNANCE.md',
+      top: 'skip',
+      body: 'skip',
+    },
+    pointers: { update: [], unchanged: [], preserve: [], skip: [] },
+  };
+
+  const targetFiles = ruleFiles.length > 0 ? ruleFiles : scanPresetRules(resolvedRoot);
+  if (selfRepo) {
+    plan.pointers.skip = [...targetFiles];
+    return plan;
+  }
+
+  const govPath = path.join(resolvedRoot, '.agents', 'acm', 'ACM_GOVERNANCE.md');
+  if (fs.existsSync(govPath) && !govProtected) {
+    const action = classifyMarkerTarget(govPath, getFullGovernanceSnippet(lang, profile));
+    plan.governance.top = action === 'skip' ? 'update' : action; // NOT_FOUND -> composed block is injected
+    plan.governance.body = classifyGovernanceDocBody(resolvedRoot, govPath, lang).action;
+  }
+
+  const pointerSnippet = getGovernancePointerSnippet(lang);
+  for (const relFile of targetFiles) {
+    const fullPath = path.resolve(resolvedRoot, relFile);
+    if (!fs.existsSync(fullPath)) {
+      plan.pointers.skip.push(relFile);
+      continue;
+    }
+    plan.pointers[classifyMarkerTarget(fullPath, pointerSnippet)].push(relFile);
+  }
+  return plan;
+}
+
+/**
+ * Applies a plan from planLanguageSync(): mirrors the language into meta.json and re-syncs the
+ * composed governance doc plus unmodified entry pointers. Never touches user-modified blocks,
+ * memory data, or (in the ACM package repository) any rule file.
+ */
+function applyLanguageSync(targetDir, plan, options = {}) {
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const meta =
+    plan.meta.action === 'update'
+      ? updateMetaFields(resolvedRoot, { language: plan.lang })
+      : { status: plan.meta.action === 'skip' ? 'NOT_EXISTS' : 'UNCHANGED', changed: [] };
+  if (plan.selfRepo) {
+    return { lang: plan.lang, selfRepo: true, meta, rules: null };
+  }
+  const rules = syncRulesFromCurrentConfig(resolvedRoot, {
+    profile: plan.profile,
+    silent: true,
+    force: Boolean(options.force),
+  });
+  return { lang: plan.lang, selfRepo: false, meta, rules };
+}
+
+// Canonical ACM texts are either English or Korean: the Korean ones carry hundreds of Hangul syllables,
+// the English ones only a handful (e.g. the `/태스크` prefix). Used only when no exact template matches
+// (an older release or a profile that changed since), never on user-modified text.
+const HANGUL_LANGUAGE_THRESHOLD = 30;
+
+function guessCanonicalTextLanguage(text) {
+  const count = (String(text || '').match(/[가-힣]/g) || []).length;
+  return count >= HANGUL_LANGUAGE_THRESHOLD ? 'ko' : 'en';
+}
+
+/**
+ * Language of an unmodified (EXACT_MATCH) marker block, or null when the block is missing or user-modified.
+ */
+function detectMarkerBlockLanguage(fullPath, snippetForLang) {
+  const drift = checkRuleContentDrift(fullPath);
+  if (drift.status !== 'EXACT_MATCH') return null;
+  const actual = normalizeText(drift.actualBody);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    if (actual === normalizeText(extractMarkerBody(snippetForLang(lang)))) return lang;
+  }
+  return guessCanonicalTextLanguage(drift.actualBody);
+}
+
+/**
+ * Language of the ACM_GOVERNANCE.md lower body (Canonical Spec), or null when it is missing or user-modified.
+ */
+function detectGovernanceDocBodyLanguage(resolvedRoot, govPath) {
+  const parts = splitGovernanceDoc(fs.readFileSync(govPath, 'utf-8'));
+  if (!parts || !parts.body.trim()) return null;
+  if (!isCanonicalGovernanceDocBody(parts.body, readRecordedGovernanceBodyHash(resolvedRoot))) return null;
+  const hash = hashGovernanceDocBody(parts.body);
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const tpl = getGovernanceDocBody(lang);
+    if (tpl !== null && hashGovernanceDocBody(tpl) === hash) return lang;
+  }
+  return guessCanonicalTextLanguage(parts.body);
+}
+
+function readStoredConfigLanguage(resolvedRoot) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(resolvedRoot, '.agents', 'acm', 'config.json'), 'utf-8'));
+    return normalizeLanguage(raw && raw.language);
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Read-only check of whether meta.json and the ACM-generated rule files are written in the language
+ * config.json declares (e.g. after config.json was edited by hand). Only blocks a language sync would
+ * actually rewrite are reported: user-modified blocks, a protected governance doc, and the ACM package
+ * repository's own sources are ignored.
+ *
+ * @param {string} targetDir
+ * @param {{ config?: object, lang?: string }} [options] expected language: lang, else config.language,
+ *   else the language stored in .agents/acm/config.json
+ * @returns {{ expected: string|null, selfRepo: boolean, mismatch: boolean,
+ *   meta: { file: string, lang: string|null, mismatch: boolean },
+ *   rules: Array<{ file: string, part: 'pointer'|'governance'|'spec', lang: string }>,
+ *   command: string|null }}
+ */
+function detectRuleLanguageDrift(targetDir, options = {}) {
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const expected =
+    normalizeLanguage(options.lang) ||
+    (options.config ? normalizeLanguage(options.config.language) : readStoredConfigLanguage(resolvedRoot));
+  const selfRepo = isAcmSelfRepository(resolvedRoot);
+  const { meta, metaPath, ruleFiles, govProtected } = readRuleTargetsFromMeta(resolvedRoot);
+  const metaLang = meta ? normalizeLanguage(meta.language) : null;
+  const result = {
+    expected: expected || null,
+    selfRepo,
+    mismatch: false,
+    meta: {
+      file: path.relative(resolvedRoot, metaPath).replace(/\\/g, '/'),
+      lang: metaLang,
+      mismatch: false,
+    },
+    rules: [],
+    command: expected ? `acm config set language ${expected}` : null,
+  };
+  if (!expected) return result;
+
+  result.meta.mismatch = Boolean(metaLang && metaLang !== expected);
+
+  if (!selfRepo) {
+    const govRel = '.agents/acm/ACM_GOVERNANCE.md';
+    const govPath = path.join(resolvedRoot, '.agents', 'acm', 'ACM_GOVERNANCE.md');
+    if (fs.existsSync(govPath) && !govProtected) {
+      const profile = resolveRuleProfileFromProject(resolvedRoot, { lang: expected });
+      const topLang = detectMarkerBlockLanguage(govPath, (lang) => getFullGovernanceSnippet(lang, profile));
+      if (topLang && topLang !== expected) result.rules.push({ file: govRel, part: 'governance', lang: topLang });
+      const bodyLang = detectGovernanceDocBodyLanguage(resolvedRoot, govPath);
+      if (bodyLang && bodyLang !== expected) result.rules.push({ file: govRel, part: 'spec', lang: bodyLang });
+    }
+    const targetFiles = ruleFiles.length > 0 ? ruleFiles : scanPresetRules(resolvedRoot);
+    for (const relFile of targetFiles) {
+      const fullPath = path.resolve(resolvedRoot, relFile);
+      if (!fs.existsSync(fullPath)) continue;
+      const pointerLang = detectMarkerBlockLanguage(fullPath, getGovernancePointerSnippet);
+      if (pointerLang && pointerLang !== expected) {
+        result.rules.push({ file: relFile.replace(/\\/g, '/'), part: 'pointer', lang: pointerLang });
+      }
+    }
+  }
+
+  result.mismatch = result.meta.mismatch || result.rules.length > 0;
+  return result;
+}
+
+/**
+ * Human-readable lines for a detectRuleLanguageDrift() result; empty when everything matches.
+ *
+ * @param {object} drift detectRuleLanguageDrift() result
+ * @param {string} [lang] output language
+ * @param {{ indent?: string }} [options]
+ * @returns {string[]}
+ */
+function formatRuleLanguageDrift(drift, lang, options = {}) {
+  if (!drift || !drift.mismatch) return [];
+  const tr = createTranslator(lang);
+  const indent = options.indent || '';
+  const items = drift.rules.map((r) =>
+    tr('rules.langDriftItem', { file: r.file, part: tr(`rules.langDriftPart_${r.part}`), lang: r.lang })
+  );
+  if (drift.meta.mismatch) {
+    items.push(
+      tr('rules.langDriftItem', { file: drift.meta.file, part: tr('rules.langDriftPart_meta'), lang: drift.meta.lang })
+    );
+  }
+  return [
+    `${indent}${tr('rules.langDriftWarn', { lang: drift.expected })}`,
+    ...items.map((item) => `${indent}  - ${item}`),
+    `${indent}${tr('rules.langDriftFix', { command: drift.command })}`,
+  ];
 }
 
 /**
@@ -955,5 +1293,9 @@ module.exports = {
   syncComposedGovernanceDoc,
   applyGovernanceRules,
   syncRulesFromCurrentConfig,
+  planLanguageSync,
+  applyLanguageSync,
+  detectRuleLanguageDrift,
+  formatRuleLanguageDrift,
   syncAgentRules,
 };

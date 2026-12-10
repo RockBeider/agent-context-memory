@@ -41,6 +41,7 @@ const BOOLEAN_FLAGS = new Set([
   'create-repo',
   'include-custom-config',
   'no-custom-config',
+  'scrub',
   'no-scrub',
   'apply-root-rules',
   'no-backup',
@@ -359,6 +360,8 @@ async function runInteractiveSetup(rootDir, flags, cfg, tr) {
 
   if (flags['no-scrub']) {
     setupOpts.autoScrub = false;
+  } else if (flags.scrub) {
+    setupOpts.autoScrub = true;
   } else {
     const scrubAns = await promptConfirm(clack, tr('cloud.promptAutoScrub'), true);
     if (scrubAns === null) {
@@ -501,7 +504,7 @@ async function main() {
             : flags['no-custom-config']
               ? false
               : undefined,
-          autoScrub: flags['no-scrub'] ? false : undefined,
+          autoScrub: flags['no-scrub'] ? false : flags.scrub ? true : undefined,
           apiBaseUrl: flags['api-base-url'],
           lang: effectiveLang,
         });
