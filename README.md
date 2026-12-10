@@ -394,6 +394,33 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <br/>
 
+<h3 id="vscode-extension">VS Code Extension (VSIX, Activity Bar Sidebar)</h3>
+
+The same viewer UI is also available as a standalone VS Code extension (`extensions/vscode/`). Click the **ACM Memory** icon in the Activity Bar to open the viewer in the sidebar—no MCP host or browser required. The extension is built from this repository as a `.vsix` file and is **not** included in the npm package.
+
+```bash
+# Build the VSIX (from the repository root; requires `npm --prefix extensions/vscode install` once)
+npm run vscode:package
+
+# Install it into VS Code
+code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
+```
+
+- **Sidebar & Editor Tab**: The Activity Bar sidebar is the main view (movable to the Secondary Sidebar). Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab.
+- **Live Refresh**: Changes under `.agents/acm/` made by the CLI, MCP server, or other agents refresh the viewer automatically.
+- **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
+- **Backend Diagnostics**: Run `ACM: Show ACM Viewer Backend Info` to see which backend (`inProcess` / `worker`) is active.
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `acm.backend` | `auto` | `auto` runs ACM inside the VS Code extension host when `node:sqlite` is available, otherwise in a separate Node.js process. `inProcess` / `worker` force one backend. |
+| `acm.nodePath` | `node` | Node.js executable used for the separate process (machine-scoped setting). |
+
+> [!NOTE]
+> **Node.js requirement for SQLite storage**: Recent VS Code releases ship a built-in Node.js runtime that provides `node:sqlite`, so the extension works without a separate Node.js installation. Older VS Code versions or some VS Code-based editors may lack `node:sqlite`; in that case the extension runs your system Node.js as a separate process, which requires **Node.js 22.13 or later** on `PATH` (or set `acm.nodePath`). Workspaces using Markdown storage work without it.
+
+<br/>
+
 ---
 
 <br/>
@@ -1093,7 +1120,8 @@ agent-context-memory/
 │   ├── viewer/                 # Shared Read-Model, HTML template, and offline Preact UI bundle
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
-├── tests/                      # 15 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, shadow mirror, global search, sync, cloud sync, and MCP
+├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
+├── tests/                      # 16 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

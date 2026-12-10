@@ -1,0 +1,10 @@
+# VSIX 패키징 제외 목록 (vsce package --no-dependencies)
+# 런타임 산출물(dist/, media/viewer.*)과 소스(extension.js, src/)는 포함한다.
+scripts/**
+node_modules/**
+*.vsix
+.gitignore
+.vscodeignore
+package-lock.json
+**/*.map
+**/.DS_Store

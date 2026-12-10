@@ -49,9 +49,21 @@ function copyRuntime() {
   console.log(`[vscode-ext:build] ACM 런타임 복사: ${path.relative(REPO_ROOT, RUNTIME_DST)} (${count} files)`);
 }
 
+/**
+ * 루트 LICENSE를 확장 루트로 복사한다 (VSIX에 MIT 고지 포함, vsce 대화형 프롬프트 방지).
+ */
+function copyLicense() {
+  const src = path.join(REPO_ROOT, 'LICENSE');
+  if (!fs.existsSync(src)) {
+    throw new Error(`LICENSE not found: ${src}`);
+  }
+  fs.copyFileSync(src, path.join(EXT_DIR, 'LICENSE'));
+}
+
 function main() {
   emitViewerAssets();
   copyRuntime();
+  copyLicense();
   console.log('[vscode-ext:build] 완료');
 }
 

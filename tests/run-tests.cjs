@@ -5,8 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 15 suites in parallel
- *   node tests/run-tests.cjs --fast              # Run fast tier suites only (10 suites)
+ *   node tests/run-tests.cjs                     # Run all 16 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (11 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -222,6 +222,27 @@ const SUITES = [
       'scripts/acm/storage/shadow-mirror.cjs',
       'scripts/acm/storage/global-store.cjs',
       'scripts/acm/storage/config.cjs',
+    ],
+  },
+  {
+    file: 'tests/vscode-extension.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'extensions/vscode/',
+      'viewer-src/',
+      'scripts/build-viewer.cjs',
+      'scripts/sync-dist-branch.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/viewer/',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/storage/config.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'package.json',
+      '.npmignore',
+      '.gitignore',
+      'LICENSE',
     ],
   },
   {

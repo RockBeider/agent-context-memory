@@ -6,8 +6,22 @@
   "publisher": "agent-context-memory",
   "private": true,
   "license": "MIT",
+  "homepage": "https://github.com/rockbeider/agent-context-memory#readme",
+  "bugs": {
+    "url": "https://github.com/rockbeider/agent-context-memory/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rockbeider/agent-context-memory.git",
+    "directory": "extensions/vscode"
+  },
   "engines": {
     "vscode": "^1.85.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "vscode:prepublish": "node scripts/build.cjs",
+    "package": "vsce package --no-dependencies"
   },
   "categories": [
     "Other"
@@ -103,5 +117,8 @@
         }
       }
     }
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
   }
 }

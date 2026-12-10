@@ -2,4 +2,6 @@
 dist/
 media/viewer.js
 media/viewer.css
+LICENSE
 *.vsix
+node_modules/

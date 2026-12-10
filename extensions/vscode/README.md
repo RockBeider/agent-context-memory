@@ -1,0 +1,48 @@
+# ACM Memory Viewer
+
+Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-context-memory) (tasks, patterns, ADRs, archive) from the VS Code Activity Bar.
+
+## Features
+
+- **Activity Bar sidebar**: Click the ACM icon to open the viewer in the Primary Sidebar (you can drag it to the Secondary Sidebar). State is kept while the view is hidden.
+- **Open in Editor**: Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab (single instance).
+- **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
+- **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
+
+The workspace must already have ACM installed (`.agents/acm/config.json`). Run `npx -y agent-context-memory init` in the project first.
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `ACM: Open ACM Memory in Editor` | Open the viewer in an editor tab |
+| `ACM: Refresh ACM Memory` | Re-render the viewer |
+| `ACM: Show ACM Viewer Backend Info` | Print the selected backend (`inProcess` / `worker`) and runtime details to the `ACM Memory` output channel |
+
+## Settings
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `acm.backend` | `auto` | `auto`: run inside the extension host when `node:sqlite` is available (or all workspaces use Markdown storage), otherwise use a Node.js worker process. `inProcess` / `worker` force one backend. |
+| `acm.nodePath` | `node` | Node.js (>= 22.13) executable for the worker backend. Machine-scoped, so workspace settings cannot override it. |
+
+## Node.js Requirement (SQLite Storage)
+
+ACM's default SQLite storage needs `node:sqlite`.
+
+- Recent VS Code releases ship a built-in Node.js runtime that provides `node:sqlite`, so the viewer runs inside the extension host and no separate Node.js is required.
+- Older VS Code versions or some VS Code-based editors may lack `node:sqlite`. In that case the extension starts your system Node.js as a separate worker process, which requires **Node.js 22.13 or later** on `PATH` (or set `acm.nodePath`).
+- Workspaces using Markdown storage work without Node.js 22.13.
+
+Run `ACM: Show ACM Viewer Backend Info` to check which backend is active.
+
+## Build from Source
+
+```bash
+npm run vscode:package          # from the repository root
+code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
+```
+
+## License
+
+MIT

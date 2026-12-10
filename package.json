@@ -50,6 +50,8 @@
     "test:changed": "node tests/run-tests.cjs --changed",
     "test:serial": "node tests/run-tests.cjs --serial",
     "build:viewer": "node scripts/build-viewer.cjs",
+    "vscode:build": "node extensions/vscode/scripts/build.cjs",
+    "vscode:package": "npm --prefix extensions/vscode run package",
     "prepublishOnly": "npm test",
     "init": "node bin/agent-context-memory.js init",
     "check-git": "node scripts/acm/check-git.cjs",

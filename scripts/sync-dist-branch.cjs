@@ -27,6 +27,31 @@ const EXCLUDED_DIST_FILES = [
 ];
 
 /**
+ * Source-only directories that must never reach the dist branch or npm package
+ * (e.g. the VS Code extension, shipped separately as a VSIX).
+ */
+const EXCLUDED_DIST_DIRS = [
+  'extensions/',
+];
+
+function normalizeRelPath(p) {
+  return String(p).replace(/\\/g, '/').replace(/^\.?\//, '');
+}
+
+function isInExcludedDistDir(relPath) {
+  const normalized = normalizeRelPath(relPath);
+  return EXCLUDED_DIST_DIRS.some((dir) => normalized === dir.replace(/\/$/, '') || normalized.startsWith(dir));
+}
+
+/**
+ * Scripts that only make sense inside the source repository (they reference excluded directories).
+ */
+function isSourceOnlyScript(name, command) {
+  if (/^vscode:/.test(name)) return true;
+  return EXCLUDED_DIST_DIRS.some((dir) => String(command || '').includes(dir));
+}
+
+/**
  * Runs a Git command via argument array (shell: false) with pager deadlock protection.
  */
 function runGit(args, options = {}) {
@@ -82,6 +107,11 @@ function generateDistributionPackageJson(pkgPath) {
     delete cleaned['acm:install'];
     delete cleaned['acm:uninstall'];
     delete cleaned['check-git'];
+
+    // 4) Remove editor-extension scripts referencing excluded directories (extensions/)
+    for (const [name, command] of Object.entries(cleaned)) {
+      if (isSourceOnlyScript(name, command)) delete cleaned[name];
+    }
 
     pkg.scripts = cleaned;
   }
@@ -144,6 +174,13 @@ function getPackageDistributionFiles() {
     const fullPath = path.join(REPO_ROOT, item);
     return fs.existsSync(fullPath);
   });
+
+  const leakedTargets = validTargets.filter(isInExcludedDistDir);
+  if (leakedTargets.length > 0) {
+    throw new Error(
+      `package.json "files" must not include source-only directories (${EXCLUDED_DIST_DIRS.join(', ')}): ${leakedTargets.join(', ')}`
+    );
+  }
 
   const negatedExcludes = declaredFiles
     .filter((item) => typeof item === 'string' && item.startsWith('!'))
@@ -215,6 +252,13 @@ function syncDistBranch(options = {}) {
         });
         console.log(`[dist-sync] Excluded file removed from index: ${file}`);
       } catch (_) {}
+    }
+
+    for (const dir of EXCLUDED_DIST_DIRS) {
+      const removed = runGit(['rm', '-r', '--cached', '--ignore-unmatch', '--', dir], { env: gitEnv });
+      if (removed) {
+        console.log(`[dist-sync] Excluded directory removed from index: ${dir}`);
+      }
     }
 
     injectSanitizedPackageJson(gitEnv);
@@ -302,6 +346,8 @@ if (require.main === module) {
 
 module.exports = {
   EXCLUDED_DIST_FILES,
+  EXCLUDED_DIST_DIRS,
+  isInExcludedDistDir,
   syncDistBranch,
   getPackageDistributionFiles,
   generateDistributionPackageJson,

@@ -394,6 +394,33 @@ npx agent-context-memory export --format=html --out=.agents/acm/viewer-snapshot.
 
 <br/>
 
+<h3 id="vscode-extension">VS Code 확장 (VSIX, Activity Bar 사이드바)</h3>
+
+같은 뷰어 UI를 독립 VS Code 확장(`extensions/vscode/`)으로도 제공합니다. Activity Bar의 **ACM Memory** 아이콘을 누르면 사이드바에 뷰어가 열리며, MCP 호스트나 브라우저가 필요 없습니다. 확장은 이 저장소에서 `.vsix` 파일로 빌드하며 npm 패키지에는 **포함되지 않습니다**.
+
+```bash
+# VSIX 빌드 (저장소 루트에서 실행, 최초 1회 `npm --prefix extensions/vscode install` 필요)
+npm run vscode:package
+
+# VS Code에 설치
+code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
+```
+
+- **사이드바 & 에디터 탭**: Activity Bar 사이드바가 기본 화면입니다(Secondary Sidebar로 이동 가능). 뷰 제목 버튼이나 `ACM: Open ACM Memory in Editor` 명령으로 같은 뷰어를 에디터 탭에서 열 수 있습니다.
+- **실시간 반영**: CLI, MCP 서버, 다른 에이전트가 `.agents/acm/`을 변경하면 뷰어가 자동으로 갱신됩니다.
+- **Workspace Trust**: 신뢰하지 않는 워크스페이스에서는 읽기 전용입니다(태스크 수정·삭제·정리·커밋 비활성화).
+- **백엔드 진단**: `ACM: Show ACM Viewer Backend Info` 명령으로 현재 백엔드(`inProcess` / `worker`)를 확인할 수 있습니다.
+
+| 설정 | 기본값 | 설명 |
+| :--- | :--- | :--- |
+| `acm.backend` | `auto` | `auto`는 `node:sqlite`를 쓸 수 있으면 VS Code 확장 호스트 안에서, 아니면 별도 Node.js 프로세스에서 ACM을 실행합니다. `inProcess` / `worker`는 한쪽으로 고정합니다. |
+| `acm.nodePath` | `node` | 별도 프로세스에 사용할 Node.js 실행 파일 (머신 범위 설정) |
+
+> [!NOTE]
+> **SQLite 저장소의 Node.js 요구 사항**: 최신 VS Code는 `node:sqlite`를 지원하는 Node.js 런타임을 내장하고 있어 별도 Node.js 설치 없이 동작합니다. 구버전 VS Code나 일부 VS Code 기반 편집기에는 `node:sqlite`가 없을 수 있으며, 이때는 확장이 시스템 Node.js를 별도 프로세스로 실행하므로 **Node.js 22.13 이상**이 `PATH`에 있어야 합니다(또는 `acm.nodePath` 지정). Markdown 저장소를 쓰는 워크스페이스는 이 조건 없이 동작합니다.
+
+<br/>
+
 ---
 
 <br/>
@@ -1093,7 +1120,8 @@ agent-context-memory/
 │   ├── viewer/                 # 공용 Read-Model, HTML 템플릿 및 오프라인 Preact UI 번들
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
-├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 15개 병렬 테스트 스위트
+├── extensions/vscode/          # VS Code 확장(VSIX) 소스, 별도 빌드하며 npm 패키지에서 제외
+├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 16개 병렬 테스트 스위트
 ├── README.md                   # 영문 안내서 (기본)
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스
