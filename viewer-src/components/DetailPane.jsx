@@ -27,6 +27,17 @@ import {
 import { copyToClipboard, fmt, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
+/**
+ * ISO 타임스탬프를 로컬 시간 기준 'YYYY-MM-DD HH:mm' 문자열로 포맷한다. 파싱 불가 시 빈 문자열.
+ */
+function formatDateTime(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function MarkdownSection({ title, content }) {
   if (!content) return null;
   return (
@@ -170,6 +181,16 @@ export function DetailPane({
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
   if (item.updatedAt) props.push({ k: copy.updatedAt, v: String(item.updatedAt).slice(0, 10) });
 
+  // 태스크 제목 하단 타임라인: 생성 일시와 완료 일시(완료 상태일 때만)를 로컬 시간으로 표시한다.
+  const taskTimeline = [];
+  if (item.kind === 'task') {
+    const createdText = formatDateTime(item.createdAt);
+    if (createdText) taskTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
+    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
+    const completedText = formatDateTime(completedIso);
+    if (completedText) taskTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
+  }
+
   const fileList = item.kind === 'task' ? item.targets : item.relatedFiles;
   const fileSectionTitle = item.kind === 'task' ? copy.targets : copy.relatedFiles;
 
@@ -284,6 +305,16 @@ export function DetailPane({
 
           <div class="doc-header">
             <h2 class="doc-title">{item.title}</h2>
+            {taskTimeline.length > 0 && (
+              <div class="doc-timeline">
+                {taskTimeline.map((t) => (
+                  <span class="doc-timeline-item" key={t.k}>
+                    <span class="doc-timeline-label">{t.k}</span>
+                    <time dateTime={t.iso}>{t.v}</time>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {showAllSubtasksDoneCard && (
