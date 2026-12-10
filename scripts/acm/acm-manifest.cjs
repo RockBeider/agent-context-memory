@@ -19,7 +19,7 @@ const {
  * Resolves the ACM package version only when reading ACM's own package.json (never host package.json).
  */
 function resolveAcmVersion() {
-  const fallback = '0.6.0';
+  const fallback = '0.7.0';
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     if (fs.existsSync(pkgPath)) {

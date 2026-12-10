@@ -169,7 +169,7 @@ export function TopHeader({
           : config.mode === 'vscode'
             ? 'VS Code'
             : '127.0.0.1');
-  const acmVer = (overview && overview.acmVersion) || '0.6.0';
+  const acmVer = (overview && overview.acmVersion) || '0.7.0';
   const wsList = Array.isArray(workspaces) ? workspaces : [];
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
   const hideInternalWsName =

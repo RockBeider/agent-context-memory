@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 15/15 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 16/16 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -262,7 +262,7 @@ npx agent-context-memory ui
 
 ### Step 4. 작업 마무리 및 안전하게 저장하기
 
-AI는 코딩이 끝났을 때 바로 Git에 올리지 않고 **`[커밋 대기]` (`Ready`)** 상태에서 잠시 멈춰 기다립니다. 결과물을 먼저 확인한 뒤 한마디만 지시하세요:
+AI는 코딩이 끝나도 스스로 커밋하거나 푸시하지 않습니다. 결과를 보고하고 작업이 끝났는지 묻기 때문에, 사용자가 확인하기 전까지 태스크는 `진행 중` 상태로 남습니다. 사용자가 완료를 확인해야 **`[커밋 대기]` (`Ready`)** 로 넘어갑니다. 결과물을 먼저 확인한 뒤 한마디만 지시하세요:
 
 - **Git을 쓰는 프로젝트라면**: 결과가 마음에 들 때 AI에게 `"이 태스크 커밋해 줘"`라고 말하거나 터미널에 `npx agent-context-memory commit`(또는 `acm commit`)을 실행합니다. 해당 작업 파일만 깔끔하게 커밋되고 카드가 **완료**로 이동합니다.
 
@@ -538,12 +538,28 @@ ACM은 지금 하는 일(L1), 재사용 지식(L2), 끝난 일 기록(L3)을 명
 flowchart TD
   Todo["[ ] 할 일 등록 (TSK-XXXXXX)"] --> InProgress["[진행 중] 개발 및 테스트"]
   InProgress <--> Paused["[보류]"]
-  InProgress --> Ready["[커밋 대기] 목적 / 수행결과 / 대상영역 기록"]
+  InProgress -- "사용자 완료 확인" --> Ready["[커밋 대기] 목적 / 수행결과 / 대상영역 기록"]
   Ready --> GitCheck{"Git 사용 가능?"}
   GitCheck -- "예" --> Commit["acm commit (충돌 점검 + 작업별 분리 커밋 + SHA)"]
   GitCheck -- "아니오" --> NonGit["작업 결과 보고 & 사용자 승인 후 아카이브"]
   Commit --> Done["[x] 완료 (L3 아카이브 + 커밋 SHA)"]
   NonGit --> Done
+```
+
+<br/>
+
+### 태스크 그룹 &amp; 서브태스크
+
+여러 단계로 나뉘는 큰 작업은 상위 태스크 아래 서브태스크(1단계 계층)로 나눠 진행률을 한 카드에서 볼 수 있습니다.
+
+- **상위·서브태스크**: `--parent=<상위코드>`(MCP `acm_task_upsert`에서는 `parentCode`)로 서브태스크를 만듭니다. `acm task show <상위코드>`와 `acm task list`에 `[2/3]` 같은 진행률이 표시되며, 진행 중이거나 커밋 대기 중인 서브태스크가 있는 상위 태스크는 삭제할 수 없습니다.
+- **그룹**: `--group=<이름>`으로 관련 태스크를 묶고, `acm task list --group=<이름>` 또는 `--parent=<코드>`로 걸러 볼 수 있습니다.
+- **뷰어**: 그룹 보기와 목록 보기를 전환할 수 있고, 상위 카드는 진행률 바가 있는 접이식 트리로 표시됩니다. 서브태스크 상세에서는 제목 위 브레드크럼으로 상위 태스크로 이동합니다.
+
+```bash
+acm task add "결제 모듈" --group=payments
+acm task add "Phase 1: API 클라이언트" --parent=K7M2 --group=payments --targets=src/pay/client.js,src/pay/types.js
+acm task list --parent=K7M2
 ```
 
 <br/>
@@ -1134,6 +1150,8 @@ agent-context-memory/
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스
 ```
+
+버전별 변경 내역은 [CHANGELOG.ko.md](CHANGELOG.ko.md)에서 볼 수 있습니다.
 
 [MIT License](LICENSE)로 공개되어 있습니다. 개인 프로젝트나 팀 프로젝트 어디서든 자유롭게 사용하고 수정할 수 있습니다.
 

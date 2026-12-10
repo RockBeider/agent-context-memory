@@ -1261,7 +1261,7 @@ async function runTests() {
         autoViewer.workspaces.some((w) => path.resolve(w.path) === path.resolve(repoB) && w.active),
       'workspaces list missing active repoB'
     );
-    assert.strictEqual(autoViewer.overview.acmVersion, '0.6.0');
+    assert.strictEqual(autoViewer.overview.acmVersion, '0.7.0');
 
     advertisedRoots = [repoDir];
     rootsClient.sendNotification('notifications/roots/list_changed', {});
@@ -1666,7 +1666,7 @@ async function runTests() {
       )
     );
     assert.strictEqual(pluginJson.name, 'agent-context-memory');
-    assert.strictEqual(pluginJson.version, '0.6.0');
+    assert.strictEqual(pluginJson.version, '0.7.0');
 
     // Dry-run dedupe must leave global mcp_config.json unchanged
     const dryDedupeJson = syncIdePlugins({
@@ -1720,7 +1720,7 @@ async function runTests() {
       env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
     });
     assert.strictEqual(existingSyncRes.skipped, false);
-    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.6.0');
+    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.7.0');
 
     // VS Code, Cursor, Claude, Windsurf non-destructive sync
     const vscodePath = path.join(ideProj, '.vscode', 'mcp.json');

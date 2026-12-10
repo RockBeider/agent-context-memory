@@ -4,7 +4,7 @@
  * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App, VS Code 웹뷰 4모드 통신 계층.
  */
 
-const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.6.0' };
+const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.7.0' };
 
 const HOST_FEATURES = {
   http: {

@@ -1,0 +1,166 @@
+# Changelog
+
+All notable changes to Agent Context Memory are documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/).
+
+Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
+
+## [0.7.0] - 2026-12-10
+
+### Added
+
+- **VS Code extension (ACM Memory Viewer)** on the VS Code Marketplace and Open VSX. It opens the viewer from the Activity Bar sidebar, can also open it in an editor tab, refreshes when `.agents/acm/` changes, and is read-only in untrusted workspaces. It runs inside the editor when `node:sqlite` is available and falls back to a Node.js 22.13+ worker process otherwise.
+- **Task groups and subtasks**: `--parent` and `--group` options for `acm task add`, `update`, and `list`, with subtask progress such as `[2/3]`. MCP `acm_task_upsert`, `acm_task_list`, and `acm_status` support the same hierarchy, and the viewer adds a group view with collapsible trees and progress bars.
+- **External shadow mirror** (`~/.acm/mirrors/`): memory is restored automatically when a deleted project folder is recreated and `acm init` runs. New `acm mirror` command (`status`, `list`, `sync`, `restore`, `purge`) and `acm uninstall --purge-mirror`.
+- **Global patterns and cross-project search** (`~/.acm/global/`) without a background process: `--global`, `--include-global`, and `--all-projects` for `acm pattern` and `acm search`, plus `acm pattern promote`. MCP `acm_search` accepts `searchScope`, and `acm_pattern_save` accepts `scope: "global"`.
+- **External database location**: `acm init --external-db[=<path>]` and `acm config set storage.dbPath` keep the SQLite database outside the project folder.
+- **Language switching**: `acm config set language <en|ko>` (with `--dry-run`) changes the language of an existing workspace and updates rule files, metadata, and the Markdown projection together.
+- Warning in `acm config show`, `acm status`, and MCP `acm_status` when the rule file language does not match `config.language`.
+- Viewer: commit `Ready` tasks from the viewer, creation and completion time under the task title, group name as a breadcrumb above the title, mirror / global store / external database details in the More menu, scope filters and source badges for patterns and search, and a "copy run prompt" fallback in IDE panels that cannot send chat messages.
+
+### Changed
+
+- **Single global engine**: ACM no longer copies runtime scripts into your project, adds a `postinstall` hook, or injects `package.json` scripts. Everything runs through the `acm` CLI, `npx agent-context-memory`, or the MCP server. `acm update` migrates older installations with at most three questions.
+- Agents now keep a finished task `in_progress`, report the result, and ask you to confirm before moving it to `ready`.
+- Viewer task details show the "Last Changed" date with time.
+
+### Fixed
+
+- Repeated rule re-syncs no longer add extra blank lines.
+- `acm cloud pull` keeps local mirror settings and uses the configured language for the Markdown projection.
+- Double border in the viewer's two-column task property grid.
+
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- **Activation Guard**: ACM rules in shared entry files (`AGENTS.md`, `CLAUDE.md`, and others) apply only when `.agents/acm/config.json` exists, so teammates without ACM are not affected.
+- **Configuration-based rules**: governance rules are assembled from the storage, version control, and cloud settings you use, and unmodified rule blocks are refreshed by `acm update`, `acm config`, `acm migrate`, and `acm cloud`.
+- Rule delivery for more agents: Cursor (`.mdc`), Windsurf (`.windsurf/rules/`), GitHub Copilot, Cline, and local-only `CLAUDE.local.md`. The MCP server also sends short usage instructions on connect.
+- `acm init` detects which agents a project uses, and `--agent` / `-a` selects them explicitly.
+- Persistent workspace list (`~/.acm/workspaces.json`) so the IDE side panel reopens the right project, plus a form to connect a project path manually.
+- Viewer auto refresh, configurable with `viewer.autoRefreshIntervalSec` (default 15 seconds, 5 to 300).
+- Viewer: one-click status buttons, inline cleanup suggestion cards, and handing in-progress tasks to the IDE agent.
+
+### Changed
+
+- All ACM files now live under `.agents/acm/`; entry rule files contain only a short pointer to `.agents/acm/ACM_GOVERNANCE.md`. `hooks.json` and IDE helper files are no longer installed.
+- Faster Git and CLI operations, especially on Windows.
+- Simpler viewer header with a wider search box; last refresh time and the auto refresh switch moved to the More menu.
+
+### Fixed
+
+- IDE plugin folders no longer appear in the viewer's workspace list, and writes to folders without ACM are blocked.
+- The last refresh time now updates on every auto refresh.
+
+## [0.5.1] - 2026-12-01
+
+### Changed
+
+- Documentation for the 0.5.0 features and updated viewer previews.
+
+## [0.5.0] - 2026-12-01
+
+### Added
+
+- `acm update` command. Updating the package also upgrades the installed runtime while keeping your data, and the MCP viewer reloads the new bundle without a restart.
+- Monorepo support when `.git` is in a parent directory.
+- The MCP server follows the IDE's open workspaces (`roots/list`) and switches projects automatically. The viewer adds a workspace switcher, a version badge, and cloud sync status, push, and pull.
+- `acm mcp --sync-plugin` adds ACM to the MCP settings of Antigravity, VS Code, Cursor, Claude Code, and Windsurf without overwriting existing entries (`--ide`, `--scope`, `--dedupe-global`, `--dry-run`).
+
+### Changed
+
+- The project runtime moved from `scripts/acm/` to `.agents/acm/runtime/`; `acm update` migrates existing projects.
+- Faster CLI startup.
+
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- **`acm cloud`**: sync memory and settings across computers through a private GitHub repository (`github-vault`) or a shared folder (`local-folder`), with automatic secret masking. MCP tool `acm_cloud_sync`.
+
+### Changed
+
+- Rewritten README with a quick start, a step-by-step guide for non-developers, viewer previews, and Windows install commands.
+
+## [0.3.1] - 2026-11-30
+
+### Fixed
+
+- On Node.js 22, the SQLite `ExperimentalWarning` no longer breaks JSON error output from the CLI.
+
+## [0.3.0] - 2026-11-30
+
+### Added
+
+- **Local viewer in four channels**: terminal (`acm view`, interactive with `-i`), browser on localhost (`acm ui`), static HTML export (`acm export --format=html`), and the IDE side panel through MCP Apps (`acm_viewer`).
+- Offline viewer UI with an adaptive one- or two-pane layout and keyboard shortcuts.
+- **Safe task deletion** (`acm task delete`, MCP `acm_task_delete`) with confirmation. `in_progress` and `ready` tasks cannot be deleted, and deleting a task never reverts code or commits. Cleanup suggestions point out duplicate, empty, or stale tasks.
+- Start or resume a task from the IDE viewer in the current or a new chat.
+- **Backups on uninstall** (`.zip` by default, `.tar.gz`, or a folder), saved locally or to a Git branch, and offered for restore on the next `acm init`.
+- MCP tools accept `rootDir`, so one global MCP setup can serve several projects.
+
+### Changed
+
+- `acm init`, `acm uninstall`, and commit commands no longer wait for input in CI or other non-interactive environments. Added `uninstall --non-interactive` and `ACM_NON_INTERACTIVE=1`.
+
+### Fixed
+
+- Markdown mode no longer cuts off the completed task list after 50 entries.
+- The terminal viewer no longer crashes in projects that do not have `@clack/prompts` installed.
+
+## [0.2.0] - 2026-11-25
+
+### Added
+
+- **Local SQLite storage** with full-text search, using the built-in `node:sqlite` (Node.js 22.13 or later). Markdown storage remains available.
+- **CLI commands**: `task`, `pattern`, `adr`, `search`, `id`, `migrate`, `export`, `import`, `compact`, `config`, and `stats`, with `--json` and `--stdin`.
+- **MCP server** (`acm mcp`) over stdio with no extra dependencies.
+- **`acm sync`**: share patterns, ADRs, and completed tasks between clones through a separate Git branch (`acm-memory`), with automatic secret masking.
+- English by default with Korean available (`--lang`, `ACM_LANG`).
+- Interactive installer with arrow-key and checkbox selection, including a storage choice.
+- Short collision-free IDs (`TSK-XXXXXX`, `P-XXXXXX`, `LOG-XXXXXX`). Older numeric IDs keep working.
+- Retention settings and `acm compact` to keep the database small.
+- Non-destructive install and uninstall: existing `.agents/`, `scripts/`, and hook files in your project are preserved.
+
+### Changed
+
+- In SQLite mode the database is the single source of truth. Markdown task files are optional (`--markdown-projection`).
+- Running `npx agent-context-memory` without arguments starts `init`.
+
+### Security
+
+- Git helper commands run without a shell.
+
+## [0.1.2] - 2026-10-26
+
+### Added
+
+- Guardrails that tell agents not to edit ACM governance rules and templates.
+
+## [0.1.1] - 2026-10-26
+
+### Changed
+
+- Package metadata update.
+
+## [0.1.0] - 2026-10-26
+
+### Added
+
+- First release. `npx agent-context-memory init` adds three-tier memory rules (working tasks, long-term patterns and decisions, completed archive) to your agent rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, or a file given with `--rule-file`).
+- Task-based workflow that commits each finished task separately and archives it.
+- Automatic `.gitignore` entries in Git projects.
+- Uninstall that removes only ACM files and keeps files you changed.
+
+[0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/rockbeider/agent-context-memory/releases/tag/v0.1.0

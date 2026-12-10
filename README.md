@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 15/15 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 16/16 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -262,7 +262,7 @@ Your web browser will open automatically. You can click the **Tasks**, **Pattern
 
 ### Step 4. Finish & Save Your Progress Safely
 
-When the AI finishes coding, it deliberately pauses your task at **`Ready`** instead of immediately pushing or committing changes on its own. Review the result first, then wrap up in one sentence:
+When the AI finishes coding, it does not commit or push on its own. It reports the result and asks whether the task is complete, keeping the task `In Progress` until you say so. Only after you confirm does the task move to **`Ready`**. Review the result first, then wrap up in one sentence:
 
 - **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
 
@@ -538,12 +538,28 @@ ACM separates active work (L1), reusable knowledge (L2), and finished history (L
 flowchart TD
   Todo["[ ] Todo (TSK-XXXXXX)"] --> InProgress["[In Progress] Build & Test"]
   InProgress <--> Paused["[Paused]"]
-  InProgress --> Ready["[Ready] Purpose / Results / Targets Recorded"]
+  InProgress -- "User confirms completion" --> Ready["[Ready] Purpose / Results / Targets Recorded"]
   Ready --> GitCheck{"Git Available?"}
   GitCheck -- "Yes" --> Commit["acm commit (Conflict Check + Per-Task Commit + SHA)"]
   GitCheck -- "No" --> NonGit["Report Results & Archive After User Approval"]
   Commit --> Done["[x] Done (L3 Archive + Commit SHA)"]
   NonGit --> Done
+```
+
+<br/>
+
+### Task Groups &amp; Subtasks
+
+Split large, multi-phase work into a parent task with subtasks (one level deep) so progress rolls up under one card.
+
+- **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`.
+- **Groups**: Use `--group=<name>` to label related tasks, and filter with `acm task list --group=<name>` or `--parent=<code>`.
+- **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title.
+
+```bash
+acm task add "Payment module" --group=payments
+acm task add "Phase 1: API client" --parent=K7M2 --group=payments --targets=src/pay/client.js,src/pay/types.js
+acm task list --parent=K7M2
 ```
 
 <br/>
@@ -1134,6 +1150,8 @@ agent-context-memory/
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes of every version.
 
 Released under the [MIT License](LICENSE). Free to use and adapt in personal or team projects.
 

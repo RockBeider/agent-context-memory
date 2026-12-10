@@ -1,0 +1,166 @@
+# 변경 내역
+
+Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입니다.
+형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르며, 버전 번호는 [유의적 버전](https://semver.org/lang/ko/) 규칙을 따릅니다.
+
+영문판: [CHANGELOG.md](CHANGELOG.md)
+
+## [0.7.0] - 2026-12-10
+
+### 추가
+
+- **VS Code 확장(ACM Memory Viewer)** 을 VS Code Marketplace와 Open VSX에 공개했습니다. Activity Bar 사이드바에서 뷰어를 열고 에디터 탭으로도 열 수 있으며, `.agents/acm/`이 바뀌면 자동으로 갱신되고, 신뢰하지 않는 워크스페이스에서는 읽기 전용으로 동작합니다. `node:sqlite`를 쓸 수 있으면 편집기 안에서 실행하고, 아니면 Node.js 22.13 이상 별도 프로세스로 실행합니다.
+- **태스크 그룹과 서브태스크**: `acm task add`, `update`, `list`에 `--parent`와 `--group` 옵션을 추가하고 `[2/3]` 같은 서브태스크 진행률을 표시합니다. MCP `acm_task_upsert`, `acm_task_list`, `acm_status`도 같은 계층을 지원하며, 뷰어에 접이식 트리와 진행률 바가 있는 그룹 보기를 추가했습니다.
+- **외부 섀도 미러**(`~/.acm/mirrors/`): 프로젝트 폴더를 지웠다가 다시 만들고 `acm init`을 실행하면 메모리가 자동으로 복원됩니다. `acm mirror` 명령(`status`, `list`, `sync`, `restore`, `purge`)과 `acm uninstall --purge-mirror`를 추가했습니다.
+- **전역 패턴과 전 프로젝트 통합 검색**(`~/.acm/global/`)을 백그라운드 프로세스 없이 제공합니다. `acm pattern`과 `acm search`에 `--global`, `--include-global`, `--all-projects`를, `acm pattern promote`를 추가했습니다. MCP `acm_search`는 `searchScope`를, `acm_pattern_save`는 `scope: "global"`을 받습니다.
+- **외부 데이터베이스 위치**: `acm init --external-db[=<경로>]`와 `acm config set storage.dbPath`로 SQLite 데이터베이스를 프로젝트 폴더 밖에 둘 수 있습니다.
+- **언어 전환**: `acm config set language <en|ko>`(`--dry-run` 지원)로 사용 중인 워크스페이스의 언어를 바꾸면 규칙 파일, 메타데이터, Markdown 투영이 함께 바뀝니다.
+- 규칙 파일 언어가 `config.language`와 다르면 `acm config show`, `acm status`, MCP `acm_status`가 경고합니다.
+- 뷰어: `커밋 대기` 태스크를 뷰어에서 바로 커밋, 태스크 제목 아래 생성·완료 일시 표시, 제목 위 그룹명 브레드크럼, More 메뉴의 미러·전역 스토어·외부 데이터베이스 정보, 패턴·검색 범위 필터와 출처 배지, 채팅 메시지를 보낼 수 없는 IDE 패널에서 쓰는 "실행 프롬프트 복사" 버튼을 추가했습니다.
+
+### 변경
+
+- **글로벌 단일 엔진**: 더 이상 프로젝트에 런타임 스크립트를 복사하거나 `postinstall` 훅, `package.json` 스크립트를 추가하지 않습니다. 모든 기능은 `acm` CLI, `npx agent-context-memory`, MCP 서버로 실행합니다. 이전 버전 설치본은 `acm update`가 최대 세 번의 질문으로 이전합니다.
+- 에이전트는 작업을 마쳐도 태스크를 `진행 중`으로 두고 결과를 보고한 뒤, 사용자 확인을 받고 나서 `커밋 대기`로 바꿉니다.
+- 뷰어 태스크 상세의 "최종 변경 일시"에 시각까지 표시합니다.
+
+### 수정
+
+- 규칙을 다시 동기화할 때마다 빈 줄이 늘어나던 문제를 고쳤습니다.
+- `acm cloud pull` 후에도 로컬 미러 설정이 유지되고, Markdown 투영이 설정한 언어로 만들어집니다.
+- 뷰어 태스크 속성 2열 표의 테두리가 겹쳐 보이던 문제를 고쳤습니다.
+
+## [0.6.0] - 2026-12-07
+
+### 추가
+
+- **Activation Guard**: 공용 진입 파일(`AGENTS.md`, `CLAUDE.md` 등)의 ACM 규칙은 `.agents/acm/config.json`이 있을 때만 적용되어, ACM을 쓰지 않는 팀원에게 영향을 주지 않습니다.
+- **설정 기반 규칙 조합**: 사용 중인 저장소, 버전 관리, 클라우드 설정에 맞춰 거버넌스 규칙을 조합하며, 수정하지 않은 규칙 블록은 `acm update`, `acm config`, `acm migrate`, `acm cloud` 실행 시 갱신됩니다.
+- 더 많은 에이전트에 규칙 전달: Cursor(`.mdc`), Windsurf(`.windsurf/rules/`), GitHub Copilot, Cline, 로컬 전용 `CLAUDE.local.md`. MCP 서버도 연결 시 간단한 사용 안내를 보냅니다.
+- `acm init`이 프로젝트에서 쓰는 에이전트를 감지하며, `--agent` / `-a`로 직접 고를 수 있습니다.
+- IDE 사이드 패널이 올바른 프로젝트를 다시 여는 영속 워크스페이스 목록(`~/.acm/workspaces.json`)과 프로젝트 경로 직접 연결 양식을 추가했습니다.
+- 뷰어 자동 갱신: `viewer.autoRefreshIntervalSec`로 주기를 설정합니다(기본 15초, 5~300초).
+- 뷰어: 원클릭 상태 버튼, 인라인 정리 제안 카드, 진행 중 태스크를 IDE 에이전트에 넘기는 기능을 추가했습니다.
+
+### 변경
+
+- 모든 ACM 파일을 `.agents/acm/` 아래에 두고, 진입 규칙 파일에는 `.agents/acm/ACM_GOVERNANCE.md`를 가리키는 짧은 안내만 남깁니다. `hooks.json`과 IDE 보조 파일은 더 이상 설치하지 않습니다.
+- Git과 CLI 작업이 빨라졌습니다. 특히 Windows에서 효과가 큽니다.
+- 뷰어 헤더를 단순하게 하고 검색창을 넓혔으며, 최종 갱신 시각과 자동 갱신 스위치를 More 메뉴로 옮겼습니다.
+
+### 수정
+
+- IDE 플러그인 폴더가 뷰어 워크스페이스 목록에 나타나지 않으며, ACM이 설치되지 않은 폴더에는 쓰지 않습니다.
+- 자동 갱신할 때마다 최종 갱신 시각이 바뀝니다.
+
+## [0.5.1] - 2026-12-01
+
+### 변경
+
+- 0.5.0 기능에 대한 문서를 보완하고 뷰어 미리보기를 갱신했습니다.
+
+## [0.5.0] - 2026-12-01
+
+### 추가
+
+- `acm update` 명령. 패키지를 업데이트하면 설치된 런타임도 데이터를 유지한 채 함께 업그레이드되고, MCP 뷰어는 재시작 없이 새 번들을 불러옵니다.
+- `.git`이 상위 디렉터리에 있는 모노레포를 지원합니다.
+- MCP 서버가 IDE에 열린 워크스페이스(`roots/list`)를 따라 프로젝트를 자동으로 전환합니다. 뷰어에 워크스페이스 전환기, 버전 배지, 클라우드 동기화 상태·Push·Pull을 추가했습니다.
+- `acm mcp --sync-plugin`이 Antigravity, VS Code, Cursor, Claude Code, Windsurf의 MCP 설정에 기존 항목을 덮어쓰지 않고 ACM을 추가합니다(`--ide`, `--scope`, `--dedupe-global`, `--dry-run`).
+
+### 변경
+
+- 프로젝트 런타임 위치를 `scripts/acm/`에서 `.agents/acm/runtime/`으로 옮겼습니다. 기존 프로젝트는 `acm update`가 이전합니다.
+- CLI 시작 속도가 빨라졌습니다.
+
+## [0.4.0] - 2026-11-30
+
+### 추가
+
+- **`acm cloud`**: 비공개 GitHub 저장소(`github-vault`)나 공유 폴더(`local-folder`)로 여러 컴퓨터의 메모리와 설정을 동기화하며, 비밀 값은 자동으로 가립니다. MCP 도구 `acm_cloud_sync`를 추가했습니다.
+
+### 변경
+
+- 빠른 시작, 비개발자용 단계별 안내, 뷰어 미리보기, Windows 설치 명령을 담아 README를 새로 썼습니다.
+
+## [0.3.1] - 2026-11-30
+
+### 수정
+
+- Node.js 22에서 SQLite `ExperimentalWarning` 때문에 CLI의 JSON 오류 출력이 깨지던 문제를 고쳤습니다.
+
+## [0.3.0] - 2026-11-30
+
+### 추가
+
+- **4채널 로컬 뷰어**: 터미널(`acm view`, `-i`로 대화형), 로컬 브라우저(`acm ui`), 정적 HTML 내보내기(`acm export --format=html`), MCP Apps 기반 IDE 사이드 패널(`acm_viewer`).
+- 한 화면·두 화면 적응형 레이아웃과 단축키를 갖춘 오프라인 뷰어 UI.
+- **안전한 태스크 삭제**(`acm task delete`, MCP `acm_task_delete`)와 삭제 확인. `진행 중`과 `커밋 대기` 태스크는 삭제할 수 없고, 삭제해도 코드나 커밋은 되돌려지지 않습니다. 중복·빈·오래된 태스크를 알려 주는 정리 제안도 추가했습니다.
+- IDE 뷰어에서 현재 대화나 새 대화로 태스크를 시작하거나 재개합니다.
+- **제거 시 백업**(`.zip` 기본, `.tar.gz`, 폴더)을 로컬이나 Git 브랜치에 저장하고, 다음 `acm init`에서 복원을 제안합니다.
+- MCP 도구가 `rootDir`를 받아 하나의 전역 MCP 설정으로 여러 프로젝트를 다룹니다.
+
+### 변경
+
+- CI 등 비대화형 환경에서 `acm init`, `acm uninstall`, 커밋 명령이 입력을 기다리며 멈추지 않습니다. `uninstall --non-interactive`와 `ACM_NON_INTERACTIVE=1`을 추가했습니다.
+
+### 수정
+
+- Markdown 모드에서 완료 태스크 목록이 50건에서 잘리던 문제를 고쳤습니다.
+- `@clack/prompts`가 설치되지 않은 프로젝트에서 터미널 뷰어가 오류로 종료되던 문제를 고쳤습니다.
+
+## [0.2.0] - 2026-11-25
+
+### 추가
+
+- 내장 `node:sqlite`(Node.js 22.13 이상)를 쓰는 전문 검색 지원 **로컬 SQLite 저장소**. Markdown 저장소도 계속 쓸 수 있습니다.
+- **CLI 명령**: `task`, `pattern`, `adr`, `search`, `id`, `migrate`, `export`, `import`, `compact`, `config`, `stats`(`--json`, `--stdin` 지원).
+- 추가 의존성 없는 stdio **MCP 서버**(`acm mcp`).
+- **`acm sync`**: 별도 Git 브랜치(`acm-memory`)로 클론 간 패턴, ADR, 완료 태스크를 공유하며 비밀 값은 자동으로 가립니다.
+- 기본 언어는 영어이며 한국어를 선택할 수 있습니다(`--lang`, `ACM_LANG`).
+- 방향키·체크박스로 고르는 대화형 설치 화면(저장소 선택 포함).
+- 충돌 없는 짧은 ID(`TSK-XXXXXX`, `P-XXXXXX`, `LOG-XXXXXX`). 기존 숫자 ID도 그대로 동작합니다.
+- 데이터베이스 크기를 관리하는 보존 설정과 `acm compact`.
+- 비파괴 설치·제거: 프로젝트에 이미 있는 `.agents/`, `scripts/`, 훅 파일을 보존합니다.
+
+### 변경
+
+- SQLite 모드에서는 데이터베이스가 유일한 원본이며, Markdown 태스크 파일은 선택 사항입니다(`--markdown-projection`).
+- 인자 없이 `npx agent-context-memory`를 실행하면 `init`이 시작됩니다.
+
+### 보안
+
+- Git 보조 명령을 셸 없이 실행합니다.
+
+## [0.1.2] - 2026-10-26
+
+### 추가
+
+- 에이전트가 ACM 거버넌스 규칙과 템플릿을 수정하지 않도록 하는 안내 규칙.
+
+## [0.1.1] - 2026-10-26
+
+### 변경
+
+- 패키지 메타데이터를 갱신했습니다.
+
+## [0.1.0] - 2026-10-26
+
+### 추가
+
+- 첫 공개 버전. `npx agent-context-memory init`이 에이전트 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, 또는 `--rule-file`로 지정한 파일)에 3계층 메모리 규칙(작업 중 태스크, 장기 패턴·결정 기록, 완료 보관)을 추가합니다.
+- 완료된 태스크를 하나씩 따로 커밋하고 보관하는 태스크 단위 작업 흐름.
+- Git 프로젝트의 `.gitignore` 항목 자동 추가.
+- ACM 파일만 지우고 사용자가 수정한 파일은 남기는 제거 기능.
+
+[0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/rockbeider/agent-context-memory/releases/tag/v0.1.0
