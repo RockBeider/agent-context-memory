@@ -716,13 +716,131 @@ function isDirectoryPattern(pattern) {
   }
 }
 
+// 커밋 scope 분류: 파일별로 위에서부터 처음 일치하는 규칙 하나만 적용한다(경로 세그먼트 기준).
+const RULE_FILE_NAMES = new Set([
+  'agents.md',
+  'claude.md',
+  'claude.local.md',
+  'gemini.md',
+  '.clinerules',
+  '.cursorrules',
+  '.windsurfrules',
+  'acm_governance.md',
+]);
+const DOC_FILE_RE = /^(readme|changelog|contributing|license)([.-].*)?$/;
+const CONFIG_FILE_RE = /^(package(-lock)?\.json|tsconfig([.-].*)?\.json)$/;
+const SCOPE_TOKEN_RE = /[^a-z0-9-]/g;
+
+// 다수결 동률 시 우선순위(앞쪽 우선). 확장 디렉터리 scope(예: vscode)는 'extension' 슬롯 순위를 따른다.
+const COMMIT_SCOPE_PRIORITY = [
+  'task',
+  'memory',
+  'rules',
+  'viewer',
+  'extension',
+  'ci',
+  'scripts',
+  'docs',
+  'config',
+  'ui',
+  'components',
+  'tests',
+];
+// 보조 scope: 다른 scope가 하나도 없을 때만 집계한다.
+const SUPPORTING_COMMIT_SCOPES = new Set(['tests']);
+
+function normalizeScopePath(filePath, subdirPrefix) {
+  let p = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  const prefix = String(subdirPrefix || '').replace(/\\/g, '/').replace(/^\.\/|\/+$/g, '');
+  if (prefix && p.startsWith(`${prefix}/`)) {
+    p = p.slice(prefix.length + 1);
+  }
+  return p;
+}
+
+/**
+ * 단일 파일 경로를 커밋 scope로 분류한다. 일치 규칙이 없으면 빈 문자열을 반환한다.
+ * @returns {{ scope: string, slot: string }}
+ */
+function classifyCommitScopeFile(filePath, subdirPrefix) {
+  const p = normalizeScopePath(filePath, subdirPrefix);
+  const none = { scope: '', slot: '' };
+  if (!p) return none;
+  const segs = p.split('/').filter(Boolean);
+  const base = (segs[segs.length - 1] || '').toLowerCase();
+  const dirs = segs.slice(0, -1).map((s) => s.toLowerCase());
+  const hit = (scope) => ({ scope, slot: scope });
+
+  if (p.startsWith('.agents/acm/task/') || p.startsWith('.agents/task/')) return hit('task');
+  if (p.startsWith('.agents/acm/memory/') || p.startsWith('.agents/memory/')) return hit('memory');
+  if (RULE_FILE_NAMES.has(base) || dirs.includes('rules')) return hit('rules');
+  if (dirs.includes('viewer') || dirs.includes('viewer-src')) return hit('viewer');
+  if (dirs[0] === 'extensions') {
+    const name = dirs.length >= 2 ? dirs[1].replace(SCOPE_TOKEN_RE, '') : '';
+    return { scope: name || 'extensions', slot: 'extension' };
+  }
+  if (dirs[0] === '.github') return hit('ci');
+  if (dirs.includes('scripts') || dirs[0] === 'bin') return hit('scripts');
+  if (dirs.includes('docs') || DOC_FILE_RE.test(base)) return hit('docs');
+  if (CONFIG_FILE_RE.test(base) || /\.config\.[a-z0-9]+$/.test(base)) return hit('config');
+  if (dirs.includes('ui') || dirs.includes('styles') || /\.(css|scss|sass|less)$/.test(base)) return hit('ui');
+  if (dirs.includes('components')) return hit('components');
+  if (
+    dirs.includes('tests') ||
+    dirs.includes('test') ||
+    dirs.includes('__tests__') ||
+    /\.(test|spec)\.[a-z0-9]+$/.test(base)
+  ) {
+    return hit('tests');
+  }
+  return none;
+}
+
+/**
+ * 변경 파일 목록에서 커밋 scope를 추론한다: 파일별 분류 후 다수결, 동률은 COMMIT_SCOPE_PRIORITY 순.
+ * @param {string[]} filePaths git 최상위 기준(또는 ACM 루트 기준) 경로 목록
+ * @param {{ subdirPrefix?: string }} [options] 모노레포 하위 프로젝트 접두사(제거 후 판정)
+ * @returns {string} scope (일치 규칙이 없으면 '')
+ */
+function inferCommitScope(filePaths, options = {}) {
+  const subdirPrefix = options.subdirPrefix || '';
+  const tally = new Map();
+  for (const fp of filePaths || []) {
+    const { scope, slot } = classifyCommitScopeFile(fp, subdirPrefix);
+    if (!scope) continue;
+    const entry = tally.get(scope) || { count: 0, slot };
+    entry.count += 1;
+    tally.set(scope, entry);
+  }
+  const hasPrimary = [...tally.values()].some((e) => !SUPPORTING_COMMIT_SCOPES.has(e.slot));
+  const rank = (slot) => {
+    const idx = COMMIT_SCOPE_PRIORITY.indexOf(slot);
+    return idx === -1 ? COMMIT_SCOPE_PRIORITY.length : idx;
+  };
+
+  let best = '';
+  let bestEntry = null;
+  for (const [scope, entry] of tally) {
+    if (hasPrimary && SUPPORTING_COMMIT_SCOPES.has(entry.slot)) continue;
+    if (
+      !bestEntry ||
+      entry.count > bestEntry.count ||
+      (entry.count === bestEntry.count && rank(entry.slot) < rank(bestEntry.slot)) ||
+      (entry.count === bestEntry.count && rank(entry.slot) === rank(bestEntry.slot) && scope < best)
+    ) {
+      best = scope;
+      bestEntry = entry;
+    }
+  }
+  return best;
+}
+
 /**
  * 6. Builds Conventional Commit header and body.
  */
 function buildCommitMessage(task, files) {
   const title = task.title;
   let type = 'feat';
-  let scope = '';
 
   if (/perf|optimiz|cach|speed|latency|benchmark|성능|최적화|프로파일링|캐싱|속도/i.test(title)) {
     type = 'perf';
@@ -736,24 +854,10 @@ function buildCommitMessage(task, files) {
     type = 'chore';
   }
 
-  const filePaths = files.map((f) => f.file);
-  if (filePaths.some((p) => p.includes('rules/') || p.includes('GEMINI.md') || p.includes('AGENTS.md') || p.includes('README'))) {
-    scope = 'rules';
-  } else if (filePaths.some((p) => p.startsWith('.agents/acm/task/') || p.startsWith('.agents/task/'))) {
-    scope = 'task';
-  } else if (filePaths.some((p) => p.startsWith('.agents/acm/memory/') || p.startsWith('.agents/memory/'))) {
-    scope = 'memory';
-  } else if (filePaths.some((p) => p.includes('scripts/') || p.includes('.agents/acm/scripts/') || p.includes('.agents/scripts/'))) {
-    scope = 'scripts';
-  } else if (filePaths.some((p) => p.includes('docs/'))) {
-    scope = 'docs';
-  } else if (filePaths.some((p) => p.includes('package.json') || p.includes('tsconfig') || p.includes('.config'))) {
-    scope = 'config';
-  } else if (filePaths.some((p) => p.includes('ui') || p.includes('styles') || p.includes('.css'))) {
-    scope = 'ui';
-  } else if (filePaths.some((p) => p.includes('components/'))) {
-    scope = 'components';
-  }
+  const scope = inferCommitScope(
+    files.map((f) => f.file),
+    { subdirPrefix: GIT_SUBDIR_PREFIX }
+  );
 
   const prefix = scope ? `${type}(${scope})` : type;
   const taskPrefix = task.tskId ? `[${task.tskId}] ` : task.taskNum ? `[Task #${task.taskNum}] ` : '';
@@ -2204,6 +2308,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  inferCommitScope,
   normalizeCustomCommitMessage,
   previewTaskCommit,
   executeTaskCommit,
