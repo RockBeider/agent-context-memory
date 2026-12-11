@@ -22,8 +22,16 @@ const {
   isExternalDbPath,
 } = require('../storage/config.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('../storage/markdown-bridge.cjs');
-const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
+const {
+  normalizeTaskStatus,
+  toDisplayStatus,
+  parseCodeNumber,
+  normalizePushState,
+  isTaskPushPending,
+  toTaskDisplayStatus,
+} = require('../storage/id-utils.cjs');
 const { checkGitEnvironment, resolveCommitUrlTemplate } = require('../check-git.cjs');
+const { reconcilePushState } = require('../push-state.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
   isTaskDeletable,
@@ -52,10 +60,29 @@ const { resolveLanguage, createTranslator } = require('../i18n.cjs');
 const { previewTaskCommit, executeTaskCommit } = require('../group-status.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
-const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'paused', 'done'];
+// 'unpushed': 커밋 완료(done)지만 원격 반영이 확인되지 않은 태스크(표시 전용 파생 상태)
+const ALLOWED_TASK_FILTERS = ['all', 'active', 'todo', 'in_progress', 'ready', 'unpushed', 'paused', 'done'];
 const ALLOWED_VIEWER_SCOPES = ['project', 'global', 'all', 'all_projects'];
 const WRITABLE_TASK_STATUSES = ['todo', 'in_progress', 'paused', 'ready'];
-const TASK_STATUS_SORT_ORDER = { in_progress: 0, ready: 1, todo: 2, paused: 3, done: 4 };
+const TASK_STATUS_SORT_ORDER = { in_progress: 0, ready: 1, unpushed: 1.5, todo: 2, paused: 3, done: 4 };
+
+/**
+ * 뷰어 정렬·필터용 상태 키. 푸시 대기 done은 'unpushed'로 구분한다.
+ */
+function viewerTaskStatusKey(task) {
+  return isTaskPushPending(task) ? 'unpushed' : normalizeTaskStatus(task && task.status);
+}
+
+/**
+ * 뷰어 조회 경로에서 푸시 대기 태스크의 원격 반영 여부를 조정한다(실패해도 조회를 깨뜨리지 않음).
+ */
+function safeReconcilePushState(rootDir, store, lang) {
+  try {
+    return reconcilePushState(rootDir, store, { lang });
+  } catch (_) {
+    return null;
+  }
+}
 
 function normalizeViewerScope(rawScope, lang = 'en') {
   if (rawScope === undefined || rawScope === null || String(rawScope).trim() === '') {
@@ -126,8 +153,8 @@ function compareViewerTieBreakDesc(a, b, prefix = '') {
  * Sorts viewer tasks by status priority (matching TASK_GROUP_ORDER) and newest-first timestamps.
  */
 function compareViewerTasks(a, b) {
-  const sa = normalizeTaskStatus(a && a.status);
-  const sb = normalizeTaskStatus(b && b.status);
+  const sa = viewerTaskStatusKey(a);
+  const sb = viewerTaskStatusKey(b);
   const oa = Object.prototype.hasOwnProperty.call(TASK_STATUS_SORT_ORDER, sa)
     ? TASK_STATUS_SORT_ORDER[sa]
     : 99;
@@ -138,11 +165,11 @@ function compareViewerTasks(a, b) {
 
   // For done tasks, prioritize completedAt so batch-migrated historical tasks retain completion order.
   const ta =
-    sa === 'done'
+    sa === 'done' || sa === 'unpushed'
       ? parseTimestampMs((a && (a.completedAt || a.updatedAt || a.createdAt)) || '')
       : parseTimestampMs((a && (a.updatedAt || a.createdAt)) || '');
   const tb =
-    sb === 'done'
+    sb === 'done' || sb === 'unpushed'
       ? parseTimestampMs((b && (b.completedAt || b.updatedAt || b.createdAt)) || '')
       : parseTimestampMs((b && (b.updatedAt || b.createdAt)) || '');
   if (tb !== ta) return tb - ta;
@@ -247,10 +274,12 @@ function buildTaskHierarchyContext(tasks = []) {
       ready: 0,
       todo: 0,
       paused: 0,
+      pushPending: 0,
       allDone: false,
     };
     for (const c of children) {
       const st = normalizeTaskStatus(c.status);
+      if (isTaskPushPending(c)) summary.pushPending += 1;
       if (st === 'done') summary.done += 1;
       else if (st === 'in_progress') summary.inProgress += 1;
       else if (st === 'ready') summary.ready += 1;
@@ -294,7 +323,7 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       code: record.code || '',
       title: record.title || '',
       status,
-      statusLabel: toDisplayStatus(status, lang),
+      statusLabel: toTaskDisplayStatus(record, lang),
       purpose: record.purpose || '',
       results: Array.isArray(record.results) ? record.results : [],
       targets: Array.isArray(record.targets) ? record.targets : [],
@@ -308,6 +337,12 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       leaseOwner: record.leaseOwner || null,
       leaseExpiresAt: record.leaseExpiresAt || null,
       commitSha: record.commitSha || null,
+      // 원격 반영 상태: 'pending'(커밋 완료·푸시 대기) | 'pushed' | null(해당 없음·레거시 완료)
+      pushState: normalizePushState(record.pushState),
+      pushedAt: record.pushedAt || null,
+      pushPending: isTaskPushPending(record),
+      // 푸시 대기 커밋은 원격에 아직 없어 링크가 404가 되므로 링크 대상에서 제외한다.
+      commitLinkable: Boolean(record.commitSha) && !isTaskPushPending(record),
       completedAt: record.completedAt || null,
       archivedAt: record.archivedAt || null,
       createdAt: record.createdAt || null,
@@ -569,7 +604,10 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
   let resolvedProvider = (config.storage && config.storage.provider) || 'markdown';
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
+    if (git.isRepo) safeReconcilePushState(resolvedRoot, store, effLang);
     const stats = store.getStats();
+    const pushPendingCount =
+      typeof store.listPushPendingTasks === 'function' ? store.listPushPendingTasks().length : 0;
     const visibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
     const cleanupSuggestions = detectTaskCleanupSuggestions(visibleTasks, { lang: effLang });
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
@@ -681,6 +719,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
           active: Number(stats.tasks && stats.tasks.active) || 0,
           ready: Number(stats.tasks && stats.tasks.ready) || 0,
           done: Number(stats.tasks && stats.tasks.done) || 0,
+          // done 중 원격 반영이 확인되지 않은(커밋 완료·푸시 대기) 건수
+          pushPending: pushPendingCount,
           archived: taskArchived,
           visible: Math.max(0, taskTotal - taskArchived),
         },
@@ -746,6 +786,7 @@ function listViewerItems(
     let sources = null;
 
     if (normTab === 'tasks') {
+      safeReconcilePushState(resolvedRoot, store, effLang);
       const allVisible = store
         .listTasks({ includeDone: true, includeArchived: false })
         .filter((item) => item && !item.archivedAt && !item.deletedAt);
@@ -755,7 +796,7 @@ function listViewerItems(
       if (normStatus === 'active') {
         const activeGroupParents = new Set();
         for (const item of allVisible) {
-          if (normalizeTaskStatus(item.status) !== 'done') {
+          if (viewerTaskStatusKey(item) !== 'done') {
             if (hierarchyCtx.childrenByParentUid.has(item.uid)) {
               activeGroupParents.add(item.uid);
             }
@@ -766,19 +807,20 @@ function listViewerItems(
         }
         raw = allVisible
           .filter((item) => {
-            const st = normalizeTaskStatus(item.status);
+            // 푸시 대기(커밋 완료) 태스크는 아직 끝나지 않은 작업으로 보고 active에 포함한다.
+            const st = viewerTaskStatusKey(item);
             if (st !== 'done') return true;
             if (activeGroupParents.has(item.uid)) return true;
             if (item.parentUid && activeGroupParents.has(item.parentUid)) return true;
             return false;
           })
           .map((item) =>
-            normalizeTaskStatus(item.status) === 'done'
+            viewerTaskStatusKey(item) === 'done'
               ? { ...item, isGroupContext: true }
               : item
           );
       } else if (normStatus !== 'all') {
-        raw = allVisible.filter((item) => normalizeTaskStatus(item.status) === normStatus);
+        raw = allVisible.filter((item) => viewerTaskStatusKey(item) === normStatus);
       }
       items = raw
         .map((item) => normalizeRecordForViewer('task', item, effLang, null, hierarchyCtx))
@@ -1006,7 +1048,8 @@ function buildViewerTaskDetail(store, task, effLang) {
         code: parentRec.code,
         title: parentRec.title,
         status: pStatus,
-        statusLabel: toDisplayStatus(pStatus, effLang),
+        statusLabel: toTaskDisplayStatus(parentRec, effLang),
+        pushPending: isTaskPushPending(parentRec),
       };
       if (!dto.parentCode) dto.parentCode = parentRec.code;
       if (!dto.parentTitle) dto.parentTitle = parentRec.title;

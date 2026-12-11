@@ -289,7 +289,7 @@ It offers to save a `.zip` backup of your notes first and preserves your externa
 
 | Term | Plain-English Meaning |
 | :--- | :--- |
-| **Task** | A "to-do card" tracking what you are currently building (`Todo` -> `In Progress` -> `Ready` -> `Done`). |
+| **Task** | A "to-do card" tracking what you are currently building (`Todo` -> `In Progress` -> `Ready` -> `Committed` (awaiting push) -> `Done`). |
 | **Pattern** | A "troubleshooting recipe" saved so your AI remembers how you fixed a tricky problem next time (project-local or `Global` across all projects). |
 | **ADR** | A short "big decision note" explaining why you chose a certain design or tool for your project. |
 | **Shadow Mirror** | An automatic safety snapshot stored outside your project folder (`~/.acm/mirrors/`) so your memory survives accidental folder deletion. |
@@ -542,9 +542,14 @@ flowchart TD
   Ready --> GitCheck{"Git Available?"}
   GitCheck -- "Yes" --> Commit["acm commit (Conflict Check + Per-Task Commit + SHA)"]
   GitCheck -- "No" --> NonGit["Report Results & Archive After User Approval"]
-  Commit --> Done["[x] Done (L3 Archive + Commit SHA)"]
+  Commit --> RemoteCheck{"Remote configured?"}
+  RemoteCheck -- "Yes" --> Committed["[Committed] Awaiting push"]
+  Committed -- "Auto-checked by acm status / viewer after git push" --> Done["[x] Done (L3 Archive + Commit SHA link)"]
+  RemoteCheck -- "No" --> Done
   NonGit --> Done
 ```
+
+> **Committed vs. Done**: in a repository with a remote, a task committed with `acm commit` is first shown as `Committed` (awaiting push). Once the commit reaches a remote-tracking branch, the next `acm status`, MCP `acm_status`, or viewer refresh marks it `Done` and the viewer starts linking its commit SHA to the remote commit page (unpushed links would return 404, so they are not linked). The check uses local remote-tracking refs without network access, and if a rebase or amend changes the SHA, ACM finds the commit by the `[TSK-XXXXXX]` tag in its subject and updates the SHA. For a squash without the tag, run `acm task pushed <code>`. The stored status stays `done`, so older ACM versions remain compatible.
 
 <br/>
 
@@ -943,6 +948,8 @@ npx agent-context-memory task update K7M2 --status=ready \
   --result="Added PKCE verifier and callback verification" \
   --target="src/auth/oauth.js"
 npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task list --status=unpushed   # committed tasks awaiting push
+npx agent-context-memory task pushed K7M2              # mark the push as confirmed manually
 npx agent-context-memory task delete K7M2 --yes
 npx agent-context-memory task lease K7M2 --owner=agent-1 --ttl=600
 npx agent-context-memory task lease K7M2 --owner=agent-1 --release

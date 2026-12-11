@@ -25,7 +25,7 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-preact';
-import { buildCommitUrl, copyToClipboard, fmt, getStatusTone } from '../utils.js';
+import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 /**
@@ -106,7 +106,7 @@ export function DetailPane({
     !isExternalSource &&
     item.kind === 'task' &&
     !['in_progress', 'ready'].includes(item.status);
-  const tone = getStatusTone(item.status);
+  const tone = getStatusTone(item.kind === 'task' ? getTaskViewStatus(item) : item.status);
   const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
@@ -176,8 +176,11 @@ export function DetailPane({
   if (item.commitSha) {
     const shortSha = item.commitSha.slice(0, 7);
     // 현재 프로젝트 레코드만 링크한다(글로벌·미러 레코드는 다른 저장소의 커밋일 수 있음).
+    // 푸시 대기 커밋은 원격에 아직 없어 404가 되므로 원격 반영이 확인된 뒤에만 링크한다.
     const commitUrl =
-      !isExternalSource && canOpenCommitLink ? buildCommitUrl(commitUrlTemplate, item.commitSha) : null;
+      !isExternalSource && canOpenCommitLink && item.commitLinkable !== false
+        ? buildCommitUrl(commitUrlTemplate, item.commitSha)
+        : null;
     const v = commitUrl ? (
       <a
         class="prop-link"
@@ -197,6 +200,11 @@ export function DetailPane({
       shortSha
     );
     props.push({ k: copy.commitSha, v });
+    if (item.kind === 'task' && item.pushPending) {
+      props.push({ k: copy.pushStateLabel || 'Push', v: copy.pushPendingValue || 'Awaiting push' });
+    } else if (item.kind === 'task' && item.pushedAt) {
+      props.push({ k: copy.pushStateLabel || 'Push', v: String(item.pushedAt).slice(0, 10) });
+    }
   }
   if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
@@ -326,7 +334,7 @@ export function DetailPane({
                   <ArrowUpRight size={13} class="icon" />
                   <span class="code-chip">{item.parentTask.code}</span>
                   <span class="parent-breadcrumb-title">{item.parentTask.title}</span>
-                  <span class={`status-pill tone-${getStatusTone(item.parentTask.status)}`}>
+                  <span class={`status-pill tone-${getStatusTone(getTaskViewStatus(item.parentTask))}`}>
                     {item.parentTask.statusLabel || item.parentTask.status}
                   </span>
                 </button>
@@ -460,7 +468,7 @@ export function DetailPane({
                   </div>
                   <div class="subtask-list">
                     {subtasks.map((sub, idx) => {
-                      const subTone = getStatusTone(sub.status);
+                      const subTone = getStatusTone(getTaskViewStatus(sub));
                       return (
                         <button
                           key={sub.uid}

@@ -344,6 +344,23 @@ function compareTimestamp(a, b) {
  * Merges local and remote record arrays structurally by UID (LWW on updatedAt)
  * and resolves rare code collisions deterministically by issuing non-colliding short-ids.
  */
+/**
+ * 태스크 LWW 병합 결과에 원격 반영(push) 상태를 단조 증가 규칙으로 보정한다.
+ * 같은 커밋 완료 태스크에서 한쪽이 'pushed'를 확인했다면, 승자가 'pending'이거나 값이 없어도 'pushed'를 유지한다.
+ * (푸시 확인은 되돌릴 수 없는 사실이므로 이전 버전 클라이언트가 필드를 누락해도 확인 결과를 잃지 않는다.)
+ */
+function preferPushedTaskState(winner, other) {
+  if (!winner || !other) return winner;
+  if (String(winner.status || '') !== 'done' || String(other.status || '') !== 'done') return winner;
+  if (winner.pushState === 'pushed' || other.pushState !== 'pushed') return winner;
+  return {
+    ...winner,
+    pushState: 'pushed',
+    pushedAt: other.pushedAt || winner.pushedAt || null,
+    commitSha: other.commitSha || winner.commitSha || null,
+  };
+}
+
 function mergeRecordSet(localRecords = [], remoteRecords = [], prefix) {
   const localMap = new Map();
   for (const r of localRecords) {
@@ -368,21 +385,22 @@ function mergeRecordSet(localRecords = [], remoteRecords = [], prefix) {
       pulledCount += 1;
       merged.push({ ...rem, provenance: rem.provenance || 'shared' });
     } else {
+      const fix = prefix === 'TSK' ? preferPushedTaskState : (winner) => winner;
       const cmp = compareTimestamp(rem.updatedAt, loc.updatedAt);
       if (cmp > 0) {
         pulledCount += 1;
-        merged.push({ ...rem, provenance: rem.provenance || 'shared' });
+        merged.push(fix({ ...rem, provenance: rem.provenance || 'shared' }, loc));
       } else if (cmp < 0) {
-        merged.push(loc);
+        merged.push(fix(loc, rem));
       } else {
         // Tie-break deterministically
         const remKey = `${rem.deletedAt ? '1' : '0'}:${rem.version || 1}:${JSON.stringify(rem)}`;
         const locKey = `${loc.deletedAt ? '1' : '0'}:${loc.version || 1}:${JSON.stringify(loc)}`;
         if (remKey > locKey) {
           pulledCount += 1;
-          merged.push(rem);
+          merged.push(fix(rem, loc));
         } else {
-          merged.push(loc);
+          merged.push(fix(loc, rem));
         }
       }
     }

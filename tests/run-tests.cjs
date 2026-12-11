@@ -5,8 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 17 suites in parallel
- *   node tests/run-tests.cjs --fast              # Run fast tier suites only (12 suites)
+ *   node tests/run-tests.cjs                     # Run all 18 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (13 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -293,6 +293,21 @@ const SUITES = [
     file: 'tests/commit-scope.test.cjs',
     tier: 'fast',
     matches: ['scripts/acm/group-status.cjs'],
+  },
+  {
+    file: 'tests/push-state.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/push-state.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/id-utils.cjs',
+      'scripts/acm/storage/git-orphan-sync.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+    ],
   },
   {
     file: 'tests/global-search-store.test.cjs',

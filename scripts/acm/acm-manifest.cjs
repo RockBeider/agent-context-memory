@@ -53,6 +53,7 @@ const RUNTIME_RELATIVE_FILES = [
   'locales/ko.cjs',
   'audit-push.cjs',
   'check-git.cjs',
+  'push-state.cjs',
   'group-status.cjs',
   'smart-pull.cjs',
   'rule-composer.cjs',

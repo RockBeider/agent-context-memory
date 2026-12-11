@@ -2,7 +2,7 @@
  * viewer-src/components/RecordList.jsx
  *
  * 좌측 리스트 패널:
- * - Tasks 탭 전용 상태 필터 칩(All/Active/Ready/Done) 및 그룹/목록 보기 전환 토글
+ * - Tasks 탭 전용 상태 필터 칩(All/Active/Ready/Unpushed/Done) 및 그룹/목록 보기 전환 토글
  * - 부모-서브태스크 1단계 아코디언 트리 및 groupName 보조 그룹 표시
  * - 분리형 3줄 스캔 카드(1줄 코드+상태, 2줄 제목, 3줄 그룹·타겟·담당자 요약)
  * - 하단 건수 및 단축키 푸터
@@ -13,6 +13,7 @@ import {
   buildTaskDisplayGroups,
   fmt,
   getStatusTone,
+  getTaskViewStatus,
   isGroupCollapsed,
 } from '../utils.js';
 
@@ -55,7 +56,7 @@ function RecordRow({
   showParentBadge = false,
   hideGroupName = false,
 }) {
-  const tone = getStatusTone(item.status);
+  const tone = getStatusTone(item.kind === 'task' ? getTaskViewStatus(item) : item.status);
   const metaText = formatRecordCardMeta(item, copy, { hideGroupName });
   const pct =
     treeSummary && treeSummary.total > 0
@@ -189,6 +190,7 @@ export function RecordList({
     { id: 'all', label: copy.filterAll },
     { id: 'active', label: copy.filterActive },
     { id: 'ready', label: copy.filterReady },
+    { id: 'unpushed', label: copy.filterUnpushed || 'Committed' },
     { id: 'done', label: copy.filterDone },
   ];
   const patternScopeOptions = [

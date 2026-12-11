@@ -478,6 +478,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     statusUnregistered: '미등록 (task.md 등록 필요)',
     sourceAuto: '자동 분류',
     autoCompleteSqlite: '[자동 이관] {{tskId}} 완료 내역이 SQLite DB{{projMsg}}에 자동 기록되었습니다.',
+    pushPendingHint: '[커밋 완료] {{tskId}}: 원격에 푸시되면 다음 조회(acm status·뷰어) 시 완료로 전환되고 커밋 링크가 연결됩니다.',
+    pushConfirmed: '[푸시 확인] {{tskId}} 커밋({{sha}})이 원격에 반영되어 완료로 전환되었습니다.',
+    pushPendingCompact: '[커밋 완료] 푸시 대기 {{count}}건',
+    pushPendingList: '[커밋 완료] 푸시 대기 {{count}}건: {{codes}} (푸시 후 acm status 또는 뷰어에서 자동 확인, 수동: acm task pushed <code>)',
     autoCompleteSqliteProj: ' 및 task-completed.md 투영',
     autoCompleteSqliteWarn: '[경고] SQLite 완료 태스크 자동 이관 중 예외 발생: {{message}}',
     autoCompleteMd: '[자동 이관] {{tskId}} 완료 내역이 {{file}}에 자동 기록되었습니다.',
@@ -709,6 +713,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskInputRequired: '태스크 입력 객체가 필요합니다.',
     taskTitleRequired: '태스크 제목(title)이 필요합니다.',
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotFoundPush: '푸시 확인 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotDoneForPush: '완료(done) 상태 태스크만 푸시 확인 처리할 수 있습니다: {{code}}',
     taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
     taskDeleteStatusBlocked:
       '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
@@ -776,11 +782,12 @@ ACM 메모리 DB CLI
 사용법: acm task <하위명령> [옵션]
 
 하위명령:
-  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|unpushed|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  pushed <idOrCode> [--sha=<sha>] [--json]   (커밋 완료(푸시 대기) 태스크를 원격 반영 확인 처리)
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -878,6 +885,8 @@ ACM 메모리 DB CLI
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
+    taskPushed: '[푸시 확인] {{code}}: {{title}} (커밋: {{sha}})',
+    taskPushedUnsupported: '푸시 확인 처리는 SQLite 저장소에서만 지원합니다.',
     taskDeleted:
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',

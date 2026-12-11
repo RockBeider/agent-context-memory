@@ -289,7 +289,7 @@ npx agent-context-memory uninstall
 
 | 용어 | 비개발자를 위한 쉬운 뜻 |
 | :--- | :--- |
-| **Task (태스크)** | 지금 진행 중인 일을 적어 두는 **"할 일 카드"** (`대기` -> `진행 중` -> `커밋 대기` -> `완료`) |
+| **Task (태스크)** | 지금 진행 중인 일을 적어 두는 **"할 일 카드"** (`대기` -> `진행 중` -> `커밋 대기` -> `커밋 완료`(푸시 대기) -> `완료`) |
 | **Pattern (패턴)** | 다음에 같은 문제를 또 만나지 않도록 적어 두는 **"해결 노하우 메모"** (프로젝트 전용 또는 모든 프로젝트 공용 `전역` 저장 가능) |
 | **ADR** | "왜 이 방식을 선택했는지" 큰 결정 이유를 남기는 **"설계 메모"** |
 | **섀도 미러 (Shadow Mirror)** | 폴더를 실수로 지워도 복구할 수 있도록 프로젝트 밖에 자동 저장되는 **"안전 복구 사본"** (`~/.acm/mirrors/`) |
@@ -542,9 +542,14 @@ flowchart TD
   Ready --> GitCheck{"Git 사용 가능?"}
   GitCheck -- "예" --> Commit["acm commit (충돌 점검 + 작업별 분리 커밋 + SHA)"]
   GitCheck -- "아니오" --> NonGit["작업 결과 보고 & 사용자 승인 후 아카이브"]
-  Commit --> Done["[x] 완료 (L3 아카이브 + 커밋 SHA)"]
+  Commit --> RemoteCheck{"원격 저장소 있음?"}
+  RemoteCheck -- "예" --> Committed["[커밋 완료] 원격 푸시 대기"]
+  Committed -- "git push 후 acm status / 뷰어 조회 시 자동 확인" --> Done["[x] 완료 (L3 아카이브 + 커밋 SHA 링크)"]
+  RemoteCheck -- "아니오" --> Done
   NonGit --> Done
 ```
+
+> **커밋 완료와 완료**: 원격이 설정된 저장소에서 `acm commit`한 태스크는 먼저 `커밋 완료`(푸시 대기)로 표시됩니다. 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 자동으로 `완료`로 바뀌고, 그때부터 뷰어의 커밋 SHA가 원격 커밋 페이지로 연결됩니다(푸시 전 링크는 404가 되므로 연결하지 않습니다). 네트워크 없이 로컬 원격 추적 ref로 판정하며, rebase·amend로 SHA가 바뀌어도 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 SHA를 갱신합니다. 태그 없이 squash된 경우 `acm task pushed <코드>`로 직접 처리할 수 있습니다. 저장 상태값은 그대로 `done`이므로 이전 버전 ACM과도 호환됩니다.
 
 <br/>
 
@@ -943,6 +948,8 @@ npx agent-context-memory task update K7M2 --status=ready \
   --result="PKCE verifier 및 콜백 검증 구현" \
   --target="src/auth/oauth.js"
 npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task list --status=unpushed   # 커밋 완료(푸시 대기) 태스크
+npx agent-context-memory task pushed K7M2              # 원격 반영을 직접 확인 처리
 npx agent-context-memory task delete K7M2 --yes
 npx agent-context-memory task lease K7M2 --owner=agent-1 --ttl=600
 npx agent-context-memory task lease K7M2 --owner=agent-1 --release

@@ -478,6 +478,10 @@ Examples:
     statusUnregistered: 'Unregistered (Needs task.md entry)',
     sourceAuto: 'Auto-classified',
     autoCompleteSqlite: '[Auto-Archive] {{tskId}} completion recorded in SQLite DB{{projMsg}}.',
+    pushPendingHint: '[Committed] {{tskId}}: once pushed to the remote, the next lookup (acm status / viewer) marks it done and links the commit.',
+    pushConfirmed: '[Push Confirmed] {{tskId}} commit ({{sha}}) reached the remote and is now done.',
+    pushPendingCompact: '[Committed] {{count}} awaiting push',
+    pushPendingList: '[Committed] {{count}} awaiting push: {{codes}} (auto-checked by acm status or the viewer after pushing; manual: acm task pushed <code>)',
     autoCompleteSqliteProj: ' and projected to task-completed.md',
     autoCompleteSqliteWarn: '[Warn] Failed to auto-archive completed task in SQLite: {{message}}',
     autoCompleteMd: '[Auto-Archive] {{tskId}} archived to {{file}}.',
@@ -709,6 +713,8 @@ Examples:
     taskInputRequired: 'Task input object is required.',
     taskTitleRequired: 'Task title is required.',
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
+    taskNotFoundPush: 'Task to mark as pushed not found: {{id}}',
+    taskNotDoneForPush: 'Only completed (done) tasks can be marked as pushed: {{code}}',
     taskNotFoundDelete: 'Task not found for deletion: {{id}}',
     taskDeleteStatusBlocked:
       'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
@@ -776,11 +782,12 @@ Common options:
 Usage: acm task <subcommand> [options]
 
 Subcommands:
-  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|unpushed|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  pushed <idOrCode> [--sha=<sha>] [--json]   (mark a committed (push pending) task as pushed)
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -878,6 +885,8 @@ Options:
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
+    taskPushed: '[Push Confirmed] {{code}}: {{title}} (Commit: {{sha}})',
+    taskPushedUnsupported: 'Marking tasks as pushed is supported only with the SQLite store.',
     taskDeleted:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',

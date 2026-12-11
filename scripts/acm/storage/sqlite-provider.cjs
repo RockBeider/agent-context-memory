@@ -15,6 +15,7 @@ const {
   parseCodeNumber,
   normalizeTaskStatus,
   toDisplayStatus,
+  normalizePushState,
 } = require('./id-utils.cjs');
 const {
   isNodeSqliteAvailable,
@@ -160,6 +161,8 @@ function hydrateTask(row) {
     leaseOwner: row.lease_owner || null,
     leaseExpiresAt: row.lease_expires_at || null,
     commitSha: row.commit_sha || null,
+    pushState: normalizePushState(row.push_state),
+    pushedAt: row.pushed_at || null,
     completedAt: row.completed_at || null,
     archivedAt: row.archived_at || null,
     scope: row.scope || 'local',
@@ -294,6 +297,8 @@ class SqliteProvider {
         lease_owner TEXT DEFAULT NULL,
         lease_expires_at TEXT DEFAULT NULL,
         commit_sha TEXT DEFAULT NULL,
+        push_state TEXT DEFAULT NULL,
+        pushed_at TEXT DEFAULT NULL,
         completed_at TEXT DEFAULT NULL,
         archived_at TEXT DEFAULT NULL,
         scope TEXT NOT NULL DEFAULT 'local',
@@ -407,6 +412,10 @@ class SqliteProvider {
   _migrateSchema() {
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
+    // 커밋 SHA의 원격 반영 여부(NULL: 해당 없음·레거시, 'pending': 푸시 대기, 'pushed': 원격 확인).
+    // 기존 레코드는 채우지 않아 동기화 지문과 레거시 완료 표시를 그대로 유지한다.
+    this._ensureColumn('tasks', 'push_state', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'pushed_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'last_accessed_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -778,6 +787,21 @@ class SqliteProvider {
           : existing
             ? existing.commitSha
             : null;
+      // done이 아니면 푸시 상태는 의미가 없으므로 항상 초기화한다(재오픈 시 잔존 방지).
+      const pushState =
+        status !== 'done'
+          ? null
+          : input.pushState !== undefined
+            ? normalizePushState(input.pushState)
+            : existing
+              ? existing.pushState
+              : null;
+      const pushedAt =
+        pushState !== 'pushed'
+          ? null
+          : input.pushedAt !== undefined && input.pushedAt
+            ? input.pushedAt
+            : (existing && existing.pushedAt) || now;
       const completedAt =
         input.completedAt !== undefined
           ? input.completedAt
@@ -809,9 +833,9 @@ class SqliteProvider {
         .prepare(
           `INSERT INTO tasks (
             uid, code, title, status, purpose, results_json, targets_json,
-            owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, completed_at, archived_at,
-            scope, provenance, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
+            completed_at, archived_at, scope, provenance, created_at, updated_at, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
             code = excluded.code,
             title = excluded.title,
@@ -825,6 +849,8 @@ class SqliteProvider {
             lease_owner = excluded.lease_owner,
             lease_expires_at = excluded.lease_expires_at,
             commit_sha = excluded.commit_sha,
+            push_state = excluded.push_state,
+            pushed_at = excluded.pushed_at,
             completed_at = excluded.completed_at,
             archived_at = excluded.archived_at,
             scope = excluded.scope,
@@ -846,6 +872,8 @@ class SqliteProvider {
           leaseOwner,
           leaseExpiresAt,
           commitSha,
+          pushState,
+          pushedAt,
           completedAt,
           archivedAt,
           scope,
@@ -881,6 +909,8 @@ class SqliteProvider {
           uid: task.uid,
           status: 'done',
           commitSha: sha,
+          // 원격이 있는 Git 커밋 완료만 'pending'으로 기록한다(미지정 시 기존 값 유지).
+          pushState: options.pushState !== undefined ? options.pushState : task.pushState,
           completedAt: now,
           leaseOwner: null,
           leaseExpiresAt: null,
@@ -889,6 +919,46 @@ class SqliteProvider {
         },
         { skipValidation: true }
       );
+    });
+  }
+
+  /**
+   * 원격 반영 확인 대기(push_state='pending') 중인 완료 태스크를 반환한다(아카이브 포함, 삭제 제외).
+   */
+  listPushPendingTasks() {
+    this.open();
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM tasks WHERE status = 'done' AND push_state = 'pending' AND deleted_at IS NULL ORDER BY completed_at ASC"
+      )
+      .all();
+    return rows.map(hydrateTask);
+  }
+
+  /**
+   * 완료 태스크를 원격 반영 확인(pushed) 상태로 전환한다.
+   * rebase·amend 등으로 SHA가 바뀐 경우 options.commitSha로 새 SHA를 함께 기록한다.
+   */
+  markTaskPushed(idOrCode, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    return this._runInTx(() => {
+      const task = this.getTask(idOrCode);
+      if (!task || task.deletedAt) {
+        throw new Error(t('storage.taskNotFoundPush', { id: idOrCode }, lang));
+      }
+      if (normalizeTaskStatus(task.status) !== 'done') {
+        throw new Error(t('storage.taskNotDoneForPush', { code: task.code }, lang));
+      }
+      const now = options.pushedAt || new Date().toISOString();
+      const input = {
+        uid: task.uid,
+        status: 'done',
+        pushState: 'pushed',
+        pushedAt: now,
+        updatedAt: options.updatedAt || now,
+      };
+      if (options.commitSha) input.commitSha = String(options.commitSha).trim();
+      return this.upsertTask(input, { skipValidation: true, lang });
     });
   }
 

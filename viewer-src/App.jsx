@@ -36,7 +36,7 @@ const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
-const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'done'];
+const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
 
 /**
  * 호스트별 설정 저장소(localStorage / VS Code webview state / 미저장)를 읽는다.

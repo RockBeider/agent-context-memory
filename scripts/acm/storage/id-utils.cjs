@@ -481,6 +481,38 @@ function toMarkdownCheckbox(canonical, lang = DEFAULT_LANGUAGE) {
   }
 }
 
+const VALID_PUSH_STATES = new Set(['pending', 'pushed']);
+
+/**
+ * 완료 태스크의 원격 반영 상태를 정규화한다.
+ * 반환: 'pending'(커밋 완료·푸시 대기) | 'pushed'(원격 확인) | null(해당 없음·레거시 완료)
+ */
+function normalizePushState(raw) {
+  if (raw === null || raw === undefined) return null;
+  const lower = String(raw).trim().toLowerCase();
+  return VALID_PUSH_STATES.has(lower) ? lower : null;
+}
+
+/**
+ * 커밋은 됐지만 원격 반영이 확인되지 않은(푸시 대기) 태스크인지 판정한다.
+ * 저장 상태는 done 그대로이며, 표시 계층에서만 "커밋 완료"로 구분한다.
+ */
+function isTaskPushPending(task) {
+  if (!task) return false;
+  return normalizeTaskStatus(task.status) === 'done' && normalizePushState(task.pushState) === 'pending';
+}
+
+/**
+ * 태스크 레코드의 표시용 상태 라벨을 반환한다(푸시 대기 done은 "커밋 완료"/"Committed").
+ */
+function toTaskDisplayStatus(task, lang = DEFAULT_LANGUAGE) {
+  if (isTaskPushPending(task)) {
+    const normLang = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+    return normLang === 'ko' ? '커밋 완료' : 'Committed';
+  }
+  return toDisplayStatus(task ? task.status : null, lang);
+}
+
 module.exports = {
   CROCKFORD_BASE32,
   CROCKFORD_ALPHA,
@@ -506,4 +538,7 @@ module.exports = {
   normalizeTaskStatus,
   toDisplayStatus,
   toMarkdownCheckbox,
+  normalizePushState,
+  isTaskPushPending,
+  toTaskDisplayStatus,
 };

@@ -59,15 +59,25 @@ export async function copyToClipboard(text) {
   }
 }
 
+/**
+ * 표시용 태스크 상태. 커밋 완료(done)지만 원격 반영이 확인되지 않은 태스크는 'unpushed'로 구분한다.
+ */
+export function getTaskViewStatus(item) {
+  if (!item) return 'todo';
+  const s = String(item.status || 'todo').toLowerCase();
+  return s === 'done' && item.pushPending ? 'unpushed' : s;
+}
+
 export function getStatusTone(status) {
   const s = String(status || 'todo').toLowerCase();
   if (s === 'in_progress') return 'info';
   if (s === 'ready') return 'ready';
+  if (s === 'unpushed') return 'committed';
   if (s === 'done' || s === 'active' || s === 'accepted') return 'success';
   return 'neutral';
 }
 
-export const TASK_GROUP_ORDER = ['in_progress', 'ready', 'todo', 'paused', 'done'];
+export const TASK_GROUP_ORDER = ['in_progress', 'ready', 'unpushed', 'todo', 'paused', 'done'];
 
 export function getTaskGroupLabel(status, copy) {
   switch (status) {
@@ -75,6 +85,8 @@ export function getTaskGroupLabel(status, copy) {
       return copy.groupInProgress || 'In Progress';
     case 'ready':
       return copy.groupReady || 'Ready';
+    case 'unpushed':
+      return copy.groupUnpushed || 'Committed (Awaiting Push)';
     case 'todo':
       return copy.groupTodo || 'Todo';
     case 'paused':
@@ -96,7 +108,7 @@ export function groupTasksByStatus(items, copy) {
   }
 
   for (const item of items) {
-    const raw = String(item.status || 'todo').toLowerCase();
+    const raw = getTaskViewStatus(item);
     const key = buckets.has(raw) ? raw : 'todo';
     buckets.get(key).push(item);
   }
@@ -132,7 +144,7 @@ export function getEffectiveGroupStatus(tasks = []) {
   let bestIdx = TASK_GROUP_ORDER.length;
   let bestStatus = 'todo';
   for (const t of tasks) {
-    const st = String((t && t.status) || 'todo').toLowerCase();
+    const st = getTaskViewStatus(t);
     const idx = TASK_GROUP_ORDER.indexOf(st);
     const rank = idx === -1 ? TASK_GROUP_ORDER.length - 1 : idx;
     if (rank < bestIdx) {
@@ -255,7 +267,7 @@ export function buildTaskDisplayGroups(
       });
       continue;
     }
-    const rawStatus = String(item.status || 'todo').toLowerCase();
+    const rawStatus = getTaskViewStatus(item);
     entries.push({
       type: 'task',
       key: item.uid,

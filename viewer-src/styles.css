@@ -29,6 +29,10 @@
   --tone-ready-bg: #dcfce7;
   --tone-ready-dot: #16a34a;
 
+  --tone-committed-fg: #6d28d9;
+  --tone-committed-bg: #ede9fe;
+  --tone-committed-dot: #7c3aed;
+
   --tone-warn-fg: #92400e;
   --tone-warn-bg: #fffbeb;
   --tone-warn-dot: #d97706;
@@ -81,6 +85,10 @@
   --tone-ready-fg: #86efac;
   --tone-ready-bg: rgba(34, 197, 94, 0.18);
   --tone-ready-dot: #4ade80;
+
+  --tone-committed-fg: #c4b5fd;
+  --tone-committed-bg: rgba(139, 92, 246, 0.18);
+  --tone-committed-dot: #a78bfa;
 
   --tone-warn-fg: #fcd34d;
   --tone-warn-bg: rgba(245, 158, 11, 0.14);
@@ -1288,6 +1296,8 @@ button, input, select, textarea {
 .status-dot.tone-info { background: var(--tone-info-dot); }
 .status-pill.tone-ready { background: var(--tone-ready-bg); color: var(--tone-ready-fg); }
 .status-dot.tone-ready { background: var(--tone-ready-dot); }
+.status-pill.tone-committed { background: var(--tone-committed-bg); color: var(--tone-committed-fg); }
+.status-dot.tone-committed { background: var(--tone-committed-dot); }
 .status-pill.tone-warn { background: var(--tone-warn-bg); color: var(--tone-warn-fg); }
 .status-dot.tone-warn { background: var(--tone-warn-dot); }
 .status-pill.tone-success { background: var(--tone-success-bg); color: var(--tone-success-fg); }

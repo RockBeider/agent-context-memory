@@ -808,6 +808,137 @@ function resolveCommitUrlTemplate(rootDir = process.cwd()) {
   return value;
 }
 
+/**
+ * 저장소에 원격(remote)이 하나라도 설정되어 있는지 판정한다.
+ * FS로 `.git/config`의 `[remote "..."]` 섹션을 확인하고, include 등 복잡 설정이면 `git remote`로 폴백한다.
+ */
+function hasGitRemote(rootDir = process.cwd()) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  const dirs = process.env.GIT_DIR ? null : resolveGitDirsFast(resolvedRoot);
+  if (dirs) {
+    let raw = null;
+    try {
+      raw = fs.readFileSync(path.join(dirs.commonDir, 'config'), 'utf-8');
+    } catch (_) {
+      raw = null;
+    }
+    if (raw !== null && !/^\s*\[(?:include|includeif)\b/im.test(raw)) {
+      return /^\s*\[\s*remote\s+"[^"]+"\s*\]/im.test(raw);
+    }
+  }
+  return Boolean(runGitQuiet(resolvedRoot, ['remote']));
+}
+
+/**
+ * 원격 추적 ref(`refs/remotes/**`, `packed-refs`)의 경로·mtime 지문을 계산한다.
+ * `git push`/`git fetch`는 원격 추적 ref를 갱신하므로, 지문이 같으면 푸시 판정 결과도 같다고 본다.
+ * 판별 불가(GIT_DIR 지정·저장소 아님)는 null.
+ */
+function computeRemoteRefsFingerprint(rootDir = process.cwd()) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  if (process.env.GIT_DIR) return null;
+  const dirs = resolveGitDirsFast(resolvedRoot);
+  if (!dirs) return null;
+  const parts = [`packed:${statMtimeKey(path.join(dirs.commonDir, 'packed-refs'))}`];
+  const baseDir = path.join(dirs.commonDir, 'refs', 'remotes');
+  const walk = (dir, rel, depth) => {
+    if (depth > 8) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+    for (const ent of entries) {
+      const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+      const childPath = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(childPath, childRel, depth + 1);
+      } else if (ent.isFile()) {
+        parts.push(`${childRel}:${statMtimeKey(childPath)}`);
+      }
+    }
+  };
+  walk(baseDir, '', 0);
+  parts.sort();
+  return parts.join('|');
+}
+
+const PUSH_SCAN_MAX_COMMITS = 20000;
+const TAG_MATCH_TOLERANCE_MS = 10 * 60 * 1000;
+
+/**
+ * 원격 추적 ref에서 도달 가능한 커밋 중 푸시 대기 태스크의 커밋을 찾는다(네트워크 미사용, git 1~2회 호출).
+ * 1) 저장된 commitSha와 일치(접두 일치 포함)하는 커밋 → matchedBy: 'sha'
+ * 2) 없으면 커밋 제목의 `[TSK-XXXXXX]` 태그로 가장 최근 커밋을 찾음(rebase·amend·squash 대응) → matchedBy: 'tag'
+ * 반환: { ok, results: [{ uid, code, commitSha, matchedBy }] }. 원격 추적 ref가 없으면 ok=true, 빈 결과.
+ */
+function findPushedCommits(rootDir = process.cwd(), pendingTasks = []) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  const tasks = (Array.isArray(pendingTasks) ? pendingTasks : []).filter((tItem) => tItem && tItem.code);
+  if (tasks.length === 0) return { ok: true, results: [] };
+
+  // 원격 추적 ref가 없으면 `git log --remotes`가 HEAD로 대체되므로 먼저 존재를 확인한다.
+  const hasRemoteRefs = runGitQuiet(resolvedRoot, [
+    'for-each-ref',
+    '--count=1',
+    '--format=%(refname)',
+    'refs/remotes',
+  ]);
+  if (!hasRemoteRefs) return { ok: true, results: [] };
+
+  let sinceMs = Infinity;
+  for (const tItem of tasks) {
+    const ms = Date.parse(tItem.completedAt || '');
+    if (Number.isFinite(ms)) sinceMs = Math.min(sinceMs, ms);
+  }
+  const args = ['log', '--remotes', `--max-count=${PUSH_SCAN_MAX_COMMITS}`, '--format=%H%x09%ct%x09%s'];
+  if (Number.isFinite(sinceMs)) {
+    // 커밋(committer) 시각은 완료 기록 직전이므로 시계 오차를 고려해 하루 여유를 둔다.
+    args.push(`--since=${new Date(sinceMs - 24 * 60 * 60 * 1000).toISOString()}`);
+  }
+  const res = spawnSync(resolveGitExecutable(), args, {
+    cwd: resolvedRoot,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.error || res.status !== 0) return { ok: false, results: [] };
+
+  const commits = [];
+  for (const line of String(res.stdout || '').split(/\r?\n/)) {
+    if (!line) continue;
+    const [rawSha, rawTime, ...rest] = line.split('\t');
+    const sha = String(rawSha || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
+    commits.push({ sha, timeMs: (Number(rawTime) || 0) * 1000, subject: rest.join('\t') });
+  }
+
+  const results = [];
+  for (const tItem of tasks) {
+    const stored = String(tItem.commitSha || '').trim().toLowerCase();
+    let found = null;
+    if (/^[0-9a-f]{7,64}$/.test(stored)) {
+      const hit = commits.find((c) => c.sha.startsWith(stored));
+      if (hit) found = { commitSha: hit.sha, matchedBy: 'sha' };
+    }
+    if (!found) {
+      const tag = `[${String(tItem.code).trim().toUpperCase()}]`;
+      // git log는 최신 커밋부터 출력하므로 첫 일치가 가장 최근 커밋이다.
+      // 같은 태스크의 이전(이미 푸시된) 커밋을 오인하지 않도록 완료 기록 이후(허용 오차 10분)에 만들어진 커밋만 인정한다.
+      // rebase·amend·squash merge는 committer 시각을 갱신하므로 이 조건을 만족한다.
+      const doneMs = Date.parse(tItem.completedAt || '');
+      const minMs = Number.isFinite(doneMs) ? doneMs - TAG_MATCH_TOLERANCE_MS : -Infinity;
+      const hit = commits.find((c) => c.timeMs >= minMs && c.subject.toUpperCase().includes(tag));
+      if (hit) found = { commitSha: hit.sha, matchedBy: 'tag' };
+    }
+    if (found) results.push({ uid: tItem.uid, code: tItem.code, ...found });
+  }
+  return { ok: true, results };
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const { lang } = parseLangFlag(args);
@@ -834,4 +965,7 @@ module.exports = {
   printGitNotice,
   toCommitUrlTemplate,
   resolveCommitUrlTemplate,
+  hasGitRemote,
+  computeRemoteRefsFingerprint,
+  findPushedCommits,
 };

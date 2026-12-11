@@ -590,10 +590,12 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           list = (snap.tabs && snap.tabs[tab]) || [];
         }
         if (tab === 'tasks' && statusFilter !== 'all') {
+          // 커밋 완료(푸시 대기) 태스크는 'unpushed'로 구분해 active에 포함하고 done 필터에서 제외한다.
+          const viewStatus = (x) => (x && x.status === 'done' && x.pushPending ? 'unpushed' : x && x.status);
           if (statusFilter === 'active') {
             const activeParents = new Set();
             for (const x of list) {
-              if (x && x.status !== 'done') {
+              if (x && viewStatus(x) !== 'done') {
                 if (x.subtaskSummary && x.subtaskSummary.total > 0) activeParents.add(x.uid);
                 if (x.parentUid) activeParents.add(x.parentUid);
               }
@@ -601,12 +603,12 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             list = list
               .filter((x) => {
                 if (!x) return false;
-                if (x.status !== 'done') return true;
+                if (viewStatus(x) !== 'done') return true;
                 return activeParents.has(x.uid) || (x.parentUid && activeParents.has(x.parentUid));
               })
-              .map((x) => (x.status === 'done' ? { ...x, isGroupContext: true } : x));
+              .map((x) => (viewStatus(x) === 'done' ? { ...x, isGroupContext: true } : x));
           } else {
-            list = list.filter((x) => x.status === statusFilter);
+            list = list.filter((x) => viewStatus(x) === statusFilter);
           }
         }
         return { items: list, total: list.length };

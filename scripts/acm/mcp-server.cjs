@@ -33,6 +33,7 @@ const {
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
+const { reconcilePushState } = require('./push-state.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -85,7 +86,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, Git availability, and sync metadata.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1398,12 +1399,28 @@ function executeToolCall(name, rawArgs, ctx) {
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
         const gitEnv = checkGitEnvironment(effectiveRootDir, { requireVersion: false });
+        // 커밋 완료(푸시 대기) 태스크의 원격 반영을 확인하고, 남은 대기 목록을 보고한다(저장 상태는 done 유지).
+        const pushReconcile =
+          gitEnv.available && gitEnv.isRepo
+            ? reconcilePushState(effectiveRootDir, store, { lang: effectiveLang })
+            : null;
+        const pushPendingTasks =
+          typeof store.listPushPendingTasks === 'function'
+            ? store.listPushPendingTasks().map((task) => ({
+                code: task.code,
+                title: task.title,
+                commitSha: task.commitSha || null,
+                completedAt: task.completedAt || null,
+              }))
+            : [];
         const payload = {
           provider: stats.provider,
           rootDir: effectiveRootDir,
           stats,
           retention: config.retention,
           activeTasks,
+          pushPendingTasks,
+          pushConfirmed: pushReconcile ? pushReconcile.pushed : [],
           cleanupSuggestions,
           syncConfig: config.sync,
           onlineConfig: {

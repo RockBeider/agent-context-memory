@@ -21,6 +21,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const readline = require('readline');
 const checkGitMod = require('./check-git.cjs');
+const { resolveInitialPushState, reconcilePushState } = require('./push-state.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
@@ -1158,6 +1159,34 @@ function getLocalDateString() {
 }
 
 /**
+ * `acm status` 조회 시 푸시 대기(커밋 완료) 태스크의 원격 반영을 확인하고 결과를 요약 출력한다(SQLite 전용, 비치명).
+ */
+function reportPushPendingTasks(isCompact) {
+  const cfg = loadConfig(ROOT_DIR);
+  if (!cfg.storage || cfg.storage.provider !== 'sqlite') return;
+  let store = null;
+  try {
+    store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
+    const res = reconcilePushState(ROOT_DIR, store, { lang: ACTIVE_LANG });
+    for (const hit of res.pushed) {
+      console.log(tr('groupStatus.pushConfirmed', { tskId: hit.code, sha: String(hit.commitSha || '').slice(0, 7) }));
+    }
+    const pending = store.listPushPendingTasks();
+    if (pending.length === 0) return;
+    const codes = pending.map((tItem) => tItem.code);
+    if (isCompact) {
+      console.log(tr('groupStatus.pushPendingCompact', { count: pending.length }));
+    } else {
+      console.log(tr('groupStatus.pushPendingList', { count: pending.length, codes: codes.join(', ') }));
+    }
+  } catch (err) {
+    if (process.env.ACM_DEBUG === '1') console.error('[ACM push-state]', err && err.message ? err.message : err);
+  } finally {
+    if (store) store.close();
+  }
+}
+
+/**
  * 8-1. Automatically archives a committed TSK task from task.md into task-completed.md.
  */
 function autoCompleteTask(group, sha) {
@@ -1168,10 +1197,13 @@ function autoCompleteTask(group, sha) {
     let store = null;
     try {
       store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
-      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG });
+      // 원격이 있으면 '커밋 완료(푸시 대기)'로 기록하고, 원격 반영은 조회 시점(viewer·status)에 확인한다.
+      const pushState = resolveInitialPushState(ROOT_DIR);
+      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState });
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
       out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
+      if (pushState === 'pending') out.log(tr('groupStatus.pushPendingHint', { tskId: group.tskId }));
     } catch (err) {
       out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
     } finally {
@@ -1908,6 +1940,10 @@ function main() {
     }
     reportNonGitMemoryStatus(isCompact);
     process.exit(0);
+  }
+
+  if (!commitArg && !isAll) {
+    reportPushPendingTasks(isCompact);
   }
 
   if (totalFiles === 0) {
