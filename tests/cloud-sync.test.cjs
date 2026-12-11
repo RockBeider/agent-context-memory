@@ -53,7 +53,7 @@ const {
   pullCloudSync,
   unlinkCloudSync,
 } = require('../scripts/acm/cloud/cloud-sync.cjs');
-const { createMcpServer } = require('../scripts/acm/mcp-server.cjs');
+const { createMcpServer, sanitizeCloudViewerResult } = require('../scripts/acm/mcp-server.cjs');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -790,6 +790,19 @@ async function runGoogleDriveScenarios(tempRoots) {
     const gStatus = await getCloudStatus(gdA, gdOpts);
     assert.strictEqual(gStatus.syncState, 'in-sync');
     assert.strictEqual(gStatus.account, 'owner@example.com');
+    // 뷰어 전달용 sanitize: google-drive 상태의 provider/account는 유지하고 자격 증명 키는 제거한다.
+    const gViewerStatus = sanitizeCloudViewerResult({
+      ...gStatus,
+      refreshToken: 'rt-leak',
+      access_token: 'at-leak',
+      nested: { clientSecret: 'cs-leak', token: 'pat-leak', keep: 1 },
+    });
+    assert.strictEqual(gViewerStatus.provider, 'google-drive');
+    assert.strictEqual(gViewerStatus.account, 'owner@example.com');
+    assert.deepStrictEqual(gViewerStatus.nested, { keep: 1 });
+    const gViewerText = JSON.stringify(gViewerStatus);
+    assert.ok(!/rt-leak|at-leak|cs-leak|pat-leak/.test(gViewerText), 'viewer cloud result must not expose credentials');
+    assert.ok(!gViewerText.includes(gdCreds.refreshToken), 'stored refresh token must never reach the viewer');
 
     // [G5] Optimistic Lock: 오래된 ref 쓰기 거부, 업로드 중 head 변경 시 업로드분 폐기, push 자동 재시도
     console.log('[G5] google-drive conflict detection (stale ref, head changed during upload, auto-retry)');
@@ -915,6 +928,37 @@ async function runGoogleDriveScenarios(tempRoots) {
     logoutCloudSync('google-drive');
     assert.strictEqual(getProviderCredentials('google-drive'), null);
     await assert.rejects(pushCloudSync(gdA, gdOpts), (err) => err.code === 'AUTH_REQUIRED');
+
+    // [G10b] dry-run도 Client 미설정이면 GDRIVE_CLIENT_MISSING (config 미변경, OAuth 미실행)
+    console.log('[G10b] google-drive setup --dry-run requires a configured OAuth client');
+    const gdDry = makeTempDir('acm-gd-dry-');
+    tempRoots.push(gdDry);
+    initGitRepo(gdDry, 'https://github.com/team/drivedry.git');
+    setupSqliteProject(gdDry, { author: 'DrivePC-Dry', lang: 'en' });
+    const dryCfgBefore = fs.readFileSync(path.join(gdDry, '.agents', 'acm', 'config.json'), 'utf-8');
+    const dryNoBrowser = async () => {
+      throw new Error('dry-run must never open the browser');
+    };
+    await assert.rejects(
+      setupCloudSync(gdDry, { ...gdOpts, provider: 'google-drive', dryRun: true, bundledClient: null, openBrowser: dryNoBrowser }),
+      (err) => err.code === 'GDRIVE_CLIENT_MISSING'
+    );
+    const dryOk = await setupCloudSync(gdDry, {
+      ...gdOpts,
+      provider: 'google-drive',
+      dryRun: true,
+      bundledClient: null,
+      clientId: 'dry-client.apps.googleusercontent.com',
+      openBrowser: dryNoBrowser,
+    });
+    assert.strictEqual(dryOk.dryRun, true);
+    assert.strictEqual(dryOk.wouldAuthorize, true);
+    assert.strictEqual(
+      fs.readFileSync(path.join(gdDry, '.agents', 'acm', 'config.json'), 'utf-8'),
+      dryCfgBefore,
+      'dry-run must not modify config.json'
+    );
+    assert.strictEqual(getProviderCredentials('google-drive'), null, 'dry-run must not store credentials');
 
     // [G11] Zip/Gzip 폭탄 방어
     console.log('[G11] archive extraction limits (zip bomb, entry count, tar.gz)');

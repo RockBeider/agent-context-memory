@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
+## [Unreleased]
+
+### Added
+
+- **Google Drive cloud provider** (`acm cloud setup --provider=google-drive`): syncs memory and config through the hidden `appDataFolder` of your Google Drive. It signs in through the browser (OAuth PKCE) and requests only the `drive.appdata` scope, so ACM cannot see your other Drive files. Bring your own OAuth Desktop client with `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET` or `--client-id` / `--client-secret`; `--no-browser` prints the sign-in URL instead of opening a browser. Setup, including `--dry-run`, stops with `GDRIVE_CLIENT_MISSING` when no client is configured. The refresh token is stored only in `~/.acm/credentials.json`. See the README for client setup, and publish the OAuth app to production: in testing mode Google expires sign-in after 7 days.
+- MCP `acm_cloud_sync` and the cloud sync rule added to agent rule files now list `google-drive` alongside `github-vault` and `local-folder`.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added

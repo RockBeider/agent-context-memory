@@ -5,6 +5,13 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 영문판: [CHANGELOG.md](CHANGELOG.md)
 
+## [Unreleased]
+
+### 추가
+
+- **Google Drive 클라우드 Provider**(`acm cloud setup --provider=google-drive`): Google Drive의 숨김 `appDataFolder`로 메모리와 설정을 동기화합니다. 브라우저 로그인(OAuth PKCE)으로 인증하고 `drive.appdata` 권한만 요청하므로 ACM은 Drive의 다른 파일을 볼 수 없습니다. OAuth 데스크톱 Client는 `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET` 또는 `--client-id` / `--client-secret`으로 직접 지정하며, `--no-browser`를 쓰면 브라우저 대신 로그인 URL을 출력합니다. Client가 설정되지 않으면 setup은 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다. refresh token은 `~/.acm/credentials.json`에만 저장합니다. Client 발급 방법은 README를 참고하고, OAuth 앱은 프로덕션으로 게시하십시오. 테스트 모드에서는 Google이 7일 후 로그인을 만료시킵니다.
+- MCP `acm_cloud_sync` 설명과 에이전트 규칙 파일의 클라우드 동기화 규칙에 `github-vault`, `local-folder`와 함께 `google-drive`를 표시합니다.
+
 ## [0.7.0] - 2026-12-10
 
 ### 추가

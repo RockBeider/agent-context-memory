@@ -104,10 +104,13 @@ async function authorizeGoogleDrive(options = {}) {
     } catch (err) {
       if (!err || err.code !== 'AUTH_REQUIRED') throw err;
       if (options.dryRun) {
+        // dry-run도 실제 재인증과 동일하게 신규 인증용 Client 설정 여부를 검증한다(GDRIVE_CLIENT_MISSING).
+        resolveGoogleClient(options);
         return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
       }
     }
   } else if (options.dryRun) {
+    resolveGoogleClient(options);
     return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
   }
 

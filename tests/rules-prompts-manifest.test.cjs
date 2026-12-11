@@ -630,6 +630,20 @@ async function runTests() {
   assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
   assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('npm run acm:commit'));
   assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
+  assert.ok(koSqliteProjCloud.includes('`google-drive` appDataFolder'), 'cloud rule must list the google-drive provider');
+
+  // google-drive 이전 6번 규칙 본문(legacyCloudLine)도 유효 본문으로 인정되어 drift 오탐이 없어야 한다.
+  const { getAllValidGovernanceBodies } = require('../scripts/acm/rule-composer.cjs');
+  const validBodies = new Set(getAllValidGovernanceBodies());
+  for (const lang of ['en', 'ko']) {
+    for (const runtimeRoot of ['global', 'scripts/acm']) {
+      const profile = { lang, storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: true, runtimeRoot };
+      const legacyCloud = composeGovernanceRule(profile, { legacyCloudLine: true });
+      assert.ok(!legacyCloud.includes('google-drive'), 'legacy cloud rule must keep the pre-google-drive wording');
+      assert.ok(validBodies.has(legacyCloud), `legacy cloud rule body must stay valid (${lang}, ${runtimeRoot})`);
+      assert.ok(validBodies.has(composeGovernanceRule(profile)), `current cloud rule body must be valid (${lang}, ${runtimeRoot})`);
+    }
+  }
 
   const enMarkdown = composeGovernanceRule({ lang: 'en', storageProvider: 'markdown', markdownProjection: false, hasGit: true, cloudEnabled: false });
   assert.ok(enMarkdown.includes('patterns-index.md') && enMarkdown.includes('ADR Index Map'));

@@ -629,7 +629,7 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault or local-folder).',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -878,12 +878,25 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
   );
 }
 
+// 뷰어로 전달되는 Cloud 결과에서 제외할 자격 증명 키(소문자, 구분자 제거 기준).
+// github-vault(token/PAT)와 google-drive(OAuth access/refresh token, Client Secret)를 모두 포함한다.
+const CLOUD_VIEWER_SECRET_KEYS = new Set([
+  'token',
+  'authorization',
+  'pat',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'clientsecret',
+  'codeverifier',
+]);
+
 function sanitizeCloudViewerResult(res) {
   if (!res || typeof res !== 'object') return res;
   const out = Array.isArray(res) ? [] : {};
   for (const [k, v] of Object.entries(res)) {
-    const lower = String(k).toLowerCase();
-    if (lower === 'token' || lower === 'authorization' || lower === 'pat') continue;
+    const normalized = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (CLOUD_VIEWER_SECRET_KEYS.has(normalized)) continue;
     out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
   }
   return out;
@@ -2218,4 +2231,5 @@ module.exports = {
   handleJsonRpcMessage,
   createToolContext,
   createMcpServer,
+  sanitizeCloudViewerResult,
 };
