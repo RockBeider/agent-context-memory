@@ -37,6 +37,12 @@ const PRESET_ROOT_RULE_FILES = [
 
 const CUSTOM_AGENT_SUBDIRS = ['rules', 'agents', 'skills', 'workflows'];
 const MAX_CUSTOM_FILE_BYTES = 1024 * 1024;
+// 원격에서 내려받은 custom-config.zip 해제 상한(Zip 폭탄 방어). 마스킹 치환으로 늘어나는 여유분을 고려해 파일당 2배.
+const CUSTOM_CONFIG_EXTRACT_LIMITS = Object.freeze({
+  maxEntries: 2000,
+  maxEntryBytes: MAX_CUSTOM_FILE_BYTES * 2,
+  maxTotalBytes: 64 * 1024 * 1024,
+});
 const ROOT_RULES_META_ENTRY = '__acm_meta__/root-rules-meta.json';
 const EXECUTION_RULES_HEADING_RE = /^#\s+Project Execution Rules\s*$/m;
 
@@ -408,7 +414,7 @@ function collectCustomConfigEntries(rootDir, options = {}) {
 function restoreCustomConfigEntries(rootDir, zipBuffer, options = {}) {
   const resolvedRoot = path.resolve(rootDir || process.cwd());
   const applyRootRules = Boolean(options.applyRootRules);
-  const entries = readZipEntries(zipBuffer);
+  const entries = readZipEntries(zipBuffer, CUSTOM_CONFIG_EXTRACT_LIMITS);
 
   let rootRulesMeta = {};
   const fileOps = [];

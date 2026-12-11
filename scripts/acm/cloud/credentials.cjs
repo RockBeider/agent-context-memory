@@ -102,6 +102,14 @@ function setProviderCredentials(provider, payload, options = {}) {
   return creds.providers[name];
 }
 
+/**
+ * 기존 Provider 인증 정보를 유지한 채 일부 필드만 갱신한다(예: Google refresh token 순환).
+ */
+function patchProviderCredentials(provider, patch, options = {}) {
+  const existing = getProviderCredentials(provider, options) || {};
+  return setProviderCredentials(provider, { ...existing, ...(isPlainObject(patch) ? patch : {}) }, options);
+}
+
 function clearProviderCredentials(provider = null, options = {}) {
   const credPath = getCredentialsPath(options.env);
   if (!provider) {
@@ -240,6 +248,7 @@ module.exports = {
   saveCredentials,
   getProviderCredentials,
   setProviderCredentials,
+  patchProviderCredentials,
   clearProviderCredentials,
   detectGhAuthToken,
   resolveGitHubToken,

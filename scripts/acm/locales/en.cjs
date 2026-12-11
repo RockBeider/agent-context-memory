@@ -1130,21 +1130,24 @@ Options:
 Usage: acm cloud <subcommand> [options]
 
 Subcommands:
-  setup               Configure online sync provider (github-vault or local-folder)
+  setup               Configure online sync provider (github-vault, google-drive, or local-folder)
   status              Show local vs. remote revision and online sync status
   list                List projects stored in the remote online vault/folder
   push                Merge remote updates and upload DB/MD memory, config, and optional custom settings
   pull                Download remote snapshot, create pre-pull backup, and merge/replace locally
   unlink              Disconnect online sync from the current project
-  logout              Remove locally saved online credentials (~/.acm/credentials.json)
+  logout              Remove locally saved online credentials (~/.acm/credentials.json, --provider=<name> for one)
 
 Setup Options:
-  --provider=<name>         Provider: github-vault or local-folder
+  --provider=<name>         Provider: github-vault, google-drive, or local-folder
   --repo=<owner/repo>       Private GitHub vault repo (default: <user>/acm-memory-vault)
   --branch=<name>           GitHub vault branch (default: main)
   --token=<pat>             GitHub token (saved only in ~/.acm/credentials.json, never in project)
   --no-create-repo          Do not auto-create the private GitHub repo if missing
   --folder=<path>           Local cloud sync folder path (OneDrive / Google Drive / iCloud / Dropbox)
+  --client-id=<id>          (google-drive) Bring-your-own OAuth Desktop client ID (or ACM_GDRIVE_CLIENT_ID)
+  --client-secret=<secret>  (google-drive) OAuth Desktop client secret (or ACM_GDRIVE_CLIENT_SECRET)
+  --no-browser              (google-drive) Print the authorization URL instead of opening a browser
   --project-id=<id>         Override auto-derived project identifier
   --include-custom-config   Include project custom rules/skills/agents outside ACM defaults
   --no-custom-config        Do not include project custom rules/skills/agents (default)
@@ -1161,7 +1164,7 @@ Push / Pull Options:
   --force                     (push) Force overwrite remote without pulling remote changes first
 `,
     notConfigured: '[Error] Online sync is not configured for this project. Run `acm cloud setup` first.',
-    providerRequired: '[Error] Online sync provider is required (--provider=github-vault|local-folder).',
+    providerRequired: '[Error] Online sync provider is required (--provider=github-vault|google-drive|local-folder).',
     unsupportedProvider: '[Error] Unsupported online provider: "{{provider}}". Supported: {{supported}}',
     invalidProjectId: '[Error] Invalid projectId: "{{projectId}}". Use lowercase letters, digits, ".", "_", or "-".',
     invalidStrategy: '[Error] Invalid pull strategy: "{{strategy}}". Expected "merge" or "replace".',
@@ -1207,5 +1210,22 @@ Push / Pull Options:
     pullSkippedRootRules: '[Notice] Skipped overwriting Git-tracked root rule file(s): {{files}} (pass --apply-root-rules to force)',
     unlinkDone: '[Cloud] Unlinked online sync from project (projectId={{projectId}}).',
     logoutDone: '[Cloud] Cleared saved online credentials (provider={{provider}}).',
+    gdriveHint: 'Stores memory in the hidden app data folder of your Google Drive (browser sign-in, drive.appdata scope only)',
+    gdriveNotice:
+      '[Notice] google-drive stores project memory only in the hidden ACM app data folder of your Google Drive (scope: drive.appdata). ACM cannot see your other Drive files.',
+    gdriveOpeningBrowser: '[Cloud] Opening your browser for Google sign-in...',
+    gdriveOpenManually:
+      '[Cloud] Open the following URL in a browser on THIS machine to authorize ACM (over SSH, forward the 127.0.0.1 callback port):',
+    gdriveBrowserFailed: '[Cloud] Could not open a browser automatically. Open the following URL manually:',
+    gdriveWaiting: '[Cloud] Waiting for Google authorization (times out in 5 minutes)...',
+    gdriveLinked: '[Cloud] Linked Google Drive app data folder (account: {{account}})',
+    gdriveWouldAuthorize: '[Dry-Run] Would open a browser to authorize Google Drive (drive.appdata scope).',
+    gdriveAuthRequired:
+      '[Error] Google Drive is not authorized on this machine. Run `acm cloud setup --provider=google-drive`.',
+    gdriveReauthRequired:
+      '[Error] Google Drive authorization expired or was revoked (invalid_grant). Run `acm cloud setup --provider=google-drive` again.',
+    gdriveClientMissing:
+      '[Error] Google OAuth client ID is not configured. Set ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET or pass --client-id / --client-secret.',
+    gdriveAuthTimeout: '[Error] Google authorization timed out (5 minutes). Re-run setup and complete sign-in in the browser.',
   },
 };

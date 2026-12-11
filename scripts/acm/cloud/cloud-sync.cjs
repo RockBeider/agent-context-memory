@@ -12,12 +12,16 @@ const { createMemoryStore } = require('../storage/memory-store.cjs');
 const { t, normalizeLanguage } = require('../i18n.cjs');
 const {
   resolveGitHubToken,
+  getProviderCredentials,
   setProviderCredentials,
+  patchProviderCredentials,
   clearProviderCredentials,
   getMachineProjectConfig,
   setMachineProjectConfig,
   removeMachineProjectConfig,
 } = require('./credentials.cjs');
+const { GoogleTokenManager, runInstalledAppFlow, DEFAULT_AUTH_TIMEOUT_MS } = require('./google-oauth.cjs');
+const { resolveGoogleClient, resolveStoredGoogleClient } = require('./google-client.cjs');
 const { deriveProjectId, isValidProjectId } = require('./project-identity.cjs');
 const { mergeSnapshots, applyMergedToStore } = require('./merge-engine.cjs');
 const {
@@ -35,6 +39,130 @@ const {
 } = require('../sync-agent-rules.cjs');
 
 const MAX_CONFLICT_RETRIES = 2;
+const GOOGLE_DRIVE = 'google-drive';
+
+function createGoogleDriveProvider(auth, options = {}) {
+  return createOnlineProvider(GOOGLE_DRIVE, {
+    auth,
+    fetchImpl: options.fetchImpl,
+    apiBaseUrl: options.googleApiBaseUrl,
+    uploadBaseUrl: options.googleUploadBaseUrl,
+    maxHistory: options.maxHistory,
+    retryBaseMs: options.retryBaseMs,
+    sleepImpl: options.sleepImpl,
+  });
+}
+
+/**
+ * 저장된 refresh token(~/.acm/credentials.json)으로 Google Drive Provider를 구성한다.
+ * 미인증이면 AUTH_REQUIRED.
+ */
+function createStoredGoogleDriveSession(options = {}) {
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  if (!stored || typeof stored.refreshToken !== 'string' || !stored.refreshToken.trim()) {
+    const err = new Error(t('cloud.gdriveAuthRequired', {}, options.lang));
+    err.code = 'AUTH_REQUIRED';
+    err.provider = GOOGLE_DRIVE;
+    err.reason = 'missing_refresh_token';
+    throw err;
+  }
+  const client = resolveStoredGoogleClient(stored, options);
+  const auth = new GoogleTokenManager({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    refreshToken: stored.refreshToken.trim(),
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    onRefreshTokenRotated: (refreshToken) => {
+      patchProviderCredentials(GOOGLE_DRIVE, { refreshToken }, options);
+    },
+  });
+  return { stored, client, auth, provider: createGoogleDriveProvider(auth, options) };
+}
+
+/**
+ * Google Drive 인증을 확보한다. 동일 Client로 발급된 유효한 refresh token이 있으면 재사용하고,
+ * 없거나 invalid_grant이면 브라우저 OAuth(PKCE) 흐름을 실행해 credentials.json에 저장한다.
+ */
+async function authorizeGoogleDrive(options = {}) {
+  const lang = options.lang;
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  const explicitClientId = options.clientId && String(options.clientId).trim();
+  const canReuse =
+    stored &&
+    typeof stored.refreshToken === 'string' &&
+    stored.refreshToken.trim() &&
+    !options.reauthorize &&
+    (!explicitClientId || explicitClientId === stored.clientId);
+
+  if (canReuse) {
+    const session = createStoredGoogleDriveSession(options);
+    try {
+      const conn = await session.provider.testConnection();
+      const account = conn.account || stored.account || null;
+      return { provider: session.provider, auth: session.auth, account, reused: true, authorized: true };
+    } catch (err) {
+      if (!err || err.code !== 'AUTH_REQUIRED') throw err;
+      if (options.dryRun) {
+        return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
+      }
+    }
+  } else if (options.dryRun) {
+    return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
+  }
+
+  const client = resolveGoogleClient(options);
+  const log = typeof options.log === 'function' ? options.log : () => {};
+  const tokens = await runInstalledAppFlow({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    authEndpoint: options.googleAuthEndpoint,
+    timeoutMs: Number(options.authTimeoutMs) > 0 ? Number(options.authTimeoutMs) : DEFAULT_AUTH_TIMEOUT_MS,
+    noBrowser: Boolean(options.noBrowser),
+    openBrowser: options.openBrowser,
+    onAuthUrl: options.onAuthUrl,
+    log,
+    messages: {
+      openingBrowser: t('cloud.gdriveOpeningBrowser', {}, lang),
+      openManually: t('cloud.gdriveOpenManually', {}, lang),
+      browserFailed: t('cloud.gdriveBrowserFailed', {}, lang),
+      waiting: t('cloud.gdriveWaiting', {}, lang),
+    },
+  });
+
+  const auth = new GoogleTokenManager({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    refreshToken: tokens.refreshToken,
+    accessToken: tokens.accessToken,
+    expiresAt: tokens.expiresAt,
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    onRefreshTokenRotated: (refreshToken) => {
+      patchProviderCredentials(GOOGLE_DRIVE, { refreshToken }, options);
+    },
+  });
+  const provider = createGoogleDriveProvider(auth, options);
+  const conn = await provider.testConnection();
+  const account = conn.account || null;
+
+  // 번들 Client는 Secret을 디스크에 복제하지 않는다(갱신 시 번들/env에서 재해석).
+  const credPayload = {
+    refreshToken: tokens.refreshToken,
+    clientId: client.clientId,
+    clientSource: client.source,
+    scope: tokens.scope,
+    account,
+  };
+  if (client.source !== 'bundled' && client.clientSecret) {
+    credPayload.clientSecret = client.clientSecret;
+  }
+  setProviderCredentials(GOOGLE_DRIVE, credPayload, options);
+
+  return { provider, auth, account, reused: false, authorized: true };
+}
 
 function getCloudStatePath(rootDir) {
   return path.join(path.resolve(rootDir), '.agents', 'acm', 'local', 'cloud-sync-state.json');
@@ -129,6 +257,16 @@ function resolveProviderInstance(rootDir, config, options = {}) {
       maxHistory: options.maxHistory,
     });
     return { providerName, projectId, provider, folderPath: path.resolve(String(folderPath)) };
+  }
+
+  if (providerName === GOOGLE_DRIVE) {
+    const session = createStoredGoogleDriveSession(options);
+    return {
+      providerName,
+      projectId,
+      provider: session.provider,
+      account: (online.googleDrive && online.googleDrive.account) || session.stored.account || null,
+    };
   }
 
   const provider = createOnlineProvider(providerName, options);
@@ -292,6 +430,33 @@ async function setupCloudSync(rootDir = process.cwd(), options = {}) {
     };
   }
 
+  if (providerName === GOOGLE_DRIVE) {
+    const authRes = await authorizeGoogleDrive({ ...options, lang, dryRun });
+    const account = authRes.account || null;
+    nextOnline.googleDrive = { account };
+    if (!dryRun) {
+      const saved = saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      try {
+        syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+      } catch (_) {}
+    }
+    const notice = authRes.wouldAuthorize
+      ? t('cloud.gdriveWouldAuthorize', {}, lang)
+      : t('cloud.gdriveLinked', { account: account || '-' }, lang);
+    return {
+      ok: true,
+      dryRun,
+      provider: GOOGLE_DRIVE,
+      projectId,
+      includeCustomConfig,
+      autoScrub,
+      account,
+      authReused: Boolean(authRes.reused),
+      wouldAuthorize: Boolean(authRes.wouldAuthorize),
+      notice,
+    };
+  }
+
   const customProvider = createOnlineProvider(providerName, options);
   if (typeof customProvider.testConnection === 'function' && !dryRun) {
     await customProvider.testConnection();
@@ -327,7 +492,7 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     };
   }
 
-  const { providerName, projectId, provider, folderPath } = resolveProviderInstance(resolvedRoot, cfg, {
+  const { providerName, projectId, provider, folderPath, account } = resolveProviderInstance(resolvedRoot, cfg, {
     ...options,
     lang,
   });
@@ -384,6 +549,7 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     repo: providerName === 'github-vault' ? online.githubVault.repo : null,
     branch: providerName === 'github-vault' ? online.githubVault.branch : null,
     folderPath: folderPath || null,
+    account: providerName === GOOGLE_DRIVE ? account || null : null,
     localRevision,
     remoteRevision,
     syncState,
@@ -778,6 +944,7 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
         provider: null,
         githubVault: { repo: null, branch: 'main' },
         localFolder: { path: null },
+        googleDrive: { account: null },
       },
     });
     try {
@@ -808,4 +975,5 @@ module.exports = {
   pullCloudSync,
   unlinkCloudSync,
   logoutCloudSync,
+  authorizeGoogleDrive,
 };

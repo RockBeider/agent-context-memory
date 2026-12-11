@@ -10,10 +10,37 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
+const { constants: bufferConstants } = require('buffer');
 
 const DEFAULT_BACKUP_FORMAT = 'zip';
 const DEFAULT_BACKUP_TARGET = 'local';
 const DEFAULT_BACKUP_EXCLUDE_PREFIXES = ['.agents/acm/runtime'];
+
+// 압축 해제 상한(Zip/Gzip 폭탄 방어). 호출자가 options로 더 엄격한 값을 지정할 수 있다.
+const DEFAULT_EXTRACT_LIMITS = Object.freeze({
+  maxEntries: 20000,
+  maxTotalBytes: 512 * 1024 * 1024,
+  maxEntryBytes: 512 * 1024 * 1024,
+});
+
+function resolveExtractLimits(options = {}) {
+  const pick = (key) => {
+    const v = Number(options && options[key]);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : DEFAULT_EXTRACT_LIMITS[key];
+  };
+  const maxTotalBytes = pick('maxTotalBytes');
+  return {
+    maxEntries: pick('maxEntries'),
+    maxTotalBytes,
+    maxEntryBytes: Math.min(pick('maxEntryBytes'), maxTotalBytes),
+  };
+}
+
+function archiveLimitError(message) {
+  const err = new Error(message);
+  err.code = 'ARCHIVE_LIMIT_EXCEEDED';
+  return err;
+}
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -324,8 +351,10 @@ function writeZipArchive(destPath, entries) {
 
 /**
  * Parses a ZIP archive buffer, decompresses entries, and verifies CRC-32 checksums.
+ * options: { maxEntries, maxTotalBytes, maxEntryBytes } 압축 해제 상한 (기본값 DEFAULT_EXTRACT_LIMITS)
  */
-function readZipEntries(zipBuffer) {
+function readZipEntries(zipBuffer, options = {}) {
+  const limits = resolveExtractLimits(options);
   if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22) {
     throw new Error('Invalid ZIP archive buffer');
   }
@@ -347,8 +376,12 @@ function readZipEntries(zipBuffer) {
 
   const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
   const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  if (totalEntries > limits.maxEntries) {
+    throw archiveLimitError(`ZIP entry count ${totalEntries} exceeds limit ${limits.maxEntries}`);
+  }
   const results = [];
   let cursor = cdOffset;
+  let totalBytes = 0;
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > zipBuffer.length || zipBuffer.readUInt32LE(cursor) !== 0x02014b50) {
@@ -380,12 +413,28 @@ function readZipEntries(zipBuffer) {
       throw new Error(`Truncated ZIP entry data for "${name}"`);
     }
 
+    // 선언된 해제 크기를 상한과 대조한 뒤, 실제 해제 출력도 선언 크기로 제한한다(선언 위조 폭탄 차단).
+    if (uncompressedSize > limits.maxEntryBytes) {
+      throw archiveLimitError(`ZIP entry "${name}" size ${uncompressedSize} exceeds limit ${limits.maxEntryBytes}`);
+    }
+    if (totalBytes + uncompressedSize > limits.maxTotalBytes) {
+      throw archiveLimitError(`ZIP total uncompressed size exceeds limit ${limits.maxTotalBytes}`);
+    }
+    totalBytes += uncompressedSize;
+
     const compressedSlice = zipBuffer.slice(dataStart, dataEnd);
     let data;
     if (method === 0) {
       data = Buffer.from(compressedSlice);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressedSlice);
+      try {
+        data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: Math.max(1, uncompressedSize) });
+      } catch (err) {
+        if (err && (err.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError)) {
+          throw archiveLimitError(`ZIP entry "${name}" inflates beyond its declared size ${uncompressedSize}`);
+        }
+        throw err;
+      }
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for "${name}"`);
     }
@@ -584,11 +633,23 @@ function isAllZeroBlock(block) {
 /**
  * Reads and gunzips a .tar.gz buffer, applying PAX 'x' extended headers and GNU 'L' longname fallback.
  */
-function readTarGzEntries(gzBuffer) {
+function readTarGzEntries(gzBuffer, options = {}) {
+  const limits = resolveExtractLimits(options);
   if (!Buffer.isBuffer(gzBuffer) || gzBuffer.length === 0) {
     throw new Error('Invalid tar.gz archive buffer');
   }
-  const tarBuf = zlib.gunzipSync(gzBuffer);
+  let tarBuf;
+  try {
+    // tar 헤더·PAX 확장 헤더·512B 패딩 여유분(엔트리당 4KiB)을 포함해 해제 출력 상한을 둔다.
+    tarBuf = zlib.gunzipSync(gzBuffer, {
+      maxOutputLength: Math.min(limits.maxTotalBytes + limits.maxEntries * 4096 + 1024, bufferConstants.MAX_LENGTH),
+    });
+  } catch (err) {
+    if (err && (err.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError)) {
+      throw archiveLimitError(`tar.gz uncompressed size exceeds limit ${limits.maxTotalBytes}`);
+    }
+    throw err;
+  }
   const results = [];
   let offset = 0;
   let paxAttrs = {};
@@ -631,6 +692,9 @@ function readTarGzEntries(gzBuffer) {
     gnuLongName = null;
 
     const isDirectory = typeflag === '5' || rawPath.endsWith('/');
+    if (results.length >= limits.maxEntries) {
+      throw archiveLimitError(`tar.gz entry count exceeds limit ${limits.maxEntries}`);
+    }
     results.push({
       name: rawPath,
       isDirectory,
@@ -736,10 +800,10 @@ function discoverLocalBackups(targetDir) {
   return backups;
 }
 
-function readBackupEntriesFromBuffer(buffer, format) {
+function readBackupEntriesFromBuffer(buffer, format, options = {}) {
   const norm = normalizeBackupFormat(format);
-  if (norm === 'zip') return readZipEntries(buffer);
-  if (norm === 'tar.gz') return readTarGzEntries(buffer);
+  if (norm === 'zip') return readZipEntries(buffer, options);
+  if (norm === 'tar.gz') return readTarGzEntries(buffer, options);
   throw new Error(`Unsupported archive buffer format: ${format}`);
 }
 
@@ -994,6 +1058,7 @@ function restoreBackupToProject(targetDir, backupPath, format = null) {
 }
 
 module.exports = {
+  DEFAULT_EXTRACT_LIMITS,
   DEFAULT_BACKUP_FORMAT,
   DEFAULT_BACKUP_TARGET,
   normalizeBackupFormat,

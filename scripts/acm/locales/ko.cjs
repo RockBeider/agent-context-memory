@@ -1130,21 +1130,24 @@ ACM Stdio MCP 서버
 사용법: acm cloud <하위명령> [옵션]
 
 하위 명령:
-  setup               온라인 동기화 Provider 설정 (github-vault 또는 local-folder)
+  setup               온라인 동기화 Provider 설정 (github-vault, google-drive 또는 local-folder)
   status              로컬 vs 원격 리비전 및 온라인 동기화 상태 조회
   list                원격 저장소/폴더에 등록된 전체 프로젝트 목록 조회
   push                원격 변경사항 선병합 후 DB/MD 메모리·설정·선택적 커스텀 설정 업로드
   pull                원격 스냅샷 다운로드, 사전 백업 생성 후 로컬 병합/복원
   unlink              현재 프로젝트의 온라인 동기화 연결 해제
-  logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json)
+  logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json, 특정 Provider는 --provider=<이름>)
 
 setup 옵션:
-  --provider=<이름>         Provider 지정: github-vault 또는 local-folder
+  --provider=<이름>         Provider 지정: github-vault, google-drive 또는 local-folder
   --repo=<owner/repo>       비공개 GitHub 금고 저장소명 (기본값: <사용자>/acm-memory-vault)
   --branch=<이름>           GitHub 금고 브랜치 (기본값: main)
   --token=<pat>             GitHub 토큰 (~/.acm/credentials.json에만 격리 저장, 프로젝트에 미저장)
   --no-create-repo          대상 비공개 저장소가 없을 때 자동 생성하지 않음
   --folder=<경로>           로컬 클라우드 동기화 폴더 경로 (OneDrive / Google Drive 앱 / iCloud / Dropbox)
+  --client-id=<ID>          (google-drive) 직접 발급한 OAuth Desktop 클라이언트 ID (또는 ACM_GDRIVE_CLIENT_ID)
+  --client-secret=<값>      (google-drive) OAuth Desktop 클라이언트 Secret (또는 ACM_GDRIVE_CLIENT_SECRET)
+  --no-browser              (google-drive) 브라우저를 열지 않고 인증 URL만 출력
   --project-id=<ID>         자동 생성되는 프로젝트 식별자 직접 지정
   --include-custom-config   ACM 기본 자산 외 프로젝트별 커스텀 규칙/스킬/에이전트 설정도 함께 동기화
   --no-custom-config        프로젝트별 커스텀 설정 제외 (기본값)
@@ -1161,7 +1164,7 @@ push / pull 옵션:
   --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
 `,
     notConfigured: '[오류] 이 프로젝트에 온라인 동기화가 설정되지 않았습니다. 먼저 `acm cloud setup`을 실행하십시오.',
-    providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|local-folder).',
+    providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|google-drive|local-folder).',
     unsupportedProvider: '[오류] 지원하지 않는 온라인 Provider입니다: "{{provider}}". 지원 목록: {{supported}}',
     invalidProjectId: '[오류] 잘못된 projectId입니다: "{{projectId}}". 영문 소문자, 숫자, ".", "_", "-"만 사용할 수 있습니다.',
     invalidStrategy: '[오류] 잘못된 pull 전략입니다: "{{strategy}}". "merge" 또는 "replace"를 지정하십시오.',
@@ -1207,5 +1210,22 @@ push / pull 옵션:
     pullSkippedRootRules: '[안내] Git 추적 보호로 루트 규칙 파일 덮어쓰기를 건너뛰었습니다: {{files}} (강제 적용은 --apply-root-rules)',
     unlinkDone: '[Cloud] 현재 프로젝트의 온라인 동기화 연결을 해제했습니다 (projectId={{projectId}}).',
     logoutDone: '[Cloud] 로컬에 저장된 온라인 인증 정보를 삭제했습니다 (provider={{provider}}).',
+    gdriveHint: 'Google Drive의 숨김 앱 전용 폴더에 저장 (브라우저 로그인, drive.appdata 권한만 사용)',
+    gdriveNotice:
+      '[안내] google-drive는 Google Drive의 ACM 전용 숨김 앱 데이터 폴더(scope: drive.appdata)에만 메모리를 저장하며, 다른 Drive 파일에는 접근하지 않습니다.',
+    gdriveOpeningBrowser: '[Cloud] Google 로그인을 위해 브라우저를 엽니다...',
+    gdriveOpenManually:
+      '[Cloud] 이 PC의 브라우저에서 아래 URL을 열어 ACM을 인증하십시오 (SSH 환경에서는 127.0.0.1 콜백 포트를 포워딩하십시오):',
+    gdriveBrowserFailed: '[Cloud] 브라우저를 자동으로 열지 못했습니다. 아래 URL을 직접 여십시오:',
+    gdriveWaiting: '[Cloud] Google 인증 완료를 기다리는 중입니다 (5분 후 타임아웃)...',
+    gdriveLinked: '[Cloud] Google Drive 앱 데이터 폴더에 연결했습니다 (계정: {{account}})',
+    gdriveWouldAuthorize: '[Dry-Run] Google Drive 인증(drive.appdata 권한)을 위해 브라우저를 열 예정입니다.',
+    gdriveAuthRequired:
+      '[오류] 이 PC에서 Google Drive 인증이 되어 있지 않습니다. `acm cloud setup --provider=google-drive`를 실행하십시오.',
+    gdriveReauthRequired:
+      '[오류] Google Drive 인증이 만료되었거나 철회되었습니다 (invalid_grant). `acm cloud setup --provider=google-drive`를 다시 실행하십시오.',
+    gdriveClientMissing:
+      '[오류] Google OAuth 클라이언트 ID가 설정되지 않았습니다. ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET 환경변수를 설정하거나 --client-id / --client-secret을 지정하십시오.',
+    gdriveAuthTimeout: '[오류] Google 인증 대기 시간(5분)이 초과되었습니다. setup을 다시 실행해 브라우저에서 로그인을 완료하십시오.',
   },
 };

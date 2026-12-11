@@ -2,7 +2,7 @@
 /**
  * tests/cloud-sync.test.cjs
  *
- * 온라인 멀티환경 동기화(acm cloud: github-vault + local-folder) 통합 테스트 스위트.
+ * 온라인 멀티환경 동기화(acm cloud: github-vault + local-folder + google-drive) 통합 테스트 스위트.
  * - Project Identity (Git SSH/HTTPS 정규화, 비-Git)
  * - Credentials 격리 (ACM_HOME, config.json 토큰 스트립)
  * - local-folder 멀티 PC (진행 중 태스크 포함, Optimistic Lock 자동 선병합, history 롤링, 체크섬 변조 감지, 사전 백업)
@@ -11,6 +11,7 @@
  * - Markdown 모드 및 SQLite <-> Markdown 교차 동기화
  * - git-orphan-sync last_sync_commit 비충돌 검증
  * - CLI (acm cloud) 및 MCP (acm_cloud_sync) 통합 검증
+ * - google-drive fetchImpl 모의 (OAuth PKCE setup, push/pull, 충돌, 토큰 갱신, invalid_grant, 백오프, 정리) 및 Zip 폭탄 방어
  */
 
 const assert = require('assert');
@@ -365,6 +366,589 @@ function createMockGitHubServer() {
         server.close(() => resolve());
       }),
   };
+}
+
+// ----------------------------------------------------------------------
+// Google Drive (appDataFolder) mock: OAuth token endpoint + Drive v3 API via fetchImpl
+// ----------------------------------------------------------------------
+const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+
+function b64url(buf) {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function httpGetStatus(url) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      })
+      .on('error', reject);
+  });
+}
+
+function createMockGoogleDrive() {
+  const state = {
+    files: new Map(),
+    seq: 0,
+    clock: 0,
+    account: 'owner@example.com',
+    validAccessTokens: new Set(),
+    refreshTokens: new Set(),
+    issuedCodes: new Map(),
+    tokenCalls: { authorization_code: 0, refresh_token: 0 },
+    invalidGrant: false,
+    failQueue: [],
+    onBlobCreated: null,
+    resumableSessions: new Map(),
+    lastAuthUrl: null,
+    forgedStateRejected: false,
+  };
+
+  const nextIso = () => new Date(Date.UTC(2026, 0, 1) + state.clock++ * 1000).toISOString();
+  const json = (status, obj, headers = {}) =>
+    new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...headers } });
+  const apiError = (status, reason, message = 'mock error') =>
+    json(status, { error: { code: status, message, errors: [{ reason, message }] } });
+  const toBuf = (body) => {
+    if (!body) return Buffer.alloc(0);
+    if (Buffer.isBuffer(body)) return body;
+    if (body instanceof Uint8Array) return Buffer.from(body);
+    return Buffer.from(String(body), 'utf-8');
+  };
+  const metaOf = (f) => ({
+    id: f.id,
+    name: f.name,
+    version: String(f.version),
+    createdTime: f.createdTime,
+    modifiedTime: f.modifiedTime,
+    size: String(f.content.length),
+    appProperties: { ...f.appProperties },
+  });
+  const unescapeQ = (s) => s.replace(/\\(.)/g, '$1');
+
+  function matchQuery(f, q) {
+    if (f.trashed) return false;
+    const apRe = /appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}/g;
+    let m;
+    while ((m = apRe.exec(q))) {
+      if ((f.appProperties || {})[unescapeQ(m[1])] !== unescapeQ(m[2])) return false;
+    }
+    const nm = /(?:^| )name = '((?:[^'\\]|\\.)*)'/.exec(q);
+    if (nm && f.name !== unescapeQ(nm[1])) return false;
+    return true;
+  }
+
+  function createFile(metadata, content) {
+    assert.ok(Array.isArray(metadata.parents) && metadata.parents.includes('appDataFolder'), 'uploads must target appDataFolder');
+    const now = nextIso();
+    const f = {
+      id: `f${++state.seq}`,
+      name: metadata.name,
+      appProperties: metadata.appProperties || {},
+      content,
+      version: 1,
+      createdTime: now,
+      modifiedTime: now,
+      trashed: false,
+    };
+    state.files.set(f.id, f);
+    if (f.appProperties.acmKind === 'blob' && typeof state.onBlobCreated === 'function') {
+      state.onBlobCreated(f);
+    }
+    return f;
+  }
+
+  function parseMultipart(contentType, buf) {
+    const boundary = /boundary=([^;]+)/.exec(contentType)[1];
+    const parts = buf.toString('latin1').split(`--${boundary}`).slice(1, -1);
+    const bodies = parts.map((p) => {
+      const idx = p.indexOf('\r\n\r\n');
+      return Buffer.from(p.slice(idx + 4).replace(/\r\n$/, ''), 'latin1');
+    });
+    return { metadata: JSON.parse(bodies[0].toString('utf-8')), content: bodies[1] };
+  }
+
+  function bumpHead(projectId) {
+    for (const f of state.files.values()) {
+      if (f.name === `projects/${projectId}/head.json`) {
+        f.version += 1;
+        f.modifiedTime = nextIso();
+      }
+    }
+  }
+
+  async function fetchImpl(url, init = {}) {
+    const u = new URL(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    const headers = init.headers || {};
+
+    if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
+      const params = new URLSearchParams(String(init.body || ''));
+      const grant = params.get('grant_type');
+      state.tokenCalls[grant] = (state.tokenCalls[grant] || 0) + 1;
+      if (grant === 'authorization_code') {
+        const rec = state.issuedCodes.get(params.get('code'));
+        if (!rec) return json(400, { error: 'invalid_grant' });
+        const challenge = b64url(crypto.createHash('sha256').update(params.get('code_verifier') || '').digest());
+        if (
+          challenge !== rec.challenge ||
+          params.get('redirect_uri') !== rec.redirectUri ||
+          params.get('client_id') !== rec.clientId
+        ) {
+          return json(400, { error: 'invalid_grant', error_description: 'PKCE/redirect/client mismatch' });
+        }
+        state.issuedCodes.delete(params.get('code'));
+        state.lastClientSecret = params.get('client_secret');
+        const n = ++state.seq;
+        state.validAccessTokens.add(`at-${n}`);
+        state.refreshTokens.add(`rt-${n}`);
+        return json(200, { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
+      }
+      if (grant === 'refresh_token') {
+        if (state.invalidGrant || !state.refreshTokens.has(params.get('refresh_token'))) {
+          return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+        }
+        const n = ++state.seq;
+        state.validAccessTokens.add(`at-${n}`);
+        return json(200, { access_token: `at-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
+      }
+      return json(400, { error: 'unsupported_grant_type' });
+    }
+
+    if (u.host !== 'www.googleapis.com') return json(404, {});
+    const bearer = String(headers.Authorization || headers.authorization || '').replace(/^Bearer /, '');
+    if (!state.validAccessTokens.has(bearer)) return apiError(401, 'authError', 'Invalid Credentials');
+    if (state.failQueue.length > 0) {
+      const f = state.failQueue.shift();
+      return apiError(f.status, f.reason, 'injected failure');
+    }
+
+    const p = u.pathname;
+    if (method === 'GET' && p === '/drive/v3/about') {
+      return json(200, { user: { emailAddress: state.account, displayName: 'Owner' } });
+    }
+    if (method === 'GET' && p === '/drive/v3/files') {
+      assert.strictEqual(u.searchParams.get('spaces'), 'appDataFolder');
+      const q = u.searchParams.get('q') || '';
+      const all = Array.from(state.files.values()).filter((f) => matchQuery(f, q));
+      const pageSize = Math.min(Number(u.searchParams.get('pageSize')) || 100, 2);
+      const start = Number(u.searchParams.get('pageToken') || 0);
+      const page = all.slice(start, start + pageSize);
+      const body = { files: page.map(metaOf) };
+      if (start + pageSize < all.length) body.nextPageToken = String(start + pageSize);
+      return json(200, body);
+    }
+    const fileMatch = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
+    if (fileMatch) {
+      const f = state.files.get(decodeURIComponent(fileMatch[1]));
+      if (!f) return apiError(404, 'notFound', 'File not found');
+      if (method === 'DELETE') {
+        state.files.delete(f.id);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'GET') {
+        if (u.searchParams.get('alt') === 'media') return new Response(f.content, { status: 200 });
+        return json(200, metaOf(f));
+      }
+    }
+    if (p === '/upload/drive/v3/files' && method === 'POST') {
+      const type = u.searchParams.get('uploadType');
+      const ct = String(headers['Content-Type'] || headers['content-type'] || '');
+      if (type === 'multipart') {
+        const { metadata, content } = parseMultipart(ct, toBuf(init.body));
+        return json(200, metaOf(createFile(metadata, content)));
+      }
+      if (type === 'resumable') {
+        const sid = `s${++state.seq}`;
+        state.resumableSessions.set(sid, JSON.parse(toBuf(init.body).toString('utf-8')));
+        return json(200, {}, { location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${sid}` });
+      }
+    }
+    if (p === '/upload/drive/v3/files' && method === 'PUT') {
+      const sid = u.searchParams.get('upload_id');
+      const metadata = state.resumableSessions.get(sid);
+      if (!metadata) return apiError(404, 'notFound', 'Upload session not found');
+      state.resumableSessions.delete(sid);
+      return json(200, metaOf(createFile(metadata, toBuf(init.body))));
+    }
+    const upd = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(p);
+    if (upd && method === 'PATCH') {
+      const f = state.files.get(decodeURIComponent(upd[1]));
+      if (!f) return apiError(404, 'notFound', 'File not found');
+      f.content = toBuf(init.body);
+      f.version += 1;
+      f.modifiedTime = nextIso();
+      return json(200, metaOf(f));
+    }
+    return apiError(400, 'badRequest', `Unhandled mock route ${method} ${p}`);
+  }
+
+  // 브라우저 대역: 위조 state 콜백이 거부되는지 확인한 뒤 정상 콜백을 보낸다.
+  async function openBrowser(authUrl) {
+    const au = new URL(authUrl);
+    state.lastAuthUrl = au;
+    const code = `code-${++state.seq}`;
+    state.issuedCodes.set(code, {
+      challenge: au.searchParams.get('code_challenge'),
+      redirectUri: au.searchParams.get('redirect_uri'),
+      clientId: au.searchParams.get('client_id'),
+    });
+    const redirect = au.searchParams.get('redirect_uri');
+    const forged = await httpGetStatus(`${redirect}/?code=${code}&state=forged-state`);
+    state.forgedStateRejected = forged === 400;
+    const ok = await httpGetStatus(`${redirect}/?code=${code}&state=${encodeURIComponent(au.searchParams.get('state'))}`);
+    assert.strictEqual(ok, 200, 'valid OAuth callback must succeed');
+  }
+
+  const listByKind = (projectId, kind) =>
+    Array.from(state.files.values()).filter(
+      (f) => f.appProperties.acmProjectId === projectId && f.appProperties.acmKind === kind
+    );
+
+  return { state, fetchImpl, openBrowser, bumpHead, listByKind };
+}
+
+async function runGoogleDriveScenarios(tempRoots) {
+  const {
+    resolveGoogleClient,
+    resolveStoredGoogleClient,
+  } = require('../scripts/acm/cloud/google-client.cjs');
+  const {
+    createPkcePair,
+    safeEqualString,
+    runInstalledAppFlow,
+    GoogleTokenManager,
+  } = require('../scripts/acm/cloud/google-oauth.cjs');
+  const { GoogleDriveProvider } = require('../scripts/acm/cloud/providers/google-drive.cjs');
+  const {
+    createZipBuffer,
+    readZipEntries,
+    createTarGzBuffer,
+    readTarGzEntries,
+  } = require('../scripts/acm/backup-archive.cjs');
+  const { restoreCustomConfigEntries } = require('../scripts/acm/cloud/bundle-engine.cjs');
+  const { logoutCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
+
+  const origClientId = process.env.ACM_GDRIVE_CLIENT_ID;
+  const origClientSecret = process.env.ACM_GDRIVE_CLIENT_SECRET;
+  delete process.env.ACM_GDRIVE_CLIENT_ID;
+  delete process.env.ACM_GDRIVE_CLIENT_SECRET;
+
+  try {
+    // [G1] Client ID 해석 우선순위 및 BYO 안내
+    console.log('[G1] google-drive client resolution (explicit > env > bundled, BYO missing)');
+    assert.throws(
+      () => resolveGoogleClient({ env: {}, bundledClient: null }),
+      (err) => err.code === 'GDRIVE_CLIENT_MISSING'
+    );
+    const bundled = { clientId: 'bundled.apps', clientSecret: 'bundled-secret' };
+    assert.strictEqual(resolveGoogleClient({ env: {}, bundledClient: bundled }).source, 'bundled');
+    const envRes = resolveGoogleClient({
+      env: { ACM_GDRIVE_CLIENT_ID: 'env.apps', ACM_GDRIVE_CLIENT_SECRET: 'env-secret' },
+      bundledClient: bundled,
+    });
+    assert.deepStrictEqual([envRes.clientId, envRes.clientSecret, envRes.source], ['env.apps', 'env-secret', 'env']);
+    assert.strictEqual(
+      resolveGoogleClient({ clientId: 'cli.apps', env: { ACM_GDRIVE_CLIENT_ID: 'env.apps' }, bundledClient: bundled }).source,
+      'explicit'
+    );
+    const storedRes = resolveStoredGoogleClient(
+      { clientId: 'bundled.apps', clientSource: 'bundled' },
+      { env: {}, bundledClient: bundled }
+    );
+    assert.strictEqual(storedRes.clientSecret, 'bundled-secret', 'bundled secret must be re-resolved, not stored');
+
+    // [G2] PKCE/state 유틸, 타임아웃, 브라우저 실패/--no-browser URL 출력
+    console.log('[G2] OAuth PKCE S256, timingSafe state, timeout, browser failure URL output');
+    const pkce = createPkcePair();
+    assert.strictEqual(pkce.verifier.length, 43);
+    assert.strictEqual(pkce.challenge, b64url(crypto.createHash('sha256').update(pkce.verifier).digest()));
+    assert.strictEqual(safeEqualString('abc', 'abc'), true);
+    assert.strictEqual(safeEqualString('abc', 'abd'), false);
+    assert.strictEqual(safeEqualString('abc', 'ab'), false);
+    assert.strictEqual(safeEqualString('', ''), false);
+
+    const failLogs = [];
+    await assert.rejects(
+      runInstalledAppFlow({
+        clientId: 'x.apps',
+        timeoutMs: 80,
+        log: (l) => failLogs.push(l),
+        openBrowser: async () => {
+          throw new Error('no browser');
+        },
+      }),
+      (err) => err.code === 'AUTH_TIMEOUT'
+    );
+    const printedUrl = failLogs.find((l) => l.startsWith('https://accounts.google.com/'));
+    assert.ok(printedUrl, 'auth URL must be printed when the browser cannot be opened');
+    const printed = new URL(printedUrl);
+    assert.strictEqual(printed.searchParams.get('scope'), GDRIVE_SCOPE, 'only drive.appdata scope may be requested');
+    assert.strictEqual(printed.searchParams.get('code_challenge_method'), 'S256');
+    assert.ok(/^http:\/\/127\.0\.0\.1:\d+$/.test(printed.searchParams.get('redirect_uri')));
+
+    let browserCalled = false;
+    const noBrowserLogs = [];
+    await assert.rejects(
+      runInstalledAppFlow({
+        clientId: 'x.apps',
+        timeoutMs: 50,
+        noBrowser: true,
+        log: (l) => noBrowserLogs.push(l),
+        openBrowser: async () => {
+          browserCalled = true;
+        },
+      }),
+      (err) => err.code === 'AUTH_TIMEOUT'
+    );
+    assert.strictEqual(browserCalled, false, '--no-browser must not launch a browser');
+    assert.ok(noBrowserLogs.some((l) => l.startsWith('https://accounts.google.com/')));
+
+    // [G3] setup: 브라우저 OAuth(PKCE) -> credentials.json 저장, config에는 account만, 2번째 PC는 토큰 재사용
+    console.log('[G3] google-drive setup OAuth flow, credentials isolation, token reuse');
+    const drive = createMockGoogleDrive();
+    const gdA = makeTempDir('acm-gd-a-');
+    const gdB = makeTempDir('acm-gd-b-');
+    tempRoots.push(gdA, gdB);
+    initGitRepo(gdA, 'git@github.com:Team/DriveSync.git');
+    initGitRepo(gdB, 'https://github.com/team/drivesync.git');
+    setupSqliteProject(gdA, { author: 'DrivePC-A', lang: 'en' });
+    setupSqliteProject(gdB, { author: 'DrivePC-B', lang: 'en' });
+
+    const gdOpts = { fetchImpl: drive.fetchImpl, retryBaseMs: 0 };
+    const setupA = await setupCloudSync(gdA, {
+      ...gdOpts,
+      provider: 'google-drive',
+      clientId: 'test-client.apps.googleusercontent.com',
+      clientSecret: 'test-desktop-secret',
+      openBrowser: drive.openBrowser,
+      includeCustomConfig: false,
+    });
+    assert.strictEqual(setupA.provider, 'google-drive');
+    assert.strictEqual(setupA.account, 'owner@example.com');
+    assert.strictEqual(setupA.authReused, false);
+    assert.strictEqual(drive.state.forgedStateRejected, true, 'callback with a forged state must be rejected');
+    assert.strictEqual(drive.state.tokenCalls.authorization_code, 1);
+    assert.strictEqual(drive.state.lastAuthUrl.searchParams.get('access_type'), 'offline');
+    assert.strictEqual(drive.state.lastClientSecret, 'test-desktop-secret');
+
+    const gdCreds = getProviderCredentials('google-drive');
+    assert.ok(gdCreds && /^rt-\d+$/.test(gdCreds.refreshToken), 'refresh token must be stored in credentials.json');
+    assert.strictEqual(gdCreds.clientId, 'test-client.apps.googleusercontent.com');
+    assert.strictEqual(gdCreds.clientSource, 'explicit');
+    assert.strictEqual(gdCreds.account, 'owner@example.com');
+    assert.ok(!('accessToken' in gdCreds), 'access tokens must never be persisted');
+    if (process.platform !== 'win32') {
+      assert.strictEqual(fs.statSync(getCredentialsPath()).mode & 0o777, 0o600, 'credentials.json must be 0600');
+    }
+    const cfgA = loadConfig(gdA);
+    assert.strictEqual(cfgA.online.provider, 'google-drive');
+    assert.strictEqual(cfgA.online.googleDrive.account, 'owner@example.com');
+    const cfgARaw = fs.readFileSync(path.join(gdA, '.agents', 'acm', 'config.json'), 'utf-8');
+    assert.ok(!cfgARaw.includes(gdCreds.refreshToken), 'refresh token must never be written to config.json');
+    assert.ok(!cfgARaw.includes('test-desktop-secret'), 'client secret must never be written to config.json');
+
+    const setupB = await setupCloudSync(gdB, {
+      ...gdOpts,
+      provider: 'google-drive',
+      openBrowser: async () => {
+        throw new Error('stored refresh token should have been reused');
+      },
+    });
+    assert.strictEqual(setupB.authReused, true);
+    assert.strictEqual(drive.state.tokenCalls.authorization_code, 1, 'second setup must not re-run OAuth');
+
+    // [G4] push/pull/list/status
+    console.log('[G4] google-drive push/pull/list/status via appDataFolder head.json + rev files');
+    const gStoreA = createMemoryStore(gdA);
+    gStoreA.upsertTask({ title: 'Drive task from A', status: 'in_progress', purpose: 'gdrive sync', targets: ['src/a.ts'] });
+    gStoreA.upsertPattern({ title: 'Drive pattern', summary: 'appDataFolder head swap', category: 'cloud' });
+    gStoreA.close();
+
+    const gPush1 = await pushCloudSync(gdA, gdOpts);
+    assert.strictEqual(gPush1.revision, 1);
+    const pidGd = gPush1.projectId;
+    const heads = drive.listByKind(pidGd, 'head');
+    assert.strictEqual(heads.length, 1);
+    assert.strictEqual(heads[0].name, `projects/${pidGd}/head.json`);
+    const rev1Blobs = drive.listByKind(pidGd, 'blob');
+    assert.ok(rev1Blobs.length >= 2 && rev1Blobs.every((f) => /\.rev-1$/.test(f.name)));
+
+    const gPull1 = await pullCloudSync(gdB, gdOpts);
+    assert.strictEqual(gPull1.revision, 1);
+    assert.ok(gPull1.pulled >= 2);
+    const gStoreB = createMemoryStore(gdB);
+    assert.ok(gStoreB.listTasks({}).some((tk) => tk.title === 'Drive task from A'));
+    gStoreB.upsertTask({ title: 'Drive task from B', status: 'todo', purpose: 'gdrive B', targets: ['src/b.ts'] });
+    gStoreB.close();
+
+    const gList = await listCloudProjects(gdA, gdOpts);
+    assert.strictEqual(gList.count, 1);
+    assert.strictEqual(gList.projects[0].projectId, pidGd);
+    const gStatus = await getCloudStatus(gdA, gdOpts);
+    assert.strictEqual(gStatus.syncState, 'in-sync');
+    assert.strictEqual(gStatus.account, 'owner@example.com');
+
+    // [G5] Optimistic Lock: 오래된 ref 쓰기 거부, 업로드 중 head 변경 시 업로드분 폐기, push 자동 재시도
+    console.log('[G5] google-drive conflict detection (stale ref, head changed during upload, auto-retry)');
+    const directAuth = new GoogleTokenManager({
+      clientId: gdCreds.clientId,
+      clientSecret: 'test-desktop-secret',
+      refreshToken: gdCreds.refreshToken,
+      fetchImpl: drive.fetchImpl,
+    });
+    const sleeps = [];
+    const directProvider = new GoogleDriveProvider({
+      auth: directAuth,
+      fetchImpl: drive.fetchImpl,
+      retryBaseMs: 1,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    const staleRemote = await directProvider.readProject(pidGd);
+    assert.ok(/^rev-1@v\d+$/.test(staleRemote.ref));
+
+    const gPushB = await pushCloudSync(gdB, gdOpts);
+    assert.strictEqual(gPushB.revision, 2);
+
+    const blobCountBefore = drive.listByKind(pidGd, 'blob').length;
+    await assert.rejects(
+      directProvider.writeProject(pidGd, staleRemote.filesMap, {
+        manifest: { ...staleRemote.manifest, revision: 2 },
+        expectedRevision: 1,
+        expectedRefSha: staleRemote.ref,
+      }),
+      (err) => err.code === 'CONFLICT'
+    );
+    assert.strictEqual(drive.listByKind(pidGd, 'blob').length, blobCountBefore, 'stale write must not upload files');
+
+    const fresh = await directProvider.readProject(pidGd);
+    drive.state.onBlobCreated = () => {
+      drive.state.onBlobCreated = null;
+      drive.bumpHead(pidGd);
+    };
+    await assert.rejects(
+      directProvider.writeProject(pidGd, fresh.filesMap, {
+        manifest: { ...fresh.manifest, revision: 3 },
+        expectedRevision: 2,
+        expectedRefSha: fresh.ref,
+      }),
+      (err) => err.code === 'CONFLICT'
+    );
+    assert.strictEqual(
+      drive.listByKind(pidGd, 'blob').filter((f) => f.appProperties.acmRev === '3').length,
+      0,
+      'uploads of a conflicted write must be discarded'
+    );
+
+    const gStoreA2 = createMemoryStore(gdA);
+    gStoreA2.upsertTask({ title: 'Drive task A2', status: 'todo', purpose: 'after conflict', targets: ['src/a2.ts'] });
+    gStoreA2.close();
+    drive.state.onBlobCreated = () => {
+      drive.state.onBlobCreated = null;
+      drive.bumpHead(pidGd);
+    };
+    const gPushRetry = await pushCloudSync(gdA, gdOpts);
+    assert.strictEqual(gPushRetry.retries, 1, 'push must auto-retry once after a head conflict');
+    assert.strictEqual(gPushRetry.revision, 3);
+    const mergedRemote = await directProvider.readProject(pidGd);
+    const mergedSnap = JSON.parse(mergedRemote.filesMap['memory-snapshot.json'].toString('utf-8'));
+    const mergedTitles = mergedSnap.tasks.map((tk) => tk.title);
+    for (const title of ['Drive task from A', 'Drive task from B', 'Drive task A2']) {
+      assert.ok(mergedTitles.includes(title), `merged remote snapshot must contain "${title}"`);
+    }
+
+    // [G6] 401 -> 1회 강제 갱신 후 재시도
+    console.log('[G6] google-drive 401 triggers a single token refresh and retry');
+    const refreshBefore = directAuth.refreshCount;
+    drive.state.validAccessTokens.clear();
+    const listAfter401 = await directProvider.listProjects();
+    assert.strictEqual(listAfter401.length, 1);
+    assert.strictEqual(directAuth.refreshCount, refreshBefore + 1);
+
+    // [G7] 429/403(rate limit) 백오프 3회, 비-rate-limit 403은 즉시 실패
+    console.log('[G7] google-drive 429/403 rate-limit backoff');
+    drive.state.failQueue = [
+      { status: 429, reason: 'rateLimitExceeded' },
+      { status: 403, reason: 'userRateLimitExceeded' },
+    ];
+    sleeps.length = 0;
+    await directProvider.listProjects();
+    assert.strictEqual(sleeps.length, 2, 'two retryable failures must back off twice');
+    drive.state.failQueue = [1, 2, 3, 4].map(() => ({ status: 429, reason: 'rateLimitExceeded' }));
+    sleeps.length = 0;
+    await assert.rejects(directProvider.listProjects(), (err) => err.code === 'GDRIVE_RATE_LIMITED');
+    assert.strictEqual(sleeps.length, 3, 'backoff must stop after 3 retries');
+    drive.state.failQueue = [{ status: 403, reason: 'insufficientPermissions' }];
+    sleeps.length = 0;
+    await assert.rejects(directProvider.listProjects(), (err) => err.code === 'GDRIVE_FORBIDDEN');
+    assert.strictEqual(sleeps.length, 0);
+    drive.state.failQueue = [];
+
+    // [G8] maxHistory 초과 revision 정리 + 4MiB 초과 Resumable 업로드
+    console.log('[G8] google-drive maxHistory cleanup and resumable upload');
+    for (let i = 0; i < 3; i++) {
+      await pushCloudSync(gdA, { ...gdOpts, maxHistory: 2 });
+    }
+    const revsLeft = new Set(drive.listByKind(pidGd, 'blob').map((f) => f.appProperties.acmRev));
+    assert.deepStrictEqual(Array.from(revsLeft).sort(), ['5', '6'], 'only the latest maxHistory revisions may remain');
+    const bigPayload = crypto.randomBytes(4 * 1024 * 1024 + 1024);
+    const bigMeta = await directProvider._createFile('projects/big/x.rev-1', { acmProjectId: 'big', acmKind: 'blob', acmRev: '1' }, bigPayload);
+    assert.ok(Buffer.compare(await directProvider._download(bigMeta.id), bigPayload) === 0);
+
+    // [G9] invalid_grant -> AUTH_REQUIRED
+    console.log('[G9] google-drive invalid_grant maps to AUTH_REQUIRED');
+    drive.state.invalidGrant = true;
+    await assert.rejects(
+      pushCloudSync(gdA, gdOpts),
+      (err) => err.code === 'AUTH_REQUIRED' && err.reason === 'invalid_grant' && err.provider === 'google-drive'
+    );
+    drive.state.invalidGrant = false;
+
+    // [G10] unlink / logout
+    console.log('[G10] google-drive unlink and logout');
+    unlinkCloudSync(gdB);
+    assert.strictEqual(loadConfig(gdB).online.googleDrive.account, null);
+    logoutCloudSync('google-drive');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+    await assert.rejects(pushCloudSync(gdA, gdOpts), (err) => err.code === 'AUTH_REQUIRED');
+
+    // [G11] Zip/Gzip 폭탄 방어
+    console.log('[G11] archive extraction limits (zip bomb, entry count, tar.gz)');
+    const zeros = Buffer.alloc(8 * 1024 * 1024, 0);
+    const bombZip = createZipBuffer([{ name: 'bomb.bin', data: zeros }]);
+    assert.ok(bombZip.length < 64 * 1024, 'fixture must be highly compressed');
+    assert.strictEqual(readZipEntries(bombZip)[0].data.length, zeros.length, 'default limits must keep normal archives working');
+    assert.throws(() => readZipEntries(bombZip, { maxTotalBytes: 1024 * 1024 }), (err) => err.code === 'ARCHIVE_LIMIT_EXCEEDED');
+
+    const forged = Buffer.from(bombZip);
+    const eocd = forged.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const cdOffset = forged.readUInt32LE(eocd + 16);
+    forged.writeUInt32LE(1024, cdOffset + 24);
+    assert.throws(() => readZipEntries(forged), (err) => err.code === 'ARCHIVE_LIMIT_EXCEEDED' && /declared size/.test(err.message));
+
+    const manyZip = createZipBuffer([1, 2, 3, 4, 5].map((n) => ({ name: `f${n}.txt`, data: Buffer.from('x') })));
+    assert.throws(() => readZipEntries(manyZip, { maxEntries: 3 }), (err) => err.code === 'ARCHIVE_LIMIT_EXCEEDED');
+
+    const bombRoot = makeTempDir('acm-gd-bomb-');
+    tempRoots.push(bombRoot);
+    assert.throws(() => restoreCustomConfigEntries(bombRoot, bombZip), (err) => err.code === 'ARCHIVE_LIMIT_EXCEEDED');
+
+    const bombTar = createTarGzBuffer([{ name: 'bomb.bin', data: zeros }]);
+    assert.throws(
+      () => readTarGzEntries(bombTar, { maxTotalBytes: 1024 * 1024, maxEntries: 10 }),
+      (err) => err.code === 'ARCHIVE_LIMIT_EXCEEDED'
+    );
+    assert.strictEqual(readTarGzEntries(bombTar)[0].data.length, zeros.length);
+  } finally {
+    if (origClientId === undefined) delete process.env.ACM_GDRIVE_CLIENT_ID;
+    else process.env.ACM_GDRIVE_CLIENT_ID = origClientId;
+    if (origClientSecret === undefined) delete process.env.ACM_GDRIVE_CLIENT_SECRET;
+    else process.env.ACM_GDRIVE_CLIENT_SECRET = origClientSecret;
+  }
 }
 
 async function main() {
@@ -1000,6 +1584,11 @@ async function main() {
       );
       assert.ok(langPull.rulesSync && langPull.rulesSync.updated.includes('AGENTS.md'));
     }
+
+    // ------------------------------------------------------------------
+    // G. google-drive Provider (appDataFolder, OAuth PKCE, fetchImpl mock) + archive limits
+    // ------------------------------------------------------------------
+    await runGoogleDriveScenarios(tempRoots);
 
     console.log('[PASS] All cloud-sync test assertions passed.');
   } finally {

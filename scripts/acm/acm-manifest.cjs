@@ -86,8 +86,11 @@ const RUNTIME_RELATIVE_FILES = [
   'cloud/merge-engine.cjs',
   'cloud/bundle-engine.cjs',
   'cloud/provider-registry.cjs',
+  'cloud/google-client.cjs',
+  'cloud/google-oauth.cjs',
   'cloud/providers/local-folder.cjs',
   'cloud/providers/github-vault.cjs',
+  'cloud/providers/google-drive.cjs',
   'cloud/cloud-sync.cjs',
 ];
 

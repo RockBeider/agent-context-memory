@@ -60,6 +60,9 @@ const DEFAULT_CONFIG = {
     localFolder: {
       path: null,
     },
+    googleDrive: {
+      account: null,
+    },
   },
   viewer: {
     autoRefreshIntervalSec: DEFAULT_VIEWER_REFRESH_SEC,
@@ -76,8 +79,14 @@ const SENSITIVE_ONLINE_KEYS = new Set([
   'token',
   'accesstoken',
   'refreshtoken',
+  'refresh_token',
+  'access_token',
+  'idtoken',
+  'id_token',
   'password',
   'secret',
+  'clientsecret',
+  'client_secret',
   'credentials',
   'apikey',
   'pat',
@@ -123,6 +132,10 @@ function normalizeOnlineConfig(rawOnline) {
   const lfSrc = isPlainObject(src.localFolder) ? src.localFolder : {};
   const lfPath = typeof lfSrc.path === 'string' && lfSrc.path.trim() ? lfSrc.path.trim() : null;
 
+  const gdSrc = isPlainObject(src.googleDrive) ? src.googleDrive : {};
+  const gdAccount =
+    typeof gdSrc.account === 'string' && gdSrc.account.trim() ? gdSrc.account.trim() : null;
+
   const normalized = {
     ...src,
     provider: rawProvider || null,
@@ -136,6 +149,9 @@ function normalizeOnlineConfig(rawOnline) {
     },
     localFolder: {
       path: lfPath,
+    },
+    googleDrive: {
+      account: gdAccount,
     },
   };
   return normalized;

@@ -54,6 +54,7 @@
     "build:viewer": "node scripts/build-viewer.cjs",
     "vscode:build": "node extensions/vscode/scripts/build.cjs",
     "vscode:package": "npm --prefix extensions/vscode run package",
+    "prepack": "node scripts/generate-google-client.cjs",
     "prepublishOnly": "npm test",
     "init": "node bin/agent-context-memory.js init",
     "check-git": "node scripts/acm/check-git.cjs",
