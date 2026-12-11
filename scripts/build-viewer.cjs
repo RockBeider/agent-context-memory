@@ -134,13 +134,31 @@ async function buildViewer(opts = {}) {
     '  BUNDLE_JS,\n' +
     '};\n';
 
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(OUT_FILE, output, 'utf-8');
+  const written = writeIfContentChanged(OUT_FILE, output);
 
   const jsKb = (Buffer.byteLength(bundleJs, 'utf-8') / 1024).toFixed(2);
   const cssKb = (Buffer.byteLength(bundleCss, 'utf-8') / 1024).toFixed(2);
   const totalKb = (Buffer.byteLength(output, 'utf-8') / 1024).toFixed(2);
-  console.log(`[build:viewer] 생성 완료: ${path.relative(ROOT_DIR, OUT_FILE)} (JS ${jsKb} KB, CSS ${cssKb} KB, 총 ${totalKb} KB)`);
+  const status = written ? '생성 완료' : '변경 없음(기존 파일 유지)';
+  console.log(`[build:viewer] ${status}: ${path.relative(ROOT_DIR, OUT_FILE)} (JS ${jsKb} KB, CSS ${cssKb} KB, 총 ${totalKb} KB)`);
+}
+
+/**
+ * 기존 파일과 줄바꿈(CRLF/LF)만 다르고 내용이 같으면 쓰기를 생략한다.
+ * core.autocrlf=true 환경에서 CRLF로 체크아웃된 번들을 LF로 재기록해
+ * 내용 변경 없이 Git 상태가 수정됨(M)으로 표시되는 노이즈를 막는다.
+ * 번들 본문은 JSON.stringify 리터럴이라 원시 CR을 포함하지 않으므로 정규화 비교가 안전하다.
+ * @returns {boolean} 실제로 파일을 썼으면 true
+ */
+function writeIfContentChanged(filePath, content) {
+  const normalizeEol = (s) => s.replace(/\r\n/g, '\n');
+  if (fs.existsSync(filePath)) {
+    const existing = fs.readFileSync(filePath, 'utf-8');
+    if (normalizeEol(existing) === normalizeEol(content)) return false;
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content, 'utf-8');
+  return true;
 }
 
 let buildOpts;
