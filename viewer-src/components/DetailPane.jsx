@@ -25,7 +25,7 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-preact';
-import { copyToClipboard, fmt, getStatusTone } from '../utils.js';
+import { buildCommitUrl, copyToClipboard, fmt, getStatusTone } from '../utils.js';
 import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 /**
@@ -76,6 +76,9 @@ export function DetailPane({
   onOpenWorkspaceFile,
   canCommitTask = false,
   onRequestCommit = null,
+  commitUrlTemplate = null,
+  canOpenCommitLink = false,
+  onOpenCommitLink = null,
 }) {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
@@ -170,7 +173,31 @@ export function DetailPane({
         : `${copy.sourceMirrorBadge || 'Mirror'}: ${item.projectName || item.projectId || ''}`;
     props.push({ k: copy.sourceLabel || 'Source', v: sourceVal });
   }
-  if (item.commitSha) props.push({ k: copy.commitSha, v: item.commitSha.slice(0, 7) });
+  if (item.commitSha) {
+    const shortSha = item.commitSha.slice(0, 7);
+    // 현재 프로젝트 레코드만 링크한다(글로벌·미러 레코드는 다른 저장소의 커밋일 수 있음).
+    const commitUrl =
+      !isExternalSource && canOpenCommitLink ? buildCommitUrl(commitUrlTemplate, item.commitSha) : null;
+    const v = commitUrl ? (
+      <a
+        class="prop-link"
+        href={commitUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={fmt(copy.openCommit || 'Open commit {sha} on the remote repository', { sha: shortSha })}
+        onClick={(e) => {
+          if (typeof onOpenCommitLink !== 'function') return;
+          e.preventDefault();
+          onOpenCommitLink(commitUrl);
+        }}
+      >
+        {shortSha}
+      </a>
+    ) : (
+      shortSha
+    );
+    props.push({ k: copy.commitSha, v });
+  }
   if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });

@@ -855,7 +855,12 @@ class SqliteProvider {
           deletedAt
         );
 
-      const ftsBody = [purpose, ...results, ...targets, commitSha || ''].filter(Boolean).join('\n');
+      // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색되도록 두 토큰을 모두 색인한다.
+      const shaTokens =
+        commitSha && String(commitSha).length > 7
+          ? [commitSha, String(commitSha).slice(0, 7)]
+          : [commitSha || ''];
+      const ftsBody = [purpose, ...results, ...targets, ...shaTokens].filter(Boolean).join('\n');
       const ftsTags = [status, owner, groupName, parentCodeForFts, ...targets].filter(Boolean).join(' ');
       this._syncFts(uid, 'task', code, title, ftsBody, ftsTags, Boolean(deletedAt) || Boolean(archivedAt));
 

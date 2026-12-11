@@ -641,6 +641,173 @@ function printGitNotice(status, explicitLang = null) {
   return false;
 }
 
+const SAFE_REPO_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+/**
+ * git remote URL(SSH scp형·ssh://·https://)을 커밋 페이지 URL 템플릿(`{sha}` 치환자)으로 변환한다.
+ * 자격 증명·포트(SSH)·`.git` 접미사를 제거하며, GitHub/GitLab/Bitbucket 이외 호스트나
+ * 로컬 경로·file: 원격은 null을 반환한다.
+ */
+function toCommitUrlTemplate(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return null;
+
+  let host = '';
+  let repoPath = '';
+  let webScheme = 'https';
+  let webPort = '';
+
+  const urlMatch = raw.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (urlMatch) {
+    const scheme = urlMatch[1].toLowerCase();
+    if (!['https', 'http', 'ssh', 'git', 'git+ssh', 'ssh+git'].includes(scheme)) return null;
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch (_) {
+      return null;
+    }
+    host = parsed.hostname;
+    repoPath = decodeURIComponent(parsed.pathname || '');
+    if (scheme === 'http' || scheme === 'https') {
+      webScheme = scheme;
+      webPort = parsed.port ? `:${parsed.port}` : '';
+    }
+  } else {
+    // scp형: [user@]host:path (Windows 드라이브 경로 `C:/...` 등 1글자 호스트는 로컬 경로로 간주)
+    const scpMatch = raw.match(/^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)(.+)$/);
+    if (!scpMatch || scpMatch[1].length < 2) return null;
+    host = scpMatch[1];
+    repoPath = scpMatch[2];
+  }
+
+  host = String(host || '').toLowerCase();
+  if (!host) return null;
+  const segments = repoPath
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\.git$/i, '')
+    .split('/')
+    .filter(Boolean);
+  if (segments.length < 2 || !segments.every((seg) => SAFE_REPO_SEGMENT.test(seg) && seg !== '.' && seg !== '..')) {
+    return null;
+  }
+  const joined = segments.join('/');
+
+  if (host === 'github.com' || host === 'ssh.github.com') {
+    return segments.length === 2 ? `https://github.com/${joined}/commit/{sha}` : null;
+  }
+  if (host === 'bitbucket.org') {
+    return segments.length === 2 ? `https://bitbucket.org/${joined}/commits/{sha}` : null;
+  }
+  if (host === 'gitlab.com' || host.startsWith('gitlab.')) {
+    return `${webScheme}://${host}${webPort}/${joined}/-/commit/{sha}`;
+  }
+  return null;
+}
+
+const commitUrlTemplateCache = new Map(); // rootDir -> { key, value }
+
+function runGitQuiet(cwd, args) {
+  const res = spawnSync(resolveGitExecutable(), args, {
+    cwd,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  return !res.error && res.status === 0 ? String(res.stdout || '').trim() : '';
+}
+
+/**
+ * 현재 브랜치 upstream 원격(없으면 origin)의 URL을 FS로 직접 읽는다.
+ * 반환: URL 문자열, 원격 없음은 null, 판별 불가(복잡 설정·읽기 실패)는 undefined.
+ */
+function resolveUpstreamRemoteUrlFast(startDir, dirs) {
+  let branch = '';
+  try {
+    const head = fs.readFileSync(path.join(dirs.gitDir, 'HEAD'), 'utf-8').trim();
+    const refMatch = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+    if (refMatch) branch = refMatch[1].trim();
+  } catch (_) {
+    return undefined;
+  }
+
+  let upstreamRemote = '';
+  if (branch) {
+    let raw;
+    try {
+      raw = fs.readFileSync(path.join(dirs.commonDir, 'config'), 'utf-8');
+    } catch (_) {
+      return undefined;
+    }
+    if (/^\s*\[(?:include|includeif)\b/im.test(raw)) return undefined;
+    let inBranch = false;
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+      if (line.startsWith('[')) {
+        const secMatch = line.match(/^\[\s*branch\s+"((?:[^"\\]|\\.)+)"\s*\]\s*(?:[#;].*)?$/i);
+        inBranch = Boolean(secMatch && secMatch[1].replace(/\\(.)/g, '$1') === branch);
+        continue;
+      }
+      if (inBranch) {
+        const remoteMatch = line.match(/^remote\s*=\s*"?([^"#;]+?)"?\s*(?:[#;].*)?$/i);
+        if (remoteMatch) upstreamRemote = remoteMatch[1].trim();
+      }
+    }
+  }
+
+  if (upstreamRemote && upstreamRemote !== '.') {
+    const url = readGitRemoteUrlFast(startDir, upstreamRemote);
+    if (url === undefined) return undefined;
+    if (url) return url;
+  }
+  return readGitRemoteUrlFast(startDir, 'origin');
+}
+
+function statMtimeKey(filePath) {
+  try {
+    return String(fs.statSync(filePath).mtimeMs);
+  } catch (_) {
+    return '-';
+  }
+}
+
+/**
+ * 뷰어 커밋 링크용 URL 템플릿을 계산한다.
+ * 원격 우선순위: 현재 브랜치의 upstream 원격 → origin → 없음(null).
+ * `.git/config`·`HEAD` mtime이 같으면 캐시를 재사용해 뷰어 갱신마다 git을 재실행하지 않는다.
+ */
+function resolveCommitUrlTemplate(rootDir = process.cwd()) {
+  const resolvedRoot = path.resolve(rootDir || process.cwd());
+  const dirs = process.env.GIT_DIR ? null : resolveGitDirsFast(resolvedRoot);
+  const cacheKey = dirs
+    ? `${statMtimeKey(path.join(dirs.commonDir, 'config'))}|${statMtimeKey(path.join(dirs.gitDir, 'HEAD'))}`
+    : null;
+  const cached = commitUrlTemplateCache.get(resolvedRoot);
+  if (cacheKey && cached && cached.key === cacheKey) return cached.value;
+
+  // FS Fast-Path 우선(git 스폰 비용 회피), include/insteadOf 등 복잡 설정(undefined)일 때만 git으로 폴백한다.
+  let remoteUrl = dirs ? resolveUpstreamRemoteUrlFast(resolvedRoot, dirs) : undefined;
+  if (remoteUrl === undefined) {
+    remoteUrl = '';
+    const branch = runGitQuiet(resolvedRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (branch) {
+      const upstreamRemote = runGitQuiet(resolvedRoot, ['config', '--get', `branch.${branch}.remote`]);
+      if (upstreamRemote && upstreamRemote !== '.') {
+        remoteUrl = runGitQuiet(resolvedRoot, ['remote', 'get-url', upstreamRemote]);
+      }
+    }
+    if (!remoteUrl) {
+      remoteUrl = runGitQuiet(resolvedRoot, ['remote', 'get-url', 'origin']);
+    }
+  }
+
+  const value = toCommitUrlTemplate(remoteUrl);
+  if (cacheKey) commitUrlTemplateCache.set(resolvedRoot, { key: cacheKey, value });
+  return value;
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
   const { lang } = parseLangFlag(args);
@@ -665,4 +832,6 @@ module.exports = {
   pushLocalRemoteBranchFast,
   checkGitEnvironment,
   printGitNotice,
+  toCommitUrlTemplate,
+  resolveCommitUrlTemplate,
 };

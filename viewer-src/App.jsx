@@ -244,7 +244,7 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false });
+  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false, openLinks: false });
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -387,6 +387,7 @@ export function App({ initialConfig }) {
           setHostCapabilities({
             message: false,
             openFile: Boolean(caps && caps.openFile),
+            openLinks: Boolean(caps && caps.openLinks),
           });
         },
         onHostContext: applyHostContext,
@@ -406,6 +407,8 @@ export function App({ initialConfig }) {
         setHostCapabilities({
           message: canMessage,
           openFile: canMessage,
+          // MCP Apps 호스트가 hostCapabilities.openLinks를 선언한 경우에만 ui/open-link를 사용한다.
+          openLinks: Boolean(caps && caps.openLinks),
         });
       },
       onHostContext: applyHostContext,
@@ -1168,6 +1171,21 @@ export function App({ initialConfig }) {
     return ok;
   }
 
+  /**
+   * 브릿지 호스트(MCP App·VS Code)에서 원격 커밋 페이지를 외부 브라우저로 연다.
+   * http/snapshot 모드는 DetailPane의 기본 앵커 동작을 그대로 사용한다.
+   */
+  async function handleOpenCommitLink(url) {
+    if (!hostBridge || typeof hostBridge.openExternalLink !== 'function' || !url) return;
+    const res = await hostBridge.openExternalLink(url);
+    if (res && res.ok) return;
+    setBanner({
+      msg: fmt(copy.openCommitFailed || 'Could not open the commit page: {url}', { url }),
+      isErr: true,
+      actionItem: null,
+    });
+  }
+
   async function handleOpenWorkspaceFile(filePath) {
     if (!hostBridge || !rootDir || !filePath) return;
     const res = await hostBridge.openWorkspaceFile(rootDir, filePath);
@@ -1765,6 +1783,11 @@ export function App({ initialConfig }) {
           onRequestComplete={(t) => openConfirmModal('complete', t)}
           canCommitTask={canCommitReady}
           onRequestCommit={(t) => openCommitModal('single', t)}
+          commitUrlTemplate={(overview && overview.git && overview.git.commitUrlTemplate) || null}
+          canOpenCommitLink={
+            !hostFeatures.bridge || (bridgeReady && Boolean(hostCapabilities.openLinks))
+          }
+          onOpenCommitLink={hostFeatures.bridge ? handleOpenCommitLink : null}
           onSelectTask={handleSelectTaskFromDetail}
           onAddSubtask={(parentItem) =>
             openTaskModalWithRefresh({

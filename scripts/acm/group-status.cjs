@@ -94,20 +94,28 @@ function resolveGitToplevel(rootDir) {
   return path.resolve(rootDir);
 }
 
-function getShortHeadSha() {
+/**
+ * HEAD의 전체(40자리) 커밋 SHA를 반환한다. 태스크 레코드에는 전체 SHA를 저장하고,
+ * 로그·반환값 표시는 shortSha()로 7자리만 노출한다.
+ */
+function getHeadSha() {
   if (!process.env.GIT_DIR && typeof checkGitMod.resolveGitRefFast === 'function') {
     const fastSha = checkGitMod.resolveGitRefFast(GIT_TOPLEVEL, 'HEAD');
     if (fastSha) {
-      return fastSha.slice(0, 7);
+      return fastSha;
     }
   }
-  const res = spawnSync(getGitBin(), ['rev-parse', '--short', 'HEAD'], {
+  const res = spawnSync(getGitBin(), ['rev-parse', 'HEAD'], {
     cwd: GIT_TOPLEVEL,
     encoding: 'utf-8',
     shell: false,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   return !res.error && res.status === 0 ? String(res.stdout || '').trim() : '';
+}
+
+function shortSha(sha) {
+  return sha ? String(sha).slice(0, 7) : '';
 }
 
 function resolveGitSubdirPrefix(gitToplevel, rootDir) {
@@ -1453,13 +1461,14 @@ function executeCommitGroup(group, { customMessage } = {}) {
     const remainingDirty = sharedList.filter((item) => dirtySet.has(item.file));
 
     if (remainingDirty.length === 0) {
-      const sha = getShortHeadSha();
+      const fullSha = getHeadSha();
+      const sha = shortSha(fullSha);
       if (!sha) {
         out.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
         return false;
       }
       out.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
-      autoCompleteTask(group, sha);
+      autoCompleteTask(group, fullSha);
       out.log('');
       return sha;
     }
@@ -1507,7 +1516,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
   }
   const hasCachedOnlyRemoval = uniqueFilesToRemove.some((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p)));
 
-  let sha = '';
+  let fullSha = '';
 
   if (hasCachedOnlyRemoval) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
@@ -1648,7 +1657,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
         });
       }
 
-      sha = getShortHeadSha();
+      fullSha = getHeadSha();
     } finally {
       if (tempIndexPath && fs.existsSync(tempIndexPath)) {
         try {
@@ -1743,13 +1752,14 @@ function executeCommitGroup(group, { customMessage } = {}) {
       return false;
     }
 
-    sha = getShortHeadSha();
+    fullSha = getHeadSha();
   }
 
+  const sha = shortSha(fullSha);
   out.log(tr('groupStatus.commitSuccess', { sha }));
   out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
-  autoCompleteTask(group, sha);
+  autoCompleteTask(group, fullSha);
   out.log('');
   return sha;
 }

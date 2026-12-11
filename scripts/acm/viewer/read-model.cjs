@@ -23,7 +23,7 @@ const {
 } = require('../storage/config.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('../storage/markdown-bridge.cjs');
 const { normalizeTaskStatus, toDisplayStatus, parseCodeNumber } = require('../storage/id-utils.cjs');
-const { checkGitEnvironment } = require('../check-git.cjs');
+const { checkGitEnvironment, resolveCommitUrlTemplate } = require('../check-git.cjs');
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
 const {
   isTaskDeletable,
@@ -542,6 +542,17 @@ function computeViewerDataSignature(rootDir = process.cwd(), { config = null, pr
 }
 
 /**
+ * Resolves the remote commit page URL template without letting Git probing break the overview.
+ */
+function safeResolveCommitUrlTemplate(rootDir) {
+  try {
+    return resolveCommitUrlTemplate(rootDir) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * Returns storage stats, retention policy, record counts, and Git metadata for the workspace.
  */
 function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
@@ -689,6 +700,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
         available: Boolean(git.available),
         isRepo: Boolean(git.isRepo),
         version: git.version || null,
+        // 현재 프로젝트 레코드의 커밋 SHA를 원격 커밋 페이지로 연결하는 템플릿(`{sha}` 치환자). 미지원 원격은 null.
+        commitUrlTemplate: git.isRepo ? safeResolveCommitUrlTemplate(resolvedRoot) : null,
       },
       generatedAt: new Date().toISOString(),
     };

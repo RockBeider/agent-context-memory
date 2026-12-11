@@ -1685,6 +1685,22 @@ button, input, select, textarea {
   word-break: break-all;
 }
 
+.prop-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prop-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.prop-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* Safe Markdown typography */
 .md-content {
   font-size: 12.5px;

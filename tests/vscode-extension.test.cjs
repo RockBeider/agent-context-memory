@@ -211,6 +211,7 @@ async function testMessageRouter(tmpBase) {
       return { content: [], structuredContent: { ok: true, action: args.action } };
     },
   };
+  const externalOpened = [];
   const router = createMessageRouter({
     getBackend: async () => backend,
     host: {
@@ -221,6 +222,10 @@ async function testMessageRouter(tmpBase) {
       saveExport: async () => ({ ok: true }),
       copyText: async () => {},
       openInEditor: async () => {},
+      openExternal: async (url) => {
+        externalOpened.push(url);
+        return true;
+      },
     },
   });
   let seq = 0;
@@ -269,6 +274,18 @@ async function testMessageRouter(tmpBase) {
   assert.deepStrictEqual((await rpc('acm/openFile', { relPath: 'note.md' })).result, { ok: true });
   assert.strictEqual(opened.length, 1);
   assert.strictEqual((await rpc('acm/copyText', { text: 'x'.repeat(1024 * 1024 + 1) })).result.reason, 'too_large');
+
+  assert.strictEqual((await rpc('acm/ready')).result.capabilities.openExternal, true);
+  const commitUrl = 'https://github.com/o/r/commit/4c83eb4';
+  assert.deepStrictEqual((await rpc('acm/openExternal', { url: commitUrl })).result, { ok: true });
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'https://user:tok@github.com/o/r', 'not a url', '']) {
+    assert.deepStrictEqual(
+      (await rpc('acm/openExternal', { url: bad })).result,
+      { ok: false, reason: 'invalid_url' },
+      `openExternal must reject ${bad || '(empty)'}`
+    );
+  }
+  assert.deepStrictEqual(externalOpened, [commitUrl], 'Only the valid http(s) URL may reach the host');
 
   console.log('[PASS] 4. message-router allowlist, Workspace Trust gate and rootDir guard verified.');
 }

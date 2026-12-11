@@ -82,6 +82,10 @@ function requestHttp(url, { method = 'GET', headers = {}, body = null } = {}) {
   });
 }
 
+function fullShaFixture() {
+  return '4c83eb4a1b2c3d4e5f60718293a4b5c6d7e8f901';
+}
+
 function loadEsmViewerModule(relPath) {
   const esbuild = require('esbuild');
   const fullPath = path.join(ROOT_DIR, relPath);
@@ -1244,7 +1248,7 @@ async function runTests() {
       assert.ok(readyReq && readyReq.jsonrpc === '2.0');
       assert.strictEqual(readyReq.params.appInfo.version, '0.7.0');
       assert.strictEqual(readyReq.params.surface, 'sidebar');
-      assert.deepStrictEqual(vsCaps, { message: false, openFile: true });
+      assert.deepStrictEqual(vsCaps, { message: false, openFile: true, openLinks: false });
       assert.strictEqual(vsHostCtx[0].theme, 'dark');
       assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
 
@@ -2854,9 +2858,12 @@ async function runTests() {
           assert.ok(okSingle.json.committed[0].sha);
           assert.ok(okSingle.json.preservedFiles.includes('c.txt'));
           assert.ok(git(['log', '-1', '--pretty=%B']).stdout.startsWith('feat: custom commit A'));
+          const headFullSha = git(['rev-parse', 'HEAD']).stdout.trim();
+          assert.strictEqual(okSingle.json.committed[0].sha, headFullSha.slice(0, 7), 'Commit result keeps short SHA');
           const afterA = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
           try {
             assert.strictEqual(afterA.getTask(readyA.code).status, 'done');
+            assert.strictEqual(afterA.getTask(readyA.code).commitSha, headFullSha, 'Task record stores full 40-char SHA');
           } finally {
             afterA.close();
           }
@@ -2912,6 +2919,136 @@ async function runTests() {
         }
       }
       console.log('[PASS] Phase 6 Ready task commit preview/execute, guards, and bundle verified.');
+    }
+
+    // Phase 7. Remote commit page links (URL normalization, upstream remote, overview, utils, bridges)
+    {
+      const { toCommitUrlTemplate, resolveCommitUrlTemplate } = require('../scripts/acm/check-git.cjs');
+      const cases = [
+        ['https://github.com/o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['git@github.com:o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['ssh://git@ssh.github.com:443/o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['https://user:token@gitlab.com/g/sub/r.git', 'https://gitlab.com/g/sub/r/-/commit/{sha}'],
+        ['http://gitlab.corp.local:8080/g/r', 'http://gitlab.corp.local:8080/g/r/-/commit/{sha}'],
+        ['git@bitbucket.org:o/r.git', 'https://bitbucket.org/o/r/commits/{sha}'],
+        ['https://example.com/o/r.git', null],
+        ['https://github.com/o/r/extra', null],
+        ['file:///srv/repo.git', null],
+        ['C:/repos/r.git', null],
+        ['../r.git', null],
+        ['javascript://github.com/o/r', null],
+        ['https://github.com/o/<x>.git', null],
+        ['', null],
+      ];
+      for (const [input, expected] of cases) {
+        assert.strictEqual(toCommitUrlTemplate(input), expected, `toCommitUrlTemplate(${input})`);
+      }
+
+      const rDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-remote-'));
+      const git = (args) => spawnSync('git', args, { cwd: rDir, encoding: 'utf-8' });
+      // 같은 밀리초 내 config 변경도 캐시 무효화되도록 mtime을 강제로 앞당긴다.
+      let bump = 0;
+      const touchConfig = () => {
+        const t = new Date(Date.now() + ++bump * 2000);
+        fs.utimesSync(path.join(rDir, '.git', 'config'), t, t);
+      };
+      try {
+        git(['init', '-b', 'main']);
+        saveConfig(rDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), null, 'No remote yields null');
+        assert.strictEqual(getViewerOverview(rDir, { lang: 'en' }).git.commitUrlTemplate, null);
+
+        git(['remote', 'add', 'origin', 'git@github.com:acme/app.git']);
+        touchConfig();
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), 'https://github.com/acme/app/commit/{sha}', 'origin fallback');
+
+        git(['remote', 'add', 'fork', 'https://gitlab.com/me/app.git']);
+        git(['config', 'branch.main.remote', 'fork']);
+        git(['config', 'branch.main.merge', 'refs/heads/main']);
+        touchConfig();
+        assert.strictEqual(
+          resolveCommitUrlTemplate(rDir),
+          'https://gitlab.com/me/app/-/commit/{sha}',
+          'Current branch upstream remote wins over origin'
+        );
+        assert.strictEqual(
+          getViewerOverview(rDir, { lang: 'en' }).git.commitUrlTemplate,
+          'https://gitlab.com/me/app/-/commit/{sha}'
+        );
+
+        git(['config', 'branch.main.remote', '.']);
+        touchConfig();
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), 'https://github.com/acme/app/commit/{sha}', 'Local upstream (.) falls back to origin');
+
+        // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색된다.
+        const fullSha = 'abcdef0123456789abcdef0123456789abcdef01';
+        const rs = createMemoryStore(rDir, { lang: 'en', skipProjection: true });
+        try {
+          const shaTask = rs.upsertTask({ title: 'Full SHA search probe', status: 'in_progress', purpose: 'p' });
+          rs.upsertTask({ uid: shaTask.uid, commitSha: fullSha });
+          const hits = rs.search('abcdef0', { kind: 'task' });
+          assert.ok(hits.some((h) => h.code === shaTask.code), 'Short SHA prefix must hit full-SHA task');
+        } finally {
+          rs.close();
+        }
+      } finally {
+        try {
+          fs.rmSync(rDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+
+      const utils = loadEsmViewerModule('viewer-src/utils.js').exports;
+      const tpl = 'https://github.com/o/r/commit/{sha}';
+      assert.strictEqual(utils.buildCommitUrl(tpl, '4C83EB4'), 'https://github.com/o/r/commit/4c83eb4');
+      assert.strictEqual(utils.buildCommitUrl(tpl, fullShaFixture()), `https://github.com/o/r/commit/${fullShaFixture()}`);
+      assert.strictEqual(utils.buildCommitUrl(tpl, 'abc12'), null, 'Too-short SHA rejected');
+      assert.strictEqual(utils.buildCommitUrl(tpl, 'zzzzzzz'), null, 'Non-hex SHA rejected');
+      assert.strictEqual(utils.buildCommitUrl(null, '4c83eb4'), null);
+      assert.strictEqual(utils.buildCommitUrl('javascript:{sha}', '4c83eb4'), null, 'Non-http template rejected');
+
+      const linkHarness = loadEsmViewerModule('viewer-src/transport.js');
+      let linkBehavior = 'ok';
+      linkHarness.mockWindow.__onParentPost = (msg, emit) => {
+        queueMicrotask(() => {
+          if (msg.method === 'ui/initialize') {
+            emit({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2026-01-26', hostCapabilities: { openLinks: {} } } });
+            return;
+          }
+          if (msg.method === 'ui/open-link') {
+            if (linkBehavior === 'unsupported') {
+              emit({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+              return;
+            }
+            emit({ jsonrpc: '2.0', id: msg.id, result: {} });
+          }
+        });
+      };
+      let linkCaps = null;
+      const linkBridge = linkHarness.exports.createMcpBridge({
+        config: { mode: 'mcp-app', readOnly: false },
+        onHostCapabilities: (caps) => {
+          linkCaps = caps;
+        },
+      });
+      await linkBridge.connect();
+      assert.ok(linkCaps && linkCaps.openLinks, 'MCP host openLinks capability is surfaced');
+      const commitUrl = 'https://github.com/o/r/commit/4c83eb4';
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(await linkBridge.openExternalLink(commitUrl))), { ok: true });
+      const openReq = linkHarness.postedMessages.find((m) => m.method === 'ui/open-link');
+      assert.ok(openReq && openReq.params.url === commitUrl, 'ui/open-link carries the URL');
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(await linkBridge.openExternalLink('file:///etc/passwd'))),
+        { ok: false, reason: 'invalid_url' }
+      );
+      linkBehavior = 'unsupported';
+      assert.strictEqual((await linkBridge.openExternalLink(commitUrl)).reason, 'unsupported');
+
+      const { BUNDLE_JS } = require('../scripts/acm/viewer/ui-bundle.cjs');
+      assert.ok(BUNDLE_JS.includes('ui/open-link') && BUNDLE_JS.includes('acm/openExternal'), 'Bundle includes link bridges');
+      assert.ok(BUNDLE_JS.includes('prop-link'), 'Bundle renders commit link');
+      assert.ok(UI_COPY.en.openCommit && UI_COPY.ko.openCommit);
+      assert.ok(UI_COPY.en.openCommitFailed && UI_COPY.ko.openCommitFailed);
+      console.log('[PASS] Phase 7 remote commit links (normalization, upstream remote, overview, short-SHA search, bridges) verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

@@ -17,6 +17,18 @@ export function fmt(tpl, vars) {
   );
 }
 
+/**
+ * 서버가 계산한 커밋 URL 템플릿(`{sha}` 치환자)과 SHA로 원격 커밋 페이지 URL을 만든다.
+ * SHA가 7~40자리 16진수가 아니거나 결과가 http(s)가 아니면 null을 반환한다.
+ */
+export function buildCommitUrl(template, sha) {
+  const tpl = String(template || '');
+  const value = String(sha || '').trim();
+  if (!tpl.includes('{sha}') || !/^[0-9a-f]{7,40}$/i.test(value)) return null;
+  const url = tpl.replace('{sha}', value.toLowerCase());
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
 export async function copyToClipboard(text) {
   const value = String(text || '');
   if (!value) return false;
