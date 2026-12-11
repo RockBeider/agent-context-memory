@@ -1493,6 +1493,66 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
     }
 
+    // 14-1. UI 문구 사전(UI_COPY) mtime/size 기반 핫 리로드, 손상 시 폴백 및 자기 모듈 식별성 유지 검증
+    {
+      const templatePath = require.resolve('../scripts/acm/viewer/ui-template.cjs');
+      const templateMod = require(templatePath);
+      const { loadUiCopy } = templateMod;
+
+      assert.strictEqual(loadUiCopy(), templateMod.UI_COPY, 'Unchanged template should reuse in-memory UI_COPY');
+
+      const hotCopyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hot-copy-'));
+      try {
+        const tmpCopy = path.join(hotCopyDir, 'ui-copy.cjs');
+        fs.writeFileSync(
+          tmpCopy,
+          "module.exports = { UI_COPY: { en: { appTitle: 'v1' }, ko: { appTitle: 'v1' } } };\n",
+          'utf-8'
+        );
+        const c1 = new Date('2026-01-01T00:00:01.000Z');
+        fs.utimesSync(tmpCopy, c1, c1);
+        assert.strictEqual(loadUiCopy(tmpCopy).en.appTitle, 'v1');
+
+        fs.writeFileSync(
+          tmpCopy,
+          "module.exports = { UI_COPY: { en: { appTitle: 'v2', newKey: 'New' }, ko: { appTitle: 'v2', newKey: '신규' } } };\n",
+          'utf-8'
+        );
+        const c2 = new Date('2026-01-01T00:00:05.000Z');
+        fs.utimesSync(tmpCopy, c2, c2);
+        const reloaded = loadUiCopy(tmpCopy);
+        assert.strictEqual(reloaded.ko.newKey, '신규', 'Hot reload of new UI copy key not reflected');
+
+        fs.writeFileSync(tmpCopy, 'syntax error {{{{', 'utf-8');
+        const c3 = new Date('2026-01-01T00:00:10.000Z');
+        fs.utimesSync(tmpCopy, c3, c3);
+        assert.strictEqual(loadUiCopy(tmpCopy), reloaded, 'Broken UI copy did not fall back to last known good copy');
+
+        fs.writeFileSync(tmpCopy, 'module.exports = { UI_COPY: { en: {} } };\n', 'utf-8');
+        const c4 = new Date('2026-01-01T00:00:15.000Z');
+        fs.utimesSync(tmpCopy, c4, c4);
+        assert.strictEqual(loadUiCopy(tmpCopy), reloaded, 'Invalid UI copy shape did not fall back');
+      } finally {
+        fs.rmSync(hotCopyDir, { recursive: true, force: true });
+      }
+
+      // 자기 파일(ui-template.cjs) 변경 감지 시 다시 읽되 require 캐시는 원래 모듈로 복원되어야 한다
+      const origStat = fs.statSync(templatePath);
+      try {
+        const bumped = new Date(origStat.mtimeMs + 5000);
+        fs.utimesSync(templatePath, origStat.atime, bumped);
+        const selfReloaded = loadUiCopy();
+        assert.notStrictEqual(selfReloaded, templateMod.UI_COPY, 'Self template change should re-read UI_COPY');
+        assert.deepStrictEqual(selfReloaded, templateMod.UI_COPY, 'Re-read UI_COPY content mismatch');
+        assert.strictEqual(require.cache[templatePath].exports, templateMod, 'Template module identity not preserved');
+        const selfHtml = renderViewerHtml({ mode: 'mcp-app', lang: 'ko' });
+        assert.ok(selfHtml.includes(templateMod.UI_COPY.ko.appTitle), 'Render after self reload missing ko copy');
+      } finally {
+        fs.utimesSync(templatePath, origStat.atime, origStat.mtime);
+      }
+      console.log('[PASS] ui-template.cjs UI_COPY hot reload, fallback, and module identity verified.');
+    }
+
     // 15. Phase 2: getViewerOverview v0.7.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });

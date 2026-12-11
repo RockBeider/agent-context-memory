@@ -9,26 +9,41 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_BUNDLE_PATH = require.resolve('./ui-bundle.cjs');
+const SELF_PATH = path.resolve(__filename);
 const bundleCache = new Map();
+const copyCache = new Map();
+
+function readFileSig(filePath) {
+  const stat = fs.statSync(filePath);
+  return `${stat.mtimeMs}:${stat.size}`;
+}
+
+// 모듈 기동 시점의 자기 파일 시그니처: 이후 디스크 변경 여부 판정 기준
+let SELF_LOAD_SIG = '';
+try {
+  SELF_LOAD_SIG = readFileSig(SELF_PATH);
+} catch (_) {
+  SELF_LOAD_SIG = '';
+}
 
 /**
- * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
- * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ * 파일 시그니처(mtimeMs/size) 기반 공용 핫 리로드 로더.
+ * 시그니처가 같으면 캐시값을, 다르면 require 캐시를 비우고 다시 읽어 `extract` 결과를 캐시한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시값으로 폴백해 무중단을 보장한다.
+ * `restoreModuleCache`가 true면 성공 시에도 기존 require 캐시 항목을 복원해 모듈 식별성을 유지한다.
  */
-function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
-  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
-  const cached = bundleCache.get(resolvedPath);
+function loadHotModule(resolvedPath, cache, extract, { restoreModuleCache = false } = {}) {
+  const cached = cache.get(resolvedPath);
 
   let sig = '';
   try {
-    const stat = fs.statSync(resolvedPath);
-    sig = `${stat.mtimeMs}:${stat.size}`;
+    sig = readFileSig(resolvedPath);
     if (cached && cached.sig === sig) {
-      return cached.bundle;
+      return cached.value;
     }
   } catch (err) {
-    if (cached && cached.bundle) {
-      return cached.bundle;
+    if (cached) {
+      return cached.value;
     }
     throw err;
   }
@@ -36,7 +51,30 @@ function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
   const prevModule = require.cache[resolvedPath];
   try {
     delete require.cache[resolvedPath];
-    const loaded = require(resolvedPath);
+    const value = extract(require(resolvedPath));
+    if (restoreModuleCache && prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    cache.set(resolvedPath, { sig, value });
+    return value;
+  } catch (err) {
+    if (prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    if (cached) {
+      return cached.value;
+    }
+    throw err;
+  }
+}
+
+/**
+ * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ */
+function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
+  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
+  return loadHotModule(resolvedPath, bundleCache, (loaded) => {
     if (
       !loaded ||
       typeof loaded.BUNDLE_CSS !== 'string' ||
@@ -44,18 +82,50 @@ function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
     ) {
       throw new Error(`Invalid viewer bundle exports: ${resolvedPath}`);
     }
-    const bundle = {
+    return {
       BUNDLE_CSS: loaded.BUNDLE_CSS,
       BUNDLE_JS: loaded.BUNDLE_JS,
     };
-    bundleCache.set(resolvedPath, { sig, bundle });
-    return bundle;
+  });
+}
+
+function isValidUiCopy(copy) {
+  return Boolean(
+    copy &&
+      copy.en &&
+      typeof copy.en === 'object' &&
+      copy.ko &&
+      typeof copy.ko === 'object'
+  );
+}
+
+/**
+ * UI 문구 사전(UI_COPY)을 디스크 변경 시 다시 읽어 반환한다.
+ * 기본 경로는 이 모듈 자신(ui-template.cjs)이며, 장기 실행 서버(acm ui, MCP)가
+ * 재시작 없이 신규 문구 키를 반영하도록 한다. 기동 시점과 시그니처가 같으면 메모리 상수를 그대로 쓰고,
+ * 다시 읽을 때도 require 캐시는 원래 모듈로 복원해 기존 참조의 식별성을 유지한다.
+ * 문법 오류 등으로 다시 읽지 못하면 직전 정상 사전으로 폴백한다.
+ */
+function loadUiCopy(copyFilePath = SELF_PATH) {
+  const resolvedPath = path.resolve(copyFilePath || SELF_PATH);
+  if (resolvedPath === SELF_PATH && !copyCache.has(resolvedPath) && SELF_LOAD_SIG) {
+    copyCache.set(resolvedPath, { sig: SELF_LOAD_SIG, value: UI_COPY });
+  }
+  try {
+    return loadHotModule(
+      resolvedPath,
+      copyCache,
+      (loaded) => {
+        if (!loaded || !isValidUiCopy(loaded.UI_COPY)) {
+          throw new Error(`Invalid UI copy exports: ${resolvedPath}`);
+        }
+        return loaded.UI_COPY;
+      },
+      { restoreModuleCache: true }
+    );
   } catch (err) {
-    if (prevModule) {
-      require.cache[resolvedPath] = prevModule;
-    }
-    if (cached && cached.bundle) {
-      return cached.bundle;
+    if (resolvedPath === SELF_PATH) {
+      return UI_COPY;
     }
     throw err;
   }
@@ -574,8 +644,9 @@ function renderViewerHtml({
   bundlePath,
 } = {}) {
   const { BUNDLE_CSS, BUNDLE_JS } = loadViewerBundle(bundlePath);
+  const uiCopy = loadUiCopy();
   const effLang = lang === 'ko' ? 'ko' : 'en';
-  const copy = UI_COPY[effLang];
+  const copy = uiCopy[effLang];
   const writable = mode !== 'snapshot' && !readOnly;
   const configObj = {
     mode,
@@ -586,7 +657,7 @@ function renderViewerHtml({
     hostLabel: String(hostLabel || ''),
     snapshot: mode === 'snapshot' ? snapshot : null,
     copy,
-    copyMap: UI_COPY,
+    copyMap: uiCopy,
   };
 
   return `<!DOCTYPE html>
@@ -643,7 +714,8 @@ function renderVsCodeWebviewHtml({
 
   const effLang = lang === 'ko' ? 'ko' : 'en';
   const effSurface = surface === 'editor' ? 'editor' : 'sidebar';
-  const copy = UI_COPY[effLang];
+  const uiCopy = loadUiCopy();
+  const copy = uiCopy[effLang];
   const configObj = {
     mode: 'vscode',
     surface: effSurface,
@@ -654,7 +726,7 @@ function renderVsCodeWebviewHtml({
     hostLabel: String(hostLabel || ''),
     snapshot: null,
     copy,
-    copyMap: UI_COPY,
+    copyMap: uiCopy,
   };
   const csp = [
     "default-src 'none'",
@@ -686,6 +758,7 @@ module.exports = {
   escapeHtml,
   serializeInlineJson,
   loadViewerBundle,
+  loadUiCopy,
   renderViewerHtml,
   renderVsCodeWebviewHtml,
   UI_COPY,
