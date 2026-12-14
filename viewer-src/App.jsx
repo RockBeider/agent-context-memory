@@ -29,11 +29,15 @@ import {
   flattenVisibleTaskUids,
   fmt,
   fmtBytes,
+  normalizeRecordSortKey,
+  sortRecordsByTime,
 } from './utils.js';
 
 const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
+const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
+const SORTABLE_TABS = ['tasks', 'patterns'];
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
@@ -127,6 +131,18 @@ function getInitialTaskViewMode(mode) {
   return 'grouped';
 }
 
+function getInitialSortKey(mode) {
+  return normalizeRecordSortKey(readPref(mode, RECORD_SORT_STORAGE_KEY));
+}
+
+/**
+ * 검색 중이 아닌 Tasks/Patterns 목록만 선택한 정렬 기준으로 재정렬한다 (검색은 관련도 순서 유지).
+ */
+function applyListSort(list, targetTab, targetQuery, sortKey) {
+  if (!SORTABLE_TABS.includes(targetTab) || String(targetQuery || '').trim()) return list;
+  return sortRecordsByTime(list, sortKey);
+}
+
 function getInitialAutoRefresh(mode) {
   if (mode === 'snapshot') return false;
   const saved = readPref(mode, AUTO_REFRESH_STORAGE_KEY);
@@ -201,6 +217,7 @@ export function App({ initialConfig }) {
   const [taskViewMode, setTaskViewMode] = useState(() =>
     getInitialTaskViewMode(initialConfig.mode)
   );
+  const [sortKey, setSortKey] = useState(() => getInitialSortKey(initialConfig.mode));
   const [collapsedGroups, setCollapsedGroups] = useState({});
   const [patternScope, setPatternScope] = useState('project');
   const [searchScope, setSearchScope] = useState('project');
@@ -283,6 +300,8 @@ export function App({ initialConfig }) {
   tabRef.current = tab;
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
+  const sortKeyRef = useRef(sortKey);
+  sortKeyRef.current = sortKey;
   const patternScopeRef = useRef(patternScope);
   patternScopeRef.current = patternScope;
   const searchScopeRef = useRef(searchScope);
@@ -446,13 +465,16 @@ export function App({ initialConfig }) {
           if ((sc.tab || tabRef.current) === 'tasks' && !sc.query) {
             setProjectTasksCache(sc.items);
           }
-          setSelectedUid((prev) =>
-            sc.items.some((x) => x.uid === prev)
-              ? prev
-              : sc.items[0]
-                ? sc.items[0].uid
-                : null
-          );
+          setSelectedUid((prev) => {
+            if (sc.items.some((x) => x.uid === prev)) return prev;
+            const ordered = applyListSort(
+              sc.items,
+              sc.tab || tabRef.current,
+              sc.query,
+              sortKeyRef.current
+            );
+            return ordered[0] ? ordered[0].uid : null;
+          });
         }
       },
     });
@@ -492,7 +514,8 @@ export function App({ initialConfig }) {
         setSelectedUid((prev) => {
           const preferred = preserveSelectionUid || prev;
           if (preferred && list.some((x) => x.uid === preferred)) return preferred;
-          return list[0] ? list[0].uid : null;
+          const ordered = applyListSort(list, targetTab, targetQuery, sortKeyRef.current);
+          return ordered[0] ? ordered[0].uid : null;
         });
       } catch (err) {
         setBanner({ msg: err.message, isErr: true, actionItem: null });
@@ -683,9 +706,14 @@ export function App({ initialConfig }) {
     return () => clearTimeout(timer);
   }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
 
+  const listItems = useMemo(
+    () => applyListSort(items, tab, query, sortKey),
+    [items, tab, query, sortKey]
+  );
+
   const rawSelectedItem = useMemo(
-    () => items.find((x) => x.uid === selectedUid) || items[0] || null,
-    [items, selectedUid]
+    () => listItems.find((x) => x.uid === selectedUid) || listItems[0] || null,
+    [listItems, selectedUid]
   );
 
   useEffect(() => {
@@ -761,19 +789,20 @@ export function App({ initialConfig }) {
 
   const displayGroups = useMemo(() => {
     if (tab !== 'tasks' || String(query || '').trim()) return null;
-    return buildTaskDisplayGroups(items, {
+    return buildTaskDisplayGroups(listItems, {
       viewMode: taskViewMode,
       statusFilter,
       copy,
+      sortKey,
     });
-  }, [tab, query, items, taskViewMode, statusFilter, copy]);
+  }, [tab, query, listItems, taskViewMode, statusFilter, copy, sortKey]);
 
   const visibleNavUids = useMemo(() => {
     if (displayGroups) {
       return flattenVisibleTaskUids(displayGroups, collapsedGroups, selectedUid);
     }
-    return items.map((x) => x.uid);
-  }, [displayGroups, collapsedGroups, selectedUid, items]);
+    return listItems.map((x) => x.uid);
+  }, [displayGroups, collapsedGroups, selectedUid, listItems]);
 
   const parentCandidates = useMemo(() => {
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
@@ -828,6 +857,15 @@ export function App({ initialConfig }) {
       const norm = nextMode === 'flat' ? 'flat' : 'grouped';
       setTaskViewMode(norm);
       writePref(initialConfig.mode, TASK_VIEW_MODE_STORAGE_KEY, norm);
+    },
+    [initialConfig.mode]
+  );
+
+  const handleSelectSortKey = useCallback(
+    (nextKey) => {
+      const norm = normalizeRecordSortKey(nextKey);
+      setSortKey(norm);
+      writePref(initialConfig.mode, RECORD_SORT_STORAGE_KEY, norm);
     },
     [initialConfig.mode]
   );
@@ -1710,11 +1748,12 @@ export function App({ initialConfig }) {
 
       <main class={`workspace ${mobileDetailOpen && selectedItem ? 'is-detail-open' : ''}`}>
         <RecordList
-          items={items}
+          items={listItems}
           selectedUid={selectedUid}
           tab={tab}
           statusFilter={statusFilter}
           taskViewMode={taskViewMode}
+          sortKey={sortKey}
           displayGroups={displayGroups}
           collapsedGroups={collapsedGroups}
           patternScope={patternScope}
@@ -1730,6 +1769,7 @@ export function App({ initialConfig }) {
             setMobileDetailOpen(false);
           }}
           onSelectTaskViewMode={handleSelectTaskViewMode}
+          onSelectSortKey={handleSelectSortKey}
           canCommitAllReady={canCommitReady}
           readyCount={readyTaskCount}
           onRequestCommitAll={() => openCommitModal('all')}

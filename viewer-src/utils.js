@@ -140,6 +140,82 @@ export function compareSubtasksAsc(a, b) {
   return compareSubtasksDesc(a, b);
 }
 
+export const RECORD_SORT_KEYS = ['updated', 'created'];
+
+export function normalizeRecordSortKey(raw) {
+  return RECORD_SORT_KEYS.includes(raw) ? raw : 'updated';
+}
+
+/**
+ * 정렬 기준별 기록 시각(ms)을 구한다.
+ * - updated: 최종 변경 일시(완료·커밋 완료 태스크는 서버 정렬과 동일하게 completedAt 우선)
+ * - created: 생성 일시
+ */
+export function getRecordTimeValue(item, sortKey = 'updated') {
+  if (!item) return '';
+  if (sortKey === 'created') {
+    return item.createdAt || '';
+  }
+  const status = item.kind === 'task' ? getTaskViewStatus(item) : '';
+  return (
+    (status === 'done' || status === 'unpushed'
+      ? item.completedAt || item.updatedAt || item.createdAt
+      : item.updatedAt || item.createdAt) || ''
+  );
+}
+
+function getRecordSortTime(item, sortKey) {
+  return Date.parse(getRecordTimeValue(item, sortKey)) || 0;
+}
+
+/**
+ * 카드용 간결 일시: 올해 기록은 `MM-DD HH:mm`, 그 외는 `YYYY-MM-DD` (전체 일시는 title 툴팁으로 제공).
+ */
+export function formatCardDateTime(value, now = new Date()) {
+  if (!value) return { short: '', full: '' };
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return { short: '', full: '' };
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const short =
+    d.getFullYear() === now.getFullYear() ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}` : ymd;
+  return { short, full: `${ymd} ${hm}` };
+}
+
+/**
+ * 선택한 정렬 기준(최신순) 비교 함수를 만든다. 동률이면 생성 일시·uid·code 역순으로 결정한다.
+ */
+export function compareRecordsByTime(sortKey = 'updated') {
+  const key = normalizeRecordSortKey(sortKey);
+  return (a, b) => {
+    const ta = getRecordSortTime(a, key);
+    const tb = getRecordSortTime(b, key);
+    if (tb !== ta) return tb - ta;
+    return compareSubtasksDesc(a, b);
+  };
+}
+
+/**
+ * 카드 목록을 선택한 정렬 기준으로 재정렬한 새 배열을 반환한다 (상태 그룹핑은 이후 단계에서 수행).
+ */
+export function sortRecordsByTime(items = [], sortKey = 'updated') {
+  const list = Array.isArray(items) ? items.slice() : [];
+  return list.sort(compareRecordsByTime(sortKey));
+}
+
+/**
+ * 서브태스크 번호(#N)는 정렬 기준과 무관하게 생성 순서를 유지하도록 uid별 번호를 계산한다.
+ */
+function buildCreationIndexMap(children = []) {
+  const ordered = children.slice().sort(compareSubtasksDesc);
+  const map = {};
+  ordered.forEach((child, idx) => {
+    if (child && child.uid) map[child.uid] = ordered.length - idx;
+  });
+  return map;
+}
+
 export function getEffectiveGroupStatus(tasks = []) {
   let bestIdx = TASK_GROUP_ORDER.length;
   let bestStatus = 'todo';
@@ -174,8 +250,9 @@ function summarizeGroupTasks(list = []) {
  */
 export function buildTaskDisplayGroups(
   items = [],
-  { viewMode = 'grouped', statusFilter = 'all', copy = {} } = {}
+  { viewMode = 'grouped', statusFilter = 'all', copy = {}, sortKey = 'created' } = {}
 ) {
+  const compareChildren = compareRecordsByTime(sortKey);
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) return [];
 
@@ -215,7 +292,7 @@ export function buildTaskDisplayGroups(
     }
   }
   for (const subs of childrenByParentUid.values()) {
-    subs.sort(compareSubtasksDesc);
+    subs.sort(compareChildren);
   }
 
   const groupNameBuckets = new Map();
@@ -246,6 +323,7 @@ export function buildTaskDisplayGroups(
         key: item.uid,
         item,
         children,
+        childIndex: buildCreationIndexMap(children),
         summary: summarizeGroupTasks(children),
         effectiveStatus: getEffectiveGroupStatus([item, ...children]),
       });
@@ -256,12 +334,13 @@ export function buildTaskDisplayGroups(
     if (!item.parentUid && grpName && (groupNameBuckets.get(grpKey) || []).length >= 2) {
       if (emittedGroupKeys.has(grpKey)) continue;
       emittedGroupKeys.add(grpKey);
-      const members = groupNameBuckets.get(grpKey).slice().sort(compareSubtasksDesc);
+      const members = groupNameBuckets.get(grpKey).slice().sort(compareChildren);
       entries.push({
         type: 'group',
         key: `grp:${grpKey}`,
         groupName: grpName,
         children: members,
+        childIndex: buildCreationIndexMap(members),
         summary: summarizeGroupTasks(members),
         effectiveStatus: getEffectiveGroupStatus(members),
       });

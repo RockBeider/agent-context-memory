@@ -2772,6 +2772,52 @@ async function runTests() {
         const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
         assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
 
+        // Card list sort key (updated / created)
+        const { sortRecordsByTime, normalizeRecordSortKey, getRecordTimeValue, formatCardDateTime } =
+          loadEsmViewerModule('viewer-src/utils.js').exports;
+
+        // Card datetime label (local time, compact within current year)
+        const cardNow = new Date(2026, 11, 14, 12, 0);
+        const sameYear = formatCardDateTime(new Date(2026, 2, 7, 9, 5).toISOString(), cardNow);
+        assert.strictEqual(sameYear.short, '03-07 09:05');
+        assert.strictEqual(sameYear.full, '2026-03-07 09:05');
+        const pastYear = formatCardDateTime(new Date(2025, 10, 30, 23, 59).toISOString(), cardNow);
+        assert.strictEqual(pastYear.short, '2025-11-30');
+        assert.strictEqual(pastYear.full, '2025-11-30 23:59');
+        assert.strictEqual(formatCardDateTime('', cardNow).short, '');
+        assert.strictEqual(formatCardDateTime('not-a-date', cardNow).short, '');
+        const doneTimeItem = { kind: 'task', status: 'done', createdAt: 'C', updatedAt: 'U', completedAt: 'D' };
+        assert.strictEqual(getRecordTimeValue(doneTimeItem, 'updated'), 'D');
+        assert.strictEqual(getRecordTimeValue(doneTimeItem, 'created'), 'C');
+        assert.strictEqual(getRecordTimeValue({ kind: 'pattern', createdAt: 'C' }, 'updated'), 'C');
+        assert.strictEqual(normalizeRecordSortKey('created'), 'created');
+        assert.strictEqual(normalizeRecordSortKey('bogus'), 'updated');
+        assert.strictEqual(normalizeRecordSortKey(null), 'updated');
+        const sortItems = [
+          { uid: 's1', code: 'TSK-S00001', kind: 'task', status: 'todo', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-05T00:00:00Z' },
+          { uid: 's2', code: 'TSK-S00002', kind: 'task', status: 'todo', createdAt: '2026-01-03T00:00:00Z', updatedAt: '2026-01-03T00:00:00Z' },
+          { uid: 's3', code: 'TSK-S00003', kind: 'task', status: 'todo', createdAt: '2026-01-02T00:00:00Z' },
+          { uid: 's4', code: 'TSK-S00004', kind: 'task', status: 'done', createdAt: '2026-01-04T00:00:00Z', completedAt: '2026-01-06T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+        ];
+        assert.strictEqual(sortRecordsByTime(sortItems, 'updated').map((x) => x.uid).join(','), 's4,s1,s2,s3', 'updated sort must use updatedAt (completedAt first for done) DESC');
+        assert.strictEqual(sortRecordsByTime(sortItems, 'created').map((x) => x.uid).join(','), 's4,s2,s3,s1', 'created sort must use createdAt DESC');
+        assert.strictEqual(sortItems[0].uid, 's1', 'sortRecordsByTime must not mutate the input array');
+
+        // Subtasks follow the selected sort key while #N index keeps creation order
+        const sortTreeItems = [
+          { uid: 'tp', code: 'TSK-TP0001', kind: 'task', status: 'todo', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'ta', code: 'TSK-TA0001', kind: 'task', status: 'todo', parentUid: 'tp', createdAt: '2026-01-01T00:01:00Z', updatedAt: '2026-01-09T00:00:00Z' },
+          { uid: 'tb', code: 'TSK-TB0001', kind: 'task', status: 'todo', parentUid: 'tp', createdAt: '2026-01-01T00:02:00Z', updatedAt: '2026-01-01T00:02:00Z' },
+        ];
+        const byUpdated = buildTaskDisplayGroups(sortTreeItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko, sortKey: 'updated' });
+        const tpUpdated = byUpdated.find((g) => g.status === 'todo').entries.find((e) => e.key === 'tp');
+        assert.strictEqual(tpUpdated.children.map((c) => c.uid).join(','), 'ta,tb', 'Subtasks must follow updated sort key');
+        assert.strictEqual(tpUpdated.childIndex.ta, 1, 'Subtask #N must keep creation order');
+        assert.strictEqual(tpUpdated.childIndex.tb, 2, 'Subtask #N must keep creation order');
+        const byCreated = buildTaskDisplayGroups(sortTreeItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko, sortKey: 'created' });
+        const tpCreated = byCreated.find((g) => g.status === 'todo').entries.find((e) => e.key === 'tp');
+        assert.strictEqual(tpCreated.children.map((c) => c.uid).join(','), 'tb,ta', 'Subtasks must follow created sort key');
+
         const runPromptText = buildPromptP5(mockItems[1], 'ko');
         assert.ok(runPromptText.includes('TSK-P00001'), 'Subtask run prompt must include parent context');
 
@@ -2780,6 +2826,11 @@ async function runTests() {
         delete require.cache[bundlePathP5];
         const p5Bundle = require(bundlePathP5);
         assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('sort-select'), 'Bundle JS missing sort-select');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('acm-viewer-sort-key'), 'Bundle JS missing sort key preference');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('sort-select-wrap'), 'Bundle CSS missing sort-select-wrap');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('record-time'), 'Bundle JS missing card record-time');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('record-meta-row'), 'Bundle CSS missing record-meta-row');
         assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('subtask-branch'), 'Bundle CSS missing subtask-branch');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('parent-breadcrumb'), 'Bundle CSS missing parent-breadcrumb');

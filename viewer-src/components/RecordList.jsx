@@ -3,19 +3,48 @@
  *
  * 좌측 리스트 패널:
  * - Tasks 탭 전용 상태 필터 칩(All/Active/Ready/Unpushed/Done) 및 그룹/목록 보기 전환 토글
+ * - Tasks/Patterns 탭 정렬 기준 선택(최종 변경 일시/생성 일시)
  * - 부모-서브태스크 1단계 아코디언 트리 및 groupName 보조 그룹 표시
- * - 분리형 3줄 스캔 카드(1줄 코드+상태, 2줄 제목, 3줄 그룹·타겟·담당자 요약)
+ * - 분리형 3줄 스캔 카드(1줄 코드+상태, 2줄 제목, 3줄 그룹·타겟·담당자 요약 + 정렬 기준 일시)
  * - 하단 건수 및 단축키 푸터
  */
 
-import { ChevronDown, ChevronRight, FolderTree, GitCommitHorizontal, Layers, List } from 'lucide-preact';
+import {
+  ArrowDownUp,
+  ChevronDown,
+  ChevronRight,
+  FolderTree,
+  GitCommitHorizontal,
+  Layers,
+  List,
+} from 'lucide-preact';
 import {
   buildTaskDisplayGroups,
   fmt,
+  formatCardDateTime,
+  getRecordTimeValue,
   getStatusTone,
   getTaskViewStatus,
   isGroupCollapsed,
 } from '../utils.js';
+
+function SortSelect({ sortKey, copy, onChange }) {
+  const label = copy.sortLabel || 'Sort';
+  return (
+    <label class="sort-select-wrap" title={label}>
+      <ArrowDownUp size={11} class="icon" aria-hidden="true" />
+      <select
+        class="sort-select"
+        aria-label={label}
+        value={sortKey}
+        onChange={(e) => onChange && onChange(e.currentTarget.value)}
+      >
+        <option value="updated">{copy.sortUpdated || 'Last Changed'}</option>
+        <option value="created">{copy.sortCreated || 'Created'}</option>
+      </select>
+    </label>
+  );
+}
 
 function formatRecordCardMeta(item, copy, { hideGroupName = false } = {}) {
   if (!item) return '';
@@ -55,9 +84,13 @@ function RecordRow({
   onToggleCollapse = null,
   showParentBadge = false,
   hideGroupName = false,
+  timeKey = null,
 }) {
   const tone = getStatusTone(item.kind === 'task' ? getTaskViewStatus(item) : item.status);
   const metaText = formatRecordCardMeta(item, copy, { hideGroupName });
+  const cardTime = timeKey ? formatCardDateTime(getRecordTimeValue(item, timeKey)) : null;
+  const cardTimeLabel =
+    timeKey === 'created' ? copy.sortCreated || 'Created' : copy.sortUpdated || 'Last Changed';
   const pct =
     treeSummary && treeSummary.total > 0
       ? Math.round((treeSummary.done / treeSummary.total) * 100)
@@ -139,7 +172,20 @@ function RecordRow({
         </div>
       </div>
       <div class="record-title">{item.title}</div>
-      {metaText && <div class="record-meta">{metaText}</div>}
+      {(metaText || (cardTime && cardTime.short)) && (
+        <div class="record-meta-row">
+          <div class="record-meta">{metaText}</div>
+          {cardTime && cardTime.short && (
+            <time
+              class="record-time"
+              dateTime={getRecordTimeValue(item, timeKey)}
+              title={`${cardTimeLabel}: ${cardTime.full}`}
+            >
+              {cardTime.short}
+            </time>
+          )}
+        </div>
+      )}
       {treeSummary && treeSummary.total > 0 && (
         <div class="progress-track" aria-hidden="true">
           <div
@@ -158,6 +204,7 @@ export function RecordList({
   tab,
   statusFilter,
   taskViewMode = 'grouped',
+  sortKey = 'updated',
   displayGroups = null,
   collapsedGroups = {},
   patternScope = 'project',
@@ -169,6 +216,7 @@ export function RecordList({
   onSelect,
   onSelectFilter,
   onSelectTaskViewMode,
+  onSelectSortKey,
   onToggleGroup,
   onSelectPatternScope,
   onSelectSearchScope,
@@ -180,10 +228,12 @@ export function RecordList({
   const showFilters = tab === 'tasks' && !hasQuery;
   const showPatternScopeFilters = tab === 'patterns' && !hasQuery;
   const showSearchScopeFilters = hasQuery && tab !== 'archive';
+  // Tasks/Patterns 카드에는 현재 정렬 기준의 일시를 함께 표시한다.
+  const cardTimeKey = tab === 'tasks' || tab === 'patterns' ? sortKey : null;
 
   const groups = showFilters
     ? displayGroups ||
-      buildTaskDisplayGroups(items, { viewMode: taskViewMode, statusFilter, copy })
+      buildTaskDisplayGroups(items, { viewMode: taskViewMode, statusFilter, copy, sortKey })
     : null;
 
   const filters = [
@@ -232,25 +282,28 @@ export function RecordList({
               </button>
             ))}
           </div>
-          <div class="view-mode-toggle" role="group" aria-label={copy.viewModeLabel || 'View Mode'}>
-            <button
-              type="button"
-              class={`view-mode-btn ${taskViewMode === 'grouped' ? 'active' : ''}`}
-              title={copy.viewModeGrouped || 'Grouped'}
-              onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('grouped')}
-            >
-              <Layers size={11} class="icon" />
-              <span>{copy.viewModeGrouped || 'Grouped'}</span>
-            </button>
-            <button
-              type="button"
-              class={`view-mode-btn ${taskViewMode === 'flat' ? 'active' : ''}`}
-              title={copy.viewModeFlat || 'Flat'}
-              onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('flat')}
-            >
-              <List size={11} class="icon" />
-              <span>{copy.viewModeFlat || 'Flat'}</span>
-            </button>
+          <div class="list-filter-right">
+            <SortSelect sortKey={sortKey} copy={copy} onChange={onSelectSortKey} />
+            <div class="view-mode-toggle" role="group" aria-label={copy.viewModeLabel || 'View Mode'}>
+              <button
+                type="button"
+                class={`view-mode-btn ${taskViewMode === 'grouped' ? 'active' : ''}`}
+                title={copy.viewModeGrouped || 'Grouped'}
+                onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('grouped')}
+              >
+                <Layers size={11} class="icon" />
+                <span>{copy.viewModeGrouped || 'Grouped'}</span>
+              </button>
+              <button
+                type="button"
+                class={`view-mode-btn ${taskViewMode === 'flat' ? 'active' : ''}`}
+                title={copy.viewModeFlat || 'Flat'}
+                onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('flat')}
+              >
+                <List size={11} class="icon" />
+                <span>{copy.viewModeFlat || 'Flat'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -265,16 +318,21 @@ export function RecordList({
       )}
       {showPatternScopeFilters && (
         <div class="list-filter-bar" role="group" aria-label="Pattern Scope">
-          {patternScopeOptions.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              class={`filter-chip ${patternScope === opt.id ? 'active' : ''}`}
-              onClick={() => onSelectPatternScope && onSelectPatternScope(opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
+          <div class="filter-chips-left">
+            {patternScopeOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                class={`filter-chip ${patternScope === opt.id ? 'active' : ''}`}
+                onClick={() => onSelectPatternScope && onSelectPatternScope(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div class="list-filter-right">
+            <SortSelect sortKey={sortKey} copy={copy} onChange={onSelectSortKey} />
+          </div>
         </div>
       )}
 
@@ -310,6 +368,7 @@ export function RecordList({
                     return (
                       <div key={entry.key} class="task-tree-group">
                         <RecordRow
+                          timeKey={cardTimeKey}
                           item={entry.item}
                           isSelected={entry.item.uid === selectedUid}
                           copy={copy}
@@ -324,13 +383,17 @@ export function RecordList({
                           <div class="subtask-branch">
                             {entry.children.map((child, idx) => (
                               <RecordRow
+                                timeKey={cardTimeKey}
                                 key={child.uid}
                                 item={child}
                                 isSelected={child.uid === selectedUid}
                                 copy={copy}
                                 onSelect={onSelect}
                                 isSubtask
-                                subtaskIndex={entry.children.length - idx}
+                                subtaskIndex={
+                                  (entry.childIndex && entry.childIndex[child.uid]) ||
+                                  entry.children.length - idx
+                                }
                               />
                             ))}
                           </div>
@@ -387,13 +450,17 @@ export function RecordList({
                           <div class="subtask-branch">
                             {entry.children.map((child, idx) => (
                               <RecordRow
+                                timeKey={cardTimeKey}
                                 key={child.uid}
                                 item={child}
                                 isSelected={child.uid === selectedUid}
                                 copy={copy}
                                 onSelect={onSelect}
                                 isSubtask
-                                subtaskIndex={entry.children.length - idx}
+                                subtaskIndex={
+                                  (entry.childIndex && entry.childIndex[child.uid]) ||
+                                  entry.children.length - idx
+                                }
                                 hideGroupName
                               />
                             ))}
@@ -405,6 +472,7 @@ export function RecordList({
 
                   return (
                     <RecordRow
+                      timeKey={cardTimeKey}
                       key={entry.key}
                       item={entry.item}
                       isSelected={entry.item.uid === selectedUid}
@@ -421,6 +489,7 @@ export function RecordList({
           <div class="list-group-items">
             {items.map((item) => (
               <RecordRow
+                timeKey={cardTimeKey}
                 key={item.uid}
                 item={item}
                 isSelected={item.uid === selectedUid}
