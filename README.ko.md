@@ -40,7 +40,8 @@
   <a href="#mcp-server">MCP 서버</a> &bull;
   <a href="#cli-reference">CLI 레퍼런스</a> &bull;
   <a href="#why-acm">장점 비교</a> &bull;
-  <a href="#structure">폴더 구조</a>
+  <a href="#structure">폴더 구조</a> &bull;
+  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a>
 </p>
 
 <br/>
@@ -61,7 +62,7 @@
 
 - **4채널 로컬 뷰어 &amp; 무설정 stdio MCP 서버 (14개 도구)**: `acm_viewer`(IDE MCP App), `acm ui`(브라우저 UI), `acm view`(터미널 정적/TUI), 오프라인 HTML 스냅샷에서 미러 상태·외부 DB·전역/타 프로젝트 패턴을 바로 조회하며, 다중 워크스페이스 `rootDir` 격리를 갖춘 14도구 stdio JSON-RPC 2.0 MCP 서버(`acm mcp`)로 연결됩니다.
 
-- **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
+- **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`), Google Drive 숨김 앱 데이터 폴더(`google-drive`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
 <br/>
 
@@ -289,7 +290,7 @@ npx agent-context-memory uninstall
 
 | 용어 | 비개발자를 위한 쉬운 뜻 |
 | :--- | :--- |
-| **Task (태스크)** | 지금 진행 중인 일을 적어 두는 **"할 일 카드"** (`대기` -> `진행 중` -> `커밋 대기` -> `완료`) |
+| **Task (태스크)** | 지금 진행 중인 일을 적어 두는 **"할 일 카드"** (`대기` -> `진행 중` -> `커밋 대기` -> `커밋 완료`(푸시 대기) -> `완료`) |
 | **Pattern (패턴)** | 다음에 같은 문제를 또 만나지 않도록 적어 두는 **"해결 노하우 메모"** (프로젝트 전용 또는 모든 프로젝트 공용 `전역` 저장 가능) |
 | **ADR** | "왜 이 방식을 선택했는지" 큰 결정 이유를 남기는 **"설계 메모"** |
 | **섀도 미러 (Shadow Mirror)** | 폴더를 실수로 지워도 복구할 수 있도록 프로젝트 밖에 자동 저장되는 **"안전 복구 사본"** (`~/.acm/mirrors/`) |
@@ -425,7 +426,7 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 > **SQLite 저장소의 Node.js 요구 사항**: 최신 VS Code는 `node:sqlite`를 지원하는 Node.js 런타임을 내장하고 있어 별도 Node.js 설치 없이 동작합니다. 구버전 VS Code나 일부 VS Code 기반 편집기에는 `node:sqlite`가 없을 수 있으며, 이때는 확장이 시스템 Node.js를 별도 프로세스로 실행하므로 **Node.js 22.13 이상**이 `PATH`에 있어야 합니다(또는 `acm.nodePath` 지정). Markdown 저장소를 쓰는 워크스페이스는 이 조건 없이 동작합니다.
 
 > [!NOTE]
-> **확장 릴리스**: 확장 버전은 항상 루트 패키지 버전과 같으며, `extensions/vscode/CHANGELOG.md`에 해당 버전 항목이 있어야 합니다(`tests/vscode-extension.test.cjs`가 검사). `v*.*.*` 태그를 푸시하면 `.github/workflows/release-vscode.yml`이 테스트·패키징 후 같은 VSIX를 VS Code Marketplace에는 Trusted Publishing(OIDC, 토큰 불필요)으로, Open VSX에는 저장소 시크릿 `OVSX_PAT`가 있을 때 게시합니다. 이미 게시된 버전은 건너뜁니다.
+> **확장 릴리스**: 확장 버전은 항상 루트 패키지 버전과 같으며, `extensions/vscode/CHANGELOG.md`에 해당 버전 항목이 있어야 합니다(`tests/vscode-extension.test.cjs`가 검사). `v*.*.*` 태그를 푸시하면 `.github/workflows/release-vscode.yml`이 테스트·패키징 후 같은 VSIX를 VS Code Marketplace와 Open VSX 모두에 Trusted Publishing(OIDC, 저장 토큰 불필요)으로 게시합니다. 이미 게시된 버전은 건너뜁니다.
 
 <br/>
 
@@ -542,9 +543,14 @@ flowchart TD
   Ready --> GitCheck{"Git 사용 가능?"}
   GitCheck -- "예" --> Commit["acm commit (충돌 점검 + 작업별 분리 커밋 + SHA)"]
   GitCheck -- "아니오" --> NonGit["작업 결과 보고 & 사용자 승인 후 아카이브"]
-  Commit --> Done["[x] 완료 (L3 아카이브 + 커밋 SHA)"]
+  Commit --> RemoteCheck{"원격 저장소 있음?"}
+  RemoteCheck -- "예" --> Committed["[커밋 완료] 원격 푸시 대기"]
+  Committed -- "git push 후 acm status / 뷰어 조회 시 자동 확인" --> Done["[x] 완료 (L3 아카이브 + 커밋 SHA 링크)"]
+  RemoteCheck -- "아니오" --> Done
   NonGit --> Done
 ```
+
+> **커밋 완료와 완료**: 원격이 설정된 저장소에서 `acm commit`한 태스크는 먼저 `커밋 완료`(푸시 대기)로 표시됩니다. 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 자동으로 `완료`로 바뀌고, 그때부터 뷰어의 커밋 SHA가 원격 커밋 페이지로 연결됩니다(푸시 전 링크는 404가 되므로 연결하지 않습니다). 네트워크 없이 로컬 원격 추적 ref로 판정하며, rebase·amend로 SHA가 바뀌어도 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 SHA를 갱신합니다. 태그 없이 squash된 경우 `acm task pushed <코드>`로 직접 처리할 수 있습니다. 저장 상태값은 그대로 `done`이므로 이전 버전 ACM과도 호환됩니다.
 
 <br/>
 
@@ -629,6 +635,18 @@ ACM은 기본적으로 100% 로컬 퍼스트로 동작합니다. 회사 PC와 �
       &#8226; Git 저장소와 비-Git 폴더 모두 동일하게 지원
     </td>
   </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <strong>Google Drive 앱 데이터 (<code>google-drive</code>)</strong><br/>
+      <code>acm cloud setup --provider=google-drive</code><br/><br/>
+      브라우저 로그인(OAuth PKCE, 루프백 리디렉션)으로 인증하고, Google Drive의 숨김 ACM 전용 <code>appDataFolder</code>에만 스냅샷을 저장합니다.<br/><br/>
+      &#8226; <code>drive.appdata</code> 권한만 요청하므로 Drive의 다른 파일은 보거나 변경할 수 없음<br/>
+      &#8226; 직접 발급한 OAuth 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
+      &#8226; refresh token은 <code>~/.acm/credentials.json</code>(<code>0600</code>)에만 저장하고 <code>config.json</code>에는 계정 이메일만 기록<br/>
+      &#8226; <code>--no-browser</code>는 브라우저를 여는 대신 로그인 URL을 출력 (5분 타임아웃)<br/>
+      &#8226; ACM은 서버·텔레메트리가 없으며 Google 데이터는 사용자 PC와 본인 Drive 사이에서만 이동 (<a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a> 참고)
+    </td>
+  </tr>
 </table>
 
 <br/>
@@ -649,12 +667,48 @@ npx agent-context-memory cloud list
 
 <br/>
 
+<details id="gdrive-setup">
+<summary><strong>Google Drive 설정 (OAuth Client 직접 발급)</strong></summary>
+
+<br/>
+
+`google-drive`는 본인의 Google Cloud 프로젝트에서 발급한 OAuth Client가 필요합니다. Client가 설정되지 않으면 `acm cloud setup --provider=google-drive`는 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다.
+
+1. [Google Cloud Console](https://console.cloud.google.com/)에서 프로젝트를 만들고 **Google Drive API**를 사용 설정합니다.
+2. **OAuth 동의 화면**을 구성하고 범위 `https://www.googleapis.com/auth/drive.appdata`를 추가합니다.
+3. **사용자 인증 정보**에서 애플리케이션 유형 **데스크톱 앱**으로 **OAuth 클라이언트 ID**를 만들고 Client ID와 Client Secret을 복사합니다. Google은 데스크톱 Client Secret을 기밀로 취급하지 않으며(ACM은 PKCE도 함께 사용), 실제로 보호해야 할 비밀은 refresh token입니다.
+4. 각 PC에서 Client를 지정한 뒤 setup을 실행합니다.
+
+```bash
+# macOS / Linux
+export ACM_GDRIVE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"
+export ACM_GDRIVE_CLIENT_SECRET="GOCSPX-..."
+# Windows PowerShell
+$env:ACM_GDRIVE_CLIENT_ID = "1234567890-abc.apps.googleusercontent.com"
+$env:ACM_GDRIVE_CLIENT_SECRET = "GOCSPX-..."
+
+npx agent-context-memory cloud setup --provider=google-drive
+# Client 직접 지정 / 브라우저 대신 URL 출력
+npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
+```
+
+- **앱을 프로덕션으로 게시하십시오.** 동의 화면 게시 상태가 **테스트**이면 등록한 테스트 사용자만 로그인할 수 있고 Google이 refresh token을 **7일** 후 만료시키므로, 동기화가 `AUTH_REQUIRED`로 중단되어 setup을 다시 실행해야 합니다. 장기 로그인을 유지하려면 게시 상태를 **프로덕션**으로 전환하십시오.
+- **PC마다 한 번씩 로그인합니다.** 토큰은 각 PC의 `~/.acm/credentials.json`에 저장되므로, 두 번째 PC에서는 같은 Client로 setup을 실행하고 기존 프로젝트 슬롯을 선택합니다.
+- **데이터 위치.** `appDataFolder`는 Drive 화면에 보이지 않습니다. Google Drive **설정 > 앱 관리**에서 ACM 연결이나 숨김 앱 데이터를 삭제하면 동기화된 스냅샷이 영구 삭제되므로, 먼저 pull하거나 백업하십시오.
+- **Git `dist` 브랜치 설치.** 번들 OAuth Client가 포함되지 않으므로 항상 `--client-id` / `--client-secret` 또는 `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`을 지정해야 합니다.
+- **동시 푸시.** Drive API에는 조건부 쓰기가 없습니다. ACM은 새 리비전을 먼저 업로드하고 `head.json` version을 재확인한 뒤에만 `head.json`을 갱신하지만(변경이 감지되면 `CONFLICT` 후 재시도), 재확인과 갱신 사이에 짧은 경합 구간이 남아 있습니다. 같은 프로젝트를 두 PC에서 동시에 push하지 마십시오.
+- **로그아웃.** `acm cloud logout --provider=google-drive`는 이 PC의 refresh token을 삭제합니다. Google 계정에서 ACM 접근 권한까지 철회하려면 [myaccount.google.com/permissions](https://myaccount.google.com/permissions)에서 제거하십시오.
+
+</details>
+
+<br/>
+
 ### `acm mirror` vs. `acm sync` vs. `acm cloud`
 
 | 비교 항목 | `acm mirror` (로컬 외부 미러) | `acm sync` (팀 지식 Git 동기화) | `acm cloud` (멀티 PC 온라인 동기화) |
 | :--- | :--- | :--- | :--- |
 | **주 용도** | 폴더 삭제 대비 로컬 자동 복구 &amp; 전 프로젝트 검색 색인 | 팀원 간 공용 패턴·ADR·완료 기록 공유 | 내 개인/멀티 PC 작업 환경 그대로 이어받기 |
-| **저장 위치** | `~/.acm/mirrors/<projectId>/` (또는 `mirror.dir`) | 프로젝트 Git orphan 브랜치 (`acm-memory`) | 별도 Private GitHub Vault 또는 로컬 클라우드 동기화 폴더 |
+| **저장 위치** | `~/.acm/mirrors/<projectId>/` (또는 `mirror.dir`) | 프로젝트 Git orphan 브랜치 (`acm-memory`) | 별도 Private GitHub Vault, Google Drive `appDataFolder` 또는 로컬 클라우드 동기화 폴더 |
 | **프로젝트 Git 영향** | 영향 없음 (프로젝트 외부 저장·비-Git 폴더 동일 지원) | 프로젝트 `origin`에 격리된 orphan 브랜치 푸시 | 프로젝트 Git 이력 무오염 (비-Git 폴더에서도 동작) |
 | **동기화 범위** | 프로젝트 전체 스냅샷 (`tasks`, `patterns`, `adrs`, `configSnapshot`) | 공유 프로젝트 패턴, ADR, `done` 태스크만 (`global` 제외) | 전체 메모리(`todo`/`in_progress`/`ready` 포함), `config.json`, 선택적 커스텀 규칙 |
 | **안전장치 &amp; 마스킹** | SHA-256 + `history/` 로테이션 + 빈 덮어쓰기 차단; 기본 원문(`mirror.autoScrub: false`, `--scrub` 선택) | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber (`sync.autoScrub: true`) | 레코드 단위 LWW 병합, SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber (`online.autoScrub: true`) |
@@ -805,7 +859,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | `acm_compact` | `dryRun` (기본 `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | 오래된 완료 태스크 아카이브, `sync_log` 정리 및 FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | IDE 사이드 패널/사이드바에 MCP App UI(`ui://acm/viewer.html`) 표시 (비-UI 클라이언트 텍스트 폴백) |
 | `acm_viewer_data` | `action` (필수), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | `acm_viewer` UI 내부의 실시간 조회·미러/전역 현황·통합 검색·태스크 조작·클라우드·정리를 처리하는 앱 전용 브리지 (`visibility: ['app']`) |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 푸시, 풀 실행 (`github-vault` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 푸시, 풀 실행 (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -896,6 +950,8 @@ npx agent-context-memory task update K7M2 --status=ready \
   --result="PKCE verifier 및 콜백 검증 구현" \
   --target="src/auth/oauth.js"
 npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task list --status=unpushed   # 커밋 완료(푸시 대기) 태스크
+npx agent-context-memory task pushed K7M2              # 원격 반영을 직접 확인 처리
 npx agent-context-memory task delete K7M2 --yes
 npx agent-context-memory task lease K7M2 --owner=agent-1 --ttl=600
 npx agent-context-memory task lease K7M2 --owner=agent-1 --release
@@ -1008,12 +1064,13 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 <br/>
 
 ```bash
-# 대화형 설정 (github-vault / local-folder 선택, 프로젝트 슬롯, 커스텀 설정, 마스킹)
+# 대화형 설정 (github-vault / google-drive / local-folder 선택, 프로젝트 슬롯, 커스텀 설정, 마스킹)
 npx agent-context-memory cloud setup
 
 # 비대화형 설정 예시
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # ACM_GDRIVE_CLIENT_ID 필요 (Google Drive 설정 참고)
 
 # 동기화 리비전·연결 상태 확인 및 원격 프로젝트 슬롯 조회
 npx agent-context-memory cloud status --json
@@ -1030,11 +1087,14 @@ npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
 # 현재 프로젝트 클라우드 연결 해제 또는 저장된 ~/.acm/credentials.json 토큰 삭제
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
+npx agent-context-memory cloud logout --provider=google-drive
 ```
 
 | 옵션 | 하위 명령어 | 설명 |
 | :--- | :--- | :--- |
-| `--provider=<github-vault\|local-folder>` | `setup`, `list`, `logout` | 대상 온라인 동기화 제공자 |
+| `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | 대상 온라인 동기화 제공자 |
+| `--client-id=<id>`, `--client-secret=<secret>` | `setup` | `google-drive`용 Google OAuth 데스크톱 Client (기본값: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
+| `--no-browser` | `setup` | `google-drive`: 브라우저를 여는 대신 로그인 URL 출력 |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub 저장소(기본 `<user>/acm-memory-vault`) 및 브랜치(기본 `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT(`~/.acm/credentials.json`에만 저장) / 미존재 시 저장소 자동 생성 생략 |
 | `--folder=<path>` | `setup`, `list` | 로컬 OneDrive / Google Drive / iCloud / Dropbox 폴더 경로 |
@@ -1136,7 +1196,7 @@ agent-context-memory/
 │   ├── rule-composer.cjs       # 설치 설정 기반 모듈러 거버넌스 규칙·포인터 동적 조합기
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
-│   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault & local-folder 제공자
+│   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault, google-drive & local-folder 제공자
 │   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # 멀티 IDE MCP 설정 & Antigravity 플러그인 비파괴 동기화 (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)

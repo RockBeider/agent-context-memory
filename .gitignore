@@ -18,6 +18,9 @@
 # Dependencies
 node_modules/
 
+# Generated at npm prepack from ACM_GDRIVE_CLIENT_ID (shipped in the npm package only)
+/scripts/acm/cloud/google-client.generated.cjs
+
 # VS Code Extension Build Artifacts (extensions/*/scripts/build.cjs, vsce package)
 *.vsix
 /extensions/*/dist/

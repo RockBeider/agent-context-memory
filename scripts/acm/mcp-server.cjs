@@ -33,6 +33,7 @@ const {
   detectTaskCleanupSuggestions,
 } = require('./storage/task-hygiene.cjs');
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
+const { reconcilePushState } = require('./push-state.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -85,7 +86,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, Git availability, and sync metadata.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -629,7 +630,7 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault or local-folder).',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -878,12 +879,25 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
   );
 }
 
+// 뷰어로 전달되는 Cloud 결과에서 제외할 자격 증명 키(소문자, 구분자 제거 기준).
+// github-vault(token/PAT)와 google-drive(OAuth access/refresh token, Client Secret)를 모두 포함한다.
+const CLOUD_VIEWER_SECRET_KEYS = new Set([
+  'token',
+  'authorization',
+  'pat',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'clientsecret',
+  'codeverifier',
+]);
+
 function sanitizeCloudViewerResult(res) {
   if (!res || typeof res !== 'object') return res;
   const out = Array.isArray(res) ? [] : {};
   for (const [k, v] of Object.entries(res)) {
-    const lower = String(k).toLowerCase();
-    if (lower === 'token' || lower === 'authorization' || lower === 'pat') continue;
+    const normalized = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (CLOUD_VIEWER_SECRET_KEYS.has(normalized)) continue;
     out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
   }
   return out;
@@ -1385,12 +1399,28 @@ function executeToolCall(name, rawArgs, ctx) {
         const allVisibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
         const cleanupSuggestions = detectTaskCleanupSuggestions(allVisibleTasks, { lang: effectiveLang });
         const gitEnv = checkGitEnvironment(effectiveRootDir, { requireVersion: false });
+        // 커밋 완료(푸시 대기) 태스크의 원격 반영을 확인하고, 남은 대기 목록을 보고한다(저장 상태는 done 유지).
+        const pushReconcile =
+          gitEnv.available && gitEnv.isRepo
+            ? reconcilePushState(effectiveRootDir, store, { lang: effectiveLang })
+            : null;
+        const pushPendingTasks =
+          typeof store.listPushPendingTasks === 'function'
+            ? store.listPushPendingTasks().map((task) => ({
+                code: task.code,
+                title: task.title,
+                commitSha: task.commitSha || null,
+                completedAt: task.completedAt || null,
+              }))
+            : [];
         const payload = {
           provider: stats.provider,
           rootDir: effectiveRootDir,
           stats,
           retention: config.retention,
           activeTasks,
+          pushPendingTasks,
+          pushConfirmed: pushReconcile ? pushReconcile.pushed : [],
           cleanupSuggestions,
           syncConfig: config.sync,
           onlineConfig: {
@@ -2218,4 +2248,5 @@ module.exports = {
   handleJsonRpcMessage,
   createToolContext,
   createMcpServer,
+  sanitizeCloudViewerResult,
 };

@@ -255,6 +255,21 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
         return { ok: false, reason: unsupported ? 'unsupported' : 'error', error: msg };
       }
     },
+    /** MCP Apps 표준 `ui/open-link`로 호스트에 외부 링크 열기를 요청한다(http/https만 허용). */
+    async openExternalLink(url) {
+      const value = String(url || '');
+      if (!/^https?:\/\//i.test(value)) return { ok: false, reason: 'invalid_url' };
+      try {
+        const res = await request('ui/open-link', { url: value });
+        if (res && res.isError) return { ok: false, reason: 'host_error' };
+        return { ok: true };
+      } catch (err) {
+        const code = err && typeof err.code === 'number' ? err.code : null;
+        const msg = err && err.message ? String(err.message) : '';
+        const unsupported = code === -32601 || /method not found/i.test(msg);
+        return { ok: false, reason: unsupported ? 'unsupported' : 'error', error: msg };
+      }
+    },
     async sendMessage(text, { target = 'current' } = {}) {
       const messageText = String(text || '').trim();
       if (!messageText) {
@@ -294,7 +309,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
  *
  * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
  * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
- * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText
+ * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText, acm/openExternal
  * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged
  * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
  */
@@ -396,7 +411,11 @@ export function createVsCodeBridge({
       const caps =
         res && res.capabilities && typeof res.capabilities === 'object' ? res.capabilities : {};
       if (onHostCapabilities) {
-        onHostCapabilities({ message: false, openFile: caps.openFile !== false });
+        onHostCapabilities({
+          message: false,
+          openFile: caps.openFile !== false,
+          openLinks: caps.openExternal === true,
+        });
       }
       if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
       return res || {};
@@ -441,6 +460,15 @@ export function createVsCodeBridge({
       if (!value) return { ok: false, reason: 'empty' };
       try {
         return normalizeHostAck(await request('acm/copyText', { text: value }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    async openExternalLink(url) {
+      const value = String(url || '');
+      if (!/^https?:\/\//i.test(value)) return { ok: false, reason: 'invalid_url' };
+      try {
+        return normalizeHostAck(await request('acm/openExternal', { url: value }));
       } catch (err) {
         return errorAck(err);
       }
@@ -562,10 +590,12 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           list = (snap.tabs && snap.tabs[tab]) || [];
         }
         if (tab === 'tasks' && statusFilter !== 'all') {
+          // 커밋 완료(푸시 대기) 태스크는 'unpushed'로 구분해 active에 포함하고 done 필터에서 제외한다.
+          const viewStatus = (x) => (x && x.status === 'done' && x.pushPending ? 'unpushed' : x && x.status);
           if (statusFilter === 'active') {
             const activeParents = new Set();
             for (const x of list) {
-              if (x && x.status !== 'done') {
+              if (x && viewStatus(x) !== 'done') {
                 if (x.subtaskSummary && x.subtaskSummary.total > 0) activeParents.add(x.uid);
                 if (x.parentUid) activeParents.add(x.parentUid);
               }
@@ -573,12 +603,12 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             list = list
               .filter((x) => {
                 if (!x) return false;
-                if (x.status !== 'done') return true;
+                if (viewStatus(x) !== 'done') return true;
                 return activeParents.has(x.uid) || (x.parentUid && activeParents.has(x.parentUid));
               })
-              .map((x) => (x.status === 'done' ? { ...x, isGroupContext: true } : x));
+              .map((x) => (viewStatus(x) === 'done' ? { ...x, isGroupContext: true } : x));
           } else {
-            list = list.filter((x) => x.status === statusFilter);
+            list = list.filter((x) => viewStatus(x) === statusFilter);
           }
         }
         return { items: list, total: list.length };

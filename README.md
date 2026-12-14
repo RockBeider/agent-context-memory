@@ -40,7 +40,8 @@
   <a href="#mcp-server">MCP Server</a> &bull;
   <a href="#cli-reference">CLI Reference</a> &bull;
   <a href="#why-acm">Why ACM</a> &bull;
-  <a href="#structure">Structure</a>
+  <a href="#structure">Structure</a> &bull;
+  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a>
 </p>
 
 <br/>
@@ -61,7 +62,7 @@
 
 - **4-Channel Local Viewer & Zero-Setup MCP Server (14 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 14-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
 
-- **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`) or local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
+- **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`), the hidden app data folder of your Google Drive (`google-drive`), or a local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
 <br/>
 
@@ -289,7 +290,7 @@ It offers to save a `.zip` backup of your notes first and preserves your externa
 
 | Term | Plain-English Meaning |
 | :--- | :--- |
-| **Task** | A "to-do card" tracking what you are currently building (`Todo` -> `In Progress` -> `Ready` -> `Done`). |
+| **Task** | A "to-do card" tracking what you are currently building (`Todo` -> `In Progress` -> `Ready` -> `Committed` (awaiting push) -> `Done`). |
 | **Pattern** | A "troubleshooting recipe" saved so your AI remembers how you fixed a tricky problem next time (project-local or `Global` across all projects). |
 | **ADR** | A short "big decision note" explaining why you chose a certain design or tool for your project. |
 | **Shadow Mirror** | An automatic safety snapshot stored outside your project folder (`~/.acm/mirrors/`) so your memory survives accidental folder deletion. |
@@ -425,7 +426,7 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 > **Node.js requirement for SQLite storage**: Recent VS Code releases ship a built-in Node.js runtime that provides `node:sqlite`, so the extension works without a separate Node.js installation. Older VS Code versions or some VS Code-based editors may lack `node:sqlite`; in that case the extension runs your system Node.js as a separate process, which requires **Node.js 22.13 or later** on `PATH` (or set `acm.nodePath`). Workspaces using Markdown storage work without it.
 
 > [!NOTE]
-> **Releasing the extension**: The extension version always matches the root package version, and `extensions/vscode/CHANGELOG.md` must have an entry for that version (enforced by `tests/vscode-extension.test.cjs`). Pushing a `v*.*.*` tag runs `.github/workflows/release-vscode.yml`, which tests, packages, and publishes the same VSIX to the VS Code Marketplace through Trusted Publishing (OIDC, no token) and to Open VSX when the `OVSX_PAT` repository secret is set. Versions that are already published are skipped.
+> **Releasing the extension**: The extension version always matches the root package version, and `extensions/vscode/CHANGELOG.md` must have an entry for that version (enforced by `tests/vscode-extension.test.cjs`). Pushing a `v*.*.*` tag runs `.github/workflows/release-vscode.yml`, which tests, packages, and publishes the same VSIX to both the VS Code Marketplace and Open VSX through Trusted Publishing (OIDC, no stored token). Versions that are already published are skipped.
 
 <br/>
 
@@ -542,9 +543,14 @@ flowchart TD
   Ready --> GitCheck{"Git Available?"}
   GitCheck -- "Yes" --> Commit["acm commit (Conflict Check + Per-Task Commit + SHA)"]
   GitCheck -- "No" --> NonGit["Report Results & Archive After User Approval"]
-  Commit --> Done["[x] Done (L3 Archive + Commit SHA)"]
+  Commit --> RemoteCheck{"Remote configured?"}
+  RemoteCheck -- "Yes" --> Committed["[Committed] Awaiting push"]
+  Committed -- "Auto-checked by acm status / viewer after git push" --> Done["[x] Done (L3 Archive + Commit SHA link)"]
+  RemoteCheck -- "No" --> Done
   NonGit --> Done
 ```
+
+> **Committed vs. Done**: in a repository with a remote, a task committed with `acm commit` is first shown as `Committed` (awaiting push). Once the commit reaches a remote-tracking branch, the next `acm status`, MCP `acm_status`, or viewer refresh marks it `Done` and the viewer starts linking its commit SHA to the remote commit page (unpushed links would return 404, so they are not linked). The check uses local remote-tracking refs without network access, and if a rebase or amend changes the SHA, ACM finds the commit by the `[TSK-XXXXXX]` tag in its subject and updates the SHA. For a squash without the tag, run `acm task pushed <code>`. The stored status stays `done`, so older ACM versions remain compatible.
 
 <br/>
 
@@ -629,6 +635,18 @@ ACM stays 100% local-first by default. When you work across multiple computers (
       &#8226; Works identically for both Git and Non-Git projects
     </td>
   </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <strong>Google Drive App Data (<code>google-drive</code>)</strong><br/>
+      <code>acm cloud setup --provider=google-drive</code><br/><br/>
+      Signs in through your browser (OAuth PKCE, loopback redirect) and stores snapshots only in the hidden ACM <code>appDataFolder</code> of your Google Drive.<br/><br/>
+      &#8226; Requests only the <code>drive.appdata</code> scope: ACM cannot see or change your other Drive files<br/>
+      &#8226; Bring your own OAuth Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
+      &#8226; The refresh token is stored only in <code>~/.acm/credentials.json</code> (mode <code>0600</code>); <code>config.json</code> keeps just the account email<br/>
+      &#8226; <code>--no-browser</code> prints the sign-in URL instead of opening a browser (5-minute timeout)<br/>
+      &#8226; ACM has no server or telemetry; your Google data moves only between your PC and your own Drive (see the <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a>)
+    </td>
+  </tr>
 </table>
 
 <br/>
@@ -649,12 +667,48 @@ npx agent-context-memory cloud list
 
 <br/>
 
+<details id="gdrive-setup">
+<summary><strong>Google Drive setup (bring your own OAuth client)</strong></summary>
+
+<br/>
+
+`google-drive` needs an OAuth client from your own Google Cloud project. If no client is configured, `acm cloud setup --provider=google-drive` (including `--dry-run`) stops with `GDRIVE_CLIENT_MISSING`.
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
+2. Configure the **OAuth consent screen** and add the scope `https://www.googleapis.com/auth/drive.appdata`.
+3. Under **Credentials**, create an **OAuth client ID** with application type **Desktop app**, then copy its Client ID and Client Secret. Google does not treat a Desktop client secret as confidential (ACM also uses PKCE); the refresh token is the real secret.
+4. Provide the client on each PC, then run setup:
+
+```bash
+# macOS / Linux
+export ACM_GDRIVE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"
+export ACM_GDRIVE_CLIENT_SECRET="GOCSPX-..."
+# Windows PowerShell
+$env:ACM_GDRIVE_CLIENT_ID = "1234567890-abc.apps.googleusercontent.com"
+$env:ACM_GDRIVE_CLIENT_SECRET = "GOCSPX-..."
+
+npx agent-context-memory cloud setup --provider=google-drive
+# or pass the client explicitly / print the URL instead of opening a browser
+npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
+```
+
+- **Publish the app to production.** While the consent screen's publishing status is **Testing**, only listed test users can sign in and Google expires refresh tokens after **7 days**, so sync stops with `AUTH_REQUIRED` and setup must be run again. Set the publishing status to **In production** for long-lived sign-in.
+- **Each PC signs in once.** Tokens live in each machine's `~/.acm/credentials.json`; on the second PC run setup with the same client and choose the existing project slot.
+- **Where the data lives.** `appDataFolder` is hidden from the Drive UI. Removing ACM's connection or its hidden app data under Google Drive **Settings > Manage apps** permanently deletes the synced snapshots, so pull or back up first.
+- **Installs from the Git `dist` branch.** They never include a bundled OAuth client, so always provide `--client-id` / `--client-secret` or `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`.
+- **Concurrent pushes.** The Drive API has no conditional write. ACM uploads the new revision first, re-checks the `head.json` version, and only then updates `head.json` (detected changes fail with `CONFLICT` and are retried), but a short race window remains between that re-check and the update. Avoid pushing the same project from two PCs at the same moment.
+- **Signing out.** `acm cloud logout --provider=google-drive` removes the refresh token from this machine. To revoke ACM's access to your Google account as well, remove it at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+
+</details>
+
+<br/>
+
 ### `acm mirror` vs. `acm sync` vs. `acm cloud`
 
 | Dimension | `acm mirror` (Local External Mirror) | `acm sync` (Team Git Sync) | `acm cloud` (Multi-PC Online Sync) |
 | :--- | :--- | :--- | :--- |
 | **Primary Purpose** | Protect against folder deletion &amp; index cross-project search locally | Share team-wide patterns, ADRs, and finished work | Carry your personal/multi-PC workspace between machines |
-| **Storage Location** | `~/.acm/mirrors/<projectId>/` (or `mirror.dir`) | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault or local cloud sync folder |
+| **Storage Location** | `~/.acm/mirrors/<projectId>/` (or `mirror.dir`) | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault, Google Drive `appDataFolder`, or local cloud sync folder |
 | **Project Git Impact** | Zero impact (works outside Git; external to project) | Pushes an isolated orphan branch to project `origin` | Zero impact on project Git history (works in Non-Git folders too) |
 | **Synced Data** | Full project snapshot (`tasks`, `patterns`, `adrs`, `configSnapshot`) | Shared project patterns, ADRs, and `done` tasks only (excludes `global`) | Full memory (including `todo` / `in_progress` / `ready`), `config.json`, optional custom rules |
 | **Safety &amp; Scrubber** | SHA-256 + `history/` rotation + empty-overwrite guard; default raw (`mirror.autoScrub: false`, `--scrub` opt-in) | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber (`sync.autoScrub: true`) | Record-level LWW merge, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber (`online.autoScrub: true`) |
@@ -805,7 +859,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -896,6 +950,8 @@ npx agent-context-memory task update K7M2 --status=ready \
   --result="Added PKCE verifier and callback verification" \
   --target="src/auth/oauth.js"
 npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task list --status=unpushed   # committed tasks awaiting push
+npx agent-context-memory task pushed K7M2              # mark the push as confirmed manually
 npx agent-context-memory task delete K7M2 --yes
 npx agent-context-memory task lease K7M2 --owner=agent-1 --ttl=600
 npx agent-context-memory task lease K7M2 --owner=agent-1 --release
@@ -1008,12 +1064,13 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 <br/>
 
 ```bash
-# Interactive setup (choose github-vault or local-folder, project slot, custom config, scrub)
+# Interactive setup (choose github-vault, google-drive, or local-folder, project slot, custom config, scrub)
 npx agent-context-memory cloud setup
 
 # Non-interactive setup examples
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # needs ACM_GDRIVE_CLIENT_ID (see Google Drive setup)
 
 # Check revision & link state, or list remote project slots
 npx agent-context-memory cloud status --json
@@ -1030,11 +1087,14 @@ npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
 # Disconnect current project or clear saved ~/.acm/credentials.json tokens
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
+npx agent-context-memory cloud logout --provider=google-drive
 ```
 
 | Option | Subcommand(s) | Description |
 | :--- | :--- | :--- |
-| `--provider=<github-vault\|local-folder>` | `setup`, `list`, `logout` | Target online sync provider |
+| `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | Target online sync provider |
+| `--client-id=<id>`, `--client-secret=<secret>` | `setup` | Google OAuth Desktop client for `google-drive` (default: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
+| `--no-browser` | `setup` | `google-drive`: print the sign-in URL instead of opening a browser |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub vault repo (default `<user>/acm-memory-vault`) and branch (default `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT (stored only in `~/.acm/credentials.json`) / skip auto-creating missing private repo |
 | `--folder=<path>` | `setup`, `list` | Local OneDrive / Google Drive / iCloud / Dropbox folder path |
@@ -1136,7 +1196,7 @@ agent-context-memory/
 │   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
-│   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault & local-folder providers
+│   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # Non-destructive MCP config & Antigravity plugin sync (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)

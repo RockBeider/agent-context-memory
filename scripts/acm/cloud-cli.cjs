@@ -3,6 +3,7 @@
  * scripts/acm/cloud-cli.cjs
  *
  * 멀티 작업환경(회사/집) 온라인 동기화 CLI (acm cloud <setup|status|list|push|pull|unlink|logout>).
+ * Provider: github-vault, local-folder, google-drive(appDataFolder + 브라우저 OAuth PKCE).
  */
 
 const path = require('path');
@@ -15,6 +16,7 @@ const { deriveProjectId } = require('./cloud/project-identity.cjs');
 const { GitHubVaultProvider, DEFAULT_VAULT_REPO_NAME } = require('./cloud/providers/github-vault.cjs');
 const { LocalFolderProvider } = require('./cloud/providers/local-folder.cjs');
 const {
+  authorizeGoogleDrive,
   setupCloudSync,
   getCloudStatus,
   listCloudProjects,
@@ -34,6 +36,8 @@ const VALUE_FLAGS = new Set([
   'strategy',
   'lang',
   'api-base-url',
+  'client-id',
+  'client-secret',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -50,6 +54,7 @@ const BOOLEAN_FLAGS = new Set([
   'dry-run',
   'non-interactive',
   'json',
+  'no-browser',
   'help',
 ]);
 
@@ -165,7 +170,26 @@ function formatCloudError(err, tr) {
   if (err.code === 'REPO_NOT_FOUND') {
     return `${err.message}\n${tr('cloud.githubRepoNotFoundHint')}`;
   }
+  if (err.code === 'GDRIVE_CLIENT_MISSING') {
+    return tr('cloud.gdriveClientMissing');
+  }
+  if (err.code === 'AUTH_TIMEOUT') {
+    return tr('cloud.gdriveAuthTimeout');
+  }
+  if (err.code === 'AUTH_REQUIRED' && err.provider === 'google-drive') {
+    return err.reason === 'invalid_grant' ? tr('cloud.gdriveReauthRequired') : tr('cloud.gdriveAuthRequired');
+  }
   return err.message || String(err);
+}
+
+/**
+ * OAuth 진행 안내는 --json 출력과 섞이지 않도록 stderr로 보낸다.
+ */
+function createAuthLogger(flags) {
+  return (line) => {
+    if (flags.json) console.error(line);
+    else console.log(line);
+  };
 }
 
 function emitResult(flags, payload, lines = []) {
@@ -181,13 +205,26 @@ function emitResult(flags, payload, lines = []) {
   }
 }
 
-async function runInteractiveSetup(rootDir, flags, cfg, tr) {
+function buildGoogleDriveOptions(flags) {
+  return {
+    clientId: flags['client-id'],
+    clientSecret: flags['client-secret'],
+    noBrowser: Boolean(flags['no-browser']),
+  };
+}
+
+async function runInteractiveSetup(rootDir, flags, cfg, tr, lang) {
   const clack = await loadClack();
   const providerChoices = [
     {
       value: 'github-vault',
       label: 'github-vault',
       hint: tr('cloud.githubPrivateRepoHint'),
+    },
+    {
+      value: 'google-drive',
+      label: 'google-drive',
+      hint: tr('cloud.gdriveHint'),
     },
     {
       value: 'local-folder',
@@ -299,6 +336,17 @@ async function runInteractiveSetup(rootDir, flags, cfg, tr) {
     }
     setupOpts.folderPath = folderInput;
     probeProvider = new LocalFolderProvider({ folderPath: folderInput });
+  } else if (provider === 'google-drive') {
+    if (!flags.json) {
+      console.log(tr('cloud.gdriveNotice'));
+    }
+    Object.assign(setupOpts, buildGoogleDriveOptions(flags));
+    // 인증을 먼저 완료(credentials.json 저장)해 기존 원격 프로젝트 슬롯을 조회하고,
+    // 이후 setupCloudSync는 저장된 refresh token을 재사용한다.
+    const authRes = setupOpts.dryRun
+      ? null
+      : await authorizeGoogleDrive({ ...setupOpts, lang, log: createAuthLogger(flags) });
+    probeProvider = authRes ? authRes.provider : null;
   }
 
   const derived = deriveProjectId(rootDir, cfg);
@@ -399,14 +447,17 @@ async function main() {
 
         let setupOpts;
         if (interactive && !flags.provider) {
-          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr);
+          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr, effectiveLang);
           if (!setupOpts) process.exit(0);
-        } else if (interactive && (flags.provider === 'github-vault' || flags.provider === 'local-folder') && !flags.repo && !flags.folder && !flags['non-interactive']) {
-          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr);
+        } else if (interactive && (flags.provider === 'github-vault' || flags.provider === 'local-folder' || flags.provider === 'google-drive') && !flags.repo && !flags.folder && !flags['non-interactive']) {
+          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr, effectiveLang);
           if (!setupOpts) process.exit(0);
         } else {
           if (flags.provider === 'github-vault' && !flags.json) {
             console.log(tr('cloud.githubPrivateNotice'));
+          }
+          if (flags.provider === 'google-drive' && !flags.json) {
+            console.log(tr('cloud.gdriveNotice'));
           }
           setupOpts = {
             provider: flags.provider,
@@ -425,10 +476,12 @@ async function main() {
             dryRun: Boolean(flags['dry-run']),
             apiBaseUrl: flags['api-base-url'],
             lang: effectiveLang,
+            ...buildGoogleDriveOptions(flags),
           };
         }
 
         setupOpts.lang = effectiveLang;
+        setupOpts.log = createAuthLogger(flags);
         const result = await setupCloudSync(rootDir, setupOpts);
         const lines = [];
         if (result.notice) lines.push(result.notice);
@@ -466,6 +519,7 @@ async function main() {
         ];
         if (result.repo) lines.push(`  repo                : ${result.repo} (${result.branch})`);
         if (result.folderPath) lines.push(`  folderPath          : ${result.folderPath}`);
+        if (result.account) lines.push(`  account             : ${result.account}`);
         if (result.remoteError) lines.push(`  remoteError         : ${result.remoteError}`);
         emitResult(flags, result, lines);
         break;

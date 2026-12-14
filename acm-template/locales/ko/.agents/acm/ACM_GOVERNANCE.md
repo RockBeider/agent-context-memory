@@ -101,5 +101,5 @@
    - **상태 기반 태스크 삭제 및 정리 제안**: `in_progress`·`ready` 태스크는 삭제 불가이며 `todo`·`paused`·`done` 태스크만 삭제할 수 있습니다(`acm task delete <idOrCode> [-y|--yes]`, `acm_task_delete`, 뷰어 UI/TUI). 실행 전 반드시 **"태스크 기록만 삭제되며 실제 코드 변경·Git 커밋은 원복되지 않는다"**는 고지와 함께 사용자 재확인을 거쳐야 합니다.
 4. **Git Orphan 브랜치 협업 (`acm sync`), 클라우드 동기화 (`acm cloud`) 및 푸시 위생 감사 (`audit-push`)**:
    - `acm sync`는 순수 Git Plumbing(`GIT_INDEX_FILE`)을 사용해 코드 브랜치를 건드리지 않고 전용 orphan 브랜치(`acm-memory`)로 패턴·ADR·완료 태스크를 동기화합니다.
-   - `acm cloud` / `acm_cloud_sync`는 멀티 PC 환경 간 SQLite/Markdown 메모리, `config.json`, 선택적 커스텀 규칙을 Secret Scrubber 보호와 함께 `github-vault` 또는 `local-folder`로 동기화합니다.
+   - `acm cloud` / `acm_cloud_sync`는 멀티 PC 환경 간 SQLite/Markdown 메모리, `config.json`, 선택적 커스텀 규칙을 Secret Scrubber 보호와 함께 `github-vault`, `google-drive` 또는 `local-folder`로 동기화합니다. `google-drive`는 브라우저 OAuth(PKCE)로 인증하고 숨김 Drive `appDataFolder`(`drive.appdata` 범위)에만 저장하며, Provider 자격 증명(GitHub 토큰, Google OAuth refresh token)은 `config.json`이 아닌 사용자 수준 `credentials.json`에만 보관합니다.
    - `acm audit-push`는 충돌 마커, 임시·스크래치 파일, `.agents/acm/local/*.db*`/WAL/SHM 파일, `.acm-backup-*`, `credentials.json`, `machine.json`의 원격 유출을 차단합니다.

@@ -168,7 +168,7 @@ async function runTests() {
     const showTsk1Res = await runAcmInProcess(['task', 'show', 'TSK-1', '--json'], tempDir);
     assert.strictEqual(showTsk1Res.status, 0, showTsk1Res.stderr);
     const doneTsk1 = JSON.parse(showTsk1Res.stdout);
-    const tsk1HeadSha = runGitFast(tempDir, ['rev-parse', '--short', 'HEAD']);
+    const tsk1HeadSha = runGitFast(tempDir, ['rev-parse', 'HEAD']);
     assert.strictEqual(doneTsk1.status, 'done', 'TSK-1 was not marked done in SQLite after commit');
     assert.strictEqual(doneTsk1.commitSha, tsk1HeadSha, 'TSK-1 commitSha mismatch in SQLite');
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'task.md must not be created when markdownProjection=false');
@@ -308,7 +308,7 @@ async function runTests() {
       const afterDualStatus = runGitFast(customDir, ['status', '--porcelain']);
       assert.ok(afterDualStatus.includes('nested/AGENTS.md'), 'nested/AGENTS.md was wrongly matched by root AGENTS.md');
 
-      const dualHeadSha = runGitFast(customDir, ['rev-parse', '--short', 'HEAD']);
+      const dualHeadSha = runGitFast(customDir, ['rev-parse', 'HEAD']);
       const showDualTsk1 = await runAcmInProcess(['task', 'show', 'TSK-1', '--json'], customDir);
       assert.strictEqual(showDualTsk1.status, 0, showDualTsk1.stderr);
       const dualDoneTsk1 = JSON.parse(showDualTsk1.stdout);

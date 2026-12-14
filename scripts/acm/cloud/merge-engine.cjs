@@ -76,6 +76,8 @@ function recordContentFingerprint(kind, rec) {
       groupName: rec.groupName || '',
       parentUid: rec.parentUid || null,
       commitSha: rec.commitSha || null,
+      // 푸시 상태는 값이 있을 때만 지문에 포함해 기존(레거시) 레코드의 지문을 바꾸지 않는다.
+      ...(rec.pushState ? { pushState: rec.pushState } : {}),
       deletedAt: rec.deletedAt || null,
     });
   }

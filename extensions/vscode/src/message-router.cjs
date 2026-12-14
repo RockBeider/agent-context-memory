@@ -29,6 +29,7 @@ const READ_ACTIONS = new Set([
 ]);
 const WRITE_ACTIONS = new Set(['task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit']);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
+const MAX_EXTERNAL_URL_LENGTH = 2048;
 
 class RpcError extends Error {
   constructor(code, message) {
@@ -61,6 +62,7 @@ function isWriteAction(action, args) {
  * @param {(filePath: string, isDirectory: boolean) => Promise<void>} deps.host.openFile
  * @param {(opts: { format: 'json'|'html', rootDir: string }) => Promise<object>} deps.host.saveExport
  * @param {(text: string) => Promise<void>} deps.host.copyText
+ * @param {(url: string) => Promise<boolean>} deps.host.openExternal
  * @param {(viewState: object) => Promise<void>} deps.host.openInEditor
  * @param {(msg: string) => void} [deps.log]
  */
@@ -136,6 +138,26 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
     return { ok: true };
   }
 
+  /**
+   * 웹뷰가 요청한 외부 링크(원격 커밋 페이지 등)를 기본 브라우저로 연다.
+   * http/https만 허용하고 자격 증명이 포함된 URL은 거부한다.
+   */
+  async function handleOpenExternal(params) {
+    const raw = isPlainObject(params) && typeof params.url === 'string' ? params.url.trim() : '';
+    if (!raw || raw.length > MAX_EXTERNAL_URL_LENGTH) return { ok: false, reason: 'invalid_url' };
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch (_) {
+      return { ok: false, reason: 'invalid_url' };
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      return { ok: false, reason: 'invalid_url' };
+    }
+    const opened = await host.openExternal(parsed.toString());
+    return opened === false ? { ok: false, reason: 'host_declined' } : { ok: true };
+  }
+
   async function handleOpenInEditor(params) {
     const viewState = isPlainObject(params) && isPlainObject(params.viewState) ? params.viewState : {};
     await host.openInEditor(viewState);
@@ -146,7 +168,7 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
     switch (method) {
       case 'acm/ready':
         return {
-          capabilities: { openFile: true, export: true, openInEditor: true },
+          capabilities: { openFile: true, export: true, openInEditor: true, openExternal: true },
           hostContext: host.getHostContext(),
         };
       case 'tools/call':
@@ -159,6 +181,8 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
         return handleCopyText(params);
       case 'acm/openInEditor':
         return handleOpenInEditor(params);
+      case 'acm/openExternal':
+        return handleOpenExternal(params);
       default:
         throw new RpcError(RPC_METHOD_NOT_FOUND, `Method not found: ${method}`);
     }

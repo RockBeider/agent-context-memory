@@ -2,7 +2,8 @@ name: Release VS Code extension (Marketplace & Open VSX)
 
 # VS Code Marketplace: Trusted Publishing(OIDC) 정책 "Release VS Code extension"이
 # 이 파일명(release-vscode.yml)과 저장소에 묶여 있다. 파일명을 바꾸면 Marketplace 정책도 함께 수정해야 한다.
-# Open VSX: 저장소 시크릿 OVSX_PAT가 있을 때만 게시한다.
+# Open VSX: Trusted Publisher 등록(agent-context-memory/acm-memory-viewer)이 이 저장소와 파일명에 묶여 있다.
+# 장기 액세스 토큰 시크릿은 쓰지 않는다. 토큰 환경 변수가 있으면 ovsx가 OIDC 대신 토큰을 쓰므로 추가하지 않는다.
 
 on:
   push:
@@ -47,7 +48,6 @@ jobs:
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "vsix=acm-memory-viewer-${VERSION}.vsix" >> "$GITHUB_OUTPUT"
-          echo "ovsx_enabled=${{ secrets.OVSX_PAT != '' }}" >> "$GITHUB_OUTPUT"
 
       - name: Run VS Code Extension Tests
         run: node tests/run-tests.cjs vscode-extension
@@ -65,8 +65,5 @@ jobs:
       - name: Publish to VS Code Marketplace (Trusted Publishing)
         run: npm --prefix extensions/vscode run publish:vsce -- "${{ steps.meta.outputs.vsix }}"
 
-      - name: Publish to Open VSX
-        if: ${{ steps.meta.outputs.ovsx_enabled == 'true' }}
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      - name: Publish to Open VSX (Trusted Publishing)
         run: npm --prefix extensions/vscode run publish:ovsx -- "${{ steps.meta.outputs.vsix }}"

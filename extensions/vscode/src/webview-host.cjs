@@ -121,6 +121,7 @@ function createViewerHost(services) {
         openFile,
         saveExport,
         copyText: (text) => vscode.env.clipboard.writeText(text),
+        openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url, true)),
         openInEditor: (viewState) => services.openInEditor(viewState),
       },
     });

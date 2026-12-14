@@ -82,6 +82,10 @@ function requestHttp(url, { method = 'GET', headers = {}, body = null } = {}) {
   });
 }
 
+function fullShaFixture() {
+  return '4c83eb4a1b2c3d4e5f60718293a4b5c6d7e8f901';
+}
+
 function loadEsmViewerModule(relPath) {
   const esbuild = require('esbuild');
   const fullPath = path.join(ROOT_DIR, relPath);
@@ -1244,7 +1248,7 @@ async function runTests() {
       assert.ok(readyReq && readyReq.jsonrpc === '2.0');
       assert.strictEqual(readyReq.params.appInfo.version, '0.7.0');
       assert.strictEqual(readyReq.params.surface, 'sidebar');
-      assert.deepStrictEqual(vsCaps, { message: false, openFile: true });
+      assert.deepStrictEqual(vsCaps, { message: false, openFile: true, openLinks: false });
       assert.strictEqual(vsHostCtx[0].theme, 'dark');
       assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
 
@@ -1491,6 +1495,66 @@ async function runTests() {
         fs.rmSync(hotDir, { recursive: true, force: true });
       }
       console.log('[PASS] ui-template.cjs bundle hot reload and broken-bundle fallback verified.');
+    }
+
+    // 14-1. UI 문구 사전(UI_COPY) mtime/size 기반 핫 리로드, 손상 시 폴백 및 자기 모듈 식별성 유지 검증
+    {
+      const templatePath = require.resolve('../scripts/acm/viewer/ui-template.cjs');
+      const templateMod = require(templatePath);
+      const { loadUiCopy } = templateMod;
+
+      assert.strictEqual(loadUiCopy(), templateMod.UI_COPY, 'Unchanged template should reuse in-memory UI_COPY');
+
+      const hotCopyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-hot-copy-'));
+      try {
+        const tmpCopy = path.join(hotCopyDir, 'ui-copy.cjs');
+        fs.writeFileSync(
+          tmpCopy,
+          "module.exports = { UI_COPY: { en: { appTitle: 'v1' }, ko: { appTitle: 'v1' } } };\n",
+          'utf-8'
+        );
+        const c1 = new Date('2026-01-01T00:00:01.000Z');
+        fs.utimesSync(tmpCopy, c1, c1);
+        assert.strictEqual(loadUiCopy(tmpCopy).en.appTitle, 'v1');
+
+        fs.writeFileSync(
+          tmpCopy,
+          "module.exports = { UI_COPY: { en: { appTitle: 'v2', newKey: 'New' }, ko: { appTitle: 'v2', newKey: '신규' } } };\n",
+          'utf-8'
+        );
+        const c2 = new Date('2026-01-01T00:00:05.000Z');
+        fs.utimesSync(tmpCopy, c2, c2);
+        const reloaded = loadUiCopy(tmpCopy);
+        assert.strictEqual(reloaded.ko.newKey, '신규', 'Hot reload of new UI copy key not reflected');
+
+        fs.writeFileSync(tmpCopy, 'syntax error {{{{', 'utf-8');
+        const c3 = new Date('2026-01-01T00:00:10.000Z');
+        fs.utimesSync(tmpCopy, c3, c3);
+        assert.strictEqual(loadUiCopy(tmpCopy), reloaded, 'Broken UI copy did not fall back to last known good copy');
+
+        fs.writeFileSync(tmpCopy, 'module.exports = { UI_COPY: { en: {} } };\n', 'utf-8');
+        const c4 = new Date('2026-01-01T00:00:15.000Z');
+        fs.utimesSync(tmpCopy, c4, c4);
+        assert.strictEqual(loadUiCopy(tmpCopy), reloaded, 'Invalid UI copy shape did not fall back');
+      } finally {
+        fs.rmSync(hotCopyDir, { recursive: true, force: true });
+      }
+
+      // 자기 파일(ui-template.cjs) 변경 감지 시 다시 읽되 require 캐시는 원래 모듈로 복원되어야 한다
+      const origStat = fs.statSync(templatePath);
+      try {
+        const bumped = new Date(origStat.mtimeMs + 5000);
+        fs.utimesSync(templatePath, origStat.atime, bumped);
+        const selfReloaded = loadUiCopy();
+        assert.notStrictEqual(selfReloaded, templateMod.UI_COPY, 'Self template change should re-read UI_COPY');
+        assert.deepStrictEqual(selfReloaded, templateMod.UI_COPY, 'Re-read UI_COPY content mismatch');
+        assert.strictEqual(require.cache[templatePath].exports, templateMod, 'Template module identity not preserved');
+        const selfHtml = renderViewerHtml({ mode: 'mcp-app', lang: 'ko' });
+        assert.ok(selfHtml.includes(templateMod.UI_COPY.ko.appTitle), 'Render after self reload missing ko copy');
+      } finally {
+        fs.utimesSync(templatePath, origStat.atime, origStat.mtime);
+      }
+      console.log('[PASS] ui-template.cjs UI_COPY hot reload, fallback, and module identity verified.');
     }
 
     // 15. Phase 2: getViewerOverview v0.7.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
@@ -2708,6 +2772,52 @@ async function runTests() {
         const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
         assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
 
+        // Card list sort key (updated / created)
+        const { sortRecordsByTime, normalizeRecordSortKey, getRecordTimeValue, formatCardDateTime } =
+          loadEsmViewerModule('viewer-src/utils.js').exports;
+
+        // Card datetime label (local time, compact within current year)
+        const cardNow = new Date(2026, 11, 14, 12, 0);
+        const sameYear = formatCardDateTime(new Date(2026, 2, 7, 9, 5).toISOString(), cardNow);
+        assert.strictEqual(sameYear.short, '03-07 09:05');
+        assert.strictEqual(sameYear.full, '2026-03-07 09:05');
+        const pastYear = formatCardDateTime(new Date(2025, 10, 30, 23, 59).toISOString(), cardNow);
+        assert.strictEqual(pastYear.short, '2025-11-30');
+        assert.strictEqual(pastYear.full, '2025-11-30 23:59');
+        assert.strictEqual(formatCardDateTime('', cardNow).short, '');
+        assert.strictEqual(formatCardDateTime('not-a-date', cardNow).short, '');
+        const doneTimeItem = { kind: 'task', status: 'done', createdAt: 'C', updatedAt: 'U', completedAt: 'D' };
+        assert.strictEqual(getRecordTimeValue(doneTimeItem, 'updated'), 'D');
+        assert.strictEqual(getRecordTimeValue(doneTimeItem, 'created'), 'C');
+        assert.strictEqual(getRecordTimeValue({ kind: 'pattern', createdAt: 'C' }, 'updated'), 'C');
+        assert.strictEqual(normalizeRecordSortKey('created'), 'created');
+        assert.strictEqual(normalizeRecordSortKey('bogus'), 'updated');
+        assert.strictEqual(normalizeRecordSortKey(null), 'updated');
+        const sortItems = [
+          { uid: 's1', code: 'TSK-S00001', kind: 'task', status: 'todo', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-05T00:00:00Z' },
+          { uid: 's2', code: 'TSK-S00002', kind: 'task', status: 'todo', createdAt: '2026-01-03T00:00:00Z', updatedAt: '2026-01-03T00:00:00Z' },
+          { uid: 's3', code: 'TSK-S00003', kind: 'task', status: 'todo', createdAt: '2026-01-02T00:00:00Z' },
+          { uid: 's4', code: 'TSK-S00004', kind: 'task', status: 'done', createdAt: '2026-01-04T00:00:00Z', completedAt: '2026-01-06T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+        ];
+        assert.strictEqual(sortRecordsByTime(sortItems, 'updated').map((x) => x.uid).join(','), 's4,s1,s2,s3', 'updated sort must use updatedAt (completedAt first for done) DESC');
+        assert.strictEqual(sortRecordsByTime(sortItems, 'created').map((x) => x.uid).join(','), 's4,s2,s3,s1', 'created sort must use createdAt DESC');
+        assert.strictEqual(sortItems[0].uid, 's1', 'sortRecordsByTime must not mutate the input array');
+
+        // Subtasks follow the selected sort key while #N index keeps creation order
+        const sortTreeItems = [
+          { uid: 'tp', code: 'TSK-TP0001', kind: 'task', status: 'todo', createdAt: '2026-01-01T00:00:00Z' },
+          { uid: 'ta', code: 'TSK-TA0001', kind: 'task', status: 'todo', parentUid: 'tp', createdAt: '2026-01-01T00:01:00Z', updatedAt: '2026-01-09T00:00:00Z' },
+          { uid: 'tb', code: 'TSK-TB0001', kind: 'task', status: 'todo', parentUid: 'tp', createdAt: '2026-01-01T00:02:00Z', updatedAt: '2026-01-01T00:02:00Z' },
+        ];
+        const byUpdated = buildTaskDisplayGroups(sortTreeItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko, sortKey: 'updated' });
+        const tpUpdated = byUpdated.find((g) => g.status === 'todo').entries.find((e) => e.key === 'tp');
+        assert.strictEqual(tpUpdated.children.map((c) => c.uid).join(','), 'ta,tb', 'Subtasks must follow updated sort key');
+        assert.strictEqual(tpUpdated.childIndex.ta, 1, 'Subtask #N must keep creation order');
+        assert.strictEqual(tpUpdated.childIndex.tb, 2, 'Subtask #N must keep creation order');
+        const byCreated = buildTaskDisplayGroups(sortTreeItems, { viewMode: 'grouped', statusFilter: 'all', copy: UI_COPY.ko, sortKey: 'created' });
+        const tpCreated = byCreated.find((g) => g.status === 'todo').entries.find((e) => e.key === 'tp');
+        assert.strictEqual(tpCreated.children.map((c) => c.uid).join(','), 'tb,ta', 'Subtasks must follow created sort key');
+
         const runPromptText = buildPromptP5(mockItems[1], 'ko');
         assert.ok(runPromptText.includes('TSK-P00001'), 'Subtask run prompt must include parent context');
 
@@ -2716,6 +2826,11 @@ async function runTests() {
         delete require.cache[bundlePathP5];
         const p5Bundle = require(bundlePathP5);
         assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('sort-select'), 'Bundle JS missing sort-select');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('acm-viewer-sort-key'), 'Bundle JS missing sort key preference');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('sort-select-wrap'), 'Bundle CSS missing sort-select-wrap');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('record-time'), 'Bundle JS missing card record-time');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('record-meta-row'), 'Bundle CSS missing record-meta-row');
         assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('subtask-branch'), 'Bundle CSS missing subtask-branch');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('parent-breadcrumb'), 'Bundle CSS missing parent-breadcrumb');
@@ -2794,9 +2909,12 @@ async function runTests() {
           assert.ok(okSingle.json.committed[0].sha);
           assert.ok(okSingle.json.preservedFiles.includes('c.txt'));
           assert.ok(git(['log', '-1', '--pretty=%B']).stdout.startsWith('feat: custom commit A'));
+          const headFullSha = git(['rev-parse', 'HEAD']).stdout.trim();
+          assert.strictEqual(okSingle.json.committed[0].sha, headFullSha.slice(0, 7), 'Commit result keeps short SHA');
           const afterA = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
           try {
             assert.strictEqual(afterA.getTask(readyA.code).status, 'done');
+            assert.strictEqual(afterA.getTask(readyA.code).commitSha, headFullSha, 'Task record stores full 40-char SHA');
           } finally {
             afterA.close();
           }
@@ -2852,6 +2970,136 @@ async function runTests() {
         }
       }
       console.log('[PASS] Phase 6 Ready task commit preview/execute, guards, and bundle verified.');
+    }
+
+    // Phase 7. Remote commit page links (URL normalization, upstream remote, overview, utils, bridges)
+    {
+      const { toCommitUrlTemplate, resolveCommitUrlTemplate } = require('../scripts/acm/check-git.cjs');
+      const cases = [
+        ['https://github.com/o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['git@github.com:o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['ssh://git@ssh.github.com:443/o/r.git', 'https://github.com/o/r/commit/{sha}'],
+        ['https://user:token@gitlab.com/g/sub/r.git', 'https://gitlab.com/g/sub/r/-/commit/{sha}'],
+        ['http://gitlab.corp.local:8080/g/r', 'http://gitlab.corp.local:8080/g/r/-/commit/{sha}'],
+        ['git@bitbucket.org:o/r.git', 'https://bitbucket.org/o/r/commits/{sha}'],
+        ['https://example.com/o/r.git', null],
+        ['https://github.com/o/r/extra', null],
+        ['file:///srv/repo.git', null],
+        ['C:/repos/r.git', null],
+        ['../r.git', null],
+        ['javascript://github.com/o/r', null],
+        ['https://github.com/o/<x>.git', null],
+        ['', null],
+      ];
+      for (const [input, expected] of cases) {
+        assert.strictEqual(toCommitUrlTemplate(input), expected, `toCommitUrlTemplate(${input})`);
+      }
+
+      const rDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-remote-'));
+      const git = (args) => spawnSync('git', args, { cwd: rDir, encoding: 'utf-8' });
+      // 같은 밀리초 내 config 변경도 캐시 무효화되도록 mtime을 강제로 앞당긴다.
+      let bump = 0;
+      const touchConfig = () => {
+        const t = new Date(Date.now() + ++bump * 2000);
+        fs.utimesSync(path.join(rDir, '.git', 'config'), t, t);
+      };
+      try {
+        git(['init', '-b', 'main']);
+        saveConfig(rDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), null, 'No remote yields null');
+        assert.strictEqual(getViewerOverview(rDir, { lang: 'en' }).git.commitUrlTemplate, null);
+
+        git(['remote', 'add', 'origin', 'git@github.com:acme/app.git']);
+        touchConfig();
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), 'https://github.com/acme/app/commit/{sha}', 'origin fallback');
+
+        git(['remote', 'add', 'fork', 'https://gitlab.com/me/app.git']);
+        git(['config', 'branch.main.remote', 'fork']);
+        git(['config', 'branch.main.merge', 'refs/heads/main']);
+        touchConfig();
+        assert.strictEqual(
+          resolveCommitUrlTemplate(rDir),
+          'https://gitlab.com/me/app/-/commit/{sha}',
+          'Current branch upstream remote wins over origin'
+        );
+        assert.strictEqual(
+          getViewerOverview(rDir, { lang: 'en' }).git.commitUrlTemplate,
+          'https://gitlab.com/me/app/-/commit/{sha}'
+        );
+
+        git(['config', 'branch.main.remote', '.']);
+        touchConfig();
+        assert.strictEqual(resolveCommitUrlTemplate(rDir), 'https://github.com/acme/app/commit/{sha}', 'Local upstream (.) falls back to origin');
+
+        // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색된다.
+        const fullSha = 'abcdef0123456789abcdef0123456789abcdef01';
+        const rs = createMemoryStore(rDir, { lang: 'en', skipProjection: true });
+        try {
+          const shaTask = rs.upsertTask({ title: 'Full SHA search probe', status: 'in_progress', purpose: 'p' });
+          rs.upsertTask({ uid: shaTask.uid, commitSha: fullSha });
+          const hits = rs.search('abcdef0', { kind: 'task' });
+          assert.ok(hits.some((h) => h.code === shaTask.code), 'Short SHA prefix must hit full-SHA task');
+        } finally {
+          rs.close();
+        }
+      } finally {
+        try {
+          fs.rmSync(rDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+
+      const utils = loadEsmViewerModule('viewer-src/utils.js').exports;
+      const tpl = 'https://github.com/o/r/commit/{sha}';
+      assert.strictEqual(utils.buildCommitUrl(tpl, '4C83EB4'), 'https://github.com/o/r/commit/4c83eb4');
+      assert.strictEqual(utils.buildCommitUrl(tpl, fullShaFixture()), `https://github.com/o/r/commit/${fullShaFixture()}`);
+      assert.strictEqual(utils.buildCommitUrl(tpl, 'abc12'), null, 'Too-short SHA rejected');
+      assert.strictEqual(utils.buildCommitUrl(tpl, 'zzzzzzz'), null, 'Non-hex SHA rejected');
+      assert.strictEqual(utils.buildCommitUrl(null, '4c83eb4'), null);
+      assert.strictEqual(utils.buildCommitUrl('javascript:{sha}', '4c83eb4'), null, 'Non-http template rejected');
+
+      const linkHarness = loadEsmViewerModule('viewer-src/transport.js');
+      let linkBehavior = 'ok';
+      linkHarness.mockWindow.__onParentPost = (msg, emit) => {
+        queueMicrotask(() => {
+          if (msg.method === 'ui/initialize') {
+            emit({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2026-01-26', hostCapabilities: { openLinks: {} } } });
+            return;
+          }
+          if (msg.method === 'ui/open-link') {
+            if (linkBehavior === 'unsupported') {
+              emit({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+              return;
+            }
+            emit({ jsonrpc: '2.0', id: msg.id, result: {} });
+          }
+        });
+      };
+      let linkCaps = null;
+      const linkBridge = linkHarness.exports.createMcpBridge({
+        config: { mode: 'mcp-app', readOnly: false },
+        onHostCapabilities: (caps) => {
+          linkCaps = caps;
+        },
+      });
+      await linkBridge.connect();
+      assert.ok(linkCaps && linkCaps.openLinks, 'MCP host openLinks capability is surfaced');
+      const commitUrl = 'https://github.com/o/r/commit/4c83eb4';
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(await linkBridge.openExternalLink(commitUrl))), { ok: true });
+      const openReq = linkHarness.postedMessages.find((m) => m.method === 'ui/open-link');
+      assert.ok(openReq && openReq.params.url === commitUrl, 'ui/open-link carries the URL');
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(await linkBridge.openExternalLink('file:///etc/passwd'))),
+        { ok: false, reason: 'invalid_url' }
+      );
+      linkBehavior = 'unsupported';
+      assert.strictEqual((await linkBridge.openExternalLink(commitUrl)).reason, 'unsupported');
+
+      const { BUNDLE_JS } = require('../scripts/acm/viewer/ui-bundle.cjs');
+      assert.ok(BUNDLE_JS.includes('ui/open-link') && BUNDLE_JS.includes('acm/openExternal'), 'Bundle includes link bridges');
+      assert.ok(BUNDLE_JS.includes('prop-link'), 'Bundle renders commit link');
+      assert.ok(UI_COPY.en.openCommit && UI_COPY.ko.openCommit);
+      assert.ok(UI_COPY.en.openCommitFailed && UI_COPY.ko.openCommitFailed);
+      console.log('[PASS] Phase 7 remote commit links (normalization, upstream remote, overview, short-SHA search, bridges) verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

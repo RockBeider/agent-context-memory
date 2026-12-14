@@ -478,6 +478,10 @@ Examples:
     statusUnregistered: 'Unregistered (Needs task.md entry)',
     sourceAuto: 'Auto-classified',
     autoCompleteSqlite: '[Auto-Archive] {{tskId}} completion recorded in SQLite DB{{projMsg}}.',
+    pushPendingHint: '[Committed] {{tskId}}: once pushed to the remote, the next lookup (acm status / viewer) marks it done and links the commit.',
+    pushConfirmed: '[Push Confirmed] {{tskId}} commit ({{sha}}) reached the remote and is now done.',
+    pushPendingCompact: '[Committed] {{count}} awaiting push',
+    pushPendingList: '[Committed] {{count}} awaiting push: {{codes}} (auto-checked by acm status or the viewer after pushing; manual: acm task pushed <code>)',
     autoCompleteSqliteProj: ' and projected to task-completed.md',
     autoCompleteSqliteWarn: '[Warn] Failed to auto-archive completed task in SQLite: {{message}}',
     autoCompleteMd: '[Auto-Archive] {{tskId}} archived to {{file}}.',
@@ -709,6 +713,8 @@ Examples:
     taskInputRequired: 'Task input object is required.',
     taskTitleRequired: 'Task title is required.',
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
+    taskNotFoundPush: 'Task to mark as pushed not found: {{id}}',
+    taskNotDoneForPush: 'Only completed (done) tasks can be marked as pushed: {{code}}',
     taskNotFoundDelete: 'Task not found for deletion: {{id}}',
     taskDeleteStatusBlocked:
       'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
@@ -776,11 +782,12 @@ Common options:
 Usage: acm task <subcommand> [options]
 
 Subcommands:
-  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|unpushed|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  pushed <idOrCode> [--sha=<sha>] [--json]   (mark a committed (push pending) task as pushed)
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -878,6 +885,8 @@ Options:
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
+    taskPushed: '[Push Confirmed] {{code}}: {{title}} (Commit: {{sha}})',
+    taskPushedUnsupported: 'Marking tasks as pushed is supported only with the SQLite store.',
     taskDeleted:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
@@ -1130,21 +1139,24 @@ Options:
 Usage: acm cloud <subcommand> [options]
 
 Subcommands:
-  setup               Configure online sync provider (github-vault or local-folder)
+  setup               Configure online sync provider (github-vault, google-drive, or local-folder)
   status              Show local vs. remote revision and online sync status
   list                List projects stored in the remote online vault/folder
   push                Merge remote updates and upload DB/MD memory, config, and optional custom settings
   pull                Download remote snapshot, create pre-pull backup, and merge/replace locally
   unlink              Disconnect online sync from the current project
-  logout              Remove locally saved online credentials (~/.acm/credentials.json)
+  logout              Remove locally saved online credentials (~/.acm/credentials.json, --provider=<name> for one)
 
 Setup Options:
-  --provider=<name>         Provider: github-vault or local-folder
+  --provider=<name>         Provider: github-vault, google-drive, or local-folder
   --repo=<owner/repo>       Private GitHub vault repo (default: <user>/acm-memory-vault)
   --branch=<name>           GitHub vault branch (default: main)
   --token=<pat>             GitHub token (saved only in ~/.acm/credentials.json, never in project)
   --no-create-repo          Do not auto-create the private GitHub repo if missing
   --folder=<path>           Local cloud sync folder path (OneDrive / Google Drive / iCloud / Dropbox)
+  --client-id=<id>          (google-drive) Bring-your-own OAuth Desktop client ID (or ACM_GDRIVE_CLIENT_ID)
+  --client-secret=<secret>  (google-drive) OAuth Desktop client secret (or ACM_GDRIVE_CLIENT_SECRET)
+  --no-browser              (google-drive) Print the authorization URL instead of opening a browser
   --project-id=<id>         Override auto-derived project identifier
   --include-custom-config   Include project custom rules/skills/agents outside ACM defaults
   --no-custom-config        Do not include project custom rules/skills/agents (default)
@@ -1161,7 +1173,7 @@ Push / Pull Options:
   --force                     (push) Force overwrite remote without pulling remote changes first
 `,
     notConfigured: '[Error] Online sync is not configured for this project. Run `acm cloud setup` first.',
-    providerRequired: '[Error] Online sync provider is required (--provider=github-vault|local-folder).',
+    providerRequired: '[Error] Online sync provider is required (--provider=github-vault|google-drive|local-folder).',
     unsupportedProvider: '[Error] Unsupported online provider: "{{provider}}". Supported: {{supported}}',
     invalidProjectId: '[Error] Invalid projectId: "{{projectId}}". Use lowercase letters, digits, ".", "_", or "-".',
     invalidStrategy: '[Error] Invalid pull strategy: "{{strategy}}". Expected "merge" or "replace".',
@@ -1207,5 +1219,22 @@ Push / Pull Options:
     pullSkippedRootRules: '[Notice] Skipped overwriting Git-tracked root rule file(s): {{files}} (pass --apply-root-rules to force)',
     unlinkDone: '[Cloud] Unlinked online sync from project (projectId={{projectId}}).',
     logoutDone: '[Cloud] Cleared saved online credentials (provider={{provider}}).',
+    gdriveHint: 'Stores memory in the hidden app data folder of your Google Drive (browser sign-in, drive.appdata scope only)',
+    gdriveNotice:
+      '[Notice] google-drive stores project memory only in the hidden ACM app data folder of your Google Drive (scope: drive.appdata). ACM cannot see your other Drive files.',
+    gdriveOpeningBrowser: '[Cloud] Opening your browser for Google sign-in...',
+    gdriveOpenManually:
+      '[Cloud] Open the following URL in a browser on THIS machine to authorize ACM (over SSH, forward the 127.0.0.1 callback port):',
+    gdriveBrowserFailed: '[Cloud] Could not open a browser automatically. Open the following URL manually:',
+    gdriveWaiting: '[Cloud] Waiting for Google authorization (times out in 5 minutes)...',
+    gdriveLinked: '[Cloud] Linked Google Drive app data folder (account: {{account}})',
+    gdriveWouldAuthorize: '[Dry-Run] Would open a browser to authorize Google Drive (drive.appdata scope).',
+    gdriveAuthRequired:
+      '[Error] Google Drive is not authorized on this machine. Run `acm cloud setup --provider=google-drive`.',
+    gdriveReauthRequired:
+      '[Error] Google Drive authorization expired or was revoked (invalid_grant). Run `acm cloud setup --provider=google-drive` again.',
+    gdriveClientMissing:
+      '[Error] Google OAuth client ID is not configured. Set ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET or pass --client-id / --client-secret.',
+    gdriveAuthTimeout: '[Error] Google authorization timed out (5 minutes). Re-run setup and complete sign-in in the browser.',
   },
 };

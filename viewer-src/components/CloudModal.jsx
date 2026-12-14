@@ -23,6 +23,15 @@ function formatSyncState(syncState, copy) {
   }
 }
 
+function formatCloudTarget(status) {
+  if (!status) return '-';
+  if (status.provider === 'google-drive') {
+    return status.account ? `Google Drive (appData) · ${status.account}` : 'Google Drive (appData)';
+  }
+  if (status.repo) return `${status.repo} (${status.branch || 'main'})`;
+  return status.folderPath || '-';
+}
+
 export function CloudModal({
   open,
   loading,
@@ -41,11 +50,7 @@ export function CloudModal({
   if (!open) return null;
 
   const configured = Boolean(status && status.configured);
-  const targetText = status
-    ? status.repo
-      ? `${status.repo} (${status.branch || 'main'})`
-      : status.folderPath || '-'
-    : '-';
+  const targetText = formatCloudTarget(status);
   const revText = status
     ? `L${status.localRevision || 0} / R${status.remoteRevision || 0}`
     : '-';

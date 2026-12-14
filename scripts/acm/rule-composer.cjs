@@ -80,6 +80,43 @@ const READY_LINE2_EN =
 const READY_LINE2_KO =
   '2. [태스크 라이프사이클, 3요소 & 안전 삭제] 상태 전이: `todo`(`[ ]`) -> `in_progress` / `paused` -> `ready` -> `done`(`[x]`). 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며(Tier·계획서·보고서 요구 여부와 무관), 사용자의 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 경미한 수정을 포함한 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내 요약), `대상영역(Targets)`(변경 파일·폴더 경로) 3요소를 필수로 한다. (`/태스크`, `/task` 프리픽스는 태스크 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현 시 표준 실행 게이트 준수) 안전 삭제: `in_progress`/`ready` 태스크는 삭제 불가이며 `todo`/`paused`/`done`만 "태스크 기록만 삭제되며 코드 변경·Git 커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 삭제한다.';
 
+// Rule 6 (cloud sync) bodies. The legacy variants predate the google-drive provider and are kept
+// so drift checks recognize unmodified cloud-enabled installs (see getAllValidGovernanceBodies).
+const LEGACY_CLOUD_LINE6 = {
+  en: {
+    global:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+    local:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+  },
+  ko: {
+    global:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+    local:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+  },
+};
+const CLOUD_LINE6 = {
+  en: {
+    global:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled (`github-vault`, `google-drive` appDataFolder, or `local-folder`): use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; provider credentials (GitHub token, Google OAuth refresh token) live only in the user-level `credentials.json`, so never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+    local:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled (`github-vault`, `google-drive` appDataFolder, or `local-folder`): use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; provider credentials (GitHub token, Google OAuth refresh token) live only in the user-level `credentials.json`, so never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+  },
+  ko: {
+    global:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화(`github-vault`, `google-drive` appDataFolder, `local-folder`)가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며, Provider 자격 증명(GitHub 토큰, Google OAuth refresh token)은 사용자 수준 `credentials.json`에만 보관되므로 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+    local:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화(`github-vault`, `google-drive` appDataFolder, `local-folder`)가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며, Provider 자격 증명(GitHub 토큰, Google OAuth refresh token)은 사용자 수준 `credentials.json`에만 보관되므로 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+  },
+};
+
+function composeCloudLine6(lang, isGlobal, options = {}) {
+  const table = options && options.legacyCloudLine ? LEGACY_CLOUD_LINE6 : CLOUD_LINE6;
+  const byLang = table[lang === 'ko' ? 'ko' : 'en'];
+  return isGlobal ? byLang.global : byLang.local;
+}
+
 function normalizeRuleProfile(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const lang = normalizeLanguage(src.lang) || DEFAULT_LANGUAGE;
@@ -243,11 +280,7 @@ function buildEnglishLines(profile, options = {}) {
   }
 
   if (cloudEnabled) {
-    lines.push(
-      isGlobal
-        ? '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
-        : '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
-    );
+    lines.push(composeCloudLine6('en', isGlobal, options));
   }
 
   return lines.join('\n');
@@ -303,11 +336,7 @@ function buildKoreanLines(profile, options = {}) {
   }
 
   if (cloudEnabled) {
-    lines.push(
-      isGlobal
-        ? '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
-        : '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
-    );
+    lines.push(composeCloudLine6('ko', isGlobal, options));
   }
 
   return lines.join('\n');
@@ -348,19 +377,22 @@ function getAllValidGovernanceBodies() {
           for (const runtimeRoot of runtimeRoots) {
             for (const legacyIdeRuleRef of [false, true]) {
               for (const legacyReadyLine of [false, true]) {
-                bodies.add(
-                  composeGovernanceRule(
-                    {
-                      lang,
-                      storageProvider,
-                      markdownProjection,
-                      hasGit,
-                      cloudEnabled,
-                      runtimeRoot,
-                    },
-                    { legacyIdeRuleRef, legacyReadyLine }
-                  )
-                );
+                // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
+                for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
+                  bodies.add(
+                    composeGovernanceRule(
+                      {
+                        lang,
+                        storageProvider,
+                        markdownProjection,
+                        hasGit,
+                        cloudEnabled,
+                        runtimeRoot,
+                      },
+                      { legacyIdeRuleRef, legacyReadyLine, legacyCloudLine }
+                    )
+                  );
+                }
               }
             }
           }
