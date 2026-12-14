@@ -27,7 +27,7 @@
     "vscode:prepublish": "node scripts/build.cjs",
     "package": "vsce package --no-dependencies",
     "publish:vsce": "vsce publish --oidc --skip-duplicate --packagePath",
-    "publish:ovsx": "ovsx publish --skip-duplicate --packagePath"
+    "publish:ovsx": "ovsx publish --trusted-publishing --skip-duplicate --packagePath"
   },
   "categories": [
     "AI",

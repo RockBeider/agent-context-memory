@@ -425,7 +425,7 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 > **SQLite 저장소의 Node.js 요구 사항**: 최신 VS Code는 `node:sqlite`를 지원하는 Node.js 런타임을 내장하고 있어 별도 Node.js 설치 없이 동작합니다. 구버전 VS Code나 일부 VS Code 기반 편집기에는 `node:sqlite`가 없을 수 있으며, 이때는 확장이 시스템 Node.js를 별도 프로세스로 실행하므로 **Node.js 22.13 이상**이 `PATH`에 있어야 합니다(또는 `acm.nodePath` 지정). Markdown 저장소를 쓰는 워크스페이스는 이 조건 없이 동작합니다.
 
 > [!NOTE]
-> **확장 릴리스**: 확장 버전은 항상 루트 패키지 버전과 같으며, `extensions/vscode/CHANGELOG.md`에 해당 버전 항목이 있어야 합니다(`tests/vscode-extension.test.cjs`가 검사). `v*.*.*` 태그를 푸시하면 `.github/workflows/release-vscode.yml`이 테스트·패키징 후 같은 VSIX를 VS Code Marketplace에는 Trusted Publishing(OIDC, 토큰 불필요)으로, Open VSX에는 저장소 시크릿 `OVSX_PAT`가 있을 때 게시합니다. 이미 게시된 버전은 건너뜁니다.
+> **확장 릴리스**: 확장 버전은 항상 루트 패키지 버전과 같으며, `extensions/vscode/CHANGELOG.md`에 해당 버전 항목이 있어야 합니다(`tests/vscode-extension.test.cjs`가 검사). `v*.*.*` 태그를 푸시하면 `.github/workflows/release-vscode.yml`이 테스트·패키징 후 같은 VSIX를 VS Code Marketplace와 Open VSX 모두에 Trusted Publishing(OIDC, 저장 토큰 불필요)으로 게시합니다. 이미 게시된 버전은 건너뜁니다.
 
 <br/>
 

@@ -523,31 +523,35 @@ function testPublishing() {
     `CHANGELOG.md must have a "## [${pkg.version}]" entry for the current version`
   );
 
-  assert.ok(/^\d+\.\d+\.\d+$/.test(pkg.devDependencies.ovsx || ''), 'ovsx must be pinned');
+  const ovsxVersion = pkg.devDependencies.ovsx || '';
+  assert.ok(/^\d+\.\d+\.\d+$/.test(ovsxVersion), 'ovsx must be pinned');
+  const [ovsxMajor, ovsxMinor] = ovsxVersion.split('.').map(Number);
+  assert.ok(
+    ovsxMajor > 1 || (ovsxMajor === 1 && ovsxMinor >= 2),
+    `ovsx ${ovsxVersion} predates --trusted-publishing (needs >= 1.2.0)`
+  );
   const vsceScript = pkg.scripts['publish:vsce'] || '';
   for (const flag of ['vsce publish', '--oidc', '--skip-duplicate', '--packagePath']) {
     assert.ok(vsceScript.includes(flag), `publish:vsce must include ${flag}`);
   }
   const ovsxScript = pkg.scripts['publish:ovsx'] || '';
-  for (const flag of ['ovsx publish', '--skip-duplicate', '--packagePath']) {
+  for (const flag of ['ovsx publish', '--trusted-publishing', '--skip-duplicate', '--packagePath']) {
     assert.ok(ovsxScript.includes(flag), `publish:ovsx must include ${flag}`);
   }
 
-  // Marketplace Trusted Publishing 정책이 이 파일명에 묶여 있으므로 이름을 고정한다.
+  // Marketplace / Open VSX Trusted Publishing 등록이 이 파일명에 묶여 있으므로 이름을 고정한다.
   const workflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-vscode.yml'), 'utf-8');
   assert.ok(/^\s*id-token:\s*write\s*$/m.test(workflow), 'release-vscode.yml needs id-token: write for OIDC');
   assert.ok(/^\s*contents:\s*read\s*$/m.test(workflow), 'release-vscode.yml must keep contents: read');
   assert.ok(/run publish:vsce/.test(workflow), 'release-vscode.yml must publish via publish:vsce');
   assert.ok(/run publish:ovsx/.test(workflow), 'release-vscode.yml must publish via publish:ovsx');
   assert.ok(!/VSCE_PAT/.test(workflow), 'Marketplace publishing must use Trusted Publishing, not VSCE_PAT');
-  const ovsxStep = workflow.slice(workflow.indexOf('Publish to Open VSX'));
-  assert.ok(/if:.*ovsx_enabled == 'true'/.test(ovsxStep), 'Open VSX step must be skipped when OVSX_PAT is not set');
-  assert.ok(/OVSX_PAT:\s*\$\{\{\s*secrets\.OVSX_PAT\s*\}\}/.test(ovsxStep), 'OVSX_PAT must be scoped to the Open VSX step');
-  assert.strictEqual(
-    (workflow.match(/secrets\.OVSX_PAT/g) || []).length,
-    2,
-    'OVSX_PAT may only be referenced by the enable check and the Open VSX step'
-  );
+  // 토큰 환경 변수가 있으면 ovsx가 OIDC 대신 토큰을 쓰므로 워크플로우 어디에도 두지 않는다.
+  assert.ok(!/OVSX_PAT/.test(workflow), 'Open VSX publishing must use Trusted Publishing, not OVSX_PAT');
+  const ovsxStepStart = workflow.indexOf('Publish to Open VSX');
+  assert.ok(ovsxStepStart >= 0, 'release-vscode.yml must have a Publish to Open VSX step');
+  const ovsxStep = workflow.slice(ovsxStepStart).split(/\n\s*- name:/)[0];
+  assert.ok(!/^\s*if:/m.test(ovsxStep), 'Open VSX step must not be conditionally skipped');
 
   const distWorkflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release-dist.yml'), 'utf-8');
   assert.ok(!/vsce|ovsx/.test(distWorkflow), 'release-dist.yml must not publish the extension');
