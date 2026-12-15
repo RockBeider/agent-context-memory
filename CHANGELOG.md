@@ -7,6 +7,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Added
 
 - **Google Drive cloud provider** (`acm cloud setup --provider=google-drive`): syncs memory and config through the hidden `appDataFolder` of your Google Drive. It signs in through the browser (OAuth PKCE) and requests only the `drive.appdata` scope, so ACM cannot see your other Drive files. Bring your own OAuth Desktop client with `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET` or `--client-id` / `--client-secret`; `--no-browser` prints the sign-in URL instead of opening a browser. Setup, including `--dry-run`, stops with `GDRIVE_CLIENT_MISSING` when no client is configured. The refresh token is stored only in `~/.acm/credentials.json`. See the README for client setup, and publish the OAuth app to production: in testing mode Google expires sign-in after 7 days.
@@ -14,6 +16,14 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 - **Committed (awaiting push) state**: in a repository with a remote, tasks committed with `acm commit` are shown as `Committed` and become `Done` on the next `acm status`, MCP `acm_status`, or viewer refresh after the commit reaches a remote-tracking branch. The viewer links a commit SHA only after the push is confirmed. A SHA changed by rebase or amend is found by the `[TSK-XXXXXX]` tag in the commit subject and updated. Adds a `Committed` viewer filter, `acm task list --status=unpushed`, and `acm task pushed <code>`. The stored status stays `done`, so older versions remain compatible.
 - **VS Code extension: new task from the view title**: a `+` icon (`ACM: New ACM Task`) is added at the front of the sidebar view title. It opens the new task dialog in the editor tab when that tab is open, otherwise in the sidebar, and is hidden in untrusted workspaces. The sidebar no longer shows its own new task button, and other viewer surfaces show it as an icon in narrow layouts.
 - **VS Code extension: run a task in a new agent session**: the task detail pane adds a button that opens a new **Claude Code** session (in the Claude Code sidebar when `claudeCode.preferredLocation` is `sidebar`, otherwise in an editor tab through its `<uriScheme>://anthropic.claude-code/open` link) and, in VS Code itself, a new **VS Code Chat** (GitHub Copilot Chat agent mode) session, with the run prompt filled in. The prompt is not sent automatically, so you review it and send it yourself. The Claude Code button is disabled when the extension is not installed, VS Code Chat is shown only in VS Code with AI features enabled, untrusted workspaces cannot use either, and if a session fails to open the prompt is copied to the clipboard instead.
+- **Cloud diff and selective merge**: `acm cloud diff` shows how local and remote differ in memory records, shared config keys, and custom config files. In an interactive terminal, `acm cloud push` and `acm cloud pull` (merge) first show the differences and let you keep everything local, everything remote, the newer edit, or choose item by item; push recommends local and pull recommends remote. Records that exist on only one side are always merged. Without a terminal, `--prefer=<newer|local|remote>` decides (default `newer`: records by latest edit, config and files push=local / pull=remote), and `--dry-run` prints the differences. MCP `acm_cloud_sync` adds a `diff` action and `prefer` / per-item `choices` for push and pull.
+- **github-vault branch profiles** (`acm cloud branch`): keep several profiles as branches of the vault repository. `create` copies the current branch (or starts `--empty`) under an automatically issued, unique name `<projectId>--<6-char code>`; names are never typed. `switch` backs up and then replaces local memory with the branch's slot (local data is kept when the slot does not exist yet), `reset` removes only this project's slot or, with `--all`, resets the whole branch to an empty initial commit, and `delete` removes any branch except the current and default ones. `list` shows the default and current branches and this project's profiles (`--all` for every branch), and `switch` / `delete` without a name let you pick from a list. Data-changing actions ask for confirmation and need `--yes` when non-interactive. MCP `acm_cloud_sync` adds `branch_list`, `branch_create`, `branch_switch`, `branch_reset`, and `branch_delete`; the data-changing ones require `confirm: true`.
+- **Viewer sort order**: task and pattern lists can be sorted by last change or creation time, and each card shows that time. Search results keep their relevance order.
+- **Commit links in the viewer**: the commit SHA in task details opens the commit page on GitHub, GitLab, or Bitbucket, based on the current branch's upstream remote or `origin`; other hosts show the SHA as text. `acm commit` now stores the full SHA.
+
+### Changed
+
+- `acm commit` chooses the commit message scope from the path segments of most changed files, so changes under `extensions/vscode/` are no longer labeled `scripts`.
 
 ## [0.7.0] - 2026-12-10
 
@@ -163,6 +173,7 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 - Automatic `.gitignore` entries in Git projects.
 - Uninstall that removes only ACM files and keeps files you changed.
 
+[0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.0...v0.5.1

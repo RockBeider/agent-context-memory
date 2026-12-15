@@ -4,7 +4,7 @@
  * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App, VS Code 웹뷰 4모드 통신 계층.
  */
 
-const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.7.0' };
+const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.8.0' };
 // VS Code 확장 호스트가 acm/command 알림으로 보낼 수 있는 뷰어 명령(extensions/vscode/src/viewer-commands.cjs와 동일).
 const VSCODE_VIEWER_COMMANDS = new Set(['newTask']);
 

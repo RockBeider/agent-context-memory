@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 16/16 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 18/18 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -326,6 +326,7 @@ Inspect and manage your entire project memory—plus shadow mirror health, exter
       &#8226; Compact-First 1-Pane drilldown &amp; Wide 2-Pane Split layout<br/>
       &#8226; Live IDE dark/light theme &amp; CSS variable sync<br/>
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
+      &#8226; Sort by last change or creation time, and commit SHA links to GitHub / GitLab / Bitbucket<br/>
       &#8226; Pattern &amp; search scope filters (<code>Project</code> / <code>+ Global</code> / <code>Global</code> / <code>All Projects</code>) with read-only external/mirror source badges<br/>
       &#8226; More popover diagnostics: Storage (with <code>external</code> DB tag), Shadow Mirror health, and Global Pattern count<br/>
       &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
@@ -1235,7 +1236,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
-├── tests/                      # 16 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
+├── tests/                      # 18 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

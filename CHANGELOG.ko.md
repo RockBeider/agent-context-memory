@@ -7,6 +7,8 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### 추가
 
 - **Google Drive 클라우드 Provider**(`acm cloud setup --provider=google-drive`): Google Drive의 숨김 `appDataFolder`로 메모리와 설정을 동기화합니다. 브라우저 로그인(OAuth PKCE)으로 인증하고 `drive.appdata` 권한만 요청하므로 ACM은 Drive의 다른 파일을 볼 수 없습니다. OAuth 데스크톱 Client는 `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET` 또는 `--client-id` / `--client-secret`으로 직접 지정하며, `--no-browser`를 쓰면 브라우저 대신 로그인 URL을 출력합니다. Client가 설정되지 않으면 setup은 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다. refresh token은 `~/.acm/credentials.json`에만 저장합니다. Client 발급 방법은 README를 참고하고, OAuth 앱은 프로덕션으로 게시하십시오. 테스트 모드에서는 Google이 7일 후 로그인을 만료시킵니다.
@@ -14,6 +16,14 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 - **커밋 완료(푸시 대기) 표시**: 원격이 있는 저장소에서 `acm commit`한 태스크를 `커밋 완료`로 표시하고, 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 `완료`로 바꿉니다. 뷰어의 커밋 SHA 링크는 푸시가 확인된 뒤에만 연결합니다. rebase·amend로 바뀐 SHA는 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 갱신합니다. 뷰어에 `커밋 완료` 필터를, CLI에 `acm task list --status=unpushed`와 `acm task pushed <코드>`를 추가했습니다. 저장 상태값은 `done` 그대로이므로 이전 버전과 호환됩니다.
 - **VS Code 확장: 뷰 제목줄 새 작업 아이콘**: 사이드바 뷰 제목줄 맨 앞에 `+` 아이콘(`ACM: New ACM Task`)을 추가했습니다. 에디터 탭이 열려 있으면 그 탭에서, 없으면 사이드바에서 새 작업 창을 열며, 신뢰하지 않는 워크스페이스에서는 표시하지 않습니다. 사이드바 웹뷰 안의 새 작업 버튼은 제거했고, 다른 뷰어 화면에서는 좁은 폭일 때 아이콘 버튼으로 표시합니다.
 - **VS Code 확장: 에이전트 새 세션으로 태스크 진행**: 태스크 상세 화면에 실행 프롬프트를 채운 새 세션을 여는 버튼을 추가했습니다. **Claude Code**는 `claudeCode.preferredLocation`이 `sidebar`면 Claude Code 사이드바에서, 아니면 `<uriScheme>://anthropic.claude-code/open` 링크로 에디터 탭에서 열고, **VS Code 기본 채팅**(GitHub Copilot Chat 에이전트 모드)은 VS Code에서만 엽니다. 프롬프트는 자동 전송되지 않으므로 검토한 뒤 직접 전송합니다. Claude Code가 설치되어 있지 않으면 버튼이 비활성화되고, VS Code 기본 채팅은 AI 기능이 켜진 VS Code에서만 표시되며, 신뢰하지 않는 워크스페이스에서는 둘 다 쓸 수 없습니다. 세션을 열지 못하면 프롬프트를 클립보드에 복사합니다.
+- **Cloud 차이 비교와 선택 병합**: `acm cloud diff`로 로컬과 원격의 메모리 레코드, 공유 설정 키, 커스텀 설정 파일 차이를 확인합니다. 대화형 터미널에서 `acm cloud push`와 `acm cloud pull`(merge)은 먼저 차이를 보여주고 모두 로컬, 모두 원격, 최근 수정 우선, 항목별 선택 중에서 고르게 하며, 권장 쪽은 push=로컬, pull=원격입니다. 한쪽에만 있는 레코드는 항상 합칩니다. 터미널이 없으면 `--prefer=<newer|local|remote>`로 정하고(기본 `newer`: 레코드는 최근 수정, 설정·파일은 push=로컬 / pull=원격), `--dry-run`은 차이를 출력합니다. MCP `acm_cloud_sync`에 `diff` 액션과 push/pull용 `prefer`, 항목별 `choices`를 추가했습니다.
+- **github-vault 브랜치 프로필**(`acm cloud branch`): 금고 저장소의 브랜치로 여러 프로필을 둡니다. `create`는 현재 브랜치를 복제하거나 `--empty`로 시작하며, 이름은 직접 입력하지 않고 고유한 `<projectId>--<6자 코드>`로 자동 발급합니다. `switch`는 백업한 뒤 로컬 메모리를 해당 브랜치 슬롯으로 교체하고(슬롯이 아직 없으면 로컬 유지), `reset`은 이 프로젝트 슬롯만 지우거나 `--all`로 브랜치 전체를 빈 초기 커밋으로 되돌리며, `delete`는 현재·기본 브랜치를 제외한 브랜치를 삭제합니다. `list`는 기본·현재 브랜치와 이 프로젝트의 프로필을 보여주고(`--all`로 전체), `switch`/`delete`에서 이름을 생략하면 목록에서 고릅니다. 데이터를 바꾸는 작업은 확인을 거치며 비대화형에서는 `--yes`가 필요합니다. MCP `acm_cloud_sync`에 `branch_list`, `branch_create`, `branch_switch`, `branch_reset`, `branch_delete`를 추가했고, 데이터를 바꾸는 액션은 `confirm: true`가 필요합니다.
+- **뷰어 정렬 기준**: 태스크·패턴 목록을 최종 변경 일시 또는 생성 일시로 정렬하고, 카드에 해당 일시를 표시합니다. 검색 결과는 관련도 순서를 유지합니다.
+- **뷰어 커밋 링크**: 태스크 상세의 커밋 SHA를 누르면 GitHub, GitLab, Bitbucket의 커밋 페이지가 열립니다. 현재 브랜치의 upstream 원격, 없으면 `origin`을 기준으로 하며, 그 밖의 호스트는 SHA를 텍스트로 표시합니다. `acm commit`은 이제 전체 SHA를 저장합니다.
+
+### 변경
+
+- `acm commit`이 변경 파일 다수의 경로 구간을 기준으로 커밋 메시지 범위(scope)를 정해, `extensions/vscode/` 변경이 더 이상 `scripts`로 표기되지 않습니다.
 
 ## [0.7.0] - 2026-12-10
 
@@ -163,6 +173,7 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 - Git 프로젝트의 `.gitignore` 항목 자동 추가.
 - ACM 파일만 지우고 사용자가 수정한 파일은 남기는 제거 기능.
 
+[0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.0...v0.5.1
