@@ -8,6 +8,10 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 - **Open in Editor**: Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab (single instance).
 - **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
 - **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
+- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically.
+  - **Claude Code**: opens a new Claude Code tab through its `<uriScheme>://anthropic.claude-code/open` link. The button is disabled when the Claude Code extension is not installed.
+  - **VS Code Chat** (GitHub Copilot Chat, agent mode): shown only in VS Code itself (not in forks such as Cursor or Antigravity) when chat AI features are enabled.
+  - If a session cannot be opened, the prompt is copied to the clipboard instead. `Copy Run Prompt` remains available for other agents.
 
 ## Installation
 

@@ -3,7 +3,7 @@
  *
  * 웹뷰(viewer-src, mode:vscode) ↔ 확장 호스트 JSON-RPC 2.0 요청 라우터.
  * 메서드·액션 허용 목록, Workspace Trust 쓰기 차단, rootDir/relPath 경로 가드를 적용한 뒤
- * 백엔드(In-Process / Worker) 또는 호스트 API(파일 열기·저장·클립보드·에디터 패널)로 위임한다.
+ * 백엔드(In-Process / Worker) 또는 호스트 API(파일 열기·저장·클립보드·에디터 패널·에이전트 새 세션)로 위임한다.
  * vscode 모듈에 의존하지 않으며 호스트 기능은 host 객체로 주입받는다.
  */
 
@@ -30,6 +30,8 @@ const READ_ACTIONS = new Set([
 const WRITE_ACTIONS = new Set(['task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit']);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
 const MAX_EXTERNAL_URL_LENGTH = 2048;
+const MAX_AGENT_PROMPT_LENGTH = 32 * 1024;
+const AGENT_SESSION_IDS = new Set(['claude-code', 'vscode-chat']);
 
 class RpcError extends Error {
   constructor(code, message) {
@@ -64,6 +66,8 @@ function isWriteAction(action, args) {
  * @param {(text: string) => Promise<void>} deps.host.copyText
  * @param {(url: string) => Promise<boolean>} deps.host.openExternal
  * @param {(viewState: object) => Promise<void>} deps.host.openInEditor
+ * @param {() => Promise<Array<{ id: string, label: string, available: boolean }>>} [deps.host.listAgentSessions]
+ * @param {(agent: string, text: string) => Promise<object>} [deps.host.openAgentSession]
  * @param {(msg: string) => void} [deps.log]
  */
 function createMessageRouter({ getBackend, host, log = () => {} }) {
@@ -164,11 +168,49 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
     return { ok: true };
   }
 
+  async function listAgentSessions() {
+    if (typeof host.listAgentSessions !== 'function') return [];
+    try {
+      const list = await host.listAgentSessions();
+      return Array.isArray(list)
+        ? list
+            .filter((a) => isPlainObject(a) && AGENT_SESSION_IDS.has(a.id))
+            .map((a) => ({ id: a.id, label: String(a.label || a.id), available: a.available === true }))
+        : [];
+    } catch (err) {
+      log(`[router] agent session probe failed: ${err && err.message ? err.message : err}`);
+      return [];
+    }
+  }
+
+  /**
+   * 태스크 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
+   * 대상 에이전트는 허용 목록으로 고정하고, 실제 열기 대상(URI·명령)은 호스트가 결정한다.
+   */
+  async function handleOpenAgentSession(params) {
+    const p = isPlainObject(params) ? params : {};
+    const agent = typeof p.agent === 'string' ? p.agent : '';
+    if (!AGENT_SESSION_IDS.has(agent)) return { ok: false, reason: 'unsupported_agent' };
+    const text = typeof p.text === 'string' ? p.text : '';
+    if (!text.trim()) return { ok: false, reason: 'empty' };
+    if (text.length > MAX_AGENT_PROMPT_LENGTH) return { ok: false, reason: 'too_large' };
+    if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
+    if (typeof host.openAgentSession !== 'function') return { ok: false, reason: 'unsupported' };
+    const res = await host.openAgentSession(agent, text);
+    return isPlainObject(res) ? res : { ok: true };
+  }
+
   async function dispatch(method, params) {
     switch (method) {
       case 'acm/ready':
         return {
-          capabilities: { openFile: true, export: true, openInEditor: true, openExternal: true },
+          capabilities: {
+            openFile: true,
+            export: true,
+            openInEditor: true,
+            openExternal: true,
+            agentSessions: await listAgentSessions(),
+          },
           hostContext: host.getHostContext(),
         };
       case 'tools/call':
@@ -183,6 +225,8 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
         return handleOpenInEditor(params);
       case 'acm/openExternal':
         return handleOpenExternal(params);
+      case 'acm/openAgentSession':
+        return handleOpenAgentSession(params);
       default:
         throw new RpcError(RPC_METHOD_NOT_FOUND, `Method not found: ${method}`);
     }
@@ -213,6 +257,7 @@ module.exports = {
   createMessageRouter,
   READ_ACTIONS,
   WRITE_ACTIONS,
+  MAX_AGENT_PROMPT_LENGTH,
   RPC_METHOD_NOT_FOUND,
   RPC_INVALID_PARAMS,
   RPC_SERVER_ERROR,

@@ -6,6 +6,7 @@
  * - 문서 본문 우선 배치(Purpose/Results/Targets 또는 Pattern/ADR 본문)
  * - 원클릭 STATUS 4개 필(Todo/In Progress/Paused/Ready)
  * - IDE MCP App 실행 위임 2분할 버튼(todo/paused/in_progress) 및 Ready 커밋 안내
+ * - VS Code 웹뷰: IDE 에이전트(Claude Code / VS Code 기본 채팅) 새 세션 버튼 + 프롬프트 복사 폴백
  */
 
 import { useState } from 'preact/hooks';
@@ -62,6 +63,8 @@ export function DetailPane({
   canCopyRunPrompt = false,
   canOpenWorkspaceFile = false,
   copyText = copyToClipboard,
+  agentSessions = [],
+  onRunInAgentSession = null,
   dispatching,
   suggestion,
   onBack,
@@ -154,6 +157,11 @@ export function DetailPane({
       setTimeout(() => setCopiedFile((prev) => (prev === filePath ? '' : prev)), 1200);
     }
   }
+
+  const agentButtons =
+    showRunFallback && onRunInAgentSession && Array.isArray(agentSessions) ? agentSessions : [];
+  const unavailableAgents = agentButtons.filter((a) => !a.available);
+  const agentHintId = item && item.uid ? `agent-session-hint-${item.uid}` : 'agent-session-hint';
 
   async function handleCopyPrompt() {
     if (!onCopyRunPrompt) return;
@@ -618,6 +626,45 @@ export function DetailPane({
               role="region"
               aria-label={copy.copyRunPrompt || 'Copy Run Prompt'}
             >
+              {agentButtons.length > 0 && (
+                <div class="task-run-agents" role="group" aria-label={copy.runTask || 'Run'}>
+                  {agentButtons.map((agent) => (
+                    <button
+                      key={agent.id}
+                      type="button"
+                      class="btn btn-primary task-run-btn task-run-agent-btn"
+                      disabled={!agent.available || dispatching || statusUpdating}
+                      aria-describedby={!agent.available ? agentHintId : undefined}
+                      title={
+                        agent.available
+                          ? undefined
+                          : fmt(copy.agentNotInstalled || '{agent} is not installed.', {
+                              agent: agent.label,
+                            })
+                      }
+                      onClick={() => onRunInAgentSession(item, agent)}
+                    >
+                      <MessageSquarePlus size={13} class="icon" />
+                      <span>
+                        {dispatching
+                          ? copy.runningTask || 'Sending...'
+                          : fmt(copy.runInAgentSession || 'Run in New {agent} Session', {
+                              agent: agent.label,
+                            })}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {unavailableAgents.length > 0 && (
+                <p id={agentHintId} class="task-run-fallback-hint task-run-agent-hint">
+                  {unavailableAgents
+                    .map((a) =>
+                      fmt(copy.agentNotInstalled || '{agent} is not installed.', { agent: a.label })
+                    )
+                    .join(' ')}
+                </p>
+              )}
               <button
                 type="button"
                 class="btn btn-primary-outline task-run-copy-btn"

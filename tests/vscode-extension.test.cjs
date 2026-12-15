@@ -25,10 +25,18 @@ const { isInside, resolveAllowedRoot, resolveWorkspaceFile, isWithinWorkspaces }
 );
 const {
   createMessageRouter,
+  MAX_AGENT_PROMPT_LENGTH,
   RPC_METHOD_NOT_FOUND,
   RPC_INVALID_PARAMS,
   RPC_SERVER_ERROR,
 } = require(path.join(EXT_DIR, 'src', 'message-router.cjs'));
+const {
+  buildClaudeCodeUriComponents,
+  isVsCodeProper,
+  createAgentSessionLauncher,
+  CHAT_OPEN_COMMAND,
+  CHAT_NEW_COMMAND,
+} = require(path.join(EXT_DIR, 'src', 'agent-session.cjs'));
 const { selectBackend, resolveRuntimeDir } = require(path.join(EXT_DIR, 'src', 'backend', 'index.cjs'));
 const { createInProcessBackend } = require(path.join(EXT_DIR, 'src', 'backend', 'in-process.cjs'));
 const { createWorkerBackend, probeNode } = require(path.join(EXT_DIR, 'src', 'backend', 'worker.cjs'));
@@ -212,6 +220,7 @@ async function testMessageRouter(tmpBase) {
     },
   };
   const externalOpened = [];
+  const agentOpened = [];
   const router = createMessageRouter({
     getBackend: async () => backend,
     host: {
@@ -225,6 +234,15 @@ async function testMessageRouter(tmpBase) {
       openExternal: async (url) => {
         externalOpened.push(url);
         return true;
+      },
+      listAgentSessions: async () => [
+        { id: 'claude-code', label: 'Claude Code', available: false },
+        { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+        { id: 'evil-agent', label: 'Evil', available: true },
+      ],
+      openAgentSession: async (agent, text) => {
+        agentOpened.push({ agent, text });
+        return agent === 'claude-code' ? { ok: false, reason: 'not_installed' } : { ok: true };
       },
     },
   });
@@ -287,7 +305,161 @@ async function testMessageRouter(tmpBase) {
   }
   assert.deepStrictEqual(externalOpened, [commitUrl], 'Only the valid http(s) URL may reach the host');
 
+  // 에이전트 새 세션: 허용 목록·빈 값·길이·Workspace Trust 가드 후 호스트 위임
+  assert.deepStrictEqual(
+    (await rpc('acm/ready')).result.capabilities.agentSessions,
+    [
+      { id: 'claude-code', label: 'Claude Code', available: false },
+      { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+    ],
+    'Unknown agents must be filtered from capabilities'
+  );
+  const agentRpc = (params) => rpc('acm/openAgentSession', params).then((r) => r.result);
+  assert.deepStrictEqual(await agentRpc({ agent: 'evil-agent', text: 'x' }), { ok: false, reason: 'unsupported_agent' });
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: '   ' }), { ok: false, reason: 'empty' });
+  assert.deepStrictEqual(
+    await agentRpc({ agent: 'vscode-chat', text: 'x'.repeat(MAX_AGENT_PROMPT_LENGTH + 1) }),
+    { ok: false, reason: 'too_large' }
+  );
+  trusted = false;
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: 'Run TSK-1' }), { ok: false, reason: 'untrusted' });
+  trusted = true;
+  assert.strictEqual(agentOpened.length, 0, 'Rejected agent requests must not reach the host');
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: 'Run TSK-1' }), { ok: true });
+  assert.deepStrictEqual(await agentRpc({ agent: 'claude-code', text: 'Run TSK-1' }), {
+    ok: false,
+    reason: 'not_installed',
+  });
+  assert.deepStrictEqual(agentOpened.map((a) => a.agent), ['vscode-chat', 'claude-code']);
+
+  const bareRouter = createMessageRouter({
+    getBackend: async () => backend,
+    host: { getWorkspaceFolders: () => [ws], isTrusted: () => true, getHostContext: () => ({}) },
+  });
+  const bareReady = await bareRouter.handle({ jsonrpc: '2.0', id: 1, method: 'acm/ready' });
+  assert.deepStrictEqual(bareReady.result.capabilities.agentSessions, [], 'Hosts without launcher expose no agents');
+  const bareOpen = await bareRouter.handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'acm/openAgentSession',
+    params: { agent: 'claude-code', text: 'x' },
+  });
+  assert.deepStrictEqual(bareOpen.result, { ok: false, reason: 'unsupported' });
+
   console.log('[PASS] 4. message-router allowlist, Workspace Trust gate and rootDir guard verified.');
+}
+
+/**
+ * Claude Code 확장(v2.1.x) URI 핸들러의 prompt 파싱 규칙을 그대로 재현한다.
+ * handleUri가 받는 query(디코딩된 Uri.query 구성요소)에서 prompt 값을 꺼내 %XX를 디코딩한다.
+ */
+function parseClaudeCodePrompt(query) {
+  const m = /(?:^|&)prompt=(.*?)(?=&(?:session|windowId)=|$)/s.exec(query);
+  if (!m) return undefined;
+  const t = m[1];
+  return (t.includes(' ') ? t : t.replaceAll('+', ' ')).replace(/%[0-9a-f]{2}(?:%[89ab][0-9a-f])*/gi, (r) => {
+    try {
+      return decodeURIComponent(r);
+    } catch (_) {
+      return r;
+    }
+  });
+}
+
+function createFakeVscode({ appName = 'Visual Studio Code', claudeInstalled = true, commands, disableAI = false } = {}) {
+  const calls = { openExternal: [], executeCommand: [] };
+  const api = {
+    env: {
+      appName,
+      uriScheme: appName.startsWith('Visual Studio Code') ? 'vscode' : 'antigravity',
+      openExternal: async (uri) => {
+        calls.openExternal.push(uri);
+        return true;
+      },
+    },
+    Uri: { from: (components) => ({ ...components }) },
+    extensions: {
+      getExtension: (id) => (claudeInstalled && id === 'anthropic.claude-code' ? { id } : undefined),
+    },
+    workspace: {
+      getConfiguration: (section) => ({
+        get: (key) => (section === 'chat' && key === 'disableAIFeatures' ? disableAI : undefined),
+      }),
+    },
+    commands: {
+      getCommands: async () => commands || [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND, 'editor.action.format'],
+      executeCommand: async (...args) => {
+        calls.executeCommand.push(args);
+      },
+    },
+  };
+  return { api, calls };
+}
+
+async function testAgentSession() {
+  const samples = [
+    'ACM 태스크 TSK-VD4007 ("VS Code VSIX 뷰어") 작업을 진행해줘.\n- 목적: a+b & c=d %20 100%\n\n끝',
+    'no-spaces+plus&session=fake',
+    'Proceed with ACM task TSK-1 ("x").',
+  ];
+  for (const prompt of samples) {
+    const c = buildClaudeCodeUriComponents('vscode', prompt);
+    assert.deepStrictEqual([c.scheme, c.authority, c.path], ['vscode', 'anthropic.claude-code', '/open']);
+    assert.ok(!/[&\s]/.test(c.query.slice('prompt='.length)), 'prompt value must be fully percent-encoded');
+    assert.strictEqual(parseClaudeCodePrompt(c.query), prompt, 'Claude Code must recover the exact prompt');
+  }
+  assert.strictEqual(buildClaudeCodeUriComponents('cursor', 'x').scheme, 'cursor', 'IDE uriScheme must be used');
+
+  assert.strictEqual(isVsCodeProper('Visual Studio Code'), true);
+  assert.strictEqual(isVsCodeProper('Visual Studio Code - Insiders'), true);
+  for (const fork of ['Cursor', 'Antigravity', 'VSCodium', '']) {
+    assert.strictEqual(isVsCodeProper(fork), false, `${fork || '(empty)'} must not expose VS Code Chat`);
+  }
+
+  // VS Code 본체 + Claude Code 설치
+  {
+    const { api, calls } = createFakeVscode();
+    const launcher = createAgentSessionLauncher(api);
+    assert.deepStrictEqual(await launcher.listAgents(), [
+      { id: 'claude-code', label: 'Claude Code', available: true },
+      { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+    ]);
+    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true });
+    assert.deepStrictEqual(calls.openExternal[0], {
+      scheme: 'vscode',
+      authority: 'anthropic.claude-code',
+      path: '/open',
+      query: 'prompt=Run%20TSK-1',
+    });
+    assert.deepStrictEqual(await launcher.open('vscode-chat', 'Run TSK-1'), { ok: true });
+    assert.deepStrictEqual(calls.executeCommand, [
+      [CHAT_OPEN_COMMAND],
+      [CHAT_NEW_COMMAND],
+      [CHAT_OPEN_COMMAND, { mode: 'agent', query: 'Run TSK-1', isPartialQuery: true }],
+    ]);
+    assert.deepStrictEqual(await launcher.open('cline', 'x'), { ok: false, reason: 'unsupported_agent' });
+  }
+
+  // 포크 IDE + Claude Code 미설치: Claude Code는 비활성 노출, VS Code Chat은 숨김
+  {
+    const { api, calls } = createFakeVscode({ appName: 'Antigravity', claudeInstalled: false });
+    const launcher = createAgentSessionLauncher(api);
+    assert.deepStrictEqual(await launcher.listAgents(), [
+      { id: 'claude-code', label: 'Claude Code', available: false },
+    ]);
+    assert.deepStrictEqual(await launcher.open('claude-code', 'x'), { ok: false, reason: 'not_installed' });
+    assert.deepStrictEqual(await launcher.open('vscode-chat', 'x'), { ok: false, reason: 'not_installed' });
+    assert.strictEqual(calls.openExternal.length + calls.executeCommand.length, 0);
+  }
+
+  // VS Code 본체여도 AI 기능 비활성화 또는 채팅 명령 부재 시 VS Code Chat 숨김
+  for (const opts of [{ disableAI: true }, { commands: [CHAT_OPEN_COMMAND] }]) {
+    const { api } = createFakeVscode(opts);
+    const ids = (await createAgentSessionLauncher(api).listAgents()).map((a) => a.id);
+    assert.deepStrictEqual(ids, ['claude-code'], `VS Code Chat must be hidden for ${JSON.stringify(opts)}`);
+  }
+
+  console.log('[PASS] 4-b. Agent session launcher (Claude Code URI / VS Code Chat commands) verified.');
 }
 
 async function testBackends(tmpBase) {
@@ -567,6 +739,7 @@ async function runTests() {
     testVscodeIgnore();
     testPathGuard(tmpBase);
     await testMessageRouter(tmpBase);
+    await testAgentSession();
     await testBackends(tmpBase);
     testBuild();
     testDistributionIsolation();

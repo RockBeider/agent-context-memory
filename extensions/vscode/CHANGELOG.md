@@ -3,6 +3,10 @@
 All notable changes to the ACM Memory Viewer extension are documented here.
 The extension version follows the [agent-context-memory](https://github.com/rockbeider/agent-context-memory) package version, so a release may contain only core (viewer runtime) updates.
 
+## [Unreleased]
+
+- Run a task in a new agent session from the task detail pane: **Claude Code** (via its URI handler, disabled when not installed) and **VS Code Chat** (VS Code only). The run prompt is filled in but not sent; if opening fails, the prompt is copied to the clipboard.
+
 ## [0.7.0] - 2026-12-10
 
 Initial Marketplace and Open VSX release.

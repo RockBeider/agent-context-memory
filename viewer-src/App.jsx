@@ -261,7 +261,12 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false, openLinks: false });
+  const [hostCapabilities, setHostCapabilities] = useState({
+    message: false,
+    openFile: false,
+    openLinks: false,
+    agentSessions: [],
+  });
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -407,6 +412,7 @@ export function App({ initialConfig }) {
             message: false,
             openFile: Boolean(caps && caps.openFile),
             openLinks: Boolean(caps && caps.openLinks),
+            agentSessions: caps && Array.isArray(caps.agentSessions) ? caps.agentSessions : [],
           });
         },
         onHostContext: applyHostContext,
@@ -428,6 +434,7 @@ export function App({ initialConfig }) {
           openFile: canMessage,
           // MCP Apps 호스트가 hostCapabilities.openLinks를 선언한 경우에만 ui/open-link를 사용한다.
           openLinks: Boolean(caps && caps.openLinks),
+          agentSessions: [],
         });
       },
       onHostContext: applyHostContext,
@@ -1185,6 +1192,53 @@ export function App({ initialConfig }) {
     });
   }
 
+  /**
+   * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
+   * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
+   */
+  async function handleRunInAgentSession(task, agent) {
+    if (!task || !agent || dispatching || effectiveReadOnlyRef.current) return;
+    if (!hostBridge || typeof hostBridge.openAgentSession !== 'function') return;
+    setDispatching(true);
+    setBanner({ msg: '', isErr: false, actionItem: null });
+    const label = agent.label || agent.id;
+    try {
+      const prompt = buildTaskRunPrompt(task, activeLang);
+      let res;
+      try {
+        res = await hostBridge.openAgentSession(agent.id, prompt);
+      } catch (err) {
+        res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
+      }
+      if (res && res.ok) {
+        setBanner({
+          msg: fmt(
+            copy.agentSessionOpened ||
+              'Opened a new {agent} session with the prompt for {code}. Review it and send.',
+            { agent: label, code: task.code }
+          ),
+          isErr: false,
+          actionItem: null,
+        });
+        return;
+      }
+      const copied = await copyText(prompt);
+      setBanner({
+        msg: fmt(
+          copied
+            ? copy.agentSessionFailedCopied ||
+                'Could not open {agent}. Copied the prompt for {code} to the clipboard instead.'
+            : copy.agentSessionFailed || 'Could not open {agent} for {code}.',
+          { agent: label, code: task.code }
+        ),
+        isErr: true,
+        actionItem: null,
+      });
+    } finally {
+      setDispatching(false);
+    }
+  }
+
   async function handleCopyRunPrompt(task) {
     if (!task) return false;
     const prompt = buildTaskRunPrompt(task, activeLang);
@@ -1812,6 +1866,12 @@ export function App({ initialConfig }) {
             !auxPaneUnsupported
           }
           copyText={copyText}
+          agentSessions={
+            hostFeatures.bridge && !hostFeatures.chatDispatch && bridgeReady && !effectiveReadOnly
+              ? hostCapabilities.agentSessions || []
+              : []
+          }
+          onRunInAgentSession={handleRunInAgentSession}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}

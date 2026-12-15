@@ -396,7 +396,12 @@ const UI_COPY = {
     openInEditorFailed: 'Could not open the viewer in an editor tab.',
     exportSaved: 'Saved export to {path}.',
     exportFailed: 'Export failed: {error}',
-    vscodeRunHint: 'Copy this prompt and paste it into your AI agent chat (e.g. Claude Code, Copilot Chat) to run or resume the task.',
+    vscodeRunHint: 'Open a new agent session with the prompt filled in (review and send it there), or copy the prompt and paste it into any AI agent chat to run or resume the task.',
+    runInAgentSession: 'New {agent} Session',
+    agentNotInstalled: '{agent} is not installed.',
+    agentSessionOpened: 'Opened a new {agent} session with the prompt for {code}. Review it and send.',
+    agentSessionFailedCopied: 'Could not open {agent}. Copied the prompt for {code} to the clipboard instead.',
+    agentSessionFailed: 'Could not open {agent} for {code}.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -644,7 +649,12 @@ const UI_COPY = {
     openInEditorFailed: '뷰어를 에디터 탭으로 열지 못했습니다.',
     exportSaved: '{path}에 저장했습니다.',
     exportFailed: '내보내기 실패: {error}',
-    vscodeRunHint: '프롬프트를 복사해 AI 에이전트 대화창(예: Claude Code, Copilot Chat)에 붙여넣어 태스크를 실행하거나 재개하세요.',
+    vscodeRunHint: '에이전트 새 세션을 열면 입력창에 프롬프트가 채워집니다(검토 후 직접 전송). 또는 프롬프트를 복사해 원하는 AI 에이전트 대화창에 붙여넣어 태스크를 실행하거나 재개하세요.',
+    runInAgentSession: '{agent} 새 세션으로 진행',
+    agentNotInstalled: '{agent} 확장이 설치되어 있지 않습니다.',
+    agentSessionOpened: '{agent} 새 세션에 {code} 실행 프롬프트를 채웠습니다. 검토 후 전송하세요.',
+    agentSessionFailedCopied: '{agent} 열기에 실패해 {code} 실행 프롬프트를 클립보드에 복사했습니다.',
+    agentSessionFailed: '{agent} 열기에 실패했습니다({code}).',
   },
 };
 

@@ -2,7 +2,7 @@
  * extensions/vscode/src/webview-host.cjs
  *
  * 사이드바(WebviewView)와 에디터 탭(WebviewPanel)이 공유하는 웹뷰 연결 계층:
- * nonce CSP HTML 렌더링, 메시지 라우터 연결, 호스트 API(파일 열기·내보내기·클립보드) 구현, 브로드캐스트.
+ * nonce CSP HTML 렌더링, 메시지 라우터 연결, 호스트 API(파일 열기·내보내기·클립보드·에이전트 새 세션) 구현, 브로드캐스트.
  */
 
 const fs = require('fs');
@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const vscode = require('vscode');
 const { createMessageRouter } = require('./message-router.cjs');
+const { createAgentSessionLauncher } = require('./agent-session.cjs');
 
 function createNonce() {
   return crypto.randomBytes(24).toString('base64');
@@ -35,6 +36,7 @@ function createViewerHost(services) {
   const mediaUri = vscode.Uri.joinPath(extensionUri, 'media');
   /** @type {Set<{ webview: vscode.Webview, render: () => void }>} */
   const live = new Set();
+  const agentSessions = createAgentSessionLauncher(vscode);
 
   function renderFallbackHtml(message) {
     return `<!DOCTYPE html><html><head><meta charset="UTF-8" />
@@ -123,6 +125,8 @@ function createViewerHost(services) {
         copyText: (text) => vscode.env.clipboard.writeText(text),
         openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url, true)),
         openInEditor: (viewState) => services.openInEditor(viewState),
+        listAgentSessions: () => agentSessions.listAgents(),
+        openAgentSession: (agent, text) => agentSessions.open(agent, text),
       },
     });
     const entry = { webview, render };

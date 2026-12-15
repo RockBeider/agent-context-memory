@@ -1123,8 +1123,13 @@ async function runTests() {
     {
       const plain = (v) => JSON.parse(JSON.stringify(v));
       const vsHarness = loadEsmViewerModule('viewer-src/transport.js');
-      const { getHostFeatures, getVsCodeApi, createVsCodeBridge, createTransport: createVsTransport } =
-        vsHarness.exports;
+      const {
+        getHostFeatures,
+        getVsCodeApi,
+        createVsCodeBridge,
+        createTransport: createVsTransport,
+        normalizeAgentSessions,
+      } = vsHarness.exports;
 
       // (1) 기존 3개 모드의 기능 값 불변 + vscode 모드 값
       const fHttp = plain(getHostFeatures('http'));
@@ -1196,7 +1201,15 @@ async function runTests() {
         if (msg.method === 'acm/ready') {
           reply({
             result: {
-              capabilities: { openFile: true },
+              capabilities: {
+                openFile: true,
+                agentSessions: [
+                  { id: 'claude-code', label: 'Claude Code', available: true },
+                  { id: 'vscode-chat', label: 'VS Code Chat', available: false },
+                  { id: 'claude-code', label: 'dup', available: true },
+                  null,
+                ],
+              },
               hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
             },
           });
@@ -1225,6 +1238,14 @@ async function runTests() {
           reply({ result: { ok: true } });
         } else if (msg.method === 'acm/copyText') {
           reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/openAgentSession') {
+          if (msg.params.agent === 'vscode-chat') {
+            reply({ result: { ok: false, reason: 'not_installed' } });
+          } else if (msg.params.agent === 'legacy') {
+            reply({ error: { code: -32601, message: 'Method not found' } });
+          } else {
+            reply({ result: { ok: true } });
+          }
         }
       };
 
@@ -1248,7 +1269,17 @@ async function runTests() {
       assert.ok(readyReq && readyReq.jsonrpc === '2.0');
       assert.strictEqual(readyReq.params.appInfo.version, '0.7.0');
       assert.strictEqual(readyReq.params.surface, 'sidebar');
-      assert.deepStrictEqual(vsCaps, { message: false, openFile: true, openLinks: false });
+      assert.deepStrictEqual(vsCaps, {
+        message: false,
+        openFile: true,
+        openLinks: false,
+        agentSessions: [
+          { id: 'claude-code', label: 'Claude Code', available: true },
+          { id: 'vscode-chat', label: 'VS Code Chat', available: false },
+        ],
+      });
+      assert.deepStrictEqual(plain(normalizeAgentSessions(undefined)), []);
+      assert.deepStrictEqual(plain(normalizeAgentSessions([{ id: 'x' }])), [{ id: 'x', label: 'x', available: false }]);
       assert.strictEqual(vsHostCtx[0].theme, 'dark');
       assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
 
@@ -1307,6 +1338,20 @@ async function runTests() {
       assert.deepStrictEqual(plain(editorReq.params.viewState), { tab: 'patterns', selectedUid: 'U1' });
       assert.strictEqual((await vsBridge.copyText('TSK-1')).ok, true);
       assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
+
+      // 에이전트 새 세션 디스패치(acm/openAgentSession)
+      assert.strictEqual((await vsBridge.openAgentSession('claude-code', 'Run TSK-1')).ok, true);
+      const agentReq = hostCalls.find((m) => m.method === 'acm/openAgentSession');
+      assert.deepStrictEqual(plain(agentReq.params), { agent: 'claude-code', text: 'Run TSK-1' });
+      assert.deepStrictEqual(plain(await vsBridge.openAgentSession('vscode-chat', 'Run TSK-1')), {
+        ok: false,
+        reason: 'not_installed',
+        error: '',
+      });
+      assert.strictEqual((await vsBridge.openAgentSession('legacy', 'Run TSK-1')).reason, 'unsupported');
+      const callsBeforeEmptyAgent = hostCalls.length;
+      assert.strictEqual((await vsBridge.openAgentSession('claude-code', '')).reason, 'empty');
+      assert.strictEqual(hostCalls.length, callsBeforeEmptyAgent, 'empty prompt must not reach the host');
 
       const emitToWebview = (data) => {
         vsHarness.mockWindow.__onParentPost = (msg, emit) => emit(data);
@@ -1420,10 +1465,31 @@ async function runTests() {
       }
 
       // (7) 번들·문구·스타일 정합성
-      for (const k of ['openInEditor', 'hostBridgeUnavailable', 'openInEditorFailed', 'exportSaved', 'exportFailed', 'vscodeRunHint']) {
+      for (const k of [
+        'openInEditor',
+        'hostBridgeUnavailable',
+        'openInEditorFailed',
+        'exportSaved',
+        'exportFailed',
+        'vscodeRunHint',
+        'runInAgentSession',
+        'agentNotInstalled',
+        'agentSessionOpened',
+        'agentSessionFailedCopied',
+        'agentSessionFailed',
+      ]) {
         assert.ok(UI_COPY.en[k] && UI_COPY.ko[k], `Missing VS Code copy key: ${k}`);
       }
+      for (const k of ['runInAgentSession', 'agentNotInstalled', 'agentSessionOpened']) {
+        assert.ok(UI_COPY.en[k].includes('{agent}') && UI_COPY.ko[k].includes('{agent}'), `${k} must use {agent}`);
+      }
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
+      assert.ok(bundleMod.BUNDLE_JS.includes('acm/openAgentSession'), 'Bundle missing agent session bridge');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-agents'), 'CSS missing agent session buttons');
+      assert.ok(
+        appSrc.includes('handleRunInAgentSession') && appSrc.includes('agentSessionFailedCopied'),
+        'App must dispatch agent sessions with clipboard fallback'
+      );
       assert.ok(bundleMod.BUNDLE_CSS.includes('mode-vscode'), 'CSS missing VS Code shell layout');
       assert.ok(bundleMod.BUNDLE_CSS.includes('data-host'), 'CSS missing VS Code theme mapping');
       assert.ok(appSrc.includes('hostFeatures.ctrlKSearch'), 'Ctrl/Cmd+K must be gated for VS Code');

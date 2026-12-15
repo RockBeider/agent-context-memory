@@ -67,6 +67,24 @@ export function getHostFeatures(mode) {
 }
 
 /**
+ * VS Code 호스트가 acm/ready로 알린 에이전트 새 세션 목록을 정규화한다.
+ * @returns {Array<{ id: string, label: string, available: boolean }>}
+ */
+export function normalizeAgentSessions(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label: String(entry.label || id), available: entry.available === true });
+  }
+  return out;
+}
+
+/**
  * acquireVsCodeApi()는 웹뷰당 한 번만 호출할 수 있으므로 결과를 window에 캐시한다.
  */
 export function getVsCodeApi() {
@@ -415,6 +433,7 @@ export function createVsCodeBridge({
           message: false,
           openFile: caps.openFile !== false,
           openLinks: caps.openExternal === true,
+          agentSessions: normalizeAgentSessions(caps.agentSessions),
         });
       }
       if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
@@ -469,6 +488,21 @@ export function createVsCodeBridge({
       if (!/^https?:\/\//i.test(value)) return { ok: false, reason: 'invalid_url' };
       try {
         return normalizeHostAck(await request('acm/openExternal', { url: value }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    /**
+     * 실행 프롬프트를 IDE 에이전트(claude-code / vscode-chat)의 새 세션으로 연다.
+     * 프롬프트는 입력창에만 채워지며 전송은 사용자가 한다.
+     */
+    async openAgentSession(agent, text) {
+      const value = String(text || '');
+      if (!value) return { ok: false, reason: 'empty' };
+      try {
+        return normalizeHostAck(
+          await request('acm/openAgentSession', { agent: String(agent || ''), text: value })
+        );
       } catch (err) {
         return errorAck(err);
       }

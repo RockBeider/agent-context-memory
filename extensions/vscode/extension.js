@@ -92,7 +92,12 @@ function activate(context) {
       if (e.affectsConfiguration('acm.backend') || e.affectsConfiguration('acm.nodePath')) {
         resetBackend('configuration changed');
       }
+      if (e.affectsConfiguration('chat.disableAIFeatures')) {
+        viewerHost.rerenderAll();
+      }
     }),
+    // Claude Code 등 에이전트 확장 설치·제거 시 웹뷰를 다시 그려 새 세션 버튼 가용성을 갱신한다.
+    vscode.extensions.onDidChange(() => viewerHost.rerenderAll()),
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
       viewerHost.broadcast('acm/hostContext', viewerHost.getHostContext());
     }),
