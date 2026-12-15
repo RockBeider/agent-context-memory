@@ -817,11 +817,52 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
       assert.ok(agentsAfter.includes('[Activation Guard]') && agentsAfter.includes('.agents/acm/ACM_GOVERNANCE.md'), 'acm update did not upgrade legacy v0.5.1 AGENTS.md to pointer');
       const govAfter = fs.readFileSync(path.join(legRuleDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
-      assert.ok(govAfter.includes('0. [Activation Guard]'), 'acm update did not keep Activation Guard inside ACM_GOVERNANCE.md');
+      assert.ok(govAfter.includes('* [Conditional Spec]'), 'acm update did not keep the composed marker block inside ACM_GOVERNANCE.md');
     } finally {
       fs.rmSync(legRuleDir, { recursive: true, force: true });
     }
     console.log('[PASS] 10. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10a. v0.8 full-read pointer + long marker block -> compact pointer/block on acm update
+  // ---------------------------------------------------------------------------
+  {
+    const {
+      composeGovernancePointer,
+      composeGovernanceRule,
+      resolveRuleProfileFromProject,
+    } = require('../scripts/acm/rule-composer.cjs');
+    const { checkRuleContentDrift } = require('../scripts/acm/sync-agent-rules.cjs');
+    const { splitGovernanceDoc } = require('../scripts/acm/acm-manifest.cjs');
+    const v08Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-v08-rule-'));
+    try {
+      initGitRepoFast(v08Dir);
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], v08Dir)).status, 0);
+      const agentsPath = path.join(v08Dir, 'AGENTS.md');
+      const govPath = path.join(v08Dir, '.agents', 'acm', 'ACM_GOVERNANCE.md');
+      const wrap = (body) => `<!-- ACM_GOVERNANCE_START -->\n${body}\n<!-- ACM_GOVERNANCE_END -->`;
+      const profile = resolveRuleProfileFromProject(v08Dir);
+
+      fs.writeFileSync(agentsPath, `${wrap(composeGovernancePointer('en', { legacyPointer: true }))}\n\n---\n\n# Project Execution Rules\n- keep me\n`, 'utf-8');
+      const govBefore = fs.readFileSync(govPath, 'utf-8');
+      const lowerBefore = splitGovernanceDoc(govBefore).body;
+      fs.writeFileSync(govPath, wrap(composeGovernanceRule(profile, { legacyComposition: true })) + lowerBefore, 'utf-8');
+      assert.strictEqual(checkRuleContentDrift(agentsPath).status, 'EXACT_MATCH', 'v0.8 pointer must match as EXACT_MATCH');
+      assert.strictEqual(checkRuleContentDrift(govPath).status, 'EXACT_MATCH', 'v0.8 long marker block must match as EXACT_MATCH');
+
+      const updRes = await runAcmInProcess(['update', '.'], v08Dir);
+      assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
+      const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
+      assert.ok(agentsAfter.includes(composeGovernancePointer('en')), 'acm update did not upgrade the v0.8 pointer');
+      assert.ok(agentsAfter.includes('- keep me'), 'host rules outside the marker block were lost');
+      const govAfter = fs.readFileSync(govPath, 'utf-8');
+      assert.ok(govAfter.includes(composeGovernanceRule(profile)), 'acm update did not upgrade the v0.8 marker block');
+      assert.ok(!govAfter.includes('0. [Activation Guard]'), 'v0.8 marker block text remained after acm update');
+    } finally {
+      fs.rmSync(v08Dir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 10a. v0.8 pointer and long marker block upgraded to the compact form by acm update.');
   }
 
   // ---------------------------------------------------------------------------

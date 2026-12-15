@@ -438,7 +438,7 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 <h2 id="agents">4. Supported AI Coding Tools</h2>
 
-ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to `.agents/acm/ACM_GOVERNANCE.md` (which dynamically composes rules for your active storage, Git, and cloud configuration):
+ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to read only the top marker block of `.agents/acm/ACM_GOVERNANCE.md` (at most 12 lines of working rules and CLI examples, composed for your active storage, Git, and cloud configuration); the Canonical Spec below it is read section by section only when recording patterns/ADRs, archiving without Git, or running multi-agent work:
 
 - **Dedicated entry files** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Used when Claude Code, Gemini CLI, or Cline/Roo Code is detected (without generating an extra `AGENTS.md`).
 - **Standard shared entry (`AGENTS.md`)**: Used for tools that natively load `AGENTS.md` (Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode, and non-interactive fallback).
@@ -597,7 +597,7 @@ acm task list --parent=K7M2
 
 | Tier / Store | SQLite Store (Default) | Markdown / External Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; config-composed rules &amp; full ADR/pattern specs live inside `.agents/acm/ACM_GOVERNANCE.md`. |
+| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; agents read only the config-composed marker block of `.agents/acm/ACM_GOVERNANCE.md` every session, and its ADR/pattern Canonical Spec only on demand. |
 | **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**)<br>Optional `--external-db` (`~/.acm/projects/<id>/memory.db`) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
 | **L2 (Project Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Project reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
 | **L3 (Archive)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | Completed tasks with verified commit SHAs, orphan-branch sync logs, and optional yearly JSONL cold archives (`tasks-YYYY.jsonl`). |

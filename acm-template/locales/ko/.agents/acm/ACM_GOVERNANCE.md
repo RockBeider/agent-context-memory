@@ -1,11 +1,12 @@
 <!-- ACM_GOVERNANCE_START -->
 # Context Memory & Execution Guardrails (STRICT)
-0. [활성화 가드] 본 ACM 규칙은 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 적용한다. 파일이 없으면(ACM 로컬 미설치) 이 `ACM_GOVERNANCE` 블록 전체를 무시하고 `acm` 명령 실행 및 `.agents/acm/` 파일 생성을 금지하며 `# Project Execution Rules`만 정상 따른다. 사용자가 ACM 사용·설치를 문의하거나 원할 때만 `npx -y agent-context-memory init`을 안내하며 임의 자동 설치는 금지한다.
-1. [3계층 메모리 & 불변 ID] L1 작업 기억(`TSK-XXXXXX`), L2 장기 패턴(`P-XXXXXX`) 및 거시 ADR(`LOG-XXXXXX`), L3 완료 보관소로 구성된다. 모든 신규 ID는 `acm` CLI 또는 MCP 도구(`crypto.randomBytes`; 기존 `TSK-{N}`/`P-XX`/`LOG-XX` 호환)로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.
-2. [태스크 라이프사이클, 3요소 & 안전 삭제] 상태 전이: `todo`(`[ ]`) -> `in_progress` / `paused` -> `ready` -> `done`(`[x]`). 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며(Tier·계획서·보고서 요구 여부와 무관), 사용자의 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 경미한 수정을 포함한 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내 요약), `대상영역(Targets)`(변경 파일·폴더 경로) 3요소를 필수로 한다. (`/태스크`, `/task` 프리픽스는 태스크 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현 시 표준 실행 게이트 준수) 안전 삭제: `in_progress`/`ready` 태스크는 삭제 불가이며 `todo`/`paused`/`done`만 "태스크 기록만 삭제되며 코드 변경·Git 커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 삭제한다.
-3. [실행 게이트 & 규칙 분리] 단일 `TSK` 내 세부 작업은 계획서 최초 승인 1회로 일괄 구현·검증 후 간결히 보고한다(IDE 아티팩트 지원 시 `walkthrough.md` 활용, 저장소 루트에 임시 파일 생성 금지; 다중 `TSK`만 Phase별 승인). 멀티 에이전트 작업 시 담당자 명기 및 `Targets` 중첩 금지. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다. `P-*` 패턴 증류, `LOG-*` ADR 기록, 비-Git 수동 이관, 멀티 에이전트 병행 작업 전 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) 본문(1~6절)의 상세 규격을 따른다.
-4. [저장소 & 온디맨드 검색] `.agents/acm/local/memory.db`가 유일한 단일 정본(`storage.provider: sqlite`, `markdownProjection: false`)이다. `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `sync`, `export`) 또는 MCP 도구(`acm_status`, `acm_search`, `acm_task_*`, `acm_pattern_*`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_cloud_sync`)만 사용하며 `acm search`/`acm_search` 온디맨드 검색을 원칙으로 한다(전체 통조회 및 Markdown 파일 수기 생성·편집 금지; 필요 시 `acm export --format=md` 또는 `acm view`/`acm ui` 활용).
-5. [Git 커밋 게이트 & 격리] 계획서 승인만으로 Git 커밋을 실행하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** `acm commit`(`npx -y agent-context-memory commit`, 모노레포 상위 `.git` 지원)을 단 1회 실행해 `[커밋 대기]` 태스크를 원자 커밋·완료 이관한다. 호스트 프로젝트의 `.agents/` ACM 파일은 `.gitignore` 격리 대상이므로 Git 2차 커밋 시도를 금지한다. 푸시 전 `acm audit-push`(`npx -y agent-context-memory audit-push`) 실행을 권장한다.
+1. [ID 발급] 모든 `TSK-`/`P-`/`LOG-` ID는 `acm` CLI 또는 MCP 도구로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.
+2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.
+3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.
+4. [저장소 & 검색] `.agents/acm/local/memory.db`가 유일한 정본이다: `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`) 또는 MCP `acm_*` 도구만 사용하고, `acm search`/`acm_search`로 필요할 때만 검색하며(전체 통조회 금지) Markdown 메모리 파일을 수기 편집하지 않는다(스냅숏은 `acm export --format=md`).
+5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** `acm commit`을 단 1회 실행해 `ready` 태스크를 원자 커밋·완료 이관한다. `.agents/` ACM 파일은 별도로 커밋하지 않으며 푸시 전 `acm audit-push`를 실행한다.
+* [조건부 상세 규격] 이 블록 아래 Canonical Spec은 필요할 때만 해당 절을 열람한다: `P-*` 패턴 증류(3절), `LOG-*` ADR 조회·기록(4절), 비-Git 수동 이관(2.4절), 멀티 에이전트 병행 작업(5절), 저장소·클라우드·MCP 상세(6절).
+* [CLI 빠른 참조] `acm task list` | `acm task show TSK-X` | `acm task add "제목" --parent=TSK-P --purpose="..."` | `acm task update TSK-X --status=in_progress` | `acm task update TSK-X --status=ready --purpose="..." --result="..." --result="..." --target=경로` | `acm search "키워드"` | `acm commit` (기계 판독 출력은 `--json`).
 <!-- ACM_GOVERNANCE_END -->
 
 ---
@@ -13,13 +14,15 @@
 # Agent Context Memory Governance Rules (표준 거버넌스 규격)
 
 > 본 문서는 3계층 인지 메모리 시스템(Three-Tier Memory Model)의 런타임 표준 가드레일 규격입니다.
+>
+> **조건부 참조**: 에이전트는 진입 포인터 지시에 따라 세션마다 위 마커 블록만 열람하며, 아래 각 절은 블록의 `[조건부 상세 규격]` 조건에 해당할 때만 열람합니다.
 
 ---
 
 ## 0. 활성화 가드, 2계층 설정 조합 및 에이전트 탐색 규칙
 1. **워크스페이스 활성화 가드**: 팀 공유 진입 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.clinerules` 등) 내 ACM 규칙은 현재 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 적용됩니다. 파일이 없으면 에이전트는 `ACM_GOVERNANCE` 블록 전체를 무시하고(`acm` 명령 실행, `.agents/acm/` 파일 생성, 임의 자동 설치 금지) 프로젝트 고유 규칙만 정상 따릅니다.
-2. **경량 열람 포인터 및 `.agents/acm/` 단일 격리**: 진입 규칙 파일에는 `.agents/acm/ACM_GOVERNANCE.md` 열람을 지시하는 3줄 포인터만 주입합니다. 설치(`acm init`) 시 `agent-profiles.cjs`가 프로젝트 루트를 탐색하여 전용 규칙 에이전트(`CLAUDE.md`/`CLAUDE.local.md`, `GEMINI.md`, `.clinerules`)는 해당 파일에만(`AGENTS.md` 미생성), `AGENTS.md` 표준 지원군(Antigravity, Codex, Cursor, Windsurf, Copilot)은 `AGENTS.md`에만 적용하며, 복수·미감지·탐색 불가 시 사용자에게 선택받습니다. 모든 ACM 런타임·규범·저장소는 `.agents/acm/` 내부에만 격리 배치됩니다(`.gitignore` 기본 2줄: `/.agents/acm/`, `/.acm-backup-*`).
-3. **설정 기반 모듈러 규칙 조합 (`rule-composer.cjs`)**: `.agents/acm/ACM_GOVERNANCE.md` 최상단 마커 블록은 공통 코어(`0`~`3`)에 설치 설정—저장소(`sqlite`, `sqlite+markdownProjection`, `markdown`), VCS(`git`, `non-git`), 클라우드 동기화(`acm cloud`)—별 모듈을 동적으로 조합합니다. `acm update`, `acm migrate`, `acm config set storage.markdownProjection|language`, `acm cloud setup/unlink/pull` 실행 시 미수정(`EXACT_MATCH`) 조합 블록과 포인터 언어만 자동 재동기화되며 사용자 수정(`MODIFIED`) 블록과 공유 진입 파일은 불필요한 변경 없이 보호됩니다. 마커 블록 아래 정본 명세(Canonical Spec)는 지문(`meta.json`의 `governanceBodyHash` 또는 알려진 릴리스 해시)으로 ACM 원본 그대로임이 확인될 때만 설정 언어로 교체되며, 수정된 명세는 그대로 유지됩니다.
+2. **경량 열람 포인터 및 `.agents/acm/` 단일 격리**: 진입 규칙 파일에는 활성화 가드와 함께 `.agents/acm/ACM_GOVERNANCE.md` 상단 마커 블록(최대 12줄)만 세션마다 열람하도록 지시하는 3줄 포인터만 주입하며, 본 상세 규격은 블록에 명시된 조건에서만 해당 절을 열람합니다. 설치(`acm init`) 시 `agent-profiles.cjs`가 프로젝트 루트를 탐색하여 전용 규칙 에이전트(`CLAUDE.md`/`CLAUDE.local.md`, `GEMINI.md`, `.clinerules`)는 해당 파일에만(`AGENTS.md` 미생성), `AGENTS.md` 표준 지원군(Antigravity, Codex, Cursor, Windsurf, Copilot)은 `AGENTS.md`에만 적용하며, 복수·미감지·탐색 불가 시 사용자에게 선택받습니다. 모든 ACM 런타임·규범·저장소는 `.agents/acm/` 내부에만 격리 배치됩니다(`.gitignore` 기본 2줄: `/.agents/acm/`, `/.acm-backup-*`).
+3. **설정 기반 모듈러 규칙 조합 (`rule-composer.cjs`)**: `.agents/acm/ACM_GOVERNANCE.md` 최상단 마커 블록은 간결한 공통 작업 규칙(`1`~`3`, `[조건부 상세 규격]`·`[CLI 빠른 참조]` 항목 포함)에 설치 설정—저장소(`sqlite`, `sqlite+markdownProjection`, `markdown`), VCS(`git`, `non-git`), 클라우드 동기화(`acm cloud`)—별 모듈을 동적으로 조합합니다. `acm update`, `acm migrate`, `acm config set storage.markdownProjection|language`, `acm cloud setup/unlink/pull` 실행 시 미수정(`EXACT_MATCH`) 조합 블록과 포인터 언어만 자동 재동기화되며 사용자 수정(`MODIFIED`) 블록과 공유 진입 파일은 불필요한 변경 없이 보호됩니다. 마커 블록 아래 정본 명세(Canonical Spec)는 지문(`meta.json`의 `governanceBodyHash` 또는 알려진 릴리스 해시)으로 ACM 원본 그대로임이 확인될 때만 설정 언어로 교체되며, 수정된 명세는 그대로 유지됩니다.
 
 ---
 

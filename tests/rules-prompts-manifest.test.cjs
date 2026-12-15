@@ -620,29 +620,69 @@ async function runTests() {
   const { composeGovernanceRule } = require('../scripts/acm/rule-composer.cjs');
   const { scanPresetRules: scanRulesForAdapters } = require('../scripts/acm/sync-agent-rules.cjs');
 
+  // Compact marker block (v0.9+): working rules only; the Activation Guard lives in the entry pointer.
   const enSqliteOnly = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: false });
-  assert.ok(enSqliteOnly.includes('0. [Activation Guard]') && enSqliteOnly.includes('.agents/acm/config.json'));
-  assert.ok(enSqliteOnly.includes('never hand-create or hand-edit Markdown memory files'));
+  assert.ok(!enSqliteOnly.includes('[Activation Guard]'), 'compact block must not repeat the pointer Activation Guard');
+  assert.ok(enSqliteOnly.includes('never hand-edit Markdown memory files'));
+  assert.ok(enSqliteOnly.includes('* [Conditional Spec]') && enSqliteOnly.includes('* [CLI Quick Reference]'));
+  assert.ok(enSqliteOnly.includes('`acm task update TSK-X --status=ready') && enSqliteOnly.includes('`acm commit`'));
   assert.ok(!enSqliteOnly.includes('patterns-index.md'));
   assert.ok(!enSqliteOnly.includes('6. [Cloud Sync]'));
 
   const koSqliteProjCloud = composeGovernanceRule({ lang: 'ko', storageProvider: 'sqlite', markdownProjection: true, hasGit: false, cloudEnabled: true });
-  assert.ok(koSqliteProjCloud.includes('0. [활성화 가드]'));
+  assert.ok(!koSqliteProjCloud.includes('[활성화 가드]'));
   assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
-  assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('npm run acm:commit'));
+  assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('acm commit'));
+  assert.ok(koSqliteProjCloud.includes('`acm task complete TSK-X`'), 'non-Git CLI reference must use task complete');
   assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
-  assert.ok(koSqliteProjCloud.includes('`google-drive` appDataFolder'), 'cloud rule must list the google-drive provider');
+  assert.ok(koSqliteProjCloud.includes('* [조건부 상세 규격]') && koSqliteProjCloud.includes('* [CLI 빠른 참조]'));
+
+  const localRuntime = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', hasGit: true, runtimeRoot: 'scripts/acm' });
+  assert.ok(localRuntime.includes('`npm run acm -- task list`') && localRuntime.includes('`npm run acm:commit`'));
+
+  const {
+    getAllValidGovernanceBodies,
+    composeGovernancePointer,
+    GOVERNANCE_BLOCK_MAX_LINES,
+  } = require('../scripts/acm/rule-composer.cjs');
+  const validBodies = new Set(getAllValidGovernanceBodies());
+  const govEndMarker = '<!-- ACM_GOVERNANCE_END -->';
+
+  // Every profile's marker block (with its start/end marker lines) fits in the range the pointer tells
+  // agents to read, stays far below the full document, and never embeds the literal end marker.
+  for (const lang of ['en', 'ko']) {
+    for (const [storageProvider, markdownProjection] of [['sqlite', false], ['sqlite', true], ['markdown', false]]) {
+      for (const hasGit of [true, false]) {
+        for (const cloudEnabled of [false, true]) {
+          for (const runtimeRoot of ['global', '.agents/acm/runtime', 'scripts/acm']) {
+            const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
+            const body = composeGovernanceRule(profile);
+            const tag = JSON.stringify(profile);
+            assert.ok(body.split('\n').length + 2 <= GOVERNANCE_BLOCK_MAX_LINES, `marker block exceeds ${GOVERNANCE_BLOCK_MAX_LINES} lines: ${tag}`);
+            assert.ok(Buffer.byteLength(body, 'utf-8') <= 3800, `marker block exceeds 3800 bytes: ${tag}`);
+            assert.ok(!body.includes(govEndMarker), `marker block must not embed the end marker: ${tag}`);
+            assert.ok(validBodies.has(body), `current marker block must be valid: ${tag}`);
+            // Pre-v0.9 long marker blocks must stay EXACT_MATCH so `acm update` upgrades them.
+            assert.ok(validBodies.has(composeGovernanceRule(profile, { legacyComposition: true })), `legacy v0.8 block must stay valid: ${tag}`);
+          }
+        }
+      }
+    }
+    const pointer = composeGovernancePointer(lang);
+    assert.ok(pointer.includes(`${GOVERNANCE_BLOCK_MAX_LINES}`) && !pointer.includes(govEndMarker), `${lang} pointer must name the read range without the literal end marker`);
+    assert.ok(validBodies.has(composeGovernancePointer(lang, { legacyPointer: true })), `${lang} legacy pointer must stay valid`);
+  }
 
   // google-drive 이전 6번 규칙 본문(legacyCloudLine)도 유효 본문으로 인정되어 drift 오탐이 없어야 한다.
-  const { getAllValidGovernanceBodies } = require('../scripts/acm/rule-composer.cjs');
-  const validBodies = new Set(getAllValidGovernanceBodies());
   for (const lang of ['en', 'ko']) {
     for (const runtimeRoot of ['global', 'scripts/acm']) {
       const profile = { lang, storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: true, runtimeRoot };
-      const legacyCloud = composeGovernanceRule(profile, { legacyCloudLine: true });
+      const legacyCloud = composeGovernanceRule(profile, { legacyComposition: true, legacyCloudLine: true });
       assert.ok(!legacyCloud.includes('google-drive'), 'legacy cloud rule must keep the pre-google-drive wording');
       assert.ok(validBodies.has(legacyCloud), `legacy cloud rule body must stay valid (${lang}, ${runtimeRoot})`);
-      assert.ok(validBodies.has(composeGovernanceRule(profile)), `current cloud rule body must be valid (${lang}, ${runtimeRoot})`);
+      const legacyCurrentCloud = composeGovernanceRule(profile, { legacyComposition: true });
+      assert.ok(legacyCurrentCloud.includes('`google-drive` appDataFolder'), 'v0.8 cloud rule must list the google-drive provider');
+      assert.ok(validBodies.has(legacyCurrentCloud), `v0.8 cloud rule body must be valid (${lang}, ${runtimeRoot})`);
     }
   }
 
@@ -748,9 +788,9 @@ async function runTests() {
       assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'rules')), `${setupCase.name} must NOT create .agents/rules`);
       const entryContent = fs.readFileSync(path.join(caseDir, setupCase.expectedRule), 'utf-8');
       assert.ok(entryContent.includes('.agents/acm/ACM_GOVERNANCE.md') && entryContent.includes('[Activation Guard]'));
-      assert.ok(!entryContent.includes('[3-Tier Memory & Immutable IDs]'), `${setupCase.expectedRule} should contain pointer only`);
+      assert.ok(!entryContent.includes('[Task Lifecycle & Ready Gate]'), `${setupCase.expectedRule} should contain pointer only`);
       assert.ok(
-        fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[3-Tier Memory & Immutable IDs]')
+        fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[Task Lifecycle & Ready Gate]')
       );
     } finally {
       fs.rmSync(caseDir, { recursive: true, force: true });

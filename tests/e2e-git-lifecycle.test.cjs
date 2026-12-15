@@ -120,7 +120,7 @@ async function runTests() {
     assert.ok(koAgents.includes('[활성화 가드]'), 'Korean AGENTS.md Activation Guard missing');
     assert.ok(koAgents.includes('.agents/acm/ACM_GOVERNANCE.md'), 'Korean AGENTS.md pointer missing');
     const koGov = fs.readFileSync(path.join(koDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
-    assert.ok(koGov.includes('[3계층 메모리 & 불변 ID]'), 'Korean ACM_GOVERNANCE.md composed block not injected');
+    assert.ok(koGov.includes('[태스크 라이프사이클 & ready 게이트]'), 'Korean ACM_GOVERNANCE.md composed block not injected');
 
     // Uninstall without --lang flag: must auto-detect ko from .agents/acm/meta.json and cleanly remove Korean AGENTS.md (EXACT_MATCH)
     const koUninstallRes = await runAcmInProcess(['uninstall', '--force', '--no-backup'], koDir);

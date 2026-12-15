@@ -2096,7 +2096,7 @@ async function main() {
         'canonical AGENTS.md pointer should be re-synced to the pulled language'
       );
       assert.ok(
-        fs.readFileSync(path.join(langB, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[활성화 가드]'),
+        fs.readFileSync(path.join(langB, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[조건부 상세 규격]'),
         'canonical governance block should be re-synced to the pulled language'
       );
       assert.strictEqual(

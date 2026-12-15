@@ -438,7 +438,7 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 <h2 id="agents">4. 지원하는 AI 코딩 도구</h2>
 
-ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `/.acm-backup-*` 등록)에 설정·거버넌스 규범·메모리 데이터만 격리 보관하며, 실행은 외부의 단일 글로벌 `acm` CLI / MCP 엔진이 담당합니다. 진입 규칙 파일에는 활성화 가드와 `.agents/acm/ACM_GOVERNANCE.md` 열람을 지시하는 3줄 포인터(`<!-- ACM_GOVERNANCE_START -->`)만 삽입하며, 실제 프로젝트 설정(저장소·Git·클라우드)별 동적 규칙 조합은 `.agents/acm/ACM_GOVERNANCE.md` 한 곳에서 관리됩니다:
+ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `/.acm-backup-*` 등록)에 설정·거버넌스 규범·메모리 데이터만 격리 보관하며, 실행은 외부의 단일 글로벌 `acm` CLI / MCP 엔진이 담당합니다. 진입 규칙 파일에는 활성화 가드와 `.agents/acm/ACM_GOVERNANCE.md` 상단 마커 블록(작업 규칙과 CLI 예시, 최대 12줄)만 열람하도록 지시하는 3줄 포인터(`<!-- ACM_GOVERNANCE_START -->`)만 삽입하고(블록 아래 상세 규격은 패턴·ADR 기록, 비-Git 이관, 멀티 에이전트 작업 시에만 해당 절 열람), 실제 프로젝트 설정(저장소·Git·클라우드)별 동적 규칙 조합은 `.agents/acm/ACM_GOVERNANCE.md` 한 곳에서 관리됩니다:
 
 - **전용 규칙 파일 에이전트** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Claude Code, Gemini CLI, Cline/Roo Code 감지 시 해당 파일에만 포인터를 적용하며 불필요한 `AGENTS.md`를 생성하지 않습니다.
 - **`AGENTS.md` 표준 지원군** (`AGENTS.md`): Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode 및 비대화형 폴백에 공통 적용됩니다.
@@ -597,7 +597,7 @@ acm task list --parent=K7M2
 
 | 단계 / 계층 | SQLite 저장소 (기본) | Markdown / 외부 경로 | 역할 |
 | :--- | :--- | :--- | :--- |
-| **L0 (기본 규칙)** | `.agents/acm/config.json` | 진입 포인터 (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 진입 파일에는 3줄 활성화 가드 포인터만 두고, 설정별 동적 규칙 조합과 패턴·ADR 상세 규격은 `.agents/acm/ACM_GOVERNANCE.md` 내부로 통합합니다. |
+| **L0 (기본 규칙)** | `.agents/acm/config.json` | 진입 포인터 (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 진입 파일에는 3줄 활성화 가드 포인터만 두고, 에이전트는 세션마다 `.agents/acm/ACM_GOVERNANCE.md`의 설정별 조합 마커 블록만 읽으며 패턴·ADR 상세 규격은 필요할 때만 열람합니다. |
 | **L1 (작업 기억)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**5KB 이하**)<br>선택적 `--external-db` (`~/.acm/projects/<id>/memory.db`) | 진행 중·보류·커밋 대기 작업(`TSK-XXXXXX` / 기존 `TSK-{N}`), 멀티 에이전트 Lease 잠금, 커밋 전 3요소 검증을 담당합니다. |
 | **L2 (프로젝트 지식)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | 프로젝트 해결 패턴(`P-XXXXXX`)과 거시 ADR(`LOG-XXXXXX`). `acm search` 또는 MCP로 토큰 예산에 맞춰 검색하며 `supersedes` 버전 이력을 연결합니다. |
 | **L3 (아카이브)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | 커밋 완료된 태스크와 검증된 커밋 SHA, orphan 브랜치 동기화 이력, 연도별 JSONL 콜드 아카이브(`tasks-YYYY.jsonl`)를 보관합니다. |

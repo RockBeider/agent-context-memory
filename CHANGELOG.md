@@ -7,6 +7,11 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+### Changed
+
+- **Smaller governance read per session**: the entry pointer (`AGENTS.md`, `CLAUDE.md`, and others) now tells agents to read only the top marker block of `.agents/acm/ACM_GOVERNANCE.md` (at most 12 lines) instead of the whole file, and the Canonical Spec below it only when distilling patterns, recording ADRs, archiving without Git, or running multi-agent work. The marker block keeps only working rules, drops the Activation Guard it repeated from the pointer, and adds a CLI quick reference (`task list/show/add/update`, `search`, `commit`). The default English block is about 2.5KB, down from the 18.4KB full file. The MCP `initialize` instructions say the same.
+- `acm update`, `acm config set language`, and cloud pulls replace unmodified pointers and marker blocks from earlier releases with the new ones; blocks you edited are kept as they are.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added

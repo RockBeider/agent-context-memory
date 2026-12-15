@@ -7,6 +7,11 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+### 변경
+
+- **세션마다 읽는 거버넌스 분량 축소**: 진입 포인터(`AGENTS.md`, `CLAUDE.md` 등)가 `.agents/acm/ACM_GOVERNANCE.md` 전체 대신 상단 마커 블록(최대 12줄)만 읽도록 안내하고, 블록 아래 상세 규격은 패턴 증류, ADR 기록, 비-Git 이관, 멀티 에이전트 작업 시에만 읽게 합니다. 마커 블록은 작업 규칙만 남기고 포인터와 중복되던 활성화 가드를 뺐으며, CLI 빠른 참조(`task list/show/add/update`, `search`, `commit`)를 추가했습니다. 기본 영문 블록은 약 2.5KB로, 전체 파일 18.4KB보다 작습니다. MCP `initialize` 안내도 같은 내용으로 바꿨습니다.
+- `acm update`, `acm config set language`, 클라우드 pull은 이전 릴리스의 수정하지 않은 포인터와 마커 블록을 새 형식으로 교체하며, 직접 수정한 블록은 그대로 둡니다.
+
 ## [0.8.0] - 2026-12-15
 
 ### 추가
