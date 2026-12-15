@@ -11,6 +11,36 @@ const { isValidProjectId } = require('../project-identity.cjs');
 
 const DEFAULT_VAULT_REPO_NAME = 'acm-memory-vault';
 const SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+// 금고 브랜치(프로필) 이름: REST 경로에 그대로 쓰이므로 '/' 없는 보수적 Git ref 규칙만 허용한다.
+const BRANCH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const VAULT_INIT_FILE = '.acm-vault-init';
+const VAULT_INIT_CONTENT = 'Agent Context Memory private sync vault\n';
+const MAX_BRANCH_PAGES = 10;
+
+function isValidBranchName(name) {
+  const s = typeof name === 'string' ? name.trim() : '';
+  return BRANCH_NAME_RE.test(s) && !s.includes('..') && !/\.lock$/i.test(s) && !s.endsWith('.');
+}
+
+function assertValidBranchName(name) {
+  if (!isValidBranchName(name)) {
+    const err = new Error(
+      `Invalid vault branch name: "${name}" (letters, digits, ".", "_", "-" only; must start with a letter or digit)`
+    );
+    err.code = 'INVALID_BRANCH_NAME';
+    err.branch = name;
+    throw err;
+  }
+  return String(name).trim();
+}
+
+function branchError(code, message, branch, repo = null) {
+  const err = new Error(message);
+  err.code = code;
+  err.branch = branch;
+  err.repo = repo;
+  return err;
+}
 
 class GitHubVaultProvider {
   constructor(options = {}) {
@@ -230,12 +260,12 @@ class GitHubVaultProvider {
     return this.verifyPrivateRepo();
   }
 
-  async getBranchRef() {
+  async getBranchRef(branch = this.branch) {
     const { owner, repo } = await this.resolveRepoTarget();
     try {
       const refData = await this.request(
         'GET',
-        `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(this.branch)}`
+        `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`
       );
       if (refData && refData.object && refData.object.sha) {
         return { sha: String(refData.object.sha) };
@@ -475,9 +505,264 @@ class GitHubVaultProvider {
       branch: this.branch,
     };
   }
+
+  // ------------------------------------------------------------------
+  // 금고 브랜치(프로필) 관리
+  // ------------------------------------------------------------------
+
+  /**
+   * 지정 브랜치에서 프로젝트 슬롯의 manifest.json만 Contents API로 읽는다(슬롯 없으면 null).
+   */
+  async readProjectManifest(projectId, branch = this.branch) {
+    if (!isValidProjectId(projectId)) {
+      const err = new Error(`Invalid projectId: "${projectId}"`);
+      err.code = 'INVALID_PROJECT_ID';
+      throw err;
+    }
+    const { owner, repo } = await this.resolveRepoTarget();
+    let data;
+    try {
+      data = await this.request(
+        'GET',
+        `/repos/${owner}/${repo}/contents/projects/${projectId}/manifest.json?ref=${encodeURIComponent(branch)}`
+      );
+    } catch (err) {
+      if (err.status === 404 || err.status === 409) return null;
+      throw err;
+    }
+    if (!data || typeof data.content !== 'string') return null;
+    const buf =
+      data.encoding === 'base64'
+        ? Buffer.from(data.content.replace(/\s+/g, ''), 'base64')
+        : Buffer.from(data.content, 'utf-8');
+    const manifest = JSON.parse(buf.toString('utf-8'));
+    return {
+      revision: Number(manifest.revision) || 0,
+      updatedAt: manifest.updatedAt || null,
+      machineName: manifest.machineName || null,
+      storageProvider: manifest.storageProvider || null,
+      counts: manifest.counts || null,
+    };
+  }
+
+  /**
+   * 금고 저장소의 브랜치 목록을 반환한다. projectId를 주면 브랜치별 해당 프로젝트 슬롯 정보를 함께 조회한다.
+   * filter(branch)를 주면 기본·현재 플래그를 붙인 뒤 슬롯 조회 전에 걸러 불필요한 요청을 줄인다.
+   * totalCount는 필터 적용 전 전체 브랜치 수다.
+   */
+  async listBranches({ projectId = null, filter = null } = {}) {
+    const repoMeta = await this.verifyPrivateRepo();
+    const { owner, repo, fullName } = await this.resolveRepoTarget();
+    const branches = [];
+    for (let page = 1; page <= MAX_BRANCH_PAGES; page++) {
+      let data;
+      try {
+        data = await this.request('GET', `/repos/${owner}/${repo}/branches?per_page=100&page=${page}`);
+      } catch (err) {
+        if (err.status === 404 || err.status === 409) break;
+        throw err;
+      }
+      if (!Array.isArray(data) || data.length === 0) break;
+      for (const b of data) {
+        if (!b || !b.name) continue;
+        branches.push({
+          name: String(b.name),
+          sha: b.commit && b.commit.sha ? String(b.commit.sha) : null,
+          protected: Boolean(b.protected),
+        });
+      }
+      if (data.length < 100) break;
+    }
+
+    const defaultBranch = repoMeta.defaultBranch || null;
+    const totalCount = branches.length;
+    for (const b of branches) {
+      b.isDefault = b.name === defaultBranch;
+      b.current = b.name === this.branch;
+    }
+    const visible = typeof filter === 'function' ? branches.filter((b) => filter(b)) : branches;
+    for (const b of visible) {
+      b.slot = null;
+      if (projectId) {
+        try {
+          b.slot = await this.readProjectManifest(projectId, b.name);
+        } catch (err) {
+          b.slotError = err.message;
+        }
+      }
+    }
+    visible.sort((a, b) => {
+      if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    return { repo: fullName, defaultBranch, totalCount, branches: visible };
+  }
+
+  /**
+   * 부모 없는 초기 커밋(.acm-vault-init 1개)을 만들어 SHA를 반환한다. 빈 브랜치 생성과 브랜치 전체 리셋에 쓴다.
+   */
+  async _createInitCommit(message) {
+    const { owner, repo } = await this.resolveRepoTarget();
+    const blob = await this.request('POST', `/repos/${owner}/${repo}/git/blobs`, {
+      content: Buffer.from(VAULT_INIT_CONTENT, 'utf-8').toString('base64'),
+      encoding: 'base64',
+    });
+    const tree = await this.request('POST', `/repos/${owner}/${repo}/git/trees`, {
+      tree: [{ path: VAULT_INIT_FILE, mode: '100644', type: 'blob', sha: blob.sha }],
+    });
+    const commit = await this.request('POST', `/repos/${owner}/${repo}/git/commits`, {
+      message,
+      tree: tree.sha,
+      parents: [],
+    });
+    return String(commit.sha);
+  }
+
+  /**
+   * 새 브랜치를 만든다. 기본은 from(미지정 시 현재 브랜치) HEAD 복제, empty면 빈 초기 커밋에서 시작한다.
+   */
+  async createBranch(name, { from = null, empty = false, dryRun = false } = {}) {
+    const branch = assertValidBranchName(name);
+    const { owner, repo, fullName } = await this.resolveRepoTarget();
+    await this.verifyPrivateRepo();
+
+    if (await this.getBranchRef(branch)) {
+      throw branchError('BRANCH_EXISTS', `Vault branch "${branch}" already exists in "${fullName}"`, branch, fullName);
+    }
+
+    let source = null;
+    let sourceSha = null;
+    if (!empty) {
+      source = assertValidBranchName(from || this.branch);
+      const srcRef = await this.getBranchRef(source);
+      if (!srcRef) {
+        throw branchError('BRANCH_NOT_FOUND', `Source vault branch "${source}" does not exist in "${fullName}"`, source, fullName);
+      }
+      sourceSha = srcRef.sha;
+    }
+
+    if (dryRun) {
+      return { branch, from: source, empty: Boolean(empty), sha: sourceSha, created: false, wouldCreate: true };
+    }
+
+    const sha = empty ? await this._createInitCommit(`chore: create empty acm vault branch ${branch}`) : sourceSha;
+    await this.request('POST', `/repos/${owner}/${repo}/git/refs`, {
+      ref: `refs/heads/${branch}`,
+      sha,
+    });
+    return { branch, from: source, empty: Boolean(empty), sha, created: true, wouldCreate: false };
+  }
+
+  /**
+   * 브랜치를 삭제한다. 저장소 기본 브랜치는 삭제할 수 없다.
+   */
+  async deleteBranch(name, { dryRun = false } = {}) {
+    const branch = assertValidBranchName(name);
+    const { owner, repo, fullName } = await this.resolveRepoTarget();
+    const repoMeta = await this.verifyPrivateRepo();
+    if (branch === repoMeta.defaultBranch) {
+      throw branchError(
+        'BRANCH_IS_DEFAULT',
+        `Cannot delete "${branch}": it is the default branch of "${fullName}"`,
+        branch
+      );
+    }
+    const ref = await this.getBranchRef(branch);
+    if (!ref) {
+      throw branchError('BRANCH_NOT_FOUND', `Vault branch "${branch}" does not exist in "${fullName}"`, branch, fullName);
+    }
+    if (!dryRun) {
+      await this.request('DELETE', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`);
+    }
+    return { branch, sha: ref.sha, deleted: !dryRun };
+  }
+
+  /**
+   * 브랜치를 리셋한다.
+   * - scope 'project': projects/<projectId>/ 슬롯 파일만 삭제하는 커밋(이력 보존, fast-forward)
+   * - scope 'all'    : 브랜치를 빈 초기 커밋으로 강제 재설정(해당 브랜치의 모든 프로젝트·이력 제거)
+   */
+  async resetBranch(name, { scope = 'project', projectId = null, dryRun = false } = {}) {
+    const branch = assertValidBranchName(name);
+    const { owner, repo, fullName } = await this.resolveRepoTarget();
+    await this.verifyPrivateRepo();
+    const ref = await this.getBranchRef(branch);
+    if (!ref) {
+      throw branchError('BRANCH_NOT_FOUND', `Vault branch "${branch}" does not exist in "${fullName}"`, branch, fullName);
+    }
+
+    const treeRes = await this._getTreeRecursive(ref.sha);
+    const blobs = treeRes.tree.filter((item) => item && item.type === 'blob' && item.path);
+
+    if (scope === 'all') {
+      const projectIds = Array.from(
+        new Set(
+          blobs
+            .map((item) => (item.path.match(/^projects\/([^/]+)\//) || [])[1])
+            .filter(Boolean)
+        )
+      ).sort();
+      if (dryRun) {
+        return { branch, scope, changed: true, removedProjects: projectIds, removedFiles: blobs.length, ref: ref.sha };
+      }
+      const sha = await this._createInitCommit(`chore: reset acm vault branch ${branch}`);
+      await this.request('PATCH', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+        sha,
+        force: true,
+      });
+      return { branch, scope, changed: true, removedProjects: projectIds, removedFiles: blobs.length, ref: sha };
+    }
+
+    if (!isValidProjectId(projectId)) {
+      const err = new Error(`Invalid projectId: "${projectId}"`);
+      err.code = 'INVALID_PROJECT_ID';
+      throw err;
+    }
+    const prefix = `projects/${projectId}/`;
+    const slotBlobs = blobs.filter((item) => item.path.startsWith(prefix));
+    if (slotBlobs.length === 0 || dryRun) {
+      return {
+        branch,
+        scope,
+        projectId,
+        changed: slotBlobs.length > 0,
+        removedFiles: slotBlobs.length,
+        ref: ref.sha,
+      };
+    }
+
+    const newTree = await this.request('POST', `/repos/${owner}/${repo}/git/trees`, {
+      base_tree: treeRes.baseTreeSha,
+      tree: slotBlobs.map((item) => ({ path: item.path, mode: '100644', type: 'blob', sha: null })),
+    });
+    const newCommit = await this.request('POST', `/repos/${owner}/${repo}/git/commits`, {
+      message: `acm-cloud: reset ${projectId} slot`,
+      tree: newTree.sha,
+      parents: [ref.sha],
+    });
+    try {
+      await this.request('PATCH', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+        sha: newCommit.sha,
+        force: false,
+      });
+    } catch (err) {
+      if (err.status === 422) err.code = 'CONFLICT';
+      throw err;
+    }
+    return {
+      branch,
+      scope,
+      projectId,
+      changed: true,
+      removedFiles: slotBlobs.length,
+      ref: newCommit.sha,
+    };
+  }
 }
 
 module.exports = {
   GitHubVaultProvider,
   DEFAULT_VAULT_REPO_NAME,
+  isValidBranchName,
 };

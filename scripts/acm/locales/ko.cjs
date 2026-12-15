@@ -1144,8 +1144,10 @@ ACM Stdio MCP 서버
   list                원격 저장소/폴더에 등록된 전체 프로젝트 목록 조회
   push                원격 변경사항 선병합 후 DB/MD 메모리·설정·선택적 커스텀 설정 업로드
   pull                원격 스냅샷 다운로드, 사전 백업 생성 후 로컬 병합/복원
+  diff                변경 없이 로컬과 원격의 차이(레코드·공유 설정·커스텀 파일) 비교
   unlink              현재 프로젝트의 온라인 동기화 연결 해제
   logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json, 특정 Provider는 --provider=<이름>)
+  branch <동작>       (github-vault) 금고 브랜치를 프로필처럼 관리: list | create | switch | reset | delete
 
 setup 옵션:
   --provider=<이름>         Provider 지정: github-vault, google-drive 또는 local-folder
@@ -1171,6 +1173,35 @@ push / pull 옵션:
   --apply-root-rules          (pull) Git 추적 중인 루트 규칙 파일(AGENTS.md 등) 덮어쓰기 허용
   --no-backup                 (pull) 적용 전 .acm-backup-cloud-*.zip 사전 백업 생성 건너뛰기
   --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
+  --prefer=<newer|local|remote>
+                              (push/pull) 차이가 있는 레코드·설정·파일을 프롬프트 없이 결정:
+                              newer = 레코드는 최근 수정 우선, 설정·파일은 방향 기준(push=로컬, pull=원격) (기본값)
+                              local / remote = 항상 해당 쪽 사용
+  --direction=<push|pull>     (diff) 권장 쪽을 정하는 비교 방향 (기본값: push)
+
+  대화형 터미널에서 push/pull(merge)은 먼저 로컬과 원격의 차이를 보여주고 '모두 로컬 / 모두 원격 /
+  항목별 선택 / 최근 수정 우선' 중에서 고르게 합니다. 권장 쪽: push=로컬, pull=원격.
+  한쪽에만 있는 레코드는 항상 자동으로 합칩니다.
+
+branch (github-vault 프로필) 사용법:
+  프로필 브랜치 이름은 자동 발급됩니다: <projectId>--<6자 코드> (예: my-app-1a2b3c4d--K7M29A).
+  switch/delete에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다.
+  acm cloud branch [list]                 기본·현재 브랜치와 이 프로젝트의 프로필, 브랜치별 슬롯(리비전, 갱신 시각, PC) 조회
+      --all                               다른 프로젝트 브랜치까지 모두 표시
+  acm cloud branch create                 새 프로필 생성 (현재 브랜치 HEAD 복제, 이름 자동 발급)
+      --from=<브랜치>                     현재 브랜치 대신 지정 브랜치에서 복제
+      --empty                             프로젝트가 없는 빈 초기 커밋에서 시작
+      --switch                            생성 직후 새 프로필로 전환
+  acm cloud branch switch [이름]          프로필처럼 전환: 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로
+                                          교체 (브랜치에 아직 슬롯이 없으면 로컬 데이터 유지)
+      --create [--from=<b>|--empty]       이름 없이 새 프로필을 발급·생성한 뒤 전환
+      --no-backup / --apply-root-rules / --skip-custom-config   pull과 동일
+  acm cloud branch reset [이름]           브랜치에서 현재 프로젝트 슬롯만 삭제 (이력 보존, 기본: 현재 브랜치)
+      --all                               브랜치 전체를 빈 초기 커밋으로 강제 재설정
+                                          (모든 프로젝트와 해당 브랜치 이력 제거)
+  acm cloud branch delete [이름]          브랜치 삭제 (현재 사용 중이거나 저장소 기본 브랜치는 불가)
+  -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
+  --dry-run                               원격/로컬 변경 없이 미리보기
 `,
     notConfigured: '[오류] 이 프로젝트에 온라인 동기화가 설정되지 않았습니다. 먼저 `acm cloud setup`을 실행하십시오.',
     providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|google-drive|local-folder).',
@@ -1236,5 +1267,78 @@ push / pull 옵션:
     gdriveClientMissing:
       '[오류] Google OAuth 클라이언트 ID가 설정되지 않았습니다. ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET 환경변수를 설정하거나 --client-id / --client-secret을 지정하십시오.',
     gdriveAuthTimeout: '[오류] Google 인증 대기 시간(5분)이 초과되었습니다. setup을 다시 실행해 브라우저에서 로그인을 완료하십시오.',
+    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}).',
+    branchNameRequired: '[오류] 대상 브랜치를 지정하십시오. `acm cloud branch list`로 이름을 확인하거나, 대화형 터미널에서 이름 없이 실행해 목록에서 고르십시오.',
+    branchNameAutoOnly: '[오류] 프로필 브랜치 이름은 자동으로 발급되므로 직접 지정할 수 없습니다: "{{branch}}". 이름 없이 `acm cloud branch create`(또는 `switch --create`)를 실행하십시오.',
+    branchNameIssueFailed: '[오류] 프로젝트 "{{projectId}}"의 새 프로필 이름을 발급하지 못했습니다(이름 충돌 반복). 잠시 후 다시 시도하십시오.',
+    branchPickPrompt: '대상 금고 브랜치를 고르십시오',
+    branchNewProfileLabel: '새 프로필(이름 자동 발급)',
+    branchPickNone: '[Cloud] 고를 수 있는 금고 브랜치가 없습니다.',
+    branchListHidden: '  (다른 프로젝트 브랜치 {{hidden}}개 숨김, --all로 전체 표시)',
+    branchInvalidName: '[오류] 잘못된 브랜치 이름입니다: "{{branch}}". 영문, 숫자, ".", "_", "-"만 사용할 수 있고 영문/숫자로 시작해야 합니다 ("/" 불가).',
+    branchNotFound: '[오류] 금고 브랜치 "{{branch}}"가 {{repo}}에 없습니다. 새 프로필은 이름 없이 `acm cloud branch create`로 만드십시오.',
+    branchExists: '[오류] 금고 브랜치 "{{branch}}"가 이미 있습니다.',
+    branchIsDefault: '[오류] "{{branch}}"는 저장소 기본 브랜치라 삭제할 수 없습니다.',
+    branchDeleteCurrent: '[오류] "{{branch}}"는 이 워크스페이스가 현재 사용 중인 브랜치입니다. 먼저 다른 브랜치로 전환하십시오.',
+    branchListEmpty: '[Cloud] 금고 저장소에 브랜치가 없습니다.',
+    branchListHeader: '[Cloud] {{repo}} 금고 브랜치 ({{count}}개, 프로젝트={{projectId}}):',
+    branchListNoSlot: '슬롯 없음',
+    branchCreated: '[Cloud] 금고 브랜치 "{{branch}}"를 생성했습니다 ({{source}}).',
+    branchCreateDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 생성할 예정입니다 ({{source}}).',
+    branchSourceEmpty: '빈 브랜치',
+    branchSourceFrom: '{{from}}에서 복제',
+    branchAlreadyCurrent: '[Cloud] 이미 금고 브랜치 "{{branch}}"를 사용 중입니다.',
+    branchSwitchedReplaced: '[Cloud] 금고 브랜치 "{{branch}}"로 전환했습니다 (이전: {{previous}}). 로컬 메모리를 rev {{revision}}으로 교체했습니다 ({{pulled}}건, 백업={{backup}}).',
+    branchSwitchedKept: '[Cloud] 금고 브랜치 "{{branch}}"로 전환했습니다 (이전: {{previous}}). 이 프로젝트 슬롯이 아직 없어 로컬 메모리를 유지했습니다. `acm cloud push`로 업로드하십시오.',
+    branchSwitchDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"로 전환할 예정입니다 (이전: {{previous}}): {{effect}}',
+    branchSwitchDryRunReplace: '로컬 메모리가 rev {{revision}}으로 교체됩니다 ({{pulled}}건).',
+    branchSwitchDryRunKeep: '이 프로젝트 슬롯이 없어 로컬 메모리는 유지됩니다.',
+    branchResetProjectDone: '[Cloud] 금고 브랜치 "{{branch}}"에서 프로젝트 슬롯 "{{projectId}}"를 삭제했습니다 (파일 {{files}}개).',
+    branchResetProjectNoop: '[Cloud] 금고 브랜치 "{{branch}}"에 프로젝트 "{{projectId}}" 슬롯이 없어 리셋할 내용이 없습니다.',
+    branchResetAllDone: '[Cloud] 금고 브랜치 "{{branch}}"를 빈 초기 커밋으로 리셋했습니다 (제거된 프로젝트: {{projects}}).',
+    branchResetDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 리셋할 예정입니다 (범위={{scope}}, 파일={{files}}개, 프로젝트={{projects}}).',
+    branchResetLocalHint: '[안내] 로컬 메모리는 변경되지 않았습니다. 다시 업로드하려면 `acm cloud push`를 실행하십시오.',
+    branchDeleted: '[Cloud] 금고 브랜치 "{{branch}}"를 삭제했습니다.',
+    branchDeleteDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 삭제할 예정입니다.',
+    branchConfirmSwitch: '금고 브랜치 "{{branch}}"로 전환할까요? 브랜치에 이 프로젝트 슬롯이 있으면 로컬 메모리가 그 내용으로 교체됩니다 (--no-backup이 아니면 사전 백업 생성).',
+    branchConfirmResetProject: '금고 브랜치 "{{branch}}"에서 프로젝트 슬롯 "{{projectId}}"를 삭제할까요? (로컬 메모리는 변경되지 않습니다.)',
+    branchConfirmResetAll: '금고 브랜치 "{{branch}}" 전체를 비울까요? 모든 프로젝트와 해당 브랜치 이력이 제거됩니다.',
+    branchConfirmDelete: '금고 브랜치 "{{branch}}"를 삭제할까요? GitHub에서 해당 브랜치 이력이 제거됩니다.',
+    branchConfirmRequired: '[오류] 데이터를 변경하는 브랜치 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
+    branchCancelled: '[Cloud] 브랜치 작업을 취소했습니다.',
+    branchUnknownAction: '[오류] 알 수 없는 branch 동작입니다: "{{action}}". list, create, switch, reset, delete 중 하나를 지정하십시오.',
+    invalidDirection: '[오류] 잘못된 비교 방향입니다: "{{direction}}". push 또는 pull을 지정하십시오.',
+    diffHeader: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}}, 갱신 {{remoteUpdatedAt}}, PC {{remoteMachine}})',
+    diffHeaderShort: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}})',
+    diffFlowPush: '로컬 -> 원격',
+    diffFlowPull: '원격 -> 로컬',
+    diffNoRemote: '[Cloud 비교] 원격에 이 프로젝트 슬롯이 아직 없습니다. push하면 로컬 내용이 그대로 업로드됩니다.',
+    diffNone: '[Cloud 비교] 로컬과 원격의 내용이 같습니다.',
+    diffRecordsSummary: '  레코드: 차이 {{conflicts}}건 / 로컬에만 {{localOnly}}건 / 원격에만 {{remoteOnly}}건 / 동일 {{identical}}건 (한쪽에만 있는 레코드는 자동으로 합칩니다)',
+    diffRecordLine: '  - [{{kind}}] {{code}} "{{title}}" | 로컬 {{localTime}} | 원격 {{remoteTime}} | 최근 수정: {{newer}}',
+    diffNewerSame: '동일 시각',
+    diffSideLocal: '로컬',
+    diffSideRemote: '원격',
+    diffConfigHeader: '  공유 설정 차이 {{count}}건:',
+    diffFilesSummary: '  커스텀 설정 파일: 변경 {{changed}}개 / 로컬에만 {{localOnly}}개 / 원격에만 {{remoteOnly}}개',
+    diffFileLine: '  - {{path}} (로컬 {{localSize}} / 원격 {{remoteSize}}, 로컬에만 있는 줄 {{localLines}} / 원격에만 있는 줄 {{remoteLines}})',
+    diffFileBinary: '  - {{path}} (바이너리, 로컬 {{localSize}} / 원격 {{remoteSize}})',
+    diffFileLocalOnly: '  - {{path}} (로컬에만 있음: {{effect}})',
+    diffEffectUpload: '업로드됨',
+    diffEffectKeepLocal: '로컬 유지',
+    diffFileRemoteOnlyPush: '  - {{path}} (원격에만 있음: 로컬 선택 시 원격에서 제거, 원격 선택 시 유지)',
+    diffFileRemoteOnlyPull: '  - {{path}} (원격에만 있음: 로컬에 추가)',
+    diffMore: '      ... 외 {{count}}줄',
+    diffPromptBulk: '차이가 있는 {{count}}개 항목을 어떻게 처리할까요? ({{direction}} 권장: {{recommended}})',
+    diffBulkLocal: '모두 로컬 버전 사용',
+    diffBulkRemote: '모두 원격 버전 사용',
+    diffBulkEach: '항목별로 선택',
+    diffBulkNewer: '최근 수정 우선 (레코드는 수정 시각 기준, 설정·파일은 push=로컬 / pull=원격)',
+    diffBulkCancel: '취소',
+    diffRecommendedHint: '권장',
+    diffPromptItem: '[{{index}}/{{total}}] {{label}}: 어느 쪽 버전을 사용할까요?',
+    diffCancelled: '[Cloud] 작업을 취소했습니다. 변경된 내용은 없습니다.',
+    pushChoicesSummary: '[Cloud 선택 적용] 선택으로 결정한 레코드={{records}}건, 원격 설정 채택={{config}}, 원격 파일 채택/유지={{files}}',
+    pullChoicesSummary: '[Cloud 선택 적용] 선택으로 결정한 레코드={{records}}건, 로컬 유지 설정={{config}}, 로컬 유지 파일={{files}}',
   },
 };

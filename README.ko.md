@@ -664,6 +664,14 @@ npx agent-context-memory cloud pull
 # 현재 동기화 리비전과 원격 프로젝트 슬롯 언제든 조회
 npx agent-context-memory cloud status
 npx agent-context-memory cloud list
+
+# push/pull 전에 로컬과 원격의 차이(레코드·공유 설정·커스텀 파일) 확인
+npx agent-context-memory cloud diff --direction=pull
+
+# (github-vault) 금고 브랜치를 프로필처럼 사용
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch create --empty --switch   # 이름 자동 발급: <projectId>--<코드>
+npx agent-context-memory cloud branch switch main
 ```
 
 <br/>
@@ -724,6 +732,8 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **아웃바운드 Secret Scrubber 정책**: `acm sync`와 `acm cloud` 업로드 시에는 레코드와 선택적 커스텀 설정 파일의 민감 토큰·키를 기본 마스킹하며(`--no-scrub`으로 해제), 로컬 외부 섀도 미러는 복구 완전성을 위해 기본적으로 원문을 유지합니다(`--scrub` 또는 `mirror.autoScrub: true`로 마스킹 가능).
 - **Pull 전 자동 백업 & 루트 규칙 파일 보호**: `acm cloud pull` 실행 시 반영 전 `.acm-backup-cloud-*.zip`을 생성하며(`--no-backup`으로 생략 가능), Git이 추적 중인 루트 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`)은 `--apply-root-rules`를 명시하지 않으면 덮어쓰지 않고 보호합니다.
 - **레코드 단위 LWW & SHA-256 무결성 검증**: 체크섬으로 스냅샷 무결성을 검증한 뒤 최신 수정 시각 기준(LWW, `--strategy=merge` 기본)으로 병합하며, 원격과 정확히 일치시킬 때는 `--strategy=replace`를 지원합니다.
+- **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
+- **github-vault 브랜치 프로필**: `acm cloud branch`로 금고 저장소의 브랜치를 프로필처럼 관리합니다. 프로필 이름은 직접 입력하지 않고 `create` 시 고유한 `<projectId>--<6자 코드>`(예: `my-app-1a2b3c4d--K7M29A`)로 자동 발급되며, `list`는 기본·현재 브랜치와 이 프로젝트의 프로필만 보여주고(`--all`로 전체), `switch`/`delete`에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다. 생성(`create`, 현재 브랜치 복제 또는 `--empty`)·전환(`switch`, 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로 교체하고 슬롯이 없으면 로컬 유지)·리셋(`reset`, 현재 프로젝트 슬롯만 삭제하거나 `--all`로 브랜치 전체를 빈 초기 커밋으로 재설정)·삭제(`delete`, 현재 사용 중이거나 기본 브랜치는 불가)할 수 있습니다. 데이터를 바꾸는 작업은 확인을 거치며 비대화형에서는 `--yes`가 필요합니다.
 
 </details>
 
@@ -860,7 +870,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | `acm_compact` | `dryRun` (기본 `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | 오래된 완료 태스크 아카이브, `sync_log` 정리 및 FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | IDE 사이드 패널/사이드바에 MCP App UI(`ui://acm/viewer.html`) 표시 (비-UI 클라이언트 텍스트 폴백) |
 | `acm_viewer_data` | `action` (필수), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | `acm_viewer` UI 내부의 실시간 조회·미러/전역 현황·통합 검색·태스크 조작·클라우드·정리를 처리하는 앱 전용 브리지 (`visibility: ['app']`) |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 푸시, 풀 실행 (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 차이 비교(`diff`), 푸시, 풀 실행(`prefer`/항목별 `choices` 선택 반영), github-vault 브랜치 프로필 관리(`branch_list`/`branch_create`/`branch_switch`/`branch_reset`/`branch_delete`, 프로필 이름은 `<projectId>--<코드>`로 자동 발급되어 `branch_create`는 이름을 받지 않음, 데이터 변경 시 `confirm: true` 필요) (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -1060,7 +1070,7 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 </details>
 
 <details>
-<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>push</code>, <code>pull</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1085,6 +1095,21 @@ npx agent-context-memory cloud push --include-custom-config
 npx agent-context-memory cloud pull --strategy=merge
 npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
 
+# 차이 비교 (변경 없음) 및 프롬프트 없는 선택 방식 지정
+npx agent-context-memory cloud diff --direction=push
+npx agent-context-memory cloud push --prefer=local
+npx agent-context-memory cloud pull --prefer=remote
+
+# (github-vault) 브랜치 프로필: 목록·생성·전환·리셋·삭제
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch list --all      # 다른 프로젝트 브랜치까지 표시
+npx agent-context-memory cloud branch create --from=main   # 예: my-app-1a2b3c4d--K7M29A 발급
+npx agent-context-memory cloud branch switch --create --empty
+npx agent-context-memory cloud branch switch           # 대화형: 목록에서 선택
+npx agent-context-memory cloud branch reset            # 현재 브랜치에서 이 프로젝트 슬롯만 삭제
+npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
+npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
+
 # 현재 프로젝트 클라우드 연결 해제 또는 저장된 ~/.acm/credentials.json 토큰 삭제
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
@@ -1105,6 +1130,10 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--strategy=<merge\|replace>` | `pull` | 레코드 단위 LWW 병합(기본) 또는 로컬 기록을 원격으로 덮어쓰기 |
 | `--apply-root-rules`, `--no-backup` | `pull` | Git 추적 루트 규칙 파일 덮어쓰기 허용 / Pull 전 `.acm-backup-cloud-*.zip` 생략 |
 | `--force` | `push` | 원격 변경 선병합 없이 원격 스냅샷 강제 덮어쓰기 |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | 차이 항목을 프롬프트 없이 결정 (기본 `newer`: 레코드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격) |
+| `--direction=<push\|pull>` | `diff` | 권장 쪽을 정하는 비교 방향 (기본: `push`) |
+| `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | 복제 원본 브랜치 / 빈 브랜치로 생성 / 생성 후 전환 / 새 프로필 발급·생성 후 전환 |
+| `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | 전체 브랜치 표시(list)·브랜치 전체 리셋(reset) / 확인 프롬프트 생략 (비대화형에서 필수) |
 | `--dry-run`, `--non-interactive`, `--json` | 전체 | 실제 쓰기 없이 미리보기 / 프롬프트 생략 / JSON 형식 출력 |
 
 </details>

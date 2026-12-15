@@ -664,6 +664,14 @@ npx agent-context-memory cloud pull
 # Inspect sync revision & remote project slots anytime
 npx agent-context-memory cloud status
 npx agent-context-memory cloud list
+
+# Compare local vs. remote (records, shared config, custom files) before pushing or pulling
+npx agent-context-memory cloud diff --direction=pull
+
+# (github-vault) Use vault branches as profiles
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch create --empty --switch   # name issued: <projectId>--<code>
+npx agent-context-memory cloud branch switch main
 ```
 
 <br/>
@@ -724,6 +732,8 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **Outbound Secret Scrubber Policies**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before `acm sync` and `acm cloud` uploads (`--no-scrub` to disable), while local external shadow mirrors preserve raw records by default (`--scrub` or `mirror.autoScrub: true` to redact).
 - **Pre-Pull Backups & Root Rule Guard**: `acm cloud pull` creates `.acm-backup-cloud-*.zip` before applying remote changes (`--no-backup` to skip) and protects Git-tracked root rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`) from accidental overwrite unless `--apply-root-rules` is passed.
 - **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
+- **Diff & Choose Before Push/Pull**: In an interactive terminal, `acm cloud push`/`pull` (merge) first show how local and remote differ (changed fields and edit times per record, shared config keys, line-level changes in custom config files) and let you pick `all local / all remote / item by item / newer wins`. The recommended side is local for push and remote for pull; records that exist on only one side are always merged automatically. Choosing the older side bumps that record's edit time so the choice survives later merges on other PCs. Non-interactive runs (`--json`, `--non-interactive`, MCP) keep the previous behavior (records: newer wins; config/files: by direction) and accept `--prefer=local|remote|newer`.
+- **github-vault Branch Profiles**: `acm cloud branch` manages vault branches like profiles. Profile names are never typed: `create` issues a unique `<projectId>--<6-char code>` name (e.g. `my-app-1a2b3c4d--K7M29A`), `list` shows the default/current branches and this project's profiles (`--all` for every branch), and `switch`/`delete` without a name let you pick from a list in an interactive terminal. Actions: `create` (copy the current branch or `--empty`), `switch` (back up, then replace local memory with the branch slot; local data is kept when the slot does not exist yet), `reset` (remove only this project's slot, or `--all` to force the whole branch back to an empty initial commit), and `delete` (not the current or default branch). Data-changing actions ask for confirmation and need `--yes` when non-interactive.
 
 </details>
 
@@ -860,7 +870,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, and manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name; data-changing actions need `confirm: true`) (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -1060,7 +1070,7 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 </details>
 
 <details>
-<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>push</code>, <code>pull</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1085,6 +1095,21 @@ npx agent-context-memory cloud push --include-custom-config
 npx agent-context-memory cloud pull --strategy=merge
 npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
 
+# Compare without changing anything, and pick a resolution without prompting
+npx agent-context-memory cloud diff --direction=push
+npx agent-context-memory cloud push --prefer=local
+npx agent-context-memory cloud pull --prefer=remote
+
+# (github-vault) Branch profiles: list, create, switch, reset, delete
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch list --all      # include other projects' branches
+npx agent-context-memory cloud branch create --from=main   # issues e.g. my-app-1a2b3c4d--K7M29A
+npx agent-context-memory cloud branch switch --create --empty
+npx agent-context-memory cloud branch switch           # interactive: pick from the list
+npx agent-context-memory cloud branch reset            # remove only this project's slot from the current branch
+npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
+npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
+
 # Disconnect current project or clear saved ~/.acm/credentials.json tokens
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
@@ -1105,6 +1130,10 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--strategy=<merge\|replace>` | `pull` | Record-level LWW merge (default) or replace local records |
 | `--apply-root-rules`, `--no-backup` | `pull` | Overwrite Git-tracked root rule files / skip pre-pull `.acm-backup-cloud-*.zip` |
 | `--force` | `push` | Force overwrite remote snapshot without merging remote changes first |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | Resolve differing items without prompting (default `newer`: records by latest edit, config/files push=local / pull=remote) |
+| `--direction=<push\|pull>` | `diff` | Comparison direction that sets the recommended side (default: `push`) |
+| `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | Source branch to copy / start empty / switch after creating / issue and create a new profile, then switch |
+| `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | Show every branch (list) or reset the whole branch (reset) / skip the confirmation prompt (required when non-interactive) |
 | `--dry-run`, `--non-interactive`, `--json` | All | Preview actions / skip prompts / machine-readable JSON output |
 
 </details>

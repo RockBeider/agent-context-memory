@@ -20,7 +20,7 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 const { PassThrough } = require('stream');
 
 const {
@@ -52,8 +52,29 @@ const {
   pushCloudSync,
   pullCloudSync,
   unlinkCloudSync,
+  diffCloudSync,
+  listCloudBranches,
+  createCloudBranch,
+  switchCloudBranch,
+  resetCloudBranch,
+  deleteCloudBranch,
+  isProjectProfileBranch,
+  generateProfileBranchName,
 } = require('../scripts/acm/cloud/cloud-sync.cjs');
 const { createMcpServer, sanitizeCloudViewerResult } = require('../scripts/acm/mcp-server.cjs');
+const { LocalFolderProvider } = require('../scripts/acm/cloud/providers/local-folder.cjs');
+
+// mock HTTP 서버가 같은 프로세스에서 동작하므로 CLI는 이벤트 루프를 막지 않는 비동기 spawn으로 실행한다.
+function spawnCliAsync(args, cwd) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN_PATH, ...args], { cwd, env: { ...process.env }, shell: false });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
+    child.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -346,6 +367,39 @@ function createMockGitHubServer() {
 
       repoObj.refs.set(branch, body.sha);
       return sendJson(res, 200, { ref: `refs/heads/${branch}`, object: { sha: body.sha } });
+    }
+
+    if (method === 'GET' && subPath === '/branches') {
+      const page = Number(urlObj.searchParams.get('page') || '1');
+      if (page > 1) return sendJson(res, 200, []);
+      return sendJson(
+        res,
+        200,
+        Array.from(repoObj.refs.entries()).map(([name, sha]) => ({ name, commit: { sha }, protected: false }))
+      );
+    }
+
+    if (method === 'GET' && contentsMatch) {
+      const filePath = contentsMatch[1];
+      const branch = urlObj.searchParams.get('ref') || repoObj.default_branch;
+      const headSha = repoObj.refs.get(branch);
+      const commit = headSha && repoObj.commits.get(headSha);
+      const entries = commit ? repoObj.trees.get(commit.tree.sha) || [] : [];
+      const entry = entries.find((e) => e.path === filePath && e.type === 'blob');
+      if (!entry) return sendJson(res, 404, { message: 'Not Found' });
+      const blob = repoObj.blobs.get(entry.sha);
+      const content =
+        blob.encoding === 'base64' ? blob.content : Buffer.from(blob.content, 'utf-8').toString('base64');
+      return sendJson(res, 200, { path: filePath, sha: entry.sha, encoding: 'base64', content });
+    }
+
+    const deleteRefMatch = subPath.match(/^\/git\/refs\/heads\/(.+)$/);
+    if (method === 'DELETE' && deleteRefMatch) {
+      const branch = decodeURIComponent(deleteRefMatch[1]);
+      if (!repoObj.refs.has(branch)) return sendJson(res, 422, { message: 'Reference does not exist' });
+      repoObj.refs.delete(branch);
+      res.writeHead(204);
+      return res.end();
     }
 
     return sendJson(res, 404, { message: `Unhandled route ${method} ${pathname}` });
@@ -1289,6 +1343,253 @@ async function main() {
     assert.strictEqual(statusB.syncState, 'in-sync');
     assert.strictEqual(statusB.remoteRevision, 2);
 
+    // 4g. github-vault branch profiles: list / create / switch(replace) / reset / delete
+    console.log('[4g] Testing github-vault branch profiles (list, create, switch, reset, delete)');
+    const ghOpts = { apiBaseUrl: mockApiBase };
+    const localTitles = (dir) => {
+      const st = createMemoryStore(dir);
+      try {
+        return st
+          .exportSnapshot({ includeDeleted: false })
+          .tasks.filter((tk) => !tk.deletedAt)
+          .map((tk) => tk.title)
+          .sort();
+      } finally {
+        st.close();
+      }
+    };
+    const branchByName = (res, name) => res.branches.find((b) => b.name === name);
+
+    const VAULT = 'vaultowner/acm-memory-vault';
+    const vaultRefs = () => mockGh.state.repos.get(VAULT).refs;
+    const PID = 'shared-gh-proj';
+    const PROFILE_RE = new RegExp('^' + PID + '--[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{5}$');
+
+    // profile names: <projectId>--<6-char Crockford code>, issued automatically and never typed
+    assert.strictEqual(isProjectProfileBranch(PID + '--K7M29A', PID), true);
+    assert.strictEqual(isProjectProfileBranch(PID + '--k7m29a', PID), false, 'code must be upper-case Crockford');
+    assert.strictEqual(isProjectProfileBranch(PID + '--K7M29', PID), false, 'code must be 6 chars');
+    assert.strictEqual(isProjectProfileBranch(PID + '--extra--K7M29A', PID), false, 'nested separator is not this project');
+    assert.strictEqual(isProjectProfileBranch('other-proj--K7M29A', PID), false);
+    assert.strictEqual(isProjectProfileBranch(PID, PID), false);
+    const issuedNames = Array.from({ length: 50 }, () => generateProfileBranchName(PID));
+    assert.ok(issuedNames.every((n) => PROFILE_RE.test(n)), 'issued names follow <projectId>--<code>');
+    assert.strictEqual(new Set(issuedNames).size, issuedNames.length, 'issued names are unique');
+
+    const brList1 = await listCloudBranches(ghProjB, ghOpts);
+    assert.strictEqual(brList1.currentBranch, 'main');
+    assert.strictEqual(brList1.count, 1);
+    assert.strictEqual(brList1.profilePrefix, PID + '--');
+    assert.strictEqual(branchByName(brList1, 'main').current, true);
+    assert.strictEqual(branchByName(brList1, 'main').isDefault, true);
+    assert.strictEqual(branchByName(brList1, 'main').profile, false);
+    assert.strictEqual(branchByName(brList1, 'main').slot.revision, 2);
+
+    const brWork = await createCloudBranch(ghProjB, ghOpts);
+    assert.strictEqual(brWork.created, true);
+    assert.strictEqual(brWork.from, 'main');
+    assert.ok(PROFILE_RE.test(brWork.branch), 'created profile name is issued automatically');
+    const WORK = brWork.branch;
+    assert.ok(vaultRefs().has(WORK));
+    await assert.rejects(
+      () => createCloudBranch(ghProjB, { ...ghOpts, branch: 'work' }),
+      (err) => err && err.code === 'BRANCH_NAME_AUTO_ONLY'
+    );
+    await assert.rejects(
+      () => switchCloudBranch(ghProjB, { ...ghOpts, branch: 'work', create: true }),
+      (err) => err && err.code === 'BRANCH_NAME_AUTO_ONLY'
+    );
+    await assert.rejects(
+      () => createCloudBranch(ghProjB, { ...ghOpts, from: 'bad/name' }),
+      (err) => err && err.code === 'INVALID_BRANCH_NAME'
+    );
+    const refsBeforeDry = vaultRefs().size;
+    const brDry = await createCloudBranch(ghProjB, { ...ghOpts, dryRun: true });
+    assert.strictEqual(brDry.wouldCreate, true);
+    assert.ok(PROFILE_RE.test(brDry.branch));
+    assert.strictEqual(vaultRefs().size, refsBeforeDry, 'dry-run creates no ref');
+    const brPersonal = await createCloudBranch(ghProjB, { ...ghOpts, empty: true });
+    assert.strictEqual(brPersonal.empty, true);
+    const PERSONAL = brPersonal.branch;
+    assert.ok(PROFILE_RE.test(PERSONAL));
+    assert.notStrictEqual(PERSONAL, WORK);
+
+    // other projects' profiles and manually made branches are hidden unless all is requested
+    const mainSha = vaultRefs().get('main');
+    vaultRefs().set('other-proj--ABCDEF', mainSha);
+    vaultRefs().set('legacy-manual', mainSha);
+    const brList2 = await listCloudBranches(ghProjB, ghOpts);
+    assert.deepStrictEqual(brList2.branches.map((b) => b.name), ['main', ...[PERSONAL, WORK].sort()]);
+    assert.strictEqual(brList2.totalCount, 5);
+    assert.strictEqual(brList2.hiddenCount, 2);
+    assert.strictEqual(branchByName(brList2, WORK).profile, true);
+    assert.strictEqual(branchByName(brList2, WORK).slot.revision, 2, 'copied branch keeps the slot');
+    assert.strictEqual(branchByName(brList2, PERSONAL).slot, null, 'empty branch has no slot');
+    const brAll = await listCloudBranches(ghProjB, { ...ghOpts, all: true });
+    assert.strictEqual(brAll.count, 5);
+    assert.strictEqual(brAll.hiddenCount, 0);
+    assert.strictEqual(branchByName(brAll, 'other-proj--ABCDEF').profile, false);
+    vaultRefs().delete('other-proj--ABCDEF');
+    vaultRefs().delete('legacy-manual');
+
+    // switch to an empty branch: local memory kept, only the target branch changes
+    const mainTitles = localTitles(ghProjB);
+    const swPersonal = await switchCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL });
+    assert.strictEqual(swPersonal.previousBranch, 'main');
+    assert.strictEqual(swPersonal.localKept, true);
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, PERSONAL);
+    assert.deepStrictEqual(localTitles(ghProjB), mainTitles);
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).syncState, 'not-uploaded');
+
+    const ghStoreP = createMemoryStore(ghProjB);
+    ghStoreP.upsertTask({ title: 'Personal Only Task', status: 'todo' });
+    ghStoreP.close();
+    const pushPersonal = await pushCloudSync(ghProjB, ghOpts);
+    assert.strictEqual(pushPersonal.revision, 1);
+    const brList3 = await listCloudBranches(ghProjB, ghOpts);
+    assert.strictEqual(branchByName(brList3, PERSONAL).slot.revision, 1);
+    assert.strictEqual(branchByName(brList3, PERSONAL).current, true);
+    assert.strictEqual(branchByName(brList3, 'main').slot.revision, 2, 'other branch slot untouched');
+
+    // switch back to main like a profile: dry-run first, then replace local memory
+    const swMainDry = await switchCloudBranch(ghProjB, { ...ghOpts, branch: 'main', dryRun: true });
+    assert.strictEqual(swMainDry.replaced, true);
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, PERSONAL, 'dry-run keeps config');
+    assert.ok(localTitles(ghProjB).includes('Personal Only Task'));
+
+    const swMain = await switchCloudBranch(ghProjB, { ...ghOpts, branch: 'main' });
+    assert.strictEqual(swMain.replaced, true);
+    assert.strictEqual(swMain.revision, 2);
+    assert.ok(swMain.backupPath, 'profile switch must create a pre-pull backup');
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, 'main');
+    assert.deepStrictEqual(localTitles(ghProjB), mainTitles, 'local memory replaced with main slot');
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).syncState, 'in-sync');
+
+    const swSame = await switchCloudBranch(ghProjB, { ...ghOpts, branch: 'main' });
+    assert.strictEqual(swSame.alreadyCurrent, true);
+
+    const swPersonal2 = await switchCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL, noBackup: true });
+    assert.strictEqual(swPersonal2.replaced, true);
+    assert.ok(localTitles(ghProjB).includes('Personal Only Task'));
+
+    // missing named branch is rejected (even with create); create issues a fresh profile instead
+    await assert.rejects(
+      () => switchCloudBranch(ghProjB, { ...ghOpts, branch: PID + '--ZZZZZZ' }),
+      (err) => err && err.code === 'BRANCH_NOT_FOUND'
+    );
+    await assert.rejects(
+      () => switchCloudBranch(ghProjB, { ...ghOpts }),
+      (err) => err && err.code === 'BRANCH_NAME_REQUIRED'
+    );
+    const swGhost = await switchCloudBranch(ghProjB, { ...ghOpts, create: true, empty: true });
+    const GHOST = swGhost.branch;
+    assert.ok(PROFILE_RE.test(GHOST));
+    assert.ok(![WORK, PERSONAL].includes(GHOST));
+    assert.strictEqual(swGhost.created, true);
+    assert.strictEqual(swGhost.localKept, true);
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, GHOST);
+
+    // delete guards: current branch and repository default branch
+    await assert.rejects(
+      () => deleteCloudBranch(ghProjB, { ...ghOpts, branch: GHOST }),
+      (err) => err && err.code === 'BRANCH_IS_CURRENT'
+    );
+    await assert.rejects(
+      () => deleteCloudBranch(ghProjB, { ...ghOpts, branch: 'main' }),
+      (err) => err && err.code === 'BRANCH_IS_DEFAULT'
+    );
+    const delWorkDry = await deleteCloudBranch(ghProjB, { ...ghOpts, branch: WORK, dryRun: true });
+    assert.strictEqual(delWorkDry.deleted, false);
+    const delWork = await deleteCloudBranch(ghProjB, { ...ghOpts, branch: WORK });
+    assert.strictEqual(delWork.deleted, true);
+    assert.ok(!branchByName(await listCloudBranches(ghProjB, ghOpts), WORK));
+
+    // reset project slot only (history kept) on a non-current branch
+    const resetPersonal = await resetCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL });
+    assert.strictEqual(resetPersonal.scope, 'project');
+    assert.strictEqual(resetPersonal.changed, true);
+    assert.ok(resetPersonal.removedFiles >= 3);
+    const personalHead = vaultRefs().get(PERSONAL);
+    const personalCommit = mockGh.state.repos.get(VAULT).commits.get(personalHead);
+    assert.strictEqual(personalCommit.parents.length, 1, 'project reset keeps branch history');
+    assert.strictEqual(branchByName(await listCloudBranches(ghProjB, ghOpts), PERSONAL).slot, null);
+    const resetPersonalNoop = await resetCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL });
+    assert.strictEqual(resetPersonalNoop.changed, false);
+
+    // reset the whole current branch (--all): dry-run then forced empty root commit
+    await pushCloudSync(ghProjB, ghOpts);
+    const ghostRefBefore = vaultRefs().get(GHOST);
+    const resetGhostDry = await resetCloudBranch(ghProjB, { ...ghOpts, all: true, dryRun: true });
+    assert.deepStrictEqual(resetGhostDry.removedProjects, [PID]);
+    assert.strictEqual(vaultRefs().get(GHOST), ghostRefBefore);
+    const resetGhost = await resetCloudBranch(ghProjB, { ...ghOpts, all: true });
+    assert.strictEqual(resetGhost.scope, 'all');
+    assert.strictEqual(resetGhost.isCurrent, true);
+    const ghostHead = vaultRefs().get(GHOST);
+    assert.strictEqual(
+      mockGh.state.repos.get(VAULT).commits.get(ghostHead).parents.length,
+      0,
+      'reset --all creates a fresh root commit'
+    );
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).syncState, 'not-uploaded');
+    assert.ok(localTitles(ghProjB).includes('Personal Only Task'), 'branch reset never touches local memory');
+
+    // CLI: list as JSON, names are never typed, destructive actions require --yes in non-interactive mode
+    const cliBranchList = await spawnCliAsync(
+      ['cloud', 'branch', 'list', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliBranchList.status, 0, `CLI branch list failed: ${cliBranchList.stderr || cliBranchList.stdout}`);
+    const cliBranchJson = JSON.parse(cliBranchList.stdout);
+    assert.strictEqual(cliBranchJson.currentBranch, GHOST);
+    assert.ok(cliBranchJson.branches.some((b) => b.name === PERSONAL));
+
+    const cliCreateNamed = await spawnCliAsync(
+      ['cloud', 'branch', 'create', 'work', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliCreateNamed.status, 1);
+    assert.strictEqual(JSON.parse(cliCreateNamed.stdout).code, 'BRANCH_NAME_AUTO_ONLY');
+
+    const cliSwitchNoName = await spawnCliAsync(
+      ['cloud', 'branch', 'switch', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliSwitchNoName.status, 1);
+    assert.strictEqual(JSON.parse(cliSwitchNoName.stdout).code, 'BRANCH_NAME_REQUIRED');
+
+    const cliCreate = await spawnCliAsync(
+      ['cloud', 'branch', 'create', '--empty', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliCreate.status, 0, `CLI branch create failed: ${cliCreate.stderr || cliCreate.stdout}`);
+    const cliCreatedName = JSON.parse(cliCreate.stdout).branch;
+    assert.ok(PROFILE_RE.test(cliCreatedName));
+    assert.ok(vaultRefs().has(cliCreatedName));
+    vaultRefs().delete(cliCreatedName);
+
+    const cliSwitchNoYes = await spawnCliAsync(
+      ['cloud', 'branch', 'switch', 'main', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliSwitchNoYes.status, 1);
+    assert.strictEqual(JSON.parse(cliSwitchNoYes.stdout).code, 'CONFIRMATION_REQUIRED');
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, GHOST);
+
+    const cliSwitchYes = await spawnCliAsync(
+      ['cloud', 'branch', 'switch', 'main', '-y', '--no-backup', '--json', `--api-base-url=${mockApiBase}`],
+      ghProjB
+    );
+    assert.strictEqual(cliSwitchYes.status, 0, `CLI branch switch failed: ${cliSwitchYes.stderr || cliSwitchYes.stdout}`);
+    assert.strictEqual(JSON.parse(cliSwitchYes.stdout).replaced, true);
+    assert.strictEqual(loadConfig(ghProjB).online.githubVault.branch, 'main');
+
+    // branch commands are github-vault only
+    await assert.rejects(
+      () => listCloudBranches(pcA, {}),
+      (err) => err && err.code === 'BRANCH_UNSUPPORTED_PROVIDER'
+    );
+
     // ------------------------------------------------------------------
     // 5. Custom Config Whitelist, Denylist, ACM Built-in Exclusion & Git Root Rule Protection
     // ------------------------------------------------------------------
@@ -1503,18 +1804,195 @@ async function main() {
     const srv = createMcpServer({ rootDir: cliDir, input: inStream, output: outStream, errStream });
     inStream.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'acm_cloud_sync', arguments: { action: 'status' } } }) + '\n');
     inStream.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'acm_cloud_sync', arguments: { action: 'push' } } }) + '\n');
+    inStream.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'acm_cloud_sync', arguments: { action: 'branch_switch', branch: 'work' } } }) + '\n');
+    inStream.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'acm_cloud_sync', arguments: { action: 'branch_list' } } }) + '\n');
     inStream.end();
     await srv.done;
 
-    assert.strictEqual(mcpResponses.length, 2, 'Both async MCP cloud responses must flush before server closes');
-    const mcpStatusPayload = JSON.parse(mcpResponses[0].result.content[0].text);
-    const mcpPushPayload = JSON.parse(mcpResponses[1].result.content[0].text);
+    assert.strictEqual(mcpResponses.length, 4, 'All async MCP cloud responses must flush before server closes');
+    const mcpStatusPayload = JSON.parse(mcpResponses.find((r) => r.id === 1).result.content[0].text);
+    const mcpPushPayload = JSON.parse(mcpResponses.find((r) => r.id === 2).result.content[0].text);
     assert.strictEqual(mcpStatusPayload.syncState, 'in-sync');
     assert.strictEqual(mcpPushPayload.revision, 2);
+    const mcpBySwitch = mcpResponses.find((r) => r.id === 3);
+    assert.ok(mcpBySwitch.result.isError, 'branch_switch without confirm must be rejected');
+    assert.ok(/confirm: true/.test(mcpBySwitch.result.content[0].text));
+    const mcpByList = mcpResponses.find((r) => r.id === 4);
+    assert.ok(mcpByList.result.isError, 'branch_list must reject non-github-vault providers');
+    assert.ok(/github-vault/.test(mcpByList.result.content[0].text));
 
     const unlinkRes = unlinkCloudSync(cliDir);
     assert.strictEqual(unlinkRes.ok, true);
     assert.strictEqual(loadConfig(cliDir).online.provider, null);
+
+    // ------------------------------------------------------------------
+    // 8. push/pull diff (records, shared config, custom files) and selective resolution
+    // ------------------------------------------------------------------
+    console.log('[8] Testing cloud diff and local/remote selective push/pull resolution');
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+    const diffVault = makeTempDir('acm-diff-vault-');
+    const diffX = makeTempDir('acm-diff-x-');
+    const diffY = makeTempDir('acm-diff-y-');
+    tempRoots.push(diffVault, diffX, diffY);
+    setupSqliteProject(diffX);
+    setupSqliteProject(diffY);
+    const teamRule = path.join('.agents', 'rules', 'team.md');
+    fs.mkdirSync(path.join(diffX, '.agents', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(diffX, teamRule), '# Team\n- rule A\n- rule B\n', 'utf-8');
+    for (const dir of [diffX, diffY]) {
+      await setupCloudSync(dir, {
+        provider: 'local-folder',
+        folderPath: diffVault,
+        projectId: 'diff-proj',
+        includeCustomConfig: true,
+      });
+    }
+
+    const dxStore = createMemoryStore(diffX);
+    const sharedTask = dxStore.upsertTask({ title: 'Shared diff task', status: 'todo', purpose: 'base' });
+    dxStore.close();
+    await pushCloudSync(diffX);
+    await pullCloudSync(diffY, { noBackup: true });
+    assert.strictEqual(
+      fs.readFileSync(path.join(diffY, teamRule), 'utf-8').replace(/\r\n/g, '\n'),
+      '# Team\n- rule A\n- rule B\n'
+    );
+
+    // X changes status + retention and pushes; Y later edits the same task purpose and the rule file.
+    await tick();
+    const dxStore2 = createMemoryStore(diffX);
+    dxStore2.upsertTask({ uid: sharedTask.uid, status: 'in_progress' });
+    dxStore2.close();
+    const xCfg = loadConfig(diffX);
+    saveConfig(diffX, { ...xCfg, retention: { ...xCfg.retention, doneTaskFtsDays: 30 } });
+    await pushCloudSync(diffX);
+    await tick();
+    const dyStore = createMemoryStore(diffY);
+    dyStore.upsertTask({ uid: sharedTask.uid, purpose: 'Y edit' });
+    dyStore.close();
+    fs.writeFileSync(path.join(diffY, teamRule), '# Team\n- rule A (Y)\n- rule B\n', 'utf-8');
+
+    const yDiff = await diffCloudSync(diffY, { direction: 'pull' });
+    assert.strictEqual(yDiff.remoteExists, true);
+    assert.strictEqual(yDiff.diff.records.conflicts.length, 1);
+    const taskConflict = yDiff.diff.records.conflicts[0];
+    assert.strictEqual(taskConflict.code, sharedTask.code);
+    assert.strictEqual(taskConflict.newer, 'local', 'Y edited later');
+    assert.deepStrictEqual(taskConflict.fields.map((f) => f.field).sort(), ['purpose', 'status']);
+    assert.ok(yDiff.diff.config.some((c) => c.path === 'retention'));
+    assert.strictEqual(yDiff.diff.files.changed.length, 1);
+    const ruleDiff = yDiff.diff.files.changed[0];
+    assert.strictEqual(ruleDiff.path, '.agents/rules/team.md');
+    assert.deepStrictEqual(
+      ruleDiff.hunks.map((h) => `${h.side}:${h.text}`),
+      ['local:- rule A (Y)', 'remote:- rule A']
+    );
+    assert.ok(yDiff.choiceItems.every((item) => item.defaultSide === 'remote'), 'pull recommends remote');
+    const pushDiffY = await diffCloudSync(diffY, { direction: 'push' });
+    assert.ok(pushDiffY.choiceItems.every((item) => item.defaultSide === 'local'), 'push recommends local');
+    await assert.rejects(
+      () => diffCloudSync(diffY, { direction: 'sideways' }),
+      (err) => err && err.code === 'INVALID_DIRECTION'
+    );
+
+    // Dry-run pull reports the diff and changes nothing.
+    const yPullDry = await pullCloudSync(diffY, { dryRun: true, prefer: 'remote' });
+    assert.strictEqual(yPullDry.diff.records.conflicts.length, 1);
+    assert.strictEqual(yPullDry.choices.records, 1);
+    assert.strictEqual(createMemoryStore(diffY).getTask(sharedTask.code).purpose, 'Y edit');
+
+    await assert.rejects(
+      () => pullCloudSync(diffY, { prefer: 'sometimes' }),
+      (err) => err && err.code === 'INVALID_PREFER'
+    );
+
+    // Pull with per-item choices: remote task (older), local retention, local rule file.
+    const yRetentionBefore = loadConfig(diffY).retention.doneTaskFtsDays;
+    const yPull = await pullCloudSync(diffY, {
+      noBackup: true,
+      choices: {
+        [sharedTask.code]: 'remote',
+        'config:retention': 'local',
+        'file:.agents/rules/team.md': 'local',
+      },
+    });
+    assert.strictEqual(yPull.choices.records, 1);
+    assert.deepStrictEqual(yPull.choices.configKeptLocal, ['retention']);
+    assert.deepStrictEqual(yPull.choices.filesKeptLocal, ['.agents/rules/team.md']);
+    const yTaskStore = createMemoryStore(diffY);
+    const yTask = yTaskStore.getTask(sharedTask.code);
+    yTaskStore.close();
+    assert.strictEqual(yTask.status, 'in_progress', 'remote version adopted');
+    assert.strictEqual(yTask.purpose, 'base', 'local edit discarded by choice');
+    assert.ok(
+      Date.parse(yTask.updatedAt) > Date.parse(taskConflict.localUpdatedAt),
+      'choosing the older side bumps updatedAt so the choice survives later LWW merges'
+    );
+    assert.strictEqual(loadConfig(diffY).retention.doneTaskFtsDays, yRetentionBefore, 'retention kept local');
+    assert.ok(fs.readFileSync(path.join(diffY, teamRule), 'utf-8').includes('rule A (Y)'), 'rule file kept local');
+
+    // Push from Y preferring local: the rule file goes up; X then sees identical records.
+    const yPush = await pushCloudSync(diffY, { prefer: 'local' });
+    assert.ok(yPush.diff && yPush.diff.filesChanged === 1);
+    const xDiff = await diffCloudSync(diffX, { direction: 'pull' });
+    assert.strictEqual(xDiff.diff.records.conflicts.length, 0, 'records converged');
+    assert.strictEqual(xDiff.diff.files.changed[0].path, '.agents/rules/team.md');
+
+    // X pushes its retention (config push default = local) while adopting Y's rule file from the remote.
+    const xPush = await pushCloudSync(diffX, { choices: { 'file:.agents/rules/team.md': 'remote' } });
+    assert.deepStrictEqual(xPush.choices.filesAdopted, ['.agents/rules/team.md']);
+    assert.ok(fs.readFileSync(path.join(diffX, teamRule), 'utf-8').includes('rule A (Y)'), 'remote file written locally');
+
+    // Push choosing the remote config value adopts it locally too.
+    const yPush2 = await pushCloudSync(diffY, { choices: { 'config:retention': 'remote' } });
+    assert.deepStrictEqual(yPush2.choices.configAdopted, ['retention']);
+    assert.strictEqual(loadConfig(diffY).retention.doneTaskFtsDays, 30);
+
+    // Remote-only custom file on push: dropped by default, kept when the remote side is chosen.
+    const vaultProvider = new LocalFolderProvider({ folderPath: diffVault });
+    const { readCustomConfigEntries } = require('../scripts/acm/cloud/bundle-engine.cjs');
+    const remoteFiles = async () =>
+      readCustomConfigEntries((await vaultProvider.readProject('diff-proj')).filesMap['custom-config.zip']);
+    fs.unlinkSync(path.join(diffY, teamRule));
+    fs.writeFileSync(path.join(diffY, '.agents', 'rules', 'other.md'), '# other\n', 'utf-8');
+    const keepPush = await pushCloudSync(diffY, { choices: { 'file:.agents/rules/team.md': 'remote' } });
+    assert.deepStrictEqual(keepPush.choices.remoteFilesKept, ['.agents/rules/team.md']);
+    assert.ok((await remoteFiles()).has('.agents/rules/team.md'), 'remote-only file kept by choice');
+    assert.ok(!fs.existsSync(path.join(diffY, teamRule)), 'keeping a remote-only file does not write it locally');
+    await pushCloudSync(diffY);
+    assert.ok(!(await remoteFiles()).has('.agents/rules/team.md'), 'remote-only file dropped by default on push');
+
+    // Changed file on push with the remote side chosen: remote content uploaded and written locally.
+    fs.writeFileSync(path.join(diffX, '.agents', 'rules', 'other.md'), '# other from X\n', 'utf-8');
+    await pullCloudSync(diffX, { noBackup: true, choices: { 'file:.agents/rules/other.md': 'local' } });
+    await pushCloudSync(diffX, { prefer: 'local' });
+    fs.writeFileSync(path.join(diffY, '.agents', 'rules', 'other.md'), '# other from Y again\n', 'utf-8');
+    const adoptPush = await pushCloudSync(diffY, { choices: { 'file:.agents/rules/other.md': 'remote' } });
+    assert.deepStrictEqual(adoptPush.choices.filesAdopted, ['.agents/rules/other.md']);
+    assert.strictEqual(
+      fs.readFileSync(path.join(diffY, '.agents', 'rules', 'other.md'), 'utf-8').replace(/\r\n/g, '\n'),
+      '# other from X\n'
+    );
+    assert.strictEqual(
+      (await remoteFiles()).get('.agents/rules/other.md').toString('utf-8').replace(/\r\n/g, '\n'),
+      '# other from X\n'
+    );
+
+    // CLI: `acm cloud diff --json` and non-interactive push with --prefer never prompts.
+    const cliDiff = spawnSync(process.execPath, [BIN_PATH, 'cloud', 'diff', '--direction=pull', '--json'], {
+      cwd: diffX,
+      encoding: 'utf-8',
+      shell: false,
+    });
+    assert.strictEqual(cliDiff.status, 0, `CLI diff failed: ${cliDiff.stderr || cliDiff.stdout}`);
+    assert.strictEqual(JSON.parse(cliDiff.stdout).direction, 'pull');
+    const cliDiffText = spawnSync(process.execPath, [BIN_PATH, 'cloud', 'diff', '--lang=en'], {
+      cwd: diffX,
+      encoding: 'utf-8',
+      shell: false,
+    });
+    assert.strictEqual(cliDiffText.status, 0, `CLI diff text failed: ${cliDiffText.stderr || cliDiffText.stdout}`);
+    assert.ok(cliDiffText.stdout.includes('[Cloud Diff]'));
 
     // ------------------------------------------------------------------
     // 5. Task parentUid & groupName LWW merge & cross-mode alignment

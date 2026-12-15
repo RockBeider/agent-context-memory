@@ -1144,8 +1144,10 @@ Subcommands:
   list                List projects stored in the remote online vault/folder
   push                Merge remote updates and upload DB/MD memory, config, and optional custom settings
   pull                Download remote snapshot, create pre-pull backup, and merge/replace locally
+  diff                Compare local vs. remote (records, shared config, custom files) without changing anything
   unlink              Disconnect online sync from the current project
   logout              Remove locally saved online credentials (~/.acm/credentials.json, --provider=<name> for one)
+  branch <action>     (github-vault) Manage vault branches as profiles: list | create | switch | reset | delete
 
 Setup Options:
   --provider=<name>         Provider: github-vault, google-drive, or local-folder
@@ -1171,6 +1173,37 @@ Push / Pull Options:
   --apply-root-rules          (pull) Allow overwriting Git-tracked root rule files (AGENTS.md, etc.)
   --no-backup                 (pull) Skip creating .acm-backup-cloud-*.zip before applying
   --force                     (push) Force overwrite remote without pulling remote changes first
+  --prefer=<newer|local|remote>
+                              (push/pull) Resolve differing records/config/files without prompting:
+                              newer = latest edit wins for records, config/files follow the direction
+                              (push=local, pull=remote) (default); local / remote = always that side
+  --direction=<push|pull>     (diff) Comparison direction that sets the recommended side (default: push)
+
+  In an interactive terminal, push/pull (merge) first show the differences between local and remote
+  and let you pick: all local, all remote, item by item, or newer-wins. Recommended side: push=local,
+  pull=remote. Records that exist on only one side are always merged automatically.
+
+Branch (github-vault profile) Usage:
+  Profile branch names are issued automatically: <projectId>--<6-char code> (e.g. my-app-1a2b3c4d--K7M29A).
+  Omit the name for switch/delete to pick from a list in an interactive terminal.
+  acm cloud branch [list]                 List the default/current branches and this project's profiles with
+                                          each branch's slot (rev, updated, machine)
+      --all                               Show every branch, including other projects' profiles
+  acm cloud branch create                 Create a new profile (copies the current branch HEAD; name issued)
+      --from=<branch>                     Copy from another branch instead of the current one
+      --empty                             Start from an empty initial commit (no projects)
+      --switch                            Switch to the new profile right after creating it
+  acm cloud branch switch [name]          Switch like a profile: back up, then REPLACE local memory with the
+                                          branch's slot (local data is kept when the slot does not exist yet)
+      --create [--from=<b>|--empty]       Issue and create a new profile (no name), then switch to it
+      --no-backup / --apply-root-rules / --skip-custom-config   Same as pull
+  acm cloud branch reset [name]           Delete only this project's slot from the branch (history kept;
+                                          default: current branch)
+      --all                               Force-reset the whole branch to an empty initial commit
+                                          (removes every project and the branch history)
+  acm cloud branch delete [name]          Delete a branch (not the current or the repository default branch)
+  -y, --yes                               Skip the confirmation prompt (required with --non-interactive / --json)
+  --dry-run                               Preview without remote/local writes
 `,
     notConfigured: '[Error] Online sync is not configured for this project. Run `acm cloud setup` first.',
     providerRequired: '[Error] Online sync provider is required (--provider=github-vault|google-drive|local-folder).',
@@ -1236,5 +1269,78 @@ Push / Pull Options:
     gdriveClientMissing:
       '[Error] Google OAuth client ID is not configured. Set ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET or pass --client-id / --client-secret.',
     gdriveAuthTimeout: '[Error] Google authorization timed out (5 minutes). Re-run setup and complete sign-in in the browser.',
+    branchUnsupported: '[Error] Branch profiles are available only for github-vault (current provider: {{provider}}).',
+    branchNameRequired: '[Error] Specify the target branch. Check names with `acm cloud branch list`, or run without a name in an interactive terminal to pick from the list.',
+    branchNameAutoOnly: '[Error] Profile branch names are issued automatically and cannot be specified: "{{branch}}". Run `acm cloud branch create` (or `switch --create`) without a name.',
+    branchNameIssueFailed: '[Error] Could not issue a new profile name for project "{{projectId}}" (repeated name collisions). Try again shortly.',
+    branchPickPrompt: 'Pick the target vault branch',
+    branchNewProfileLabel: 'a new profile (name issued automatically)',
+    branchPickNone: '[Cloud] There is no vault branch to pick.',
+    branchListHidden: '  ({{hidden}} other-project branches hidden; use --all to show every branch)',
+    branchInvalidName: '[Error] Invalid branch name: "{{branch}}". Use letters, digits, ".", "_", "-" only (must start with a letter or digit, no "/").',
+    branchNotFound: '[Error] Vault branch "{{branch}}" does not exist in {{repo}}. Create a new profile with `acm cloud branch create` (no name).',
+    branchExists: '[Error] Vault branch "{{branch}}" already exists.',
+    branchIsDefault: '[Error] "{{branch}}" is the repository default branch and cannot be deleted.',
+    branchDeleteCurrent: '[Error] "{{branch}}" is the branch this workspace currently uses. Switch to another branch first.',
+    branchListEmpty: '[Cloud] No branches found in the vault repository.',
+    branchListHeader: '[Cloud] Vault branches in {{repo}} ({{count}}, project={{projectId}}):',
+    branchListNoSlot: 'no slot',
+    branchCreated: '[Cloud] Created vault branch "{{branch}}" ({{source}}).',
+    branchCreateDryRun: '[Dry-Run] Would create vault branch "{{branch}}" ({{source}}).',
+    branchSourceEmpty: 'empty',
+    branchSourceFrom: 'from {{from}}',
+    branchAlreadyCurrent: '[Cloud] Already using vault branch "{{branch}}".',
+    branchSwitchedReplaced: '[Cloud] Switched to vault branch "{{branch}}" (from {{previous}}): local memory replaced with rev {{revision}} ({{pulled}} records, backup={{backup}}).',
+    branchSwitchedKept: '[Cloud] Switched to vault branch "{{branch}}" (from {{previous}}): no slot for this project yet, local memory kept. Run `acm cloud push` to upload it.',
+    branchSwitchDryRun: '[Dry-Run] Would switch to vault branch "{{branch}}" (from {{previous}}): {{effect}}',
+    branchSwitchDryRunReplace: 'local memory would be replaced with rev {{revision}} ({{pulled}} records).',
+    branchSwitchDryRunKeep: 'no slot for this project, local memory would be kept.',
+    branchResetProjectDone: '[Cloud] Removed project slot "{{projectId}}" from vault branch "{{branch}}" ({{files}} files).',
+    branchResetProjectNoop: '[Cloud] Vault branch "{{branch}}" has no slot for project "{{projectId}}". Nothing to reset.',
+    branchResetAllDone: '[Cloud] Reset vault branch "{{branch}}" to an empty initial commit (removed projects: {{projects}}).',
+    branchResetDryRun: '[Dry-Run] Would reset vault branch "{{branch}}" (scope={{scope}}, files={{files}}, projects={{projects}}).',
+    branchResetLocalHint: '[Info] Local memory was not changed. Run `acm cloud push` to upload it again.',
+    branchDeleted: '[Cloud] Deleted vault branch "{{branch}}".',
+    branchDeleteDryRun: '[Dry-Run] Would delete vault branch "{{branch}}".',
+    branchConfirmSwitch: 'Switch to vault branch "{{branch}}"? If the branch has this project\'s slot, local memory will be REPLACED with it (a pre-pull backup is created unless --no-backup).',
+    branchConfirmResetProject: 'Delete project slot "{{projectId}}" from vault branch "{{branch}}"? (Local memory is not changed.)',
+    branchConfirmResetAll: 'Force-reset the WHOLE vault branch "{{branch}}" to empty? Every project and the branch history will be removed.',
+    branchConfirmDelete: 'Delete vault branch "{{branch}}"? Its history will be removed from GitHub.',
+    branchConfirmRequired: '[Error] This branch operation changes data. Re-run with --yes (-y) to confirm, or --dry-run to preview.',
+    branchCancelled: '[Cloud] Branch operation cancelled.',
+    branchUnknownAction: '[Error] Unknown branch action: "{{action}}". Use list, create, switch, reset, or delete.',
+    invalidDirection: '[Error] Invalid diff direction: "{{direction}}". Use push or pull.',
+    diffHeader: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}}, updated {{remoteUpdatedAt}}, machine {{remoteMachine}})',
+    diffHeaderShort: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}})',
+    diffFlowPush: 'local -> remote',
+    diffFlowPull: 'remote -> local',
+    diffNoRemote: '[Cloud Diff] The remote has no slot for this project yet. Push uploads local content as-is.',
+    diffNone: '[Cloud Diff] Local and remote content are identical.',
+    diffRecordsSummary: '  Records: {{conflicts}} differ / {{localOnly}} local-only / {{remoteOnly}} remote-only / {{identical}} identical (one-sided records are merged automatically)',
+    diffRecordLine: '  - [{{kind}}] {{code}} "{{title}}" | local {{localTime}} | remote {{remoteTime}} | newer: {{newer}}',
+    diffNewerSame: 'same time',
+    diffSideLocal: 'Local',
+    diffSideRemote: 'Remote',
+    diffConfigHeader: '  Shared config differences ({{count}}):',
+    diffFilesSummary: '  Custom config files: {{changed}} changed / {{localOnly}} local-only / {{remoteOnly}} remote-only',
+    diffFileLine: '  - {{path}} (local {{localSize}} / remote {{remoteSize}}, local-only lines {{localLines}} / remote-only lines {{remoteLines}})',
+    diffFileBinary: '  - {{path}} (binary, local {{localSize}} / remote {{remoteSize}})',
+    diffFileLocalOnly: '  - {{path}} (local only: {{effect}})',
+    diffEffectUpload: 'uploaded',
+    diffEffectKeepLocal: 'kept locally',
+    diffFileRemoteOnlyPush: '  - {{path}} (remote only: choose Local to remove it from the remote, Remote to keep it)',
+    diffFileRemoteOnlyPull: '  - {{path}} (remote only: added locally)',
+    diffMore: '      ... {{count}} more line(s)',
+    diffPromptBulk: 'How should the {{count}} differing item(s) be resolved? ({{direction}} recommends {{recommended}})',
+    diffBulkLocal: 'Use the local version for all',
+    diffBulkRemote: 'Use the remote version for all',
+    diffBulkEach: 'Choose item by item',
+    diffBulkNewer: 'Newer wins (records by edit time; config/files: push=local, pull=remote)',
+    diffBulkCancel: 'Cancel',
+    diffRecommendedHint: 'recommended',
+    diffPromptItem: '[{{index}}/{{total}}] {{label}}: which version should be used?',
+    diffCancelled: '[Cloud] Cancelled. Nothing was changed.',
+    pushChoicesSummary: '[Cloud Choices] records resolved by choice={{records}}, remote config adopted={{config}}, remote files adopted/kept={{files}}',
+    pullChoicesSummary: '[Cloud Choices] records resolved by choice={{records}}, config kept local={{config}}, files kept local={{files}}',
   },
 };
