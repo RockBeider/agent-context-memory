@@ -41,7 +41,8 @@
   <a href="#cli-reference">CLI 레퍼런스</a> &bull;
   <a href="#why-acm">장점 비교</a> &bull;
   <a href="#structure">폴더 구조</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a>
+  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a> &bull;
+  <a href="https://rockbeider.github.io/agent-context-memory/terms/">서비스 약관</a>
 </p>
 
 <br/>
