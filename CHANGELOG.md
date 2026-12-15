@@ -7,6 +7,10 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+### Added
+
+- **ACM token overhead measurement** (`acm stats --tokens`): reads Claude Code session logs (`~/.claude/projects/<encoded cwd>/*.jsonl`) and reports what share of each session's weighted token cost goes to ACM, by category (fixed instructions, governance reads, task CLI, `commit`, other ACM CLI, MCP), by command, by session length, and by session. Context growth between API calls is split by character share and charged for its cache write and every cache re-read until the next compaction; default weights are input 1, cache write 2, cache read 0.1, output 5 (`--weights`). `--since` / `--until` / `--last` / `--session` select sessions for before-and-after comparisons, and `--json` prints every session. It only reads logs, so it also works where ACM is not installed.
+
 ### Changed
 
 - **Smaller governance read per session**: the entry pointer (`AGENTS.md`, `CLAUDE.md`, and others) now tells agents to read only the top marker block of `.agents/acm/ACM_GOVERNANCE.md` (at most 12 lines) instead of the whole file, and the Canonical Spec below it only when distilling patterns, recording ADRs, archiving without Git, or running multi-agent work. The marker block keeps only working rules, drops the Activation Guard it repeated from the pointer, and adds a CLI quick reference (`task list/show/add/update`, `search`, `commit`). The default English block is about 2.5KB, down from the 18.4KB full file. The MCP `initialize` instructions say the same.

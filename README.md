@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 18/18 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 19/19 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -1044,6 +1044,12 @@ npx agent-context-memory mirror purge [projectId] --yes
 # View store counts, external DB path, globalStore counts, schema version, and retention policy
 npx agent-context-memory stats --json
 
+# Measure ACM token overhead from Claude Code session logs (read-only; no ACM install needed)
+npx agent-context-memory stats --tokens                          # all sessions of the current project
+npx agent-context-memory stats --tokens --since=2026-12-15T22:22 # only sessions started after a change
+npx agent-context-memory stats --tokens --until=2026-12-15 --last=10 --top=20 --json
+npx agent-context-memory stats --tokens --session=<id|prefix|path.jsonl> --weights=1,2,0.1,5
+
 # Migrate storage backends or export/import snapshots
 npx agent-context-memory migrate --to=sqlite --dry-run
 npx agent-context-memory migrate --to=markdown
@@ -1067,6 +1073,11 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 > **Recommended team workflow**:
 > - Before starting work (after `acm pull`): `npx agent-context-memory sync --pull` to pull teammates' latest patterns and ADRs
 > - After committing/pushing code: `npx agent-context-memory sync --push` to share completed tasks and newly distilled patterns/ADRs
+
+> [!TIP]
+> **How `stats --tokens` measures ACM overhead.** It reads Claude Code session logs in `~/.claude/projects/<cwd with non-alphanumerics replaced by ->/*.jsonl` (honoring `CLAUDE_CONFIG_DIR`; override with `--sessions-dir`), skipping subagent logs. For each API call it takes the context size (input + cache write + cache read tokens), splits the growth since the previous call across what was added in between (the previous reply, tool calls and results, user input, injected instructions) by character share, and charges each part one cache write plus one cache read for every later call until the next compaction. Output tokens that generated an ACM tool call are charged at the output weight. The result is shown as a share of the session's actual weighted cost (default weights: input 1, cache write 2, cache read 0.1, output 5), by category (fixed instructions, governance reads, task CLI, `commit`, other ACM CLI, MCP), by command, by session length (1-10, 11-50, 51-100, 101+ calls), and by session. Compare releases or rule changes with `--since` / `--until`.
+>
+> Limits: the entry pointer and the ACM MCP server instructions are estimated from each session's tokens-per-character ratio, content placed directly in the system prompt (such as loaded tool schemas) is not measured, and in a repository that develops ACM itself, ACM commands run for development are counted as overhead too.
 
 </details>
 
@@ -1148,6 +1159,7 @@ ACM does **not** inject `acm:*` scripts into your project's `package.json`. Inst
 
 ```bash
 acm stats                   # Store counts, external DB path, globalStore & retention policy
+acm stats --tokens          # ACM token overhead share from Claude Code session logs
 acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
 acm search "query" --all-projects  # Daemonless cross-project search
@@ -1226,6 +1238,7 @@ agent-context-memory/
 │   ├── agent-profiles.cjs      # Agent profile auto-detection & entry rule file targeting
 │   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
+│   ├── token-stats.cjs         # Session-log token overhead analyzer (`acm stats --tokens`)
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
@@ -1236,7 +1249,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
-├── tests/                      # 18 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
+├── tests/                      # 19 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

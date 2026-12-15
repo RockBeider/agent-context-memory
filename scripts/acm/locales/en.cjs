@@ -54,6 +54,7 @@ Commands:
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
   stats [--json]              Display memory store counts, DB size, and active retention policy
+  stats --tokens [options]    Measure ACM token overhead from Claude Code session logs
   view [options]              Inspect local memory in terminal text or interactive TUI (-i)
   ui [options]                Open one-shot local loopback browser viewer (http://127.0.0.1:43821)
   mcp [--print-config]        Start zero-dependency stdio MCP server (or print client JSON config)
@@ -772,6 +773,7 @@ Commands:
   compact [--dry-run] [--days=N]                     Archive aged done tasks, prune sync_log, and vacuum DB
   config [show|get|set]                              Inspect or update .agents/acm/config.json settings
   stats [--json]                                     Show DB counts, size, and retention settings
+  stats --tokens [--since=..] [--last=N] [--json]    Measure ACM token overhead from Claude Code session logs
 
 Common options:
   --json                 Output machine-readable JSON
@@ -987,9 +989,22 @@ Subcommands:
 `,
     statsHelp: `
 Usage: acm stats [options]
+       acm stats --tokens [token options]
 
 Options:
   --json                 Output machine-readable JSON
+
+Token options (--tokens):
+  Reads Claude Code session logs (~/.claude/projects/<encoded cwd>/*.jsonl, CLAUDE_CONFIG_DIR honored),
+  splits the context growth between API calls by character share into ACM categories and commands,
+  and reports their weighted cost share including cache re-reads until compaction.
+  --sessions-dir=<dir>   Session log directory (default: the current project's directory)
+  --session=<id|path>    Analyze one session (id, id prefix, or .jsonl path)
+  --since=<date>         Only sessions started at or after this date/time (YYYY-MM-DD or ISO)
+  --until=<date>         Only sessions started at or before this date/time (a date includes the whole day)
+  --last=<N>             Only the N most recent sessions (after other filters)
+  --top=<N>              Number of commands to list (default: 10)
+  --weights=<i,cw,cr,o>  Weights for input, cache write, cache read, output (default: 1,2,0.1,5)
 `,
     invalidIntFlag: '[Error] Invalid value for {{flag}}: "{{value}}". Expected an integer >= -1.',
     compactSkipped: '[Compact] Skipped in "{{provider}}" storage mode.',
@@ -1022,6 +1037,31 @@ Options:
     statsAdrs: '  ADRs     : total={{total}} | sync_log={{syncLogs}}',
     statsGlobal: '  Global   : total={{total}}, active={{active}} ({{path}})',
     statsRetention: '  Retention: doneTaskFtsDays={{doneTaskFtsDays}}, doneTaskProjectionLimit={{doneTaskProjectionLimit}}, syncLogMaxRows={{syncLogMaxRows}}',
+    tokenStatsHeader: '[ACM Token Overhead] sessions={{sessions}} calls={{calls}} weightedCost={{cost}} (weights input {{wi}} / cache write {{wcw}} / cache read {{wcr}} / output {{wo}})',
+    tokenStatsDir: '  Logs      : {{dir}}',
+    tokenStatsFilter: '  Filter    : {{filter}}',
+    tokenStatsAcmTotal: '  ACM total : {{ratio}} of weighted cost ({{cost}})',
+    tokenStatsCategoryHeader: '  By category:',
+    tokenStatsCategoryRow: '    {{label}}{{ratio}} count={{count}} tokens={{tokens}}',
+    tokenStatsCommandHeader: '  Top {{top}} commands:',
+    tokenStatsCommandRow: '    {{key}}{{category}}{{ratio}} count={{count}} tokens={{tokens}}',
+    tokenStatsBucketHeader: '  By session length (calls):',
+    tokenStatsBucketRow: '    {{bucket}} sessions={{sessions}} ACM={{ratio}} (min {{min}} / max {{max}})',
+    tokenStatsSessionHeader: '  Sessions:',
+    tokenStatsSessionTruncated: '    (showing the latest {{shown}} of {{total}}; use --json for all)',
+    tokenStatsSessionRow: '    {{started}}  {{id}}  calls={{calls}} compactions={{compactions}} ACM={{ratio}}',
+    tokenStatsNote: '  Note: fixed instructions (entry pointer, MCP server instructions) are estimated with each session\'s tokens-per-character ratio; content placed directly in the system prompt, such as loaded tool schemas, is not measured.',
+    tokenStatsEmpty: '[ACM Token Overhead] No session logs to analyze: {{dir}}',
+    tokenStatsDirMissing: '[Error] Claude Code session log directory not found: {{dir}} (set it with --sessions-dir)',
+    tokenStatsInvalidWeights: '[Error] Invalid --weights value: "{{value}}". Expected four non-negative numbers: input,cacheWrite,cacheRead,output (e.g. 1,2,0.1,5).',
+    tokenStatsInvalidDate: '[Error] Invalid date: "{{value}}". Use YYYY-MM-DD or an ISO date-time.',
+    tokenStatsInvalidInt: '[Error] Invalid value for {{flag}}: "{{value}}". Expected an integer >= 1.',
+    tokenStatsCatInstructions: 'Fixed instructions',
+    tokenStatsCatGovernance: 'Governance reads',
+    tokenStatsCatTaskCli: 'Task CLI',
+    tokenStatsCatCommit: 'Commit',
+    tokenStatsCatCliOther: 'Other ACM CLI',
+    tokenStatsCatMcp: 'MCP',
     mirrorStatusHeader: '[Shadow Mirror] projectId={{projectId}} enabled={{enabled}} autoScrub={{autoScrub}}',
     mirrorStatusMissing: '(No shadow mirror snapshot created yet for this project.)',
     mirrorListHeader: '[Shadow Mirrors] ({{dir}}) - {{count}} project(s):',

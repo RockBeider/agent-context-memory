@@ -64,6 +64,7 @@ const RUNTIME_RELATIVE_FILES = [
   'backup-git.cjs',
   'uninstall-template.cjs',
   'acm-db-cli.cjs',
+  'token-stats.cjs',
   'mcp-server.cjs',
   'ide-plugin-sync.cjs',
   'cli-viewer.cjs',

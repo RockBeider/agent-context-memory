@@ -54,6 +54,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력
+  stats --tokens [옵션]   Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정
   view [옵션]             터미널 텍스트 또는 대화형 TUI(-i)로 로컬 메모리 조회
   ui [옵션]               원샷 로컬 루프백 브라우저 뷰어 실행 (http://127.0.0.1:43821)
   mcp [--print-config]    순수 stdio MCP 서버 실행 (또는 클라이언트 JSON 설정 출력)
@@ -772,6 +773,7 @@ ACM 메모리 DB CLI
   compact [--dry-run] [--days=N]                     오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
   config [show|get|set]                              .agents/acm/config.json 설정 조회 및 변경
   stats [--json]                                     DB 건수, 용량 및 보존 설정 현황 출력
+  stats --tokens [--since=..] [--last=N] [--json]    Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정
 
 공통 옵션:
   --json                 JSON 형식으로 출력
@@ -987,9 +989,22 @@ ACM 메모리 DB CLI
 `,
     statsHelp: `
 사용법: acm stats [옵션]
+        acm stats --tokens [토큰 옵션]
 
 옵션:
   --json                 JSON 형식으로 출력
+
+토큰 옵션 (--tokens):
+  Claude Code 세션 기록(~/.claude/projects/<인코딩된 cwd>/*.jsonl, CLAUDE_CONFIG_DIR 반영)을 읽어
+  API 호출 간 컨텍스트 증가분을 문자 비율로 ACM 범주와 명령별로 나누고,
+  컴팩션 전까지의 캐시 재읽기를 포함한 가중 비용 비율을 보고합니다.
+  --sessions-dir=<dir>   세션 기록 디렉터리 (기본값: 현재 프로젝트의 디렉터리)
+  --session=<id|경로>    세션 하나만 분석 (id, id 접두어 또는 .jsonl 경로)
+  --since=<날짜>         이 시각 이후 시작한 세션만 (YYYY-MM-DD 또는 ISO)
+  --until=<날짜>         이 시각 이전 시작한 세션만 (날짜만 주면 그날 전체 포함)
+  --last=<N>             (다른 필터 적용 후) 최근 N개 세션만
+  --top=<N>              표시할 명령 수 (기본값: 10)
+  --weights=<i,cw,cr,o>  입력·캐시쓰기·캐시읽기·출력 가중치 (기본값: 1,2,0.1,5)
 `,
     invalidIntFlag: '[오류] {{flag}} 옵션 값이 올바르지 않습니다: "{{value}}". -1 이상의 정수를 입력하십시오.',
     compactSkipped: '[정리 건너뜀] "{{provider}}" 저장소 모드에서는 DB 정리가 생략됩니다.',
@@ -1022,6 +1037,31 @@ ACM 메모리 DB CLI
     statsAdrs: '  ADR      : 전체={{total}} | sync_log={{syncLogs}}',
     statsGlobal: '  전역패턴 : 전체={{total}}, 활성={{active}} ({{path}})',
     statsRetention: '  보존정책 : doneTaskFtsDays={{doneTaskFtsDays}}, doneTaskProjectionLimit={{doneTaskProjectionLimit}}, syncLogMaxRows={{syncLogMaxRows}}',
+    tokenStatsHeader: '[ACM 토큰 오버헤드] 세션={{sessions}} 호출={{calls}} 가중비용={{cost}} (가중치 입력 {{wi}} / 캐시쓰기 {{wcw}} / 캐시읽기 {{wcr}} / 출력 {{wo}})',
+    tokenStatsDir: '  기록 위치 : {{dir}}',
+    tokenStatsFilter: '  필터      : {{filter}}',
+    tokenStatsAcmTotal: '  ACM 합계  : 가중비용의 {{ratio}} ({{cost}})',
+    tokenStatsCategoryHeader: '  범주별:',
+    tokenStatsCategoryRow: '    {{label}}{{ratio}} 횟수={{count}} 토큰={{tokens}}',
+    tokenStatsCommandHeader: '  명령별 상위 {{top}}개:',
+    tokenStatsCommandRow: '    {{key}}{{category}}{{ratio}} 횟수={{count}} 토큰={{tokens}}',
+    tokenStatsBucketHeader: '  세션 길이별(호출 수):',
+    tokenStatsBucketRow: '    {{bucket}} 세션={{sessions}} ACM={{ratio}} (최소 {{min}} / 최대 {{max}})',
+    tokenStatsSessionHeader: '  세션별:',
+    tokenStatsSessionTruncated: '    (전체 {{total}}개 중 최근 {{shown}}개 표시, 전체는 --json)',
+    tokenStatsSessionRow: '    {{started}}  {{id}}  호출={{calls}} 컴팩션={{compactions}} ACM={{ratio}}',
+    tokenStatsNote: '  참고: 고정 지시문(진입 포인터, MCP 서버 지시문)은 세션별 토큰/문자 비율로 환산한 추정치이며, 시스템 프롬프트에 직접 들어가는 내용(로드된 도구 스키마 등)은 측정하지 않습니다.',
+    tokenStatsEmpty: '[ACM 토큰 오버헤드] 분석할 세션 기록이 없습니다: {{dir}}',
+    tokenStatsDirMissing: '[오류] Claude Code 세션 기록 디렉터리를 찾을 수 없습니다: {{dir}} (--sessions-dir로 지정하십시오)',
+    tokenStatsInvalidWeights: '[오류] --weights 값이 올바르지 않습니다: "{{value}}". 입력,캐시쓰기,캐시읽기,출력 순서의 0 이상 숫자 4개를 입력하십시오 (예: 1,2,0.1,5).',
+    tokenStatsInvalidDate: '[오류] 날짜 형식이 올바르지 않습니다: "{{value}}". YYYY-MM-DD 또는 ISO 날짜·시각을 입력하십시오.',
+    tokenStatsInvalidInt: '[오류] {{flag}} 옵션 값이 올바르지 않습니다: "{{value}}". 1 이상의 정수를 입력하십시오.',
+    tokenStatsCatInstructions: '고정 지시문',
+    tokenStatsCatGovernance: '거버넌스 읽기',
+    tokenStatsCatTaskCli: '태스크 CLI',
+    tokenStatsCatCommit: 'commit',
+    tokenStatsCatCliOther: '기타 ACM CLI',
+    tokenStatsCatMcp: 'MCP',
     mirrorStatusHeader: '[섀도 미러] projectId={{projectId}} enabled={{enabled}} autoScrub={{autoScrub}}',
     mirrorStatusMissing: '(이 프로젝트에 아직 생성된 섀도 미러 스냅샷이 없습니다.)',
     mirrorListHeader: '[섀도 미러 목록] ({{dir}}) - 총 {{count}}개 프로젝트:',

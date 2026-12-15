@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 18/18 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 19/19 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -1044,6 +1044,12 @@ npx agent-context-memory mirror purge [projectId] --yes
 # 저장소 레코드 수, 외부 DB 경로, 전역 스토어 현황, 스키마 버전 및 보존 정책 확인
 npx agent-context-memory stats --json
 
+# Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정 (읽기 전용, ACM 설치 불필요)
+npx agent-context-memory stats --tokens                          # 현재 프로젝트의 모든 세션
+npx agent-context-memory stats --tokens --since=2026-12-15T22:22 # 변경 이후 시작한 세션만
+npx agent-context-memory stats --tokens --until=2026-12-15 --last=10 --top=20 --json
+npx agent-context-memory stats --tokens --session=<id|접두어|경로.jsonl> --weights=1,2,0.1,5
+
 # 저장소 전환 및 스냅샷 내보내기/가져오기
 npx agent-context-memory migrate --to=sqlite --dry-run
 npx agent-context-memory migrate --to=markdown
@@ -1067,6 +1073,11 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 > **팀 협업 권장 실행 시점**:
 > - 작업 시작 전 (`acm pull` 직후): `npx agent-context-memory sync --pull` (팀원의 최신 패턴·ADR 반영)
 > - 작업 커밋/푸시 직후: `npx agent-context-memory sync --push` (완료 태스크 및 새 패턴·ADR 공유)
+
+> [!TIP]
+> **`stats --tokens` 측정 방식.** `~/.claude/projects/<cwd의 영숫자 외 문자를 -로 바꾼 이름>/*.jsonl`의 Claude Code 세션 기록을 읽습니다(`CLAUDE_CONFIG_DIR` 반영, `--sessions-dir`로 변경 가능, 서브에이전트 기록 제외). API 호출마다 컨텍스트 크기(입력 + 캐시 쓰기 + 캐시 읽기 토큰)를 구하고, 직전 호출 이후 늘어난 양을 그 사이에 추가된 내용(직전 응답, 도구 호출과 결과, 사용자 입력, 주입된 지시문)의 문자 비율로 나눈 뒤, 각 부분에 캐시 쓰기 1회와 다음 컴팩션 전까지 뒤따르는 호출마다 캐시 읽기 1회를 매깁니다. ACM 도구 호출을 생성한 출력 토큰에는 출력 가중치를 매깁니다. 결과는 세션의 실측 가중 비용(기본 가중치: 입력 1, 캐시 쓰기 2, 캐시 읽기 0.1, 출력 5) 대비 비율로, 범주(고정 지시문, 거버넌스 읽기, 태스크 CLI, `commit`, 기타 ACM CLI, MCP)·명령·세션 길이(호출 1~10, 11~50, 51~100, 101+)·세션별로 보여줍니다. 릴리스나 규칙 변경 전후는 `--since` / `--until`로 나눠 비교합니다.
+>
+> 한계: 진입 포인터와 ACM MCP 서버 지시문은 세션별 토큰/문자 비율로 환산한 추정치이고, 시스템 프롬프트에 직접 들어가는 내용(로드된 도구 스키마 등)은 측정하지 않으며, ACM 자체를 개발하는 저장소에서는 개발 목적으로 실행한 ACM 명령도 오버헤드로 집계됩니다.
 
 </details>
 
@@ -1148,6 +1159,7 @@ ACM은 호스트 프로젝트의 `package.json`에 `acm:*` 스크립트를 주�
 
 ```bash
 acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어 및 보존 정책 확인
+acm stats --tokens          # Claude Code 세션 기록 기반 ACM 토큰 오버헤드 비율
 acm task list               # 현재 작업 기억 태스크 목록 확인
 acm pattern list --all-projects  # 프로젝트·전역(~/.acm/global/)·미러 패턴 통합 조회
 acm search "검색어" --all-projects  # 무데몬 전 프로젝트 통합 검색
@@ -1226,6 +1238,7 @@ agent-context-memory/
 │   ├── agent-profiles.cjs      # 에이전트 프로파일 자동 탐색 및 진입 규칙 파일 선택
 │   ├── rule-composer.cjs       # 설치 설정 기반 모듈러 거버넌스 규칙·포인터 동적 조합기
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
+│   ├── token-stats.cjs         # 세션 기록 기반 토큰 오버헤드 분석기 (`acm stats --tokens`)
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault, google-drive & local-folder 제공자
 │   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
@@ -1236,7 +1249,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
 ├── extensions/vscode/          # VS Code 확장(VSIX) 소스, 별도 빌드하며 npm 패키지에서 제외
-├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 18개 병렬 테스트 스위트
+├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 19개 병렬 테스트 스위트
 ├── README.md                   # 영문 안내서 (기본)
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스

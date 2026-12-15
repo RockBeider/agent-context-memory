@@ -87,6 +87,7 @@ const {
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
+const { runTokenStats, buildTokenReportLines } = require('./token-stats.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
@@ -129,6 +130,13 @@ const VALUE_FLAGS = new Set([
   'project-id',
   'history',
   'scope',
+  'since',
+  'until',
+  'session',
+  'sessions-dir',
+  'last',
+  'top',
+  'weights',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -2767,10 +2775,50 @@ async function handleMirrorCommand(rootDir, positionals, flags, lang, tr) {
   return 0;
 }
 
+function handleTokenStatsCommand(rootDir, flags, tr) {
+  let report;
+  try {
+    report = runTokenStats({
+      cwd: rootDir,
+      sessionsDir: flags['sessions-dir'],
+      session: flags.session,
+      last: flags.last,
+      since: flags.since,
+      until: flags.until,
+      top: flags.top,
+      weights: flags.weights,
+    });
+  } catch (err) {
+    if (err && err.code === 'SESSIONS_DIR_NOT_FOUND') {
+      emitError(flags, tr('dbCli.tokenStatsDirMissing', { dir: err.dir }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_WEIGHTS') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidWeights', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_DATE') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidDate', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_INT') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidInt', { flag: err.flag, value: err.message }));
+      return 1;
+    }
+    throw err;
+  }
+  emitOutput(flags, report, buildTokenReportLines(report, tr));
+  return 0;
+}
+
 function handleStatsCommand(rootDir, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.statsHelp'));
     return 0;
+  }
+  // 세션 기록 기반 토큰 오버헤드 측정은 ACM 저장소를 열지 않는다.
+  if (flags.tokens) {
+    return handleTokenStatsCommand(rootDir, flags, tr);
   }
 
   const cfg = loadConfig(rootDir);

@@ -7,6 +7,10 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+### 추가
+
+- **ACM 토큰 오버헤드 측정** (`acm stats --tokens`): Claude Code 세션 기록(`~/.claude/projects/<인코딩된 cwd>/*.jsonl`)을 읽어 세션별 가중 토큰 비용 중 ACM이 차지하는 비율을 범주(고정 지시문, 거버넌스 읽기, 태스크 CLI, `commit`, 기타 ACM CLI, MCP)·명령·세션 길이·세션별로 보여줍니다. API 호출 간 컨텍스트 증가분을 문자 비율로 나누고, 캐시 쓰기와 다음 컴팩션 전까지의 캐시 재읽기 비용을 매깁니다. 기본 가중치는 입력 1, 캐시 쓰기 2, 캐시 읽기 0.1, 출력 5이며 `--weights`로 바꿀 수 있습니다. `--since` / `--until` / `--last` / `--session`으로 세션을 골라 개선 전후를 비교하고, `--json`은 모든 세션을 출력합니다. 기록을 읽기만 하므로 ACM이 설치되지 않은 곳에서도 동작합니다.
+
 ### 변경
 
 - **세션마다 읽는 거버넌스 분량 축소**: 진입 포인터(`AGENTS.md`, `CLAUDE.md` 등)가 `.agents/acm/ACM_GOVERNANCE.md` 전체 대신 상단 마커 블록(최대 12줄)만 읽도록 안내하고, 블록 아래 상세 규격은 패턴 증류, ADR 기록, 비-Git 이관, 멀티 에이전트 작업 시에만 읽게 합니다. 마커 블록은 작업 규칙만 남기고 포인터와 중복되던 활성화 가드를 뺐으며, CLI 빠른 참조(`task list/show/add/update`, `search`, `commit`)를 추가했습니다. 기본 영문 블록은 약 2.5KB로, 전체 파일 18.4KB보다 작습니다. MCP `initialize` 안내도 같은 내용으로 바꿨습니다.

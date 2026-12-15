@@ -5,8 +5,8 @@
  * Zero-dependency parallel and change-scoped test runner for Agent Context Memory.
  *
  * Usage:
- *   node tests/run-tests.cjs                     # Run all 18 suites in parallel
- *   node tests/run-tests.cjs --fast              # Run fast tier suites only (13 suites)
+ *   node tests/run-tests.cjs                     # Run all 19 suites in parallel
+ *   node tests/run-tests.cjs --fast              # Run fast tier suites only (14 suites)
  *   node tests/run-tests.cjs --changed           # Run only suites affected by git status changes
  *   node tests/run-tests.cjs --serial            # Run all suites sequentially (concurrency=1)
  *   node tests/run-tests.cjs --concurrency=4     # Override worker concurrency
@@ -287,6 +287,17 @@ const SUITES = [
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/install-template.cjs',
       'scripts/acm/uninstall-template.cjs',
+    ],
+  },
+  {
+    file: 'tests/token-stats.test.cjs',
+    tier: 'fast',
+    matches: [
+      'bin/',
+      'scripts/acm/token-stats.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/i18n.cjs',
+      'scripts/acm/locales/',
     ],
   },
   {
