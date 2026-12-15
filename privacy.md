@@ -9,7 +9,7 @@ permalink: /privacy/
 
 Effective date: 2026-12-14
 
-[Home](https://rockbeider.github.io/agent-context-memory/) &bull; [Source code](https://github.com/rockbeider/agent-context-memory) &bull; [한국어 요약](#korean-summary)
+[Home](https://rockbeider.github.io/agent-context-memory/) &bull; [Terms of Service](https://rockbeider.github.io/agent-context-memory/terms/) &bull; [Source code](https://github.com/rockbeider/agent-context-memory) &bull; [한국어 요약](#korean-summary)
 
 This Privacy Policy explains what information Agent Context Memory ("ACM", "the app") accesses, how it is used and stored, and how you can control or delete it. ACM is an open-source command-line tool, MCP server and editor extension distributed under the MIT License. It runs entirely on your own computer.
 

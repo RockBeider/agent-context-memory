@@ -41,7 +41,8 @@
   <a href="#cli-reference">CLI Reference</a> &bull;
   <a href="#why-acm">Why ACM</a> &bull;
   <a href="#structure">Structure</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a>
+  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a> &bull;
+  <a href="https://rockbeider.github.io/agent-context-memory/terms/">Terms of Service</a>
 </p>
 
 <br/>
