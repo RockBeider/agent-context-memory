@@ -6,9 +6,10 @@
  *   1행: 브랜드(미니 로고 + ACM Local Viewer) | 워크스페이스 | 우측 액션(+ 새 태스크, ...)
  *   2행: 언더라인 4탭 | 전체 검색창
  * - Compact (< 760px, IDE 사이드 패널):
- *   1행: 브랜드(미니 로고 + ACM Memory) | 워크스페이스(고정) | 우측 액션(+ 새 작업, ...)
+ *   1행: 브랜드(미니 로고 + ACM Memory) | 워크스페이스(고정) | 우측 액션(+ 아이콘, ...)
  *   2행: 전체 검색창
  *   3행: 언더라인 4탭
+ * - VS Code 사이드바: 새 작업은 뷰 제목줄 아이콘(acm.newTask)으로 제공하고 웹뷰 버튼은 생략한다.
  */
 
 import { useEffect, useRef } from 'preact/hooks';
@@ -212,6 +213,9 @@ export function TopHeader({
     copy.autoRefreshTurnOn || (isKo ? '자동 갱신 켜기' : 'Turn on Auto-Refresh');
   const autoRefreshTurnOffLabel =
     copy.autoRefreshTurnOff || (isKo ? '자동 갱신 끄기' : 'Turn off Auto-Refresh');
+  const newTaskLabel = String(copy.newTask || 'New Task').replace(/^\+\s*/, '');
+  // VS Code 사이드바는 뷰 제목줄의 새 작업(+) 아이콘(acm.newTask)이 같은 역할을 하므로 웹뷰 버튼을 생략한다.
+  const hideNewTaskButton = config.mode === 'vscode' && config.surface !== 'editor';
 
   return (
     <header class="top-header">
@@ -279,17 +283,17 @@ export function TopHeader({
       </div>
 
       <div class="header-area-actions" ref={moreWrapRef}>
-        {!config.readOnly && (
+        {!config.readOnly && !hideNewTaskButton && (
           <button
             type="button"
             id="newTaskBtn"
-            class="btn btn-sm btn-primary"
+            class="btn btn-sm btn-primary new-task-btn"
             onClick={onOpenNewTask}
-            title={copy.newTask}
+            title={newTaskLabel}
+            aria-label={newTaskLabel}
           >
             <Plus size={14} class="icon" />
-            <span class="new-task-label-wide">{copy.newTask.replace(/^\+\s*/, '')}</span>
-            <span class="new-task-label-compact">{copy.newShort || 'New'}</span>
+            <span class="new-task-label-wide">{newTaskLabel}</span>
           </button>
         )}
 

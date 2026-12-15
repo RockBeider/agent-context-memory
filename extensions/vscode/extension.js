@@ -10,6 +10,7 @@ const { createViewerHost } = require('./src/webview-host.cjs');
 const { registerSidebar } = require('./src/sidebar-provider.cjs');
 const { createEditorPanelManager } = require('./src/editor-panel.cjs');
 const { createAcmWatcher } = require('./src/watcher.cjs');
+const { routeViewerCommand } = require('./src/viewer-commands.cjs');
 
 function getWorkspaceFolders() {
   return (vscode.workspace.workspaceFolders || [])
@@ -69,9 +70,20 @@ function activate(context) {
   const watcher = createAcmWatcher({ broadcast: viewerHost.broadcast, log });
   watcher.refresh();
 
-  registerSidebar(context, viewerHost);
+  const sidebar = registerSidebar(context, viewerHost);
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('acm.newTask', () =>
+      routeViewerCommand('newTask', {
+        isTrusted: () => vscode.workspace.isTrusted,
+        editor: editorPanels,
+        sidebar,
+        onUntrusted: () =>
+          vscode.window.showInformationMessage(
+            'ACM Memory is read-only in an untrusted workspace. Trust the workspace to add tasks.'
+          ),
+      }).catch((err) => log(`[command] acm.newTask failed: ${err && err.message ? err.message : err}`))
+    ),
     vscode.commands.registerCommand('acm.openInEditor', () => editorPanels.show({})),
     vscode.commands.registerCommand('acm.refresh', () => viewerHost.rerenderAll()),
     vscode.commands.registerCommand('acm.showBackendInfo', async () => {

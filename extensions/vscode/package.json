@@ -80,6 +80,13 @@
     },
     "commands": [
       {
+        "command": "acm.newTask",
+        "title": "New ACM Task",
+        "category": "ACM",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "acm.openInEditor",
         "title": "Open ACM Memory in Editor",
         "category": "ACM",
@@ -100,6 +107,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "acm.newTask",
+          "when": "view == acm.viewer && isWorkspaceTrusted",
+          "group": "navigation@0"
+        },
+        {
           "command": "acm.refresh",
           "when": "view == acm.viewer",
           "group": "navigation@1"
@@ -108,6 +120,12 @@
           "command": "acm.openInEditor",
           "when": "view == acm.viewer",
           "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "acm.newTask",
+          "when": "isWorkspaceTrusted"
         }
       ]
     },

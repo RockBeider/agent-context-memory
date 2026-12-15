@@ -38,6 +38,12 @@ const {
   CHAT_OPEN_COMMAND,
   CHAT_NEW_COMMAND,
 } = require(path.join(EXT_DIR, 'src', 'agent-session.cjs'));
+const {
+  VIEWER_COMMAND_METHOD,
+  VIEWER_COMMANDS,
+  createCommandChannel,
+  routeViewerCommand,
+} = require(path.join(EXT_DIR, 'src', 'viewer-commands.cjs'));
 const { selectBackend, resolveRuntimeDir } = require(path.join(EXT_DIR, 'src', 'backend', 'index.cjs'));
 const { createInProcessBackend } = require(path.join(EXT_DIR, 'src', 'backend', 'in-process.cjs'));
 const { createWorkerBackend, probeNode } = require(path.join(EXT_DIR, 'src', 'backend', 'worker.cjs'));
@@ -111,6 +117,24 @@ function testManifest() {
       assert.ok(declared.has(item.command), `Menu references undeclared command: ${item.command}`);
     }
   }
+
+  // 뷰 제목줄 새 작업(+) 아이콘: 맨 앞(navigation@0)에 두고 신뢰된 워크스페이스에서만 노출한다.
+  const newTaskCmd = pkg.contributes.commands.find((c) => c.command === 'acm.newTask');
+  assert.ok(newTaskCmd, 'acm.newTask command must be declared');
+  assert.strictEqual(newTaskCmd.icon, '$(add)');
+  assert.strictEqual(newTaskCmd.enablement, 'isWorkspaceTrusted');
+  const viewTitle = pkg.contributes.menus['view/title'];
+  const newTaskMenu = viewTitle.find((m) => m.command === 'acm.newTask');
+  assert.ok(newTaskMenu, 'acm.newTask must be in view/title');
+  assert.strictEqual(newTaskMenu.group, 'navigation@0');
+  assert.ok(/view == acm\.viewer/.test(newTaskMenu.when) && /isWorkspaceTrusted/.test(newTaskMenu.when));
+  const navOrder = viewTitle
+    .filter((m) => /^navigation@\d+$/.test(m.group))
+    .sort((a, b) => Number(a.group.split('@')[1]) - Number(b.group.split('@')[1]))
+    .map((m) => m.command);
+  assert.deepStrictEqual(navOrder, ['acm.newTask', 'acm.refresh', 'acm.openInEditor']);
+  const paletteNewTask = (pkg.contributes.menus.commandPalette || []).find((m) => m.command === 'acm.newTask');
+  assert.ok(paletteNewTask && /isWorkspaceTrusted/.test(paletteNewTask.when));
 
   assert.strictEqual(pkg.capabilities.untrustedWorkspaces.supported, 'limited');
   assert.strictEqual(pkg.capabilities.virtualWorkspaces, false);
@@ -769,6 +793,79 @@ function testPublishing() {
   console.log('[PASS] 9. Marketplace / Open VSX publishing metadata and workflow verified.');
 }
 
+async function testViewerCommands() {
+  // 1) 웹뷰 명령 채널: 연결(acm/ready) 전에는 1건으로 합쳐 보류하고, 연결 후 1회만 전달한다.
+  const posted = [];
+  const channel = createCommandChannel((method, params) => posted.push({ method, params }));
+  assert.strictEqual(channel.isReady(), false);
+  assert.strictEqual(channel.run('newTask'), true);
+  assert.strictEqual(channel.run('newTask'), true);
+  assert.strictEqual(channel.run('deleteAll'), false, 'unknown command must be rejected');
+  assert.strictEqual(posted.length, 0, 'commands must wait until the webview is ready');
+  channel.markReady();
+  assert.deepStrictEqual(posted, [{ method: VIEWER_COMMAND_METHOD, params: { name: 'newTask' } }]);
+  channel.markReady();
+  assert.strictEqual(posted.length, 1, 'pending command must be delivered only once');
+  channel.run('newTask');
+  assert.strictEqual(posted.length, 2, 'ready channel delivers immediately');
+  // 숨김·재렌더로 문서가 해제되면 다시 보류한다.
+  channel.reset();
+  channel.run('newTask');
+  assert.strictEqual(posted.length, 2);
+  channel.markReady();
+  assert.strictEqual(posted.length, 3);
+  channel.reset();
+  channel.run('newTask');
+  channel.dispose();
+  channel.markReady();
+  assert.strictEqual(posted.length, 3, 'disposed channel must drop pending commands');
+  assert.strictEqual(VIEWER_COMMAND_METHOD, 'acm/command');
+  assert.deepStrictEqual([...VIEWER_COMMANDS], ['newTask']);
+
+  // 2) 대상 선택: 에디터 패널 우선, 없으면 사이드바. 신뢰되지 않으면 아무 곳에도 보내지 않는다.
+  const calls = [];
+  let panelOpen = true;
+  let trusted = true;
+  let untrustedNotices = 0;
+  const deps = {
+    isTrusted: () => trusted,
+    editor: { isOpen: () => panelOpen, runCommand: async (n) => calls.push(['editor', n]) },
+    sidebar: { runCommand: async (n) => calls.push(['sidebar', n]) },
+    onUntrusted: () => {
+      untrustedNotices += 1;
+    },
+  };
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'editor' });
+  panelOpen = false;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar' });
+  assert.deepStrictEqual(calls, [
+    ['editor', 'newTask'],
+    ['sidebar', 'newTask'],
+  ]);
+  trusted = false;
+  panelOpen = true;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: false, reason: 'untrusted' });
+  assert.strictEqual(untrustedNotices, 1);
+  trusted = true;
+  assert.deepStrictEqual(await routeViewerCommand('deleteAll', deps), {
+    ok: false,
+    reason: 'unsupported_command',
+  });
+  assert.strictEqual(calls.length, 2, 'untrusted or unknown commands must not reach any webview');
+
+  // 3) 연결 지점: extension.js가 라우터를 쓰고, 패널·사이드바·웹뷰 호스트가 명령 경로를 노출한다.
+  const extensionJs = fs.readFileSync(path.join(EXT_DIR, 'extension.js'), 'utf-8');
+  assert.ok(/registerCommand\(\s*'acm\.newTask'[\s\S]*?routeViewerCommand\('newTask'/.test(extensionJs));
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'editor-panel.cjs'), 'utf-8');
+  assert.ok(/return \{ show, isOpen, runCommand, dispose \}/.test(panelSrc));
+  const sidebarSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'sidebar-provider.cjs'), 'utf-8');
+  assert.ok(/\$\{VIEW_ID\}\.focus/.test(sidebarSrc), 'sidebar must reveal the view before running a command');
+  const hostSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'webview-host.cjs'), 'utf-8');
+  assert.ok(/msg\.method === 'acm\/ready'\) channel\.markReady\(\)/.test(hostSrc));
+
+  console.log('[PASS] 5b. View title new task command routing (editor panel first, sidebar fallback) verified.');
+}
+
 async function runTests() {
   console.log('=== Starting VS Code Extension Tests ===');
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-'));
@@ -778,6 +875,7 @@ async function runTests() {
     testPathGuard(tmpBase);
     await testMessageRouter(tmpBase);
     await testAgentSession();
+    await testViewerCommands();
     await testBackends(tmpBase);
     testBuild();
     testDistributionIsolation();

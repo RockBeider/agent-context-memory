@@ -5,6 +5,8 @@
  */
 
 const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.7.0' };
+// VS Code 확장 호스트가 acm/command 알림으로 보낼 수 있는 뷰어 명령(extensions/vscode/src/viewer-commands.cjs와 동일).
+const VSCODE_VIEWER_COMMANDS = new Set(['newTask']);
 
 const HOST_FEATURES = {
   http: {
@@ -328,7 +330,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
  * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
  * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
  * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText, acm/openExternal
- * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged
+ * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/command(허용 목록의 뷰어 명령만)
  * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
  */
 export function createVsCodeBridge({
@@ -337,6 +339,7 @@ export function createVsCodeBridge({
   onHostContext,
   onHostCapabilities,
   onDataChanged,
+  onCommand,
 } = {}) {
   if (!config || config.mode !== 'vscode') return null;
   const api = vscodeApi || getVsCodeApi();
@@ -371,6 +374,12 @@ export function createVsCodeBridge({
 
     if (msg.method === 'acm/dataChanged') {
       if (onDataChanged) onDataChanged(msg.params || {});
+      return;
+    }
+
+    if (msg.method === 'acm/command') {
+      const name = msg.params && typeof msg.params.name === 'string' ? msg.params.name : '';
+      if (onCommand && VSCODE_VIEWER_COMMANDS.has(name)) onCommand(name);
     }
   }
 

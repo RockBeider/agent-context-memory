@@ -363,6 +363,8 @@ export function App({ initialConfig }) {
     Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
+  /** 호스트 명령(acm/command) 처리기. 렌더마다 최신 상태를 참조하도록 갱신된다. */
+  const hostCommandRef = useRef(null);
   const effectiveConfig = useMemo(
     () => ({ ...config, readOnly: effectiveReadOnly }),
     [config, effectiveReadOnly]
@@ -416,6 +418,9 @@ export function App({ initialConfig }) {
           });
         },
         onHostContext: applyHostContext,
+        onCommand(name) {
+          if (hostCommandRef.current) hostCommandRef.current(name);
+        },
         onDataChanged() {
           const ctrl = autoRefreshCtrlRef.current;
           if (ctrl && autoRefreshRef.current) {
@@ -858,6 +863,25 @@ export function App({ initialConfig }) {
     },
     [transport]
   );
+
+  // VS Code 뷰 제목줄 등 호스트 명령(acm/command) 처리. 열린 모달이 있으면 작성 중인 내용을 덮지 않고 포커스만 옮긴다.
+  hostCommandRef.current = (name) => {
+    if (name !== 'newTask' || effectiveReadOnlyRef.current) return;
+    const openModalCards =
+      typeof document !== 'undefined' ? document.querySelectorAll('.modal-backdrop .modal-card') : [];
+    if (hasBlockingModalRef.current || openModalCards.length > 0) {
+      const card = openModalCards[openModalCards.length - 1];
+      const focusable =
+        card &&
+        card.querySelector(
+          'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])'
+        );
+      if (focusable) focusable.focus();
+      return;
+    }
+    setMoreOpen(false);
+    openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
+  };
 
   const handleSelectTaskViewMode = useCallback(
     (nextMode) => {

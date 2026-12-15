@@ -1252,6 +1252,7 @@ async function runTests() {
       let vsCaps = null;
       const vsHostCtx = [];
       const vsDataChanged = [];
+      const vsCommands = [];
       const vsBridge = createVsCodeBridge({
         config: { mode: 'vscode', readOnly: false },
         onHostCapabilities: (c) => {
@@ -1259,6 +1260,7 @@ async function runTests() {
         },
         onHostContext: (c) => vsHostCtx.push(plain(c)),
         onDataChanged: (p) => vsDataChanged.push(plain(p)),
+        onCommand: (name) => vsCommands.push(name),
       });
       assert.ok(vsBridge, 'createVsCodeBridge should fall back to cached acquireVsCodeApi');
       assert.strictEqual(vsBridge.kind, 'vscode');
@@ -1364,6 +1366,14 @@ async function runTests() {
       assert.deepStrictEqual(vsDataChanged, [{ reason: 'watch' }]);
       assert.strictEqual(vsHostCtx[vsHostCtx.length - 1].theme, 'light');
 
+      // 뷰 제목줄 명령(acm/command): 허용 목록(newTask)만 전달하고 그 외·비정상 메시지는 무시한다.
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 'newTask' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 'deleteAll' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 42 } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command' });
+      emitToWebview({ jsonrpc: '1.0', method: 'acm/command', params: { name: 'newTask' } });
+      assert.deepStrictEqual(vsCommands, ['newTask']);
+
       vsBridge.setState({ prefs: { a: '1' } });
       vsBridge.setState({ view: { tab: 'adrs' } });
       assert.deepStrictEqual(plain(vsBridge.getState()), { prefs: { a: '1' }, view: { tab: 'adrs' } });
@@ -1454,6 +1464,7 @@ async function runTests() {
         const assetCss = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.css'), 'utf-8');
         new vm.Script(assetJs);
         assert.ok(assetJs.includes('acm/openInEditor') && assetJs.includes('acm/dataChanged'));
+        assert.ok(assetJs.includes('acm/command'), 'VS Code assets must handle acm/command (view title new task)');
         assert.ok(assetCss.includes('--vscode-sideBar-background'));
         assert.strictEqual(fs.statSync(bundlePath).mtimeMs, bundleMtimeBefore, '--assets-only must not rewrite ui-bundle.cjs');
         for (const badArgs of [['--emit-assets'], ['--emit-assets='], ['--assets-only'], ['--bogus']]) {

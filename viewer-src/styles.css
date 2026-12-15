@@ -297,8 +297,10 @@ button, input, select, textarea {
   text-overflow: ellipsis;
 }
 
-.new-task-label-compact {
-  display: inline;
+/* 새 작업 버튼: 좁은 폭에서는 아이콘 전용, 넓은 폭(>= 760px)에서는 라벨 표시 */
+.btn-sm.new-task-btn {
+  width: 25px;
+  padding: 0;
 }
 
 .meta-ver,
@@ -2250,7 +2252,6 @@ button, input, select, textarea {
   }
 
   .brand-title-compact,
-  .new-task-label-compact,
   .back-btn {
     display: none;
   }
@@ -2261,6 +2262,11 @@ button, input, select, textarea {
 
   .new-task-label-wide {
     display: inline;
+  }
+
+  .btn-sm.new-task-btn {
+    width: auto;
+    padding: 0 8px;
   }
 
   .workspace {

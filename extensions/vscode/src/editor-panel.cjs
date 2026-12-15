@@ -11,6 +11,7 @@ const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 
 function createEditorPanelManager({ extensionUri, viewerHost }) {
   let panel = null;
+  let attachment = null;
 
   /**
    * 패널이 없으면 생성하고, 있으면 앞으로 가져온다.
@@ -27,18 +28,39 @@ function createEditorPanelManager({ extensionUri, viewerHost }) {
       localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media')],
     });
     panel.iconPath = vscode.Uri.joinPath(extensionUri, 'media', 'acm-activity.svg');
-    const attachment = viewerHost.attach(panel.webview, { surface: 'editor', initialTab });
-    panel.onDidDispose(() => {
-      attachment.dispose();
-      panel = null;
+    attachment = viewerHost.attach(panel.webview, { surface: 'editor', initialTab });
+    const ownAttachment = attachment;
+    // 다른 탭에 가려지면 웹뷰 문서가 해제되므로, 다시 보일 때 acm/ready를 받을 때까지 명령을 보류한다.
+    const viewStateSub = panel.onDidChangeViewState((e) => {
+      if (!e.webviewPanel.visible) ownAttachment.resetReady();
     });
+    panel.onDidDispose(() => {
+      viewStateSub.dispose();
+      ownAttachment.dispose();
+      panel = null;
+      attachment = null;
+    });
+  }
+
+  function isOpen() {
+    return Boolean(panel && attachment);
+  }
+
+  /**
+   * 열린 패널을 앞으로 가져온 뒤 뷰어 명령(새 작업 등)을 전달한다.
+   * @param {string} name
+   */
+  function runCommand(name) {
+    if (!panel || !attachment) return;
+    attachment.runCommand(name);
+    panel.reveal(panel.viewColumn || vscode.ViewColumn.Active, false);
   }
 
   function dispose() {
     if (panel) panel.dispose();
   }
 
-  return { show, dispose };
+  return { show, isOpen, runCommand, dispose };
 }
 
 module.exports = { createEditorPanelManager, PANEL_TYPE };
