@@ -5,7 +5,7 @@ The extension version follows the [agent-context-memory](https://github.com/rock
 
 ## [Unreleased]
 
-- Run a task in a new agent session from the task detail pane: **Claude Code** (via its URI handler, disabled when not installed) and **VS Code Chat** (VS Code only). The run prompt is filled in but not sent; if opening fails, the prompt is copied to the clipboard.
+- Run a task in a new agent session from the task detail pane: **Claude Code** (in its sidebar when `claudeCode.preferredLocation` is `sidebar`, otherwise in an editor tab via its URI handler; disabled when not installed) and **VS Code Chat** (VS Code only). The run prompt is filled in but not sent; if opening fails, the prompt is copied to the clipboard.
 
 ## [0.7.0] - 2026-12-10
 

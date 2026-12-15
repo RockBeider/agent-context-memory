@@ -2,15 +2,17 @@
  * extensions/vscode/src/agent-session.cjs
  *
  * 뷰어 태스크 실행 프롬프트를 IDE 에이전트의 "새 세션"으로 넘기는 런처.
- *   - claude-code : Claude Code 확장 URI 핸들러
- *                   <uriScheme>://anthropic.claude-code/open?prompt=<encoded>
- *                   (session 파라미터 없이 열면 새 탭이 열리고 프롬프트는 입력창에만 채워진다)
+ *   - claude-code : claudeCode.preferredLocation이 'sidebar'면 claude-vscode.sidebar.open({ prompt })로
+ *                   사이드바에 새 세션을 열고, 그 외(기본 'panel')이거나 명령이 없거나 실패하면
+ *                   URI 핸들러 <uriScheme>://anthropic.claude-code/open?prompt=<encoded>로 에디터 탭을 연다
+ *                   (URI 핸들러는 위치 설정과 무관하게 항상 에디터 탭으로 연다)
  *   - vscode-chat : VS Code 기본 채팅(GitHub Copilot Chat) 명령
  *                   workbench.action.chat.newChat → workbench.action.chat.open({ mode:'agent', query, isPartialQuery:true })
  * 두 경로 모두 자동 전송하지 않고 입력창만 채운다. vscode API는 주입받아 단위 테스트가 가능하다.
  */
 
 const CLAUDE_CODE_EXTENSION_ID = 'anthropic.claude-code';
+const CLAUDE_SIDEBAR_COMMAND = 'claude-vscode.sidebar.open';
 const CHAT_OPEN_COMMAND = 'workbench.action.chat.open';
 const CHAT_NEW_COMMAND = 'workbench.action.chat.newChat';
 
@@ -52,6 +54,31 @@ function createAgentSessionLauncher(vscodeApi) {
     }
   }
 
+  /**
+   * Claude Code가 열리는 위치 설정('sidebar' | 'panel'). 다른 확장 뷰의 표시 여부는 API로 알 수 없으므로
+   * 사용자가 'Open in Side Bar' / 'Open in New Tab'으로 바꾸는 이 설정을 기준으로 삼는다.
+   */
+  function getClaudePreferredLocation() {
+    try {
+      return api.workspace.getConfiguration('claudeCode').get('preferredLocation') === 'sidebar'
+        ? 'sidebar'
+        : 'panel';
+    } catch (_) {
+      return 'panel';
+    }
+  }
+
+  async function openClaudeCodeInSidebar(text) {
+    try {
+      const commands = await api.commands.getCommands(true);
+      if (!(commands || []).includes(CLAUDE_SIDEBAR_COMMAND)) return false;
+      await api.commands.executeCommand(CLAUDE_SIDEBAR_COMMAND, { prompt: String(text || '') });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function hasVsCodeChat() {
     if (!isVsCodeProper(api.env && api.env.appName)) return false;
     try {
@@ -86,9 +113,12 @@ function createAgentSessionLauncher(vscodeApi) {
   async function open(agent, text) {
     if (agent === 'claude-code') {
       if (!hasClaudeCode()) return { ok: false, reason: 'not_installed' };
+      if (getClaudePreferredLocation() === 'sidebar' && (await openClaudeCodeInSidebar(text))) {
+        return { ok: true, location: 'sidebar' };
+      }
       const uri = api.Uri.from(buildClaudeCodeUriComponents(api.env.uriScheme, text));
       const opened = await api.env.openExternal(uri);
-      return opened === false ? { ok: false, reason: 'host_declined' } : { ok: true };
+      return opened === false ? { ok: false, reason: 'host_declined' } : { ok: true, location: 'panel' };
     }
     if (agent === 'vscode-chat') {
       if (!(await hasVsCodeChat())) return { ok: false, reason: 'not_installed' };
@@ -105,13 +135,14 @@ function createAgentSessionLauncher(vscodeApi) {
     return { ok: false, reason: 'unsupported_agent' };
   }
 
-  return { listAgents, open, hasClaudeCode, hasVsCodeChat };
+  return { listAgents, open, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation };
 }
 
 module.exports = {
   AGENT_SESSION_IDS,
   AGENT_LABELS,
   CLAUDE_CODE_EXTENSION_ID,
+  CLAUDE_SIDEBAR_COMMAND,
   CHAT_OPEN_COMMAND,
   CHAT_NEW_COMMAND,
   buildClaudeCodeUriComponents,

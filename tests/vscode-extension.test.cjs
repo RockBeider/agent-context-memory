@@ -34,6 +34,7 @@ const {
   buildClaudeCodeUriComponents,
   isVsCodeProper,
   createAgentSessionLauncher,
+  CLAUDE_SIDEBAR_COMMAND,
   CHAT_OPEN_COMMAND,
   CHAT_NEW_COMMAND,
 } = require(path.join(EXT_DIR, 'src', 'agent-session.cjs'));
@@ -366,7 +367,14 @@ function parseClaudeCodePrompt(query) {
   });
 }
 
-function createFakeVscode({ appName = 'Visual Studio Code', claudeInstalled = true, commands, disableAI = false } = {}) {
+function createFakeVscode({
+  appName = 'Visual Studio Code',
+  claudeInstalled = true,
+  commands,
+  disableAI = false,
+  claudeLocation,
+  failCommand = '',
+} = {}) {
   const calls = { openExternal: [], executeCommand: [] };
   const api = {
     env: {
@@ -383,12 +391,18 @@ function createFakeVscode({ appName = 'Visual Studio Code', claudeInstalled = tr
     },
     workspace: {
       getConfiguration: (section) => ({
-        get: (key) => (section === 'chat' && key === 'disableAIFeatures' ? disableAI : undefined),
+        get: (key) => {
+          if (section === 'chat' && key === 'disableAIFeatures') return disableAI;
+          if (section === 'claudeCode' && key === 'preferredLocation') return claudeLocation;
+          return undefined;
+        },
       }),
     },
     commands: {
-      getCommands: async () => commands || [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND, 'editor.action.format'],
+      getCommands: async () =>
+        commands || [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND, CLAUDE_SIDEBAR_COMMAND, 'editor.action.format'],
       executeCommand: async (...args) => {
+        if (args[0] === failCommand) throw new Error(`${failCommand} failed`);
         calls.executeCommand.push(args);
       },
     },
@@ -424,7 +438,8 @@ async function testAgentSession() {
       { id: 'claude-code', label: 'Claude Code', available: true },
       { id: 'vscode-chat', label: 'VS Code Chat', available: true },
     ]);
-    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true });
+    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true, location: 'panel' });
+    assert.strictEqual(calls.executeCommand.length, 0, 'Default panel location must use the URI handler only');
     assert.deepStrictEqual(calls.openExternal[0], {
       scheme: 'vscode',
       authority: 'anthropic.claude-code',
@@ -438,6 +453,29 @@ async function testAgentSession() {
       [CHAT_OPEN_COMMAND, { mode: 'agent', query: 'Run TSK-1', isPartialQuery: true }],
     ]);
     assert.deepStrictEqual(await launcher.open('cline', 'x'), { ok: false, reason: 'unsupported_agent' });
+  }
+
+  // claudeCode.preferredLocation = sidebar: 사이드바 명령으로 새 세션, 명령 부재·실패 시 URI 폴백
+  {
+    const { api, calls } = createFakeVscode({ claudeLocation: 'sidebar' });
+    const launcher = createAgentSessionLauncher(api);
+    assert.strictEqual(launcher.getClaudePreferredLocation(), 'sidebar');
+    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true, location: 'sidebar' });
+    assert.deepStrictEqual(calls.executeCommand, [[CLAUDE_SIDEBAR_COMMAND, { prompt: 'Run TSK-1' }]]);
+    assert.strictEqual(calls.openExternal.length, 0, 'Sidebar path must not also open an editor tab');
+  }
+  for (const opts of [
+    { claudeLocation: 'sidebar', commands: [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND] },
+    { claudeLocation: 'sidebar', failCommand: CLAUDE_SIDEBAR_COMMAND },
+  ]) {
+    const { api, calls } = createFakeVscode(opts);
+    const res = await createAgentSessionLauncher(api).open('claude-code', 'Run TSK-1');
+    assert.deepStrictEqual(res, { ok: true, location: 'panel' }, `URI fallback expected for ${JSON.stringify(opts)}`);
+    assert.strictEqual(calls.openExternal.length, 1);
+  }
+  {
+    const { api } = createFakeVscode({ claudeLocation: 'panel' });
+    assert.strictEqual(createAgentSessionLauncher(api).getClaudePreferredLocation(), 'panel');
   }
 
   // 포크 IDE + Claude Code 미설치: Claude Code는 비활성 노출, VS Code Chat은 숨김
