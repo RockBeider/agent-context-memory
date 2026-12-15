@@ -628,32 +628,34 @@ export function DetailPane({
             >
               {agentButtons.length > 0 && (
                 <div class="task-run-agents" role="group" aria-label={copy.runTask || 'Run'}>
-                  {agentButtons.map((agent) => (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      class="btn btn-primary task-run-btn task-run-agent-btn"
-                      disabled={!agent.available || dispatching || statusUpdating}
-                      aria-describedby={!agent.available ? agentHintId : undefined}
-                      title={
-                        agent.available
-                          ? undefined
-                          : fmt(copy.agentNotInstalled || '{agent} is not installed.', {
-                              agent: agent.label,
-                            })
-                      }
-                      onClick={() => onRunInAgentSession(item, agent)}
-                    >
-                      <MessageSquarePlus size={13} class="icon" />
-                      <span>
-                        {dispatching
-                          ? copy.runningTask || 'Sending...'
-                          : fmt(copy.runInAgentSession || 'Run in New {agent} Session', {
-                              agent: agent.label,
-                            })}
-                      </span>
-                    </button>
-                  ))}
+                  {agentButtons.map((agent) => {
+                    // 2열 배치에서 잘리지 않도록 버튼에는 에이전트명만 표시하고,
+                    // '새 세션으로 진행' 의미는 아이콘·툴팁·aria-label로 전달한다.
+                    const fullLabel = fmt(copy.runInAgentSession || 'Run in New {agent} Session', {
+                      agent: agent.label,
+                    });
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        class="btn btn-primary task-run-btn task-run-agent-btn"
+                        disabled={!agent.available || dispatching || statusUpdating}
+                        aria-label={fullLabel}
+                        aria-describedby={!agent.available ? agentHintId : undefined}
+                        title={
+                          agent.available
+                            ? fullLabel
+                            : fmt(copy.agentNotInstalled || '{agent} is not installed.', {
+                                agent: agent.label,
+                              })
+                        }
+                        onClick={() => onRunInAgentSession(item, agent)}
+                      >
+                        <MessageSquarePlus size={13} class="icon" />
+                        <span>{agent.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               {unavailableAgents.length > 0 && (
