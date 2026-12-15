@@ -85,6 +85,7 @@ const RUNTIME_RELATIVE_FILES = [
   'cloud/credentials.cjs',
   'cloud/project-identity.cjs',
   'cloud/merge-engine.cjs',
+  'cloud/diff-engine.cjs',
   'cloud/bundle-engine.cjs',
   'cloud/provider-registry.cjs',
   'cloud/google-client.cjs',

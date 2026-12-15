@@ -67,6 +67,7 @@ const requiredFiles = [
   'scripts/acm/cloud/credentials.cjs',
   'scripts/acm/cloud/project-identity.cjs',
   'scripts/acm/cloud/merge-engine.cjs',
+  'scripts/acm/cloud/diff-engine.cjs',
   'scripts/acm/cloud/bundle-engine.cjs',
   'scripts/acm/cloud/provider-registry.cjs',
   'scripts/acm/cloud/google-client.cjs',
