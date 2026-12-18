@@ -173,7 +173,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storag
 | `--external-db[=<path>]` | `init` / `update` | Store SQLite DB outside the project folder (default: `~/.acm/projects/<projectId>/memory.db`; non-destructive migration on `update`) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | Enable or disable `.agents/acm/task/*.md` projection in SQLite mode (default: disabled) |
 | `--non-interactive` | `init` / `update` / `uninstall` / Git | Skip prompts safely (also via `ACM_NON_INTERACTIVE=1` or `CI=true`) |
-| `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated) |
+| `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated); placed with one `AGENTS.md` pointer plus a one-line `@AGENTS.md` bridge for Claude/Gemini when their entry file is missing |
 | `-r`, `--rule-file=<files>` | `init` / `uninstall` | Target specific agent rule file(s), comma-separated (e.g. `CLAUDE.md,AGENTS.md`) |
 | `--mirror` / `--no-mirror` | `init` / `update` | Enable or disable external shadow mirror (`~/.acm/mirrors/`, default: enabled) |
 | `--scrub` / `--no-scrub` | `init` / `update` / `mirror` / `sync` / `cloud` | Control Secret Scrubber redaction per command/channel (mirror default: `--no-scrub`; `sync`/`cloud` default: `--scrub`) |
@@ -224,7 +224,7 @@ It will ask you 3 quick questions on screen:
 
 2. **Storage**: Choose **SQLite (Recommended)** so your memory stays fast and tidy in one database file.
 
-3. **AI Tool Detection / Selection**: ACM automatically probes your project for active AI tools (`CLAUDE.md`, `GEMINI.md`, `.clinerules`, or `AGENTS.md`-compatible tools like Antigravity/Codex/Cursor/Windsurf/Copilot). If multiple or none are found, use the arrow keys and `Space` to pick your target(s), then press `Enter`.
+3. **AI Tool Detection / Selection**: ACM detects the AI agent running the install (for example Claude Code or Codex, via its environment variables) and the AI tools your project already uses (`CLAUDE.md`, `GEMINI.md`, `.clinerules`, or `AGENTS.md`-compatible tools like Antigravity/Codex/Cursor/Windsurf/Copilot), and applies both. Only when the project mixes several tools or none are found do you pick your target(s) with the arrow keys and `Space`, then press `Enter`.
 
 > [!TIP]
 > **Prefer not to answer terminal prompts?** Just copy and paste this sentence into your AI chat instead:
@@ -440,8 +440,9 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to read only the top marker block of `.agents/acm/ACM_GOVERNANCE.md` (at most 12 lines of working rules and CLI examples, composed for your active storage, Git, and cloud configuration); the Canonical Spec below it is read section by section only when recording patterns/ADRs, archiving without Git, or running multi-agent work:
 
-- **Dedicated entry files** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Used when Claude Code, Gemini CLI, or Cline/Roo Code is detected (without generating an extra `AGENTS.md`).
-- **Standard shared entry (`AGENTS.md`)**: Used for tools that natively load `AGENTS.md` (Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode, and non-interactive fallback).
+- **Single pointer in `AGENTS.md`**: Each agent's loaded context holds the pointer exactly once. The pointer lives in `AGENTS.md`, which Antigravity IDE, Codex (ChatGPT), Cursor, Windsurf, GitHub Copilot, Cline/Roo Code, Grok Build, Kiro, OpenCode, and other `AGENTS.md`-compatible tools read natively (also the non-interactive fallback).
+- **One-line import bridges** (`CLAUDE.md`, `GEMINI.md`): Claude Code and Gemini CLI do not read `AGENTS.md` by default, so when their entry file is missing ACM creates it with a single `@AGENTS.md` import line (recorded as `bridgeFiles` in `meta.json`; `acm uninstall` deletes it only if unchanged). An entry file that already imports `AGENTS.md` is left untouched, and an existing `CLAUDE.md` / `CLAUDE.local.md` / `GEMINI.md` with its own content receives the pointer directly, so the whole `AGENTS.md` body is never pulled into it.
+- **Layered detection**: (1) the agent running the install, from its environment (`AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `COPILOT_*`; the executing agent wins over the IDE that hosts it), (2) project root markers, (3) install traces in your home directory (`~/.claude`, `~/.gemini`, `~/.codex`, ...), used only to preselect choices in the interactive prompt. When the running agent and the project disagree, both are applied. Set `ACM_AGENT_DETECTION=project` to use project markers only, use `--agent` / `--rule-file` to choose explicitly, and use `--rule-file=.clinerules` for Cline versions that do not read `AGENTS.md`.
 
 <table>
   <tr>
@@ -507,11 +508,11 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (pointer) | Lightweight pointer without extra `AGENTS.md`, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
 | **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
-| **Gemini CLI / Cline** | `GEMINI.md` / `.clinerules` (pointer) | Dedicated entry pointer without extra `AGENTS.md`, lightweight keyword search, and `acm` CLI / MCP workflow |
+| **Gemini CLI / Cline** | `GEMINI.md` (existing file: pointer; missing file: `@AGENTS.md` bridge) / `AGENTS.md` (Cline/Roo, pointer) | Pointer read exactly once, lightweight keyword search, and `acm` CLI / MCP workflow |
 | **OpenCode** | `AGENTS.md` (pointer) | Markdown rule pointer, lightweight keyword search, and `acm` CLI / MCP workflow |
 
 </details>
@@ -619,7 +620,7 @@ acm task list --parent=K7M2
 
 | Tier / Store | SQLite Store (Default) | Markdown / External Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; agents read only the config-composed marker block of `.agents/acm/ACM_GOVERNANCE.md` every session, and its ADR/pattern Canonical Spec only on demand. |
+| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md`, or an existing `CLAUDE.md` / `GEMINI.md`; `@AGENTS.md` bridges otherwise)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; agents read only the config-composed marker block of `.agents/acm/ACM_GOVERNANCE.md` every session, and its ADR/pattern Canonical Spec only on demand. |
 | **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**)<br>Optional `--external-db` (`~/.acm/projects/<id>/memory.db`) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
 | **L2 (Project Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Project reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
 | **L3 (Archive)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | Completed tasks with verified commit SHAs, orphan-branch sync logs, and optional yearly JSONL cold archives (`tasks-YYYY.jsonl`). |

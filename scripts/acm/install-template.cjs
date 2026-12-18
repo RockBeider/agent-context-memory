@@ -1336,7 +1336,15 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     lang,
     profile: ruleProfile,
     mode: 'pointer',
+    bridgeFiles: options.bridgeFiles,
+    dedupeFiles: options.dedupeFiles,
   });
+  const createdBridgeFiles = (ruleResult.bridgeActions || [])
+    .filter((action) => action.created)
+    .map((action) => normPosix(action.relFile));
+  const dedupedRuleFiles = new Set(
+    (ruleResult.dedupeActions || []).map((action) => normPosix(action.relFile))
+  );
 
   const effectiveStorage = (effectiveConfig.storage && effectiveConfig.storage.provider) || desiredStorage;
   const effectiveMarkdownProjection = Boolean(
@@ -1448,7 +1456,11 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     const existingCreatedGitignore =
       prevMeta && typeof prevMeta.createdGitignore === 'boolean' ? prevMeta.createdGitignore : null;
 
-    const mergedRuleFiles = Array.from(new Set([...existingRuleFiles, ...targetRuleFiles]));
+    const mergedRuleFiles = Array.from(new Set([...existingRuleFiles, ...targetRuleFiles])).filter(
+      (rel) => !dedupedRuleFiles.has(normPosix(rel))
+    );
+    const existingBridgeFiles = Array.isArray(prevMeta && prevMeta.bridgeFiles) ? prevMeta.bridgeFiles : [];
+    const mergedBridgeFiles = Array.from(new Set([...existingBridgeFiles, ...createdBridgeFiles]));
     const resolvedAgents =
       Array.isArray(options.agents) && options.agents.length > 0
         ? options.agents
@@ -1520,6 +1532,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
           agents: mergedAgents,
           ruleMode: 'pointer',
           ruleFiles: mergedRuleFiles,
+          ...(mergedBridgeFiles.length > 0 ? { bridgeFiles: mergedBridgeFiles } : {}),
           createdGitignore,
           installedFiles: Array.from(installedSet),
           skippedExistingFiles: Array.from(skippedSet),
@@ -1912,6 +1925,25 @@ async function install(targetPath = '.', options = {}) {
         }),
         ioOpts
       );
+    } else if (resolvedTargets.source === 'detected-runtime' || resolvedTargets.source === 'detected-union') {
+      clack.log.success(
+        tr(
+          resolvedTargets.source === 'detected-runtime'
+            ? 'install.detectedRuntimeAgent'
+            : 'install.detectedUnionAgents',
+          {
+            agents: resolvedAgents.join(', '),
+            files: targetRuleFiles.join(', '),
+          }
+        ),
+        ioOpts
+      );
+    }
+    if (Array.isArray(resolvedTargets.bridgeFiles) && resolvedTargets.bridgeFiles.length > 0) {
+      clack.log.info(
+        tr('install.bridgeFilesPlanned', { files: resolvedTargets.bridgeFiles.join(', ') }),
+        ioOpts
+      );
     }
 
     const spin = clack.spinner(ioOpts);
@@ -1933,6 +1965,8 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      bridgeFiles: resolvedTargets.bridgeFiles,
+      dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
       externalDbInfo,
@@ -2160,6 +2194,8 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      bridgeFiles: resolvedTargets.bridgeFiles,
+      dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,
       explicitStorage: Boolean(explicitStorage),
       externalDbInfo,
@@ -3093,6 +3129,9 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
         : inferAgentsFromRuleFiles(existingRuleFiles),
     ruleMode: 'pointer',
     ruleFiles: existingRuleFiles,
+    ...(Array.isArray(prevMeta && prevMeta.bridgeFiles) && prevMeta.bridgeFiles.length > 0
+      ? { bridgeFiles: prevMeta.bridgeFiles }
+      : {}),
     installedFiles: Array.from(installedSet),
     skippedExistingFiles: Array.from(skippedSet),
     packageScripts: remainingPackageScripts,

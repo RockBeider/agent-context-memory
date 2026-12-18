@@ -173,7 +173,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storag
 | `--external-db[=<path>]` | `init` / `update` | SQLite DB를 프로젝트 폴더 외부에 배치 (기본: `~/.acm/projects/<projectId>/memory.db`; `update` 시 비파괴 이관) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | SQLite 모드에서 `.agents/acm/task/*.md` 자동 투영 활성/비활성 (기본: 비활성) |
 | `--non-interactive` | `init` / `update` / `uninstall` / Git | 프롬프트 안전 생략 (`ACM_NON_INTERACTIVE=1` 또는 `CI=true` 자동 감지) |
-| `-a`, `--agent=<ids>` | `init` | 에이전트 프로파일 직접 지정: `standard`, `claude`, `gemini`, `cline` (쉼표 구분) |
+| `-a`, `--agent=<ids>` | `init` | 에이전트 프로파일 직접 지정: `standard`, `claude`, `gemini`, `cline` (쉼표 구분). `AGENTS.md` 포인터 1개와, 진입 파일이 없는 Claude/Gemini용 한 줄 `@AGENTS.md` 브리지로 배치 |
 | `-r`, `--rule-file=<files>` | `init` / `uninstall` | 대상 규칙 파일 지정 (쉼표 구분, 예: `CLAUDE.md,AGENTS.md`) |
 | `--mirror` / `--no-mirror` | `init` / `update` | 외부 섀도 미러(`~/.acm/mirrors/`) 활성 또는 비활성 (기본: 활성) |
 | `--scrub` / `--no-scrub` | `init` / `update` / `mirror` / `sync` / `cloud` | 채널·실행별 Secret Scrubber 마스킹 제어 (미러 기본: `--no-scrub`, `sync`/`cloud` 기본: `--scrub`) |
@@ -224,7 +224,7 @@ npx -y agent-context-memory
 
 2. **저장 방식 선택**: **로컬 SQLite DB (권장)** 선택 (한 파일에 빠르고 깔끔하게 저장됩니다)
 
-3. **사용 중인 AI 도구 자동 감지/선택**: ACM이 프로젝트 내 도구 환경(`CLAUDE.md`, `GEMINI.md`, `.clinerules`, 또는 Antigravity/Codex/Cursor/Windsurf/Copilot 등 `AGENTS.md` 지원 도구)을 자동 탐색합니다. 여러 도구가 섞여 있거나 감지되지 않은 경우에만 방향키와 `Space`로 선택 후 `Enter`를 누릅니다.
+3. **사용 중인 AI 도구 자동 감지/선택**: ACM이 설치를 실행 중인 AI 에이전트(환경 변수로 Claude Code, Codex 등 확인)와 프로젝트에서 이미 쓰는 도구(`CLAUDE.md`, `GEMINI.md`, `.clinerules`, 또는 Antigravity/Codex/Cursor/Windsurf/Copilot 등 `AGENTS.md` 지원 도구)를 함께 감지해 모두 적용합니다. 프로젝트에 여러 도구가 섞여 있거나 아무것도 감지되지 않은 경우에만 방향키와 `Space`로 선택 후 `Enter`를 누릅니다.
 
 > [!TIP]
 > **터미널 질문에 답하기 번거롭다면?** AI 채팅창에 아래 문장을 그대로 복사해서 시키세요:
@@ -440,8 +440,9 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `/.acm-backup-*` 등록)에 설정·거버넌스 규범·메모리 데이터만 격리 보관하며, 실행은 외부의 단일 글로벌 `acm` CLI / MCP 엔진이 담당합니다. 진입 규칙 파일에는 활성화 가드와 `.agents/acm/ACM_GOVERNANCE.md` 상단 마커 블록(작업 규칙과 CLI 예시, 최대 12줄)만 열람하도록 지시하는 3줄 포인터(`<!-- ACM_GOVERNANCE_START -->`)만 삽입하고(블록 아래 상세 규격은 패턴·ADR 기록, 비-Git 이관, 멀티 에이전트 작업 시에만 해당 절 열람), 실제 프로젝트 설정(저장소·Git·클라우드)별 동적 규칙 조합은 `.agents/acm/ACM_GOVERNANCE.md` 한 곳에서 관리됩니다:
 
-- **전용 규칙 파일 에이전트** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Claude Code, Gemini CLI, Cline/Roo Code 감지 시 해당 파일에만 포인터를 적용하며 불필요한 `AGENTS.md`를 생성하지 않습니다.
-- **`AGENTS.md` 표준 지원군** (`AGENTS.md`): Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode 및 비대화형 폴백에 공통 적용됩니다.
+- **`AGENTS.md` 단일 포인터**: 각 에이전트가 읽는 범위에 포인터가 정확히 한 번만 들어갑니다. 포인터는 `AGENTS.md`에 두며, Antigravity IDE, Codex(ChatGPT), Cursor, Windsurf, GitHub Copilot, Cline/Roo Code, Grok Build, Kiro, OpenCode 등 `AGENTS.md` 지원 도구가 이를 직접 읽습니다(비대화형 폴백도 동일).
+- **한 줄 임포트 브리지** (`CLAUDE.md`, `GEMINI.md`): Claude Code와 Gemini CLI는 기본적으로 `AGENTS.md`를 읽지 않으므로, 진입 파일이 없으면 `@AGENTS.md` 한 줄짜리 파일을 만듭니다(`meta.json`의 `bridgeFiles`에 기록하며, `acm uninstall`은 수정되지 않은 경우에만 삭제). 이미 `AGENTS.md`를 임포트하는 진입 파일은 그대로 두고, 자체 내용이 있는 기존 `CLAUDE.md` / `CLAUDE.local.md` / `GEMINI.md`에는 포인터를 직접 넣어 `AGENTS.md` 본문 전체가 끌려 들어가지 않게 합니다.
+- **계층형 감지**: (1) 설치를 실행 중인 에이전트의 환경 변수(`AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `COPILOT_*`; IDE보다 실행 주체 우선), (2) 프로젝트 루트 표식, (3) 홈 디렉터리의 설치 흔적(`~/.claude`, `~/.gemini`, `~/.codex` 등, 대화형 선택 프롬프트의 사전 선택에만 사용) 순으로 판단합니다. 실행 에이전트와 프로젝트 신호가 다르면 둘 다 적용합니다. 프로젝트 표식만 쓰려면 `ACM_AGENT_DETECTION=project`, 직접 지정하려면 `--agent` / `--rule-file`을 사용하고, `AGENTS.md`를 읽지 않는 구버전 Cline은 `--rule-file=.clinerules`로 지정하세요.
 
 <table>
   <tr>
@@ -507,11 +508,11 @@ ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (포인터) | `.agents/acm/` 격리 작업 공간(동적 조합 `ACM_GOVERNANCE.md`) 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (포인터) | 별도 `AGENTS.md` 생성 없이 포인터만 주입, `acm mcp` (14개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
+| **Claude Code** | `CLAUDE.md` (기존 파일: 포인터, 없으면 한 줄 `@AGENTS.md` 브리지) | 포인터를 정확히 한 번만 읽도록 배치, `acm mcp` (14개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
 | **Cursor** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.cursor/rules/*.mdc` 선택) | `.agents/acm/ACM_GOVERNANCE.md` 기반 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.windsurf/rules/*.md` 선택) | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `copilot-instructions.md` 선택) | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회, 작업 단위 Git 워크플로 및 `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`)·Copilot Chat MCP App Webview (`acm_viewer`) |
-| **Gemini CLI / Cline** | `GEMINI.md` / `.clinerules` (포인터) | 별도 `AGENTS.md` 없이 전용 파일 포인터 적용, 경량 키워드 검색 및 `acm` CLI / MCP 워크플로 |
+| **Gemini CLI / Cline** | `GEMINI.md` (기존 파일: 포인터, 없으면 `@AGENTS.md` 브리지) / `AGENTS.md` (Cline/Roo, 포인터) | 포인터를 정확히 한 번만 읽도록 배치, 경량 키워드 검색 및 `acm` CLI / MCP 워크플로 |
 | **OpenCode** | `AGENTS.md` (포인터) | 마크다운 규칙 포인터, 경량 키워드 검색 및 `acm` CLI / MCP 워크플로 |
 
 </details>
@@ -619,7 +620,7 @@ acm task list --parent=K7M2
 
 | 단계 / 계층 | SQLite 저장소 (기본) | Markdown / 외부 경로 | 역할 |
 | :--- | :--- | :--- | :--- |
-| **L0 (기본 규칙)** | `.agents/acm/config.json` | 진입 포인터 (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 진입 파일에는 3줄 활성화 가드 포인터만 두고, 에이전트는 세션마다 `.agents/acm/ACM_GOVERNANCE.md`의 설정별 조합 마커 블록만 읽으며 패턴·ADR 상세 규격은 필요할 때만 열람합니다. |
+| **L0 (기본 규칙)** | `.agents/acm/config.json` | 진입 포인터 (`AGENTS.md`, 또는 기존 `CLAUDE.md` / `GEMINI.md`; 그 외에는 `@AGENTS.md` 브리지)<br>`.agents/acm/ACM_GOVERNANCE.md` | 진입 파일에는 3줄 활성화 가드 포인터만 두고, 에이전트는 세션마다 `.agents/acm/ACM_GOVERNANCE.md`의 설정별 조합 마커 블록만 읽으며 패턴·ADR 상세 규격은 필요할 때만 열람합니다. |
 | **L1 (작업 기억)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**5KB 이하**)<br>선택적 `--external-db` (`~/.acm/projects/<id>/memory.db`) | 진행 중·보류·커밋 대기 작업(`TSK-XXXXXX` / 기존 `TSK-{N}`), 멀티 에이전트 Lease 잠금, 커밋 전 3요소 검증을 담당합니다. |
 | **L2 (프로젝트 지식)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | 프로젝트 해결 패턴(`P-XXXXXX`)과 거시 ADR(`LOG-XXXXXX`). `acm search` 또는 MCP로 토큰 예산에 맞춰 검색하며 `supersedes` 버전 이력을 연결합니다. |
 | **L3 (아카이브)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | 커밋 완료된 태스크와 검증된 커밋 SHA, orphan 브랜치 동기화 이력, 연도별 JSONL 콜드 아카이브(`tasks-YYYY.jsonl`)를 보관합니다. |

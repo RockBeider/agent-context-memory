@@ -1036,6 +1036,66 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     console.log('[PASS] 11. Self-repository protection guard (init/update/migrate/uninstall) verified.');
   }
 
+  // ---------------------------------------------------------------------------
+  // 12. One-line @AGENTS.md import bridge lifecycle (init records, re-init keeps, uninstall removes/preserves)
+  // ---------------------------------------------------------------------------
+  {
+    const bridgeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-'));
+    try {
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=claude'], bridgeDir)).status, 0);
+      const bridgePath = path.join(bridgeDir, 'CLAUDE.md');
+      assert.strictEqual(fs.readFileSync(bridgePath, 'utf-8'), '@AGENTS.md\n');
+      const metaPath = path.join(bridgeDir, '.agents', 'acm', 'meta.json');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      // Re-init sees the existing import (no new bridge) and keeps the bridge record.
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=claude'], bridgeDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(bridgePath, 'utf-8'), '@AGENTS.md\n', 'Re-init must not touch the bridge');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      // `acm update` keeps the bridge record.
+      const { upgradeInstalledRuntime: upgradeBridged } = require('../scripts/acm/install-template.cjs');
+      const upRes = await upgradeBridged(bridgeDir, { silent: true, nonInteractive: true });
+      assert.strictEqual(upRes.upgraded, true, 'update should succeed on a bridged install');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      const dryRes = await runAcmInProcess(['uninstall', '--dry-run', '--force', '--no-backup'], bridgeDir);
+      assert.strictEqual(dryRes.status, 0, dryRes.stderr);
+      assert.ok(fs.existsSync(bridgePath), 'Dry-run must not delete the bridge');
+
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], bridgeDir)).status, 0);
+      assert.ok(!fs.existsSync(bridgePath), 'Unchanged ACM bridge must be removed on uninstall');
+      assert.ok(!fs.existsSync(path.join(bridgeDir, 'AGENTS.md')), 'Pointer-only AGENTS.md must be removed on uninstall');
+    } finally {
+      fs.rmSync(bridgeDir, { recursive: true, force: true });
+    }
+
+    const editedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-edited-'));
+    try {
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=gemini'], editedDir)).status, 0);
+      const editedPath = path.join(editedDir, 'GEMINI.md');
+      const edited = '@AGENTS.md\n\n# Gemini-specific notes\n';
+      fs.writeFileSync(editedPath, edited, 'utf-8');
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], editedDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(editedPath, 'utf-8'), edited, 'Edited bridge must be preserved on uninstall');
+    } finally {
+      fs.rmSync(editedDir, { recursive: true, force: true });
+    }
+
+    // A user-authored import (not recorded in meta) is never removed.
+    const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-user-'));
+    try {
+      fs.writeFileSync(path.join(userDir, 'CLAUDE.md'), '@AGENTS.md\n', 'utf-8');
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], userDir)).status, 0);
+      assert.strictEqual(JSON.parse(fs.readFileSync(path.join(userDir, '.agents', 'acm', 'meta.json'), 'utf-8')).bridgeFiles, undefined);
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], userDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(path.join(userDir, 'CLAUDE.md'), 'utf-8'), '@AGENTS.md\n', 'User-authored import must be kept');
+    } finally {
+      fs.rmSync(userDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 12. One-line @AGENTS.md import bridge lifecycle (record, re-init, update, uninstall) verified.');
+  }
+
   console.log('=== All Non-Destructive Lifecycle & Collision Protection Tests Passed ===\n');
 })().catch((err) => {
   console.error('[Non-Destructive Lifecycle Test Failed]', err);

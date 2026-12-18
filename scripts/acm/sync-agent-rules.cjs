@@ -21,7 +21,11 @@ const {
 } = require('./acm-manifest.cjs');
 const { resolveRuleProfileFromProject, isAcmSelfRepository } = require('./rule-composer.cjs');
 const {
-  detectProjectAgents,
+  AGENT_PROFILES,
+  BRIDGE_FILE_CONTENT,
+  detectAgentSignals,
+  planPointerTargets,
+  hasAgentsMdImport,
   parseAgentFlag,
   inferAgentsFromRuleFiles,
 } = require('./agent-profiles.cjs');
@@ -457,6 +461,14 @@ async function removeRuleFromFile(filePath, options = {}) {
     }
   }
 
+  return stripMarkerBlockFromFile(filePath, tr);
+}
+
+/**
+ * Removes the ACM marker block (and its separator) from a rule file, deleting the file when nothing
+ * but default frontmatter remains. Callers are responsible for drift checks.
+ */
+function stripMarkerBlockFromFile(filePath, tr) {
   const content = fs.readFileSync(filePath, 'utf-8');
   const startIndex = content.indexOf(START_MARKER);
   const endIndex = content.indexOf(END_MARKER);
@@ -606,10 +618,33 @@ async function promptCustomRuleFile(options = {}) {
   return uniqueFiles.length > 0 ? uniqueFiles : ['AGENTS.md'];
 }
 
+function uniqueList(list) {
+  return Array.from(new Set((Array.isArray(list) ? list : []).filter(Boolean)));
+}
+
+function formatAgentSignals(signalMap) {
+  return Object.entries(signalMap || {})
+    .map(([agent, list]) => `${agent}: ${(list || []).join(', ')}`)
+    .join('; ');
+}
+
+/** Entry file an agent actually reads; AGENTS.md readers (standard, cline) map to AGENTS.md. */
+function entryFilesForAgents(agents) {
+  return uniqueList(
+    (Array.isArray(agents) ? agents : []).map((agentId) =>
+      agentId === 'claude' || agentId === 'gemini' ? AGENT_PROFILES[agentId].ruleFile : 'AGENTS.md'
+    )
+  );
+}
+
 /**
- * Resolves installation rule targets and canonical agent IDs via explicit flags,
- * project detection (single auto / multiple or missing or unreadable -> prompt / fallback).
- * Returns null if the user cancels interactive selection.
+ * Resolves installation rule targets and canonical agent IDs.
+ * Order: --rule-file (literal) > --agent (planned) > layered detection
+ * (runtime env R > project directory P > host traces H). Detected agent sets are placed via
+ * planPointerTargets(): one AGENTS.md pointer plus one-line `@AGENTS.md` bridges for agents
+ * that do not read AGENTS.md. R/P conflicts apply P ∪ R; prompts remain only for multiple,
+ * missing, or unreadable project signals. Returns null if the user cancels interactive selection.
+ * Result: { ruleFiles, bridgeFiles, dedupeFiles, agents, detection, signals, source }.
  */
 async function resolveInstallTargets(targetDir, options = {}) {
   const silent = Boolean(options.silent);
@@ -628,12 +663,17 @@ async function resolveInstallTargets(targetDir, options = {}) {
     if (targetFiles.length > 0) {
       return {
         ruleFiles: Array.from(new Set(targetFiles)),
+        bridgeFiles: [],
+        dedupeFiles: [],
         agents: inferAgentsFromRuleFiles(targetFiles),
         detection: null,
+        signals: null,
         source: 'rule-file',
       };
     }
   }
+
+  const resolvedRoot = path.resolve(targetDir || process.cwd());
 
   if (options.agent) {
     const parsed = parseAgentFlag(options.agent);
@@ -645,43 +685,96 @@ async function resolveInstallTargets(targetDir, options = {}) {
         })
       );
     }
+    const plan = planPointerTargets(parsed.plannedAgents, resolvedRoot);
     return {
-      ruleFiles: parsed.ruleFiles,
+      ruleFiles: uniqueList([...plan.pointerFiles, ...parsed.explicitRuleFiles]),
+      bridgeFiles: plan.bridgeFiles,
+      dedupeFiles: plan.dedupeFiles,
       agents: parsed.agents,
       detection: null,
+      signals: null,
       source: 'agent-flag',
     };
   }
 
-  const detection = detectProjectAgents(targetDir, options);
+  const signals = detectAgentSignals(targetDir, options);
+  const detection = signals.project;
+  const runtimeAgents = signals.runtime.agents;
+  const hostAgents = signals.host.agents;
 
-  if (detection.status === 'single') {
-    let resolvedFiles = [...detection.ruleFiles];
-    const resolvedRoot = path.resolve(targetDir || process.cwd());
+  const buildPlanned = (agents, source, baseFiles = []) => {
+    const plan = planPointerTargets(agents, resolvedRoot);
+    return {
+      ruleFiles: uniqueList([...baseFiles, ...plan.pointerFiles]),
+      bridgeFiles: plan.bridgeFiles,
+      dedupeFiles: plan.dedupeFiles,
+      agents: uniqueList([...inferAgentsFromRuleFiles(baseFiles), ...agents]),
+      detection,
+      signals,
+      source,
+    };
+  };
+  const announce = (resolved) => {
+    if (silent) return resolved;
+    if (resolved.source === 'detected-runtime' || resolved.source === 'detected-union') {
+      console.log(
+        tr(resolved.source === 'detected-runtime' ? 'rules.autoScanRuntime' : 'rules.autoScanUnion', {
+          runtime: runtimeAgents.join(', '),
+          signals: formatAgentSignals(signals.runtime.signals),
+          project: detection.agents.join(', ') || '-',
+        })
+      );
+    }
+    console.log(
+      tr('rules.autoScanDetected', {
+        count: resolved.ruleFiles.length,
+        files: resolved.ruleFiles.join(', '),
+      })
+    );
+    if (resolved.bridgeFiles.length > 0) {
+      console.log(tr('rules.autoScanBridges', { files: resolved.bridgeFiles.join(', ') }));
+    }
+    return resolved;
+  };
+
+  // 1. Single project profile without a runtime signal: current behavior with minimal placement.
+  if (detection.status === 'single' && runtimeAgents.length === 0) {
     if (
       detection.agents[0] === 'standard' &&
       !fs.existsSync(path.join(resolvedRoot, 'AGENTS.md')) &&
       detection.existingAcmRuleFiles.length > 0
     ) {
-      resolvedFiles = [...detection.existingAcmRuleFiles];
+      return announce({
+        ruleFiles: [...detection.existingAcmRuleFiles],
+        bridgeFiles: [],
+        dedupeFiles: [],
+        agents: detection.agents,
+        detection,
+        signals,
+        source: 'detected-single',
+      });
     }
-    if (!silent) {
-      console.log(
-        tr('rules.autoScanDetected', {
-          count: resolvedFiles.length,
-          files: resolvedFiles.join(', '),
-        })
-      );
+    return announce(buildPlanned(detection.agents, 'detected-single'));
+  }
+
+  // 2. Runtime signal with zero or one project profile: apply P ∪ R without prompting.
+  //    Bridges keep the union cheap, so even interactive sessions skip the selection prompt.
+  if (runtimeAgents.length > 0 && (detection.status === 'single' || detection.status === 'none')) {
+    let source = 'detected-runtime';
+    if (detection.status === 'single') {
+      source = runtimeAgents.every((a) => detection.agents.includes(a)) ? 'detected-single' : 'detected-union';
     }
-    return {
-      ruleFiles: resolvedFiles,
-      agents: detection.agents,
-      detection,
-      source: 'detected-single',
-    };
+    const baseFiles = detection.status === 'none' ? detection.existingAcmRuleFiles : [];
+    return announce(buildPlanned(uniqueList([...detection.agents, ...runtimeAgents]), source, baseFiles));
   }
 
   const isInteractive = isInteractiveTerminal(options);
+
+  // 3. Unreadable project directory in non-interactive mode: trust the runtime executor when present.
+  if (detection.status === 'unreadable' && runtimeAgents.length > 0 && !isInteractive) {
+    return announce(buildPlanned(runtimeAgents, 'detected-runtime'));
+  }
+
   if (isInteractive) {
     let noticeMessage = tr('rules.clackNoRules');
     let fallbackNotice = tr('rules.fallbackNoRules');
@@ -694,7 +787,7 @@ async function resolveInstallTargets(targetDir, options = {}) {
       fallbackNotice = tr('rules.fallbackMultiple', {
         files: detection.ruleFiles.join(', '),
       });
-      initialValues = detection.ruleFiles;
+      initialValues = uniqueList([...detection.ruleFiles, ...entryFilesForAgents(runtimeAgents)]);
     } else if (detection.status === 'unreadable') {
       noticeMessage = tr('rules.clackUnreadable', {
         error: detection.error || 'IO error',
@@ -702,6 +795,11 @@ async function resolveInstallTargets(targetDir, options = {}) {
       fallbackNotice = tr('rules.fallbackUnreadable', {
         error: detection.error || 'IO error',
       });
+      const hinted = entryFilesForAgents([...runtimeAgents, ...hostAgents]);
+      if (hinted.length > 0) initialValues = hinted;
+    } else if (hostAgents.length > 0) {
+      noticeMessage = tr('rules.clackHostDetected', { agents: hostAgents.join(', ') });
+      initialValues = entryFilesForAgents(hostAgents);
     }
 
     const selected = await promptCustomRuleFile({
@@ -716,26 +814,39 @@ async function resolveInstallTargets(targetDir, options = {}) {
     }
     return {
       ruleFiles: selected,
+      bridgeFiles: [],
+      dedupeFiles: [],
       agents: inferAgentsFromRuleFiles(selected),
       detection,
+      signals,
       source: 'prompt',
     };
   }
 
+  const baseFiles =
+    detection.existingAcmRuleFiles.length > 0 ? [...detection.existingAcmRuleFiles] : ['AGENTS.md'];
+
+  // 4. Multiple project profiles in non-interactive mode: conservative fallback ∪ runtime executor.
+  if (runtimeAgents.length > 0) {
+    return announce(buildPlanned(runtimeAgents, 'detected-union', baseFiles));
+  }
+
   if (detection.existingAcmRuleFiles.length > 0) {
-    const preservedFiles = [...detection.existingAcmRuleFiles];
     if (!silent) {
       console.log(
         tr('rules.autoScanDetected', {
-          count: preservedFiles.length,
-          files: preservedFiles.join(', '),
+          count: baseFiles.length,
+          files: baseFiles.join(', '),
         })
       );
     }
     return {
-      ruleFiles: preservedFiles,
-      agents: inferAgentsFromRuleFiles(preservedFiles),
+      ruleFiles: baseFiles,
+      bridgeFiles: [],
+      dedupeFiles: [],
+      agents: inferAgentsFromRuleFiles(baseFiles),
       detection,
+      signals,
       source: 'preserved-existing',
     };
   }
@@ -751,12 +862,18 @@ async function resolveInstallTargets(targetDir, options = {}) {
       console.log(tr('rules.autoFallbackUnreadable'));
     } else {
       console.log(tr('rules.autoFallbackDefault'));
+      if (hostAgents.length > 0) {
+        console.log(tr('rules.hostHint', { agents: hostAgents.join(', ') }));
+      }
     }
   }
   return {
     ruleFiles: ['AGENTS.md'],
+    bridgeFiles: [],
+    dedupeFiles: [],
     agents: ['standard'],
     detection,
+    signals,
     source: 'fallback-non-interactive',
   };
 }
@@ -878,6 +995,43 @@ function applyGovernanceRules(targetDir, targetFiles, options = {}) {
       }
     }
   }
+
+  // One-line `@AGENTS.md` bridges for agents that do not read AGENTS.md natively.
+  // Only absent files are created so a user's own entry file is never overwritten.
+  const bridgeActions = [];
+  for (const relFile of uniqueList(options.bridgeFiles)) {
+    const fullPath = path.resolve(targetDir, relFile);
+    const relResult = path.relative(targetDir, fullPath);
+    if (fs.existsSync(fullPath)) {
+      bridgeActions.push({ file: fullPath, relFile: relResult, bridge: true, created: false });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, BRIDGE_FILE_CONTENT, 'utf-8');
+    bridgeActions.push({ file: fullPath, relFile: relResult, bridge: true, created: true });
+    if (!silent) {
+      console.log(tr('rules.bridgeCreated', { file: relResult }));
+    }
+  }
+
+  // An entry file that imports AGENTS.md must not also carry its own pointer (double load).
+  const dedupeActions = [];
+  const agentsMdHasPointer = targetFiles.some((f) => normalizeRelPath(f) === 'AGENTS.md');
+  if (agentsMdHasPointer) {
+    for (const relFile of uniqueList(options.dedupeFiles)) {
+      const fullPath = path.resolve(targetDir, relFile);
+      if (!fs.existsSync(fullPath)) continue;
+      if (!hasAgentsMdImport(fs.readFileSync(fullPath, 'utf-8'))) continue;
+      if (checkRuleContentDrift(fullPath).status !== 'EXACT_MATCH') continue;
+      const result = stripMarkerBlockFromFile(fullPath, tr);
+      const relResult = path.relative(targetDir, fullPath);
+      dedupeActions.push({ ...result, relFile: relResult, deduped: true });
+      if (!silent) {
+        console.log(tr('rules.pointerDeduped', { file: relResult }));
+      }
+    }
+  }
+
   let governanceDoc = null;
   if (options.syncGovernanceDoc) {
     governanceDoc = syncComposedGovernanceDoc(targetDir, {
@@ -886,7 +1040,11 @@ function applyGovernanceRules(targetDir, targetFiles, options = {}) {
       skipIfProtected: Boolean(options.skipGovIfProtected),
     });
   }
-  return { files: targetFiles, actions, governanceDoc };
+  return { files: targetFiles, actions, bridgeActions, dedupeActions, governanceDoc };
+}
+
+function normalizeRelPath(relPath) {
+  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 /**
@@ -1260,6 +1418,8 @@ async function syncAgentRules(targetDir, options = {}) {
   }
   const applied = applyGovernanceRules(targetDir, resolved.ruleFiles, {
     ...options,
+    bridgeFiles: resolved.bridgeFiles,
+    dedupeFiles: resolved.dedupeFiles,
     syncGovernanceDoc: options.syncGovernanceDoc !== false,
   });
   return { ...applied, agents: resolved.agents, source: resolved.source };
@@ -1285,6 +1445,7 @@ module.exports = {
   checkRuleContentDrift,
   promptConfirm,
   removeRuleFromFile,
+  stripMarkerBlockFromFile,
   removeGovernanceRules,
   promptCustomRuleFile,
   promptCustomRuleFileFallback,

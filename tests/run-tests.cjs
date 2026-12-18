@@ -477,7 +477,9 @@ function runSuite(suite, progressState) {
       cwd: ROOT_DIR,
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: false,
-      env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
+      // Pin layered agent detection to project signals so the runner's own agent env (CLAUDECODE,
+      // AI_AGENT) and home traces never change install targets inside suites.
+      env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat', ACM_AGENT_DETECTION: 'project' },
     });
 
     const stdoutChunks = [];

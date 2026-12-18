@@ -22,6 +22,7 @@ const {
   hasExplicitMirrorTarget,
 } = require('./storage/shadow-mirror.cjs');
 const { checkGitEnvironment } = require('./check-git.cjs');
+const { isBridgeFileContent } = require('./agent-profiles.cjs');
 const { loadClack } = require('./sync-agent-rules.cjs');
 const {
   DEFAULT_BACKUP_FORMAT,
@@ -962,7 +963,7 @@ function rollbackGitIgnore(targetDir, options, stats, tr, createdGitignore = nul
 /**
  * Step 5: Strip governance blocks from AI agent rule files with drift detection.
  */
-async function rollbackAgentRules(targetDir, options, stats, tr, lang, metaRuleFiles = []) {
+async function rollbackAgentRules(targetDir, options, stats, tr, lang, metaRuleFiles = [], metaBridgeFiles = []) {
   console.log(tr('uninstall.step5'));
   let targetFiles = [];
 
@@ -999,6 +1000,39 @@ async function rollbackAgentRules(targetDir, options, stats, tr, lang, metaRuleF
       }
     }
   }
+
+  rollbackBridgeFiles(targetDir, options, stats, tr, metaBridgeFiles);
+}
+
+/**
+ * Deletes the one-line `@AGENTS.md` import bridges ACM created during install (meta.json `bridgeFiles`).
+ * A bridge the user edited after install is preserved.
+ */
+function rollbackBridgeFiles(targetDir, options, stats, tr, metaBridgeFiles = []) {
+  const list = Array.from(new Set((Array.isArray(metaBridgeFiles) ? metaBridgeFiles : []).filter(Boolean)));
+  for (const relFile of list) {
+    const fullPath = path.resolve(targetDir, relFile);
+    if (!fs.existsSync(fullPath)) continue;
+    let unchanged = false;
+    try {
+      unchanged = isBridgeFileContent(fs.readFileSync(fullPath, 'utf-8'));
+    } catch (_) {
+      unchanged = false;
+    }
+    if (options.dryRun) {
+      console.log(tr(unchanged ? 'uninstall.dryBridgeRemove' : 'uninstall.dryBridgePreserve', { file: relFile }));
+      stats.ruleActions.push({ file: relFile, status: unchanged ? 'BRIDGE_MATCH' : 'BRIDGE_MODIFIED' });
+      continue;
+    }
+    if (unchanged) {
+      fs.unlinkSync(fullPath);
+      stats.ruleActions.push({ file: fullPath, status: 'REMOVED_FILE', bridge: true });
+      console.log(tr('uninstall.bridgeRemoved', { file: relFile }));
+    } else {
+      stats.ruleActions.push({ file: fullPath, status: 'PRESERVED', bridge: true });
+      console.log(tr('uninstall.bridgePreserved', { file: relFile }));
+    }
+  }
 }
 
 /**
@@ -1013,6 +1047,7 @@ async function uninstall(targetPath = '.', options = {}) {
   // Read metadata before deleting .agents/acm so language, inventory, hooks, and ruleFiles are preserved for rollback
   let meta = null;
   let metaRuleFiles = [];
+  let metaBridgeFiles = [];
   let createdGitignore = null;
   const metaPath = resolveMetaPath(targetDir);
   if (fs.existsSync(metaPath)) {
@@ -1020,6 +1055,9 @@ async function uninstall(targetPath = '.', options = {}) {
       meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
       if (Array.isArray(meta.ruleFiles)) {
         metaRuleFiles = meta.ruleFiles;
+      }
+      if (Array.isArray(meta.bridgeFiles)) {
+        metaBridgeFiles = meta.bridgeFiles;
       }
       if (typeof meta.createdGitignore === 'boolean') {
         createdGitignore = meta.createdGitignore;
@@ -1268,7 +1306,7 @@ async function uninstall(targetPath = '.', options = {}) {
   rollbackOwnedFiles(targetDir, options, stats, tr, context);
   rollbackPackageJson(targetDir, options, stats, tr);
   rollbackGitIgnore(targetDir, options, stats, tr, createdGitignore, meta);
-  await rollbackAgentRules(targetDir, { ...options, isInteractive }, stats, tr, lang, metaRuleFiles);
+  await rollbackAgentRules(targetDir, { ...options, isInteractive }, stats, tr, lang, metaRuleFiles, metaBridgeFiles);
 
   if (mirrorTarget && effectivePurgeMirror) {
     if (dryRun) {
