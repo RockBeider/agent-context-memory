@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { AlertTriangle } from 'lucide-preact';
+import { AlertTriangle, X } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
 import { RecordList } from './components/RecordList.jsx';
 import { DetailPane } from './components/DetailPane.jsx';
@@ -38,6 +38,8 @@ const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
+// 사용자가 닫은 정리 제안 키 목록(JSON 배열). 같은 태스크라도 제안 사유가 바뀌면 다시 노출한다.
+const CLEANUP_DISMISS_STORAGE_KEY = 'acm-viewer-dismissed-cleanup';
 const SORTABLE_TABS = ['tasks', 'patterns'];
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 // 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
@@ -136,6 +138,23 @@ function getInitialTaskViewMode(mode) {
 
 function getInitialSortKey(mode) {
   return normalizeRecordSortKey(readPref(mode, RECORD_SORT_STORAGE_KEY));
+}
+
+/**
+ * 정리 제안의 닫기 식별 키. 태스크와 제안 사유 코드를 함께 묶어, 사유가 바뀌면 다시 보이게 한다.
+ */
+function cleanupDismissKey(suggestion) {
+  if (!suggestion) return '';
+  return `${suggestion.uid || suggestion.code || ''}:${suggestion.reasonCode || ''}`;
+}
+
+function getInitialDismissedCleanupKeys(mode) {
+  try {
+    const parsed = JSON.parse(readPref(mode, CLEANUP_DISMISS_STORAGE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((k) => typeof k === 'string' && k) : [];
+  } catch (_) {
+    return [];
+  }
 }
 
 /**
@@ -276,6 +295,9 @@ export function App({ initialConfig }) {
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
+  const [dismissedCleanupKeys, setDismissedCleanupKeys] = useState(() =>
+    getInitialDismissedCleanupKeys(initialConfig.mode)
+  );
   const [dispatching, setDispatching] = useState(false);
   const [wsPicker, setWsPicker] = useState({
     open: false,
@@ -946,13 +968,34 @@ export function App({ initialConfig }) {
     );
   }, [cleanupSuggestions, selectedItem]);
 
+  // 상단 배너에는 사용자가 닫지 않은 제안만 노출한다 (상세 패널의 제안 카드는 그대로 유지).
+  const bannerSuggestions = useMemo(() => {
+    if (dismissedCleanupKeys.length === 0) return cleanupSuggestions;
+    const dismissed = new Set(dismissedCleanupKeys);
+    return cleanupSuggestions.filter((s) => !dismissed.has(cleanupDismissKey(s)));
+  }, [cleanupSuggestions, dismissedCleanupKeys]);
+
   const activeSuggestion = useMemo(() => {
-    if (cleanupSuggestions.length === 0) return null;
+    if (bannerSuggestions.length === 0) return null;
     return (
-      cleanupSuggestions.find((s) => s.code === activeSuggestionCode) ||
-      cleanupSuggestions[0]
+      bannerSuggestions.find((s) => s.code === activeSuggestionCode) ||
+      bannerSuggestions[0]
     );
-  }, [cleanupSuggestions, activeSuggestionCode]);
+  }, [bannerSuggestions, activeSuggestionCode]);
+
+  // 배너 닫기: 현재 보이는 제안을 모두 숨긴다. 이후 새로 생긴 제안은 다시 배너에 나타난다.
+  const handleDismissCleanupBanner = useCallback(() => {
+    const currentKeys = new Set(cleanupSuggestions.map(cleanupDismissKey));
+    // 더 이상 제안되지 않는 키는 정리해 저장소가 무한히 커지지 않게 한다.
+    const next = Array.from(
+      new Set([
+        ...dismissedCleanupKeys.filter((k) => currentKeys.has(k)),
+        ...bannerSuggestions.map(cleanupDismissKey),
+      ])
+    );
+    setDismissedCleanupKeys(next);
+    writePref(initialConfig.mode, CLEANUP_DISMISS_STORAGE_KEY, JSON.stringify(next));
+  }, [cleanupSuggestions, bannerSuggestions, dismissedCleanupKeys, initialConfig.mode]);
 
   const activeSuggestionTask = useMemo(() => {
     if (!activeSuggestion) return null;
@@ -1838,11 +1881,11 @@ export function App({ initialConfig }) {
           <div class="cleanup-banner-head">
             <span class="cleanup-bar-title">
               <AlertTriangle size={13} class="icon" />
-              <span>{fmt(copy.cleanupBannerTitle, { count: cleanupSuggestions.length })}</span>
+              <span>{fmt(copy.cleanupBannerTitle, { count: bannerSuggestions.length })}</span>
             </span>
-            {cleanupSuggestions.length > 1 && (
+            {bannerSuggestions.length > 1 && (
               <div class="cleanup-banner-chips">
-                {cleanupSuggestions.slice(0, 6).map((sug) => (
+                {bannerSuggestions.slice(0, 6).map((sug) => (
                   <button
                     type="button"
                     key={sug.uid || sug.code}
@@ -1855,6 +1898,15 @@ export function App({ initialConfig }) {
                 ))}
               </div>
             )}
+            <button
+              type="button"
+              class="btn btn-sm btn-icon btn-ghost cleanup-banner-dismiss"
+              title={copy.cleanupDismissHint || copy.cleanupDismiss || 'Dismiss'}
+              aria-label={copy.cleanupDismiss || 'Dismiss'}
+              onClick={handleDismissCleanupBanner}
+            >
+              <X size={13} class="icon" />
+            </button>
           </div>
           <p class="cleanup-banner-reason">{activeSuggestion.reason}</p>
           <div class="cleanup-banner-actions">

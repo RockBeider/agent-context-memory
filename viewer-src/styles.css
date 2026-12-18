@@ -1082,6 +1082,18 @@ button, input, select, textarea {
   gap: 4px;
 }
 
+/* 제목 뒤 여백을 밀어 칩과 닫기(X)를 칩 유무와 관계없이 헤더 오른쪽 끝에 붙인다. */
+.cleanup-banner-head .cleanup-bar-title {
+  margin-right: auto;
+}
+
+.cleanup-banner-dismiss.btn-sm.btn-icon {
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  color: var(--tone-warn-fg);
+}
+
 .cleanup-chip {
   height: 20px;
   padding: 0 7px;
