@@ -713,6 +713,8 @@ async function runTests() {
       'storageSqliteBadge',
       'storageMarkdownBadge',
       'viewTask',
+      'cleanupDismiss',
+      'cleanupDismissHint',
       'autoRefresh',
       'autoRefreshOn',
       'autoRefreshOff',
@@ -757,6 +759,11 @@ async function runTests() {
     assert.ok(bundleMod.BUNDLE_JS.includes('localViewRunHint'), 'Bundle missing localViewRunHint fallback');
     assert.ok(bundleMod.BUNDLE_JS.includes('openFileUnsupportedHint'), 'Bundle missing openFileUnsupportedHint');
     assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-card'), 'CSS missing cleanup-banner-card');
+    assert.ok(bundleMod.BUNDLE_CSS.includes('cleanup-banner-dismiss'), 'CSS missing cleanup-banner-dismiss');
+    assert.ok(
+      bundleMod.BUNDLE_JS.includes('acm-viewer-dismissed-cleanup'),
+      'Bundle missing persisted cleanup dismiss state'
+    );
     assert.ok(bundleMod.BUNDLE_CSS.includes('status-pill-btn'), 'CSS missing status-pill-btn');
     assert.ok(bundleMod.BUNDLE_CSS.includes('tone-ready'), 'CSS missing tone-ready');
     assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-fallback'), 'CSS missing task-run-fallback');
