@@ -11,6 +11,7 @@ const { registerSidebar } = require('./src/sidebar-provider.cjs');
 const { createEditorPanelManager } = require('./src/editor-panel.cjs');
 const { createAcmWatcher } = require('./src/watcher.cjs');
 const { routeViewerCommand } = require('./src/viewer-commands.cjs');
+const { createAgentSessionLauncher } = require('./src/agent-session.cjs');
 
 function getWorkspaceFolders() {
   return (vscode.workspace.workspaceFolders || [])
@@ -72,17 +73,29 @@ function activate(context) {
 
   const sidebar = registerSidebar(context, viewerHost);
 
+  // 새 작업 등 뷰어 명령의 실행 위치는 에이전트 위치 설정(claudeCode.preferredLocation)을 우선 따른다.
+  const agentSessions = createAgentSessionLauncher(vscode);
+
   context.subscriptions.push(
     vscode.commands.registerCommand('acm.newTask', () =>
       routeViewerCommand('newTask', {
         isTrusted: () => vscode.workspace.isTrusted,
         editor: editorPanels,
         sidebar,
+        getPreferredLocation: () => agentSessions.getPreferredViewerLocation(),
         onUntrusted: () =>
           vscode.window.showInformationMessage(
             'ACM Memory is read-only in an untrusted workspace. Trust the workspace to add tasks.'
           ),
-      }).catch((err) => log(`[command] acm.newTask failed: ${err && err.message ? err.message : err}`))
+      })
+        .then((res) => {
+          if (!res || !res.ok) return;
+          log(
+            `[command] acm.newTask -> ${res.target}` +
+              (res.source === 'agent' ? ` (agent setting: ${res.agent})` : ' (default: editor tab if open, else sidebar)')
+          );
+        })
+        .catch((err) => log(`[command] acm.newTask failed: ${err && err.message ? err.message : err}`))
     ),
     vscode.commands.registerCommand('acm.openInEditor', () => editorPanels.show({})),
     vscode.commands.registerCommand('acm.refresh', () => viewerHost.rerenderAll()),

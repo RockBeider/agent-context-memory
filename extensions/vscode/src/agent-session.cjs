@@ -85,6 +85,25 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
   }
 
   /**
+   * 뷰 제목줄 명령(새 작업 등)을 실행할 ACM 웹뷰 위치를 에이전트의 위치 설정으로 정한다.
+   * 에이전트를 순서대로 확인해 처음 결정되는 값을 쓴다. 현재 위치 설정을 가진 에이전트는 Claude Code뿐이며
+   * (VS Code 기본 채팅은 별도 위치 설정이 없다), 설치되어 있고 값이 'sidebar' / 'panel'일 때만 결정한다.
+   * @returns {{ agent: string, location: 'sidebar'|'editor', setting: string, value: string } | null}
+   *   결정할 수 없으면 null(호출부가 기본 규칙으로 폴백)
+   */
+  function getPreferredViewerLocation() {
+    if (!hasClaudeCode()) return null;
+    const { raw } = readClaudePreferredLocation();
+    if (raw !== 'sidebar' && raw !== 'panel') return null;
+    return {
+      agent: 'claude-code',
+      location: raw === 'sidebar' ? 'sidebar' : 'editor',
+      setting: 'claudeCode.preferredLocation',
+      value: raw,
+    };
+  }
+
+  /**
    * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
    */
   async function openClaudeCodeInSidebar(text) {
@@ -194,7 +213,7 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
     return { ok: false, reason: 'unsupported_agent' };
   }
 
-  return { listAgents, open, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation };
+  return { listAgents, open, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation, getPreferredViewerLocation };
 }
 
 module.exports = {

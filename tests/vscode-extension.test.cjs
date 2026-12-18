@@ -887,22 +887,24 @@ async function testViewerCommands() {
   assert.strictEqual(VIEWER_COMMAND_METHOD, 'acm/command');
   assert.deepStrictEqual([...VIEWER_COMMANDS], ['newTask']);
 
-  // 2) 대상 선택: 에디터 패널 우선, 없으면 사이드바. 신뢰되지 않으면 아무 곳에도 보내지 않는다.
+  // 2) 대상 선택(에이전트 설정 없음): 에디터 패널 우선, 없으면 사이드바. 신뢰되지 않으면 아무 곳에도 보내지 않는다.
   const calls = [];
   let panelOpen = true;
   let trusted = true;
   let untrustedNotices = 0;
+  let preferred = null;
   const deps = {
     isTrusted: () => trusted,
     editor: { isOpen: () => panelOpen, runCommand: async (n) => calls.push(['editor', n]) },
     sidebar: { runCommand: async (n) => calls.push(['sidebar', n]) },
+    getPreferredLocation: () => (typeof preferred === 'function' ? preferred() : preferred),
     onUntrusted: () => {
       untrustedNotices += 1;
     },
   };
-  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'editor' });
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'editor', source: 'default' });
   panelOpen = false;
-  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar' });
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar', source: 'default' });
   assert.deepStrictEqual(calls, [
     ['editor', 'newTask'],
     ['sidebar', 'newTask'],
@@ -918,17 +920,84 @@ async function testViewerCommands() {
   });
   assert.strictEqual(calls.length, 2, 'untrusted or unknown commands must not reach any webview');
 
+  // 2b) 에이전트 위치 설정이 있으면 패널 열림 여부와 무관하게 설정을 따른다(editor면 닫힌 패널도 연다).
+  calls.length = 0;
+  preferred = { agent: 'claude-code', location: 'sidebar' };
+  panelOpen = true;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), {
+    ok: true,
+    target: 'sidebar',
+    source: 'agent',
+    agent: 'claude-code',
+  });
+  preferred = { agent: 'claude-code', location: 'editor' };
+  panelOpen = false;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), {
+    ok: true,
+    target: 'editor',
+    source: 'agent',
+    agent: 'claude-code',
+  });
+  assert.deepStrictEqual(calls, [
+    ['sidebar', 'newTask'],
+    ['editor', 'newTask'],
+  ]);
+  // 알 수 없는 값이나 조회 예외는 기본 규칙으로 폴백한다.
+  for (const bad of [{ agent: 'x', location: 'bottom' }, () => {
+    throw new Error('config read failed');
+  }]) {
+    calls.length = 0;
+    preferred = bad;
+    panelOpen = false;
+    assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar', source: 'default' });
+    assert.deepStrictEqual(calls, [['sidebar', 'newTask']]);
+  }
+  // 신뢰되지 않으면 에이전트 설정이 있어도 보내지 않는다.
+  calls.length = 0;
+  trusted = false;
+  preferred = { agent: 'claude-code', location: 'editor' };
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: false, reason: 'untrusted' });
+  assert.strictEqual(calls.length, 0);
+  trusted = true;
+
+  // 2c) 에이전트 위치 설정 해석: Claude Code 설치 + sidebar/panel일 때만 결정, 그 외는 null(기본 규칙)
+  assert.deepStrictEqual(createAgentSessionLauncher(createFakeVscode({ claudeLocation: 'sidebar' }).api).getPreferredViewerLocation(), {
+    agent: 'claude-code',
+    location: 'sidebar',
+    setting: 'claudeCode.preferredLocation',
+    value: 'sidebar',
+  });
+  assert.strictEqual(
+    createAgentSessionLauncher(createFakeVscode({ claudeLocation: 'panel' }).api).getPreferredViewerLocation().location,
+    'editor'
+  );
+  for (const opts of [{ claudeLocation: undefined }, { claudeLocation: 'bottom' }, { claudeLocation: 'sidebar', claudeInstalled: false }]) {
+    assert.strictEqual(
+      createAgentSessionLauncher(createFakeVscode(opts).api).getPreferredViewerLocation(),
+      null,
+      `no agent location expected for ${JSON.stringify(opts)}`
+    );
+  }
+
   // 3) 연결 지점: extension.js가 라우터를 쓰고, 패널·사이드바·웹뷰 호스트가 명령 경로를 노출한다.
   const extensionJs = fs.readFileSync(path.join(EXT_DIR, 'extension.js'), 'utf-8');
   assert.ok(/registerCommand\(\s*'acm\.newTask'[\s\S]*?routeViewerCommand\('newTask'/.test(extensionJs));
+  assert.ok(
+    /getPreferredLocation: \(\) => agentSessions\.getPreferredViewerLocation\(\)/.test(extensionJs),
+    'acm.newTask must follow the agent location setting'
+  );
   const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'editor-panel.cjs'), 'utf-8');
   assert.ok(/return \{ show, isOpen, runCommand, dispose \}/.test(panelSrc));
+  assert.ok(
+    /function runCommand\(name\) \{\s*if \(!panel \|\| !attachment\) show\(\{\}\);/.test(panelSrc),
+    'editor panel must open itself before running a command'
+  );
   const sidebarSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'sidebar-provider.cjs'), 'utf-8');
   assert.ok(/\$\{VIEW_ID\}\.focus/.test(sidebarSrc), 'sidebar must reveal the view before running a command');
   const hostSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'webview-host.cjs'), 'utf-8');
   assert.ok(/msg\.method === 'acm\/ready'\) channel\.markReady\(\)/.test(hostSrc));
 
-  console.log('[PASS] 5b. View title new task command routing (editor panel first, sidebar fallback) verified.');
+  console.log('[PASS] 5b. View title new task command routing (agent location setting first, then editor panel, then sidebar) verified.');
 }
 
 async function runTests() {

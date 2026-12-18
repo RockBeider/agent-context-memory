@@ -47,10 +47,12 @@ function createEditorPanelManager({ extensionUri, viewerHost }) {
   }
 
   /**
-   * 열린 패널을 앞으로 가져온 뒤 뷰어 명령(새 작업 등)을 전달한다.
+   * 패널을 앞으로 가져온 뒤(없으면 새로 연다) 뷰어 명령(새 작업 등)을 전달한다.
+   * 새로 연 패널은 웹뷰가 acm/ready를 보낼 때까지 명령 채널이 보류했다가 전달한다.
    * @param {string} name
    */
   function runCommand(name) {
+    if (!panel || !attachment) show({});
     if (!panel || !attachment) return;
     attachment.runCommand(name);
     panel.reveal(panel.viewColumn || vscode.ViewColumn.Active, false);
