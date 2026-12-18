@@ -9,7 +9,7 @@ permalink: /terms/
 
 Effective date: 2026-12-15
 
-[Home](https://rockbeider.github.io/agent-context-memory/) &bull; [Privacy Policy](https://rockbeider.github.io/agent-context-memory/privacy/) &bull; [Source code](https://github.com/rockbeider/agent-context-memory) &bull; [한국어 요약](#korean-summary)
+[Home](https://acm.rockbeider.dev/) &bull; [Privacy Policy](https://acm.rockbeider.dev/privacy/) &bull; [Source code](https://github.com/rockbeider/agent-context-memory) &bull; [한국어 요약](#korean-summary)
 
 These Terms of Service ("Terms") govern your use of Agent Context Memory ("ACM", "the app"), including the `agent-context-memory` command-line tool and MCP server, the ACM Memory Viewer editor extension, and ACM's optional cloud sync features. By installing or using ACM you agree to these Terms. If you do not agree, do not use ACM.
 
@@ -25,7 +25,7 @@ ACM runs entirely on your own computer. The developer does not operate a server 
 
 Google Drive sync is optional and is enabled only when you run `acm cloud setup --provider=google-drive`. When you use it:
 
-- ACM requests only the `https://www.googleapis.com/auth/drive.appdata` scope and uses it only to store and retrieve ACM's own sync files in the hidden application data folder of your Google Drive, as described in the [Privacy Policy](https://rockbeider.github.io/agent-context-memory/privacy/).
+- ACM requests only the `https://www.googleapis.com/auth/drive.appdata` scope and uses it only to store and retrieve ACM's own sync files in the hidden application data folder of your Google Drive, as described in the [Privacy Policy](https://acm.rockbeider.dev/privacy/).
 - Your use of Google Drive remains subject to [Google's Terms of Service](https://policies.google.com/terms) and your Google account settings, including your storage quota.
 - You may revoke ACM's access at any time at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 - The OAuth client credentials included in ACM's published packages are provided only so that ACM itself can sign you in. You may not extract them for use in other software, or use them to impersonate ACM. If you supply your own OAuth client (`--client-id`), you are responsible for your own Google Cloud project and its compliance with Google's policies.
@@ -57,7 +57,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL THE DEVELOPER OR CONTR
 
 ## 9. Termination
 
-You may stop using ACM at any time by uninstalling it and, if you used Google Drive sync, following the deletion steps in the [Privacy Policy](https://rockbeider.github.io/agent-context-memory/privacy/) (Section 8). Your permission to use ACM's bundled OAuth client ends automatically if you breach Section 3 or 4.
+You may stop using ACM at any time by uninstalling it and, if you used Google Drive sync, following the deletion steps in the [Privacy Policy](https://acm.rockbeider.dev/privacy/) (Section 8). Your permission to use ACM's bundled OAuth client ends automatically if you breach Section 3 or 4.
 
 ## 10. Changes to these Terms
 
@@ -83,7 +83,7 @@ For questions about these Terms, please open an issue at [github.com/rockbeider/
 - **제3자 서비스**: Google Drive, GitHub, AI 코딩 에이전트 등은 각 운영자의 약관과 개인정보처리방침을 따르며, 개발자는 그 가용성이나 변경에 책임지지 않습니다.
 - **변경·중단**: ACM은 최선의 노력 기준으로 유지되며, Google Drive 동기화를 포함한 기능은 외부 API 변경 등으로 변경·중단될 수 있습니다. 이 경우에도 사용자의 PC나 Google Drive에 이미 저장된 데이터는 삭제되지 않습니다.
 - **보증 부인 및 책임 제한**: ACM은 "있는 그대로" 제공되며 어떠한 보증도 하지 않습니다. 법이 허용하는 최대 범위에서 개발자와 기여자는 데이터 손실을 포함해 ACM 사용으로 발생한 손해에 책임지지 않습니다.
-- **이용 종료**: 언제든 ACM을 제거하여 이용을 끝낼 수 있으며, 동기화 데이터는 [개인정보처리방침](https://rockbeider.github.io/agent-context-memory/privacy/#korean-summary)의 삭제 방법으로 지울 수 있습니다.
+- **이용 종료**: 언제든 ACM을 제거하여 이용을 끝낼 수 있으며, 동기화 데이터는 [개인정보처리방침](https://acm.rockbeider.dev/privacy/#korean-summary)의 삭제 방법으로 지울 수 있습니다.
 - **약관 변경**: 변경 시 이 페이지에 새 시행일과 함께 게시하며, 변경 이력은 [소스 저장소](https://github.com/rockbeider/agent-context-memory/commits/master/terms.md)에서 확인할 수 있습니다.
 - **준거법**: 이 약관은 국제사법 규정과 관계없이 대한민국 법률을 따릅니다. 다만 사용자 거주 국가의 강행적인 소비자 보호 법령에 따른 권리는 제한되지 않습니다.
 - **문의**: [GitHub Issues](https://github.com/rockbeider/agent-context-memory/issues)

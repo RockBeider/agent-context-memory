@@ -41,8 +41,8 @@
   <a href="#cli-reference">CLI 레퍼런스</a> &bull;
   <a href="#why-acm">장점 비교</a> &bull;
   <a href="#structure">폴더 구조</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/terms/">서비스 약관</a>
+  <a href="https://acm.rockbeider.dev/privacy/">개인정보처리방침</a> &bull;
+  <a href="https://acm.rockbeider.dev/terms/">서비스 약관</a>
 </p>
 
 <br/>
@@ -670,7 +670,7 @@ ACM은 기본적으로 100% 로컬 퍼스트로 동작합니다. 회사 PC와 �
       &#8226; 직접 발급한 OAuth 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
       &#8226; refresh token은 <code>~/.acm/credentials.json</code>(<code>0600</code>)에만 저장하고 <code>config.json</code>에는 계정 이메일만 기록<br/>
       &#8226; <code>--no-browser</code>는 브라우저를 여는 대신 로그인 URL을 출력 (5분 타임아웃)<br/>
-      &#8226; ACM은 서버·텔레메트리가 없으며 Google 데이터는 사용자 PC와 본인 Drive 사이에서만 이동 (<a href="https://rockbeider.github.io/agent-context-memory/privacy/">개인정보처리방침</a> 참고)
+      &#8226; ACM은 서버·텔레메트리가 없으며 Google 데이터는 사용자 PC와 본인 Drive 사이에서만 이동 (<a href="https://acm.rockbeider.dev/privacy/">개인정보처리방침</a> 참고)
     </td>
   </tr>
 </table>

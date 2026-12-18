@@ -6,7 +6,7 @@ title: Agent Context Memory (ACM)
 
 **Local-first context memory for AI coding agents.**
 
-[Source code](https://github.com/rockbeider/agent-context-memory) &bull; [npm](https://www.npmjs.com/package/agent-context-memory) &bull; [Privacy Policy](https://rockbeider.github.io/agent-context-memory/privacy/) &bull; [Terms of Service](https://rockbeider.github.io/agent-context-memory/terms/) &bull; [한국어](#korean)
+[Source code](https://github.com/rockbeider/agent-context-memory) &bull; [npm](https://www.npmjs.com/package/agent-context-memory) &bull; [Privacy Policy](https://acm.rockbeider.dev/privacy/) &bull; [Terms of Service](https://acm.rockbeider.dev/terms/) &bull; [한국어](#korean)
 
 Agent Context Memory (ACM) is a free, open-source developer tool (MIT License) that gives AI coding agents such as Claude Code, Cursor, Windsurf, Codex, Copilot and Antigravity IDE a durable, project-scoped memory. Instead of pasting long chat transcripts into every new session, ACM keeps your active tasks, learned patterns and architecture decision records (ADRs) in a small local SQLite database and surfaces only what is relevant.
 
@@ -28,7 +28,7 @@ Google Drive is one of the optional sync destinations. It is off by default and 
 acm cloud setup --provider=google-drive
 ```
 
-When enabled, ACM signs in with Google OAuth and requests a single scope, `https://www.googleapis.com/auth/drive.appdata`. This lets ACM read and write **only its own files** in the hidden application data folder of your Google Drive. ACM cannot see or change any of your other Drive files. Your data moves only between your computer and your own Google account; it is never sent to the developer or to third parties. See the [Privacy Policy](https://rockbeider.github.io/agent-context-memory/privacy/) for details.
+When enabled, ACM signs in with Google OAuth and requests a single scope, `https://www.googleapis.com/auth/drive.appdata`. This lets ACM read and write **only its own files** in the hidden application data folder of your Google Drive. ACM cannot see or change any of your other Drive files. Your data moves only between your computer and your own Google account; it is never sent to the developer or to third parties. See the [Privacy Policy](https://acm.rockbeider.dev/privacy/) for details.
 
 You can stop at any time with `acm cloud logout --provider=google-drive`, or revoke access at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 
@@ -60,7 +60,7 @@ ACM은 npm 패키지(`agent-context-memory`)로 배포되는 CLI·MCP 서버와 
 - **뷰어**: 터미널 UI, 로컬 웹 페이지, 에디터 확장에서 메모리를 조회·편집합니다.
 - **선택적 클라우드 동기화**: 사용자의 여러 PC 사이에서 프로젝트 메모리를 옮깁니다.
 
-**Google Drive 동기화(선택)**: 기본으로 꺼져 있으며 `acm cloud setup --provider=google-drive`를 실행한 경우에만 켜집니다. 켜면 `drive.appdata` 권한 하나만 요청하며, Drive의 숨김 앱 데이터 폴더 안에 있는 ACM 자체 파일만 읽고 씁니다. 사용자의 다른 Drive 파일은 보거나 변경할 수 없고, 데이터는 사용자의 PC와 사용자 본인의 Google 계정 사이에서만 오갑니다. 자세한 내용은 [개인정보처리방침](https://rockbeider.github.io/agent-context-memory/privacy/#korean-summary)과 [서비스 약관](https://rockbeider.github.io/agent-context-memory/terms/#korean-summary)을 참고하세요.
+**Google Drive 동기화(선택)**: 기본으로 꺼져 있으며 `acm cloud setup --provider=google-drive`를 실행한 경우에만 켜집니다. 켜면 `drive.appdata` 권한 하나만 요청하며, Drive의 숨김 앱 데이터 폴더 안에 있는 ACM 자체 파일만 읽고 씁니다. 사용자의 다른 Drive 파일은 보거나 변경할 수 없고, 데이터는 사용자의 PC와 사용자 본인의 Google 계정 사이에서만 오갑니다. 자세한 내용은 [개인정보처리방침](https://acm.rockbeider.dev/privacy/#korean-summary)과 [서비스 약관](https://acm.rockbeider.dev/terms/#korean-summary)을 참고하세요.
 
 시작하기(Node.js 22.13.0 이상): `npx -y agent-context-memory init`
 
