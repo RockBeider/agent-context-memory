@@ -36,6 +36,7 @@
     "scripts",
     "!scripts/sync-dist-branch.cjs",
     "!scripts/build-viewer.cjs",
+    "!scripts/release-notes.cjs",
     "AGENTS.md",
     "README.md",
     "README.ko.md",

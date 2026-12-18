@@ -1080,6 +1080,33 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
+    // 11-1. GitHub 릴리스 노트 생성기: 배포 제외, CHANGELOG 섹션 추출, 한글 병기, 비교 링크, 누락 시 실패
+    assert.ok(distInfo.excludedFiles.includes('scripts/release-notes.cjs'));
+    assert.ok(npmignoreContent.includes('scripts/release-notes.cjs'));
+    const { buildReleaseNotes, extractChangelogSection } = require('../scripts/release-notes.cjs');
+    const sampleEn = [
+      '# Changelog', '', '## [Unreleased]', '', '## [1.2.0] - 2026-01-02', '', '### Added', '',
+      '- New thing, see [README](README.md) and [site](https://example.com).', '',
+      '## [1.1.0] - 2026-01-01', '', '### Fixed', '', '- Old fix.', '',
+      '[1.2.0]: https://github.com/o/r/compare/v1.1.0...v1.2.0',
+      '[1.1.0]: https://github.com/o/r/releases/tag/v1.1.0',
+    ].join('\r\n');
+    const sampleKo = ['# 변경 내역', '', '## [1.2.0] - 2026-01-02', '', '### 추가', '', '- 새 기능.', ''].join('\n');
+    assert.deepStrictEqual(extractChangelogSection(sampleEn, '1.1.0'), { body: '### Fixed\n\n- Old fix.', date: '2026-01-01' });
+    assert.strictEqual(extractChangelogSection(sampleEn, '9.9.9'), null);
+    const built = buildReleaseNotes({ enText: sampleEn, koText: sampleKo, version: '1.2.0', repoUrl: 'https://github.com/o/r' });
+    assert.strictEqual(built.title, 'v1.2.0 - 2026-01-02');
+    assert.ok(built.notes.startsWith('### Added\n\n- New thing'));
+    assert.ok(built.notes.includes('[README](https://github.com/o/r/blob/v1.2.0/README.md)'));
+    assert.ok(built.notes.includes('[site](https://example.com)'));
+    assert.ok(built.notes.includes('<details>\n<summary>한국어</summary>\n\n### 추가\n\n- 새 기능.\n\n</details>'));
+    assert.ok(built.notes.endsWith('**Full Changelog**: https://github.com/o/r/compare/v1.1.0...v1.2.0\n'));
+    assert.ok(!built.notes.includes('[1.1.0]:'));
+    const firstRelease = buildReleaseNotes({ enText: sampleEn, koText: '', version: '1.1.0', repoUrl: 'https://github.com/o/r' });
+    assert.ok(!firstRelease.notes.includes('<details>'));
+    assert.ok(firstRelease.notes.endsWith('**Full Changelog**: https://github.com/o/r/commits/v1.1.0\n'));
+    assert.throws(() => buildReleaseNotes({ enText: sampleEn, koText: '', version: '2.0.0', repoUrl: 'https://github.com/o/r' }), /no "## \[2\.0\.0\]" section/);
+
     // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.8.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
