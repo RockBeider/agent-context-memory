@@ -1261,6 +1261,11 @@ push / pull 옵션:
   항목별 선택 / 최근 수정 우선' 중에서 고르게 합니다. 권장 쪽: push=로컬, pull=원격.
   한쪽에만 있는 레코드는 항상 자동으로 합칩니다.
 
+logout 옵션:
+  --revoke                    (google-drive) Google 계정에서 ACM 접근 권한까지 철회합니다. 같은 Google 계정을
+                              쓰는 모든 PC가 로그아웃되며, 각 PC에서 setup을 다시 실행해야 합니다.
+                              지정하지 않으면 이 PC에 저장된 토큰만 삭제합니다.
+
 branch (github-vault 프로필) 사용법:
   프로필 브랜치 이름은 자동 발급됩니다: <projectId>--<6자 코드> (예: my-app-1a2b3c4d--K7M29A).
   switch/delete에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다.
@@ -1328,6 +1333,15 @@ branch (github-vault 프로필) 사용법:
     pullSkippedRootRules: '[안내] Git 추적 보호로 루트 규칙 파일 덮어쓰기를 건너뛰었습니다: {{files}} (강제 적용은 --apply-root-rules)',
     unlinkDone: '[Cloud] 현재 프로젝트의 온라인 동기화 연결을 해제했습니다 (projectId={{projectId}}).',
     logoutDone: '[Cloud] 로컬에 저장된 온라인 인증 정보를 삭제했습니다 (provider={{provider}}).',
+    gdriveRevokeHint:
+      '[안내] Google 계정의 ACM 접근 권한은 아직 남아 있습니다. 철회하려면(이 계정을 쓰는 모든 PC가 로그아웃됨) `acm cloud logout --provider=google-drive --revoke`를 실행하거나 https://myaccount.google.com/permissions 에서 ACM을 제거하십시오.',
+    gdriveRevoked:
+      '[Cloud] 이 Google 계정의 ACM Google Drive 접근 권한을 철회했습니다. 같은 계정을 쓰는 다른 PC에서는 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다.',
+    gdriveRevokeAlready: '[Cloud] Google 접근 권한이 이미 철회되었거나 만료되어 철회할 것이 없습니다.',
+    gdriveRevokeSkipped: '[안내] 이 PC에는 Google Drive 인증 정보가 없어 철회할 것이 없습니다.',
+    gdriveRevokeFailed:
+      '[경고] Google 접근 권한을 철회하지 못했습니다 ({{error}}). 로컬 인증 정보는 삭제했습니다. 직접 철회하려면 https://myaccount.google.com/permissions 에서 ACM을 제거하십시오.',
+    revokeUnsupported: '[오류] --revoke는 google-drive에만 사용할 수 있습니다 (provider={{provider}}). 아무것도 삭제하지 않았습니다.',
     gdriveHint: 'Google Drive의 숨김 앱 전용 폴더에 저장 (브라우저 로그인, drive.appdata 권한만 사용)',
     gdriveNotice:
       '[안내] google-drive는 Google Drive의 ACM 전용 숨김 앱 데이터 폴더(scope: drive.appdata)에만 메모리를 저장하며, 다른 Drive 파일에는 접근하지 않습니다.',

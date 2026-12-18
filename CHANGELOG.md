@@ -7,6 +7,14 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+### Added
+
+- **`acm cloud logout --provider=google-drive --revoke`**: also revokes ACM's access in your Google account. Google revokes the whole grant, so every PC that uses the same Google account must run `acm cloud setup --provider=google-drive` again. Without `--revoke`, logout still removes only this machine's token and now tells you how to revoke access. If the revoke request fails (for example, while offline), the local token is still removed and a warning points to [myaccount.google.com/permissions](https://myaccount.google.com/permissions). `--revoke` with any other provider fails without removing anything.
+
+### Changed
+
+- **Default Google OAuth client in the npm package**: packages published to npm now include ACM's default Google OAuth client, so `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

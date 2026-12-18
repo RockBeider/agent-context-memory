@@ -1261,6 +1261,11 @@ Push / Pull Options:
   and let you pick: all local, all remote, item by item, or newer-wins. Recommended side: push=local,
   pull=remote. Records that exist on only one side are always merged automatically.
 
+Logout Options:
+  --revoke                    (google-drive) Also revoke ACM's access in your Google account. This signs out
+                              every machine that uses the same Google account (they must run setup again).
+                              Without it, logout only removes this machine's saved token.
+
 Branch (github-vault profile) Usage:
   Profile branch names are issued automatically: <projectId>--<6-char code> (e.g. my-app-1a2b3c4d--K7M29A).
   Omit the name for switch/delete to pick from a list in an interactive terminal.
@@ -1330,6 +1335,15 @@ Branch (github-vault profile) Usage:
     pullSkippedRootRules: '[Notice] Skipped overwriting Git-tracked root rule file(s): {{files}} (pass --apply-root-rules to force)',
     unlinkDone: '[Cloud] Unlinked online sync from project (projectId={{projectId}}).',
     logoutDone: '[Cloud] Cleared saved online credentials (provider={{provider}}).',
+    gdriveRevokeHint:
+      '[Notice] ACM still has access to your Google account. To revoke it (this signs out every machine using this account), run `acm cloud logout --provider=google-drive --revoke` or remove ACM at https://myaccount.google.com/permissions.',
+    gdriveRevoked:
+      "[Cloud] Revoked ACM's Google Drive access for this Google account. Other machines using this account must run `acm cloud setup --provider=google-drive` again.",
+    gdriveRevokeAlready: '[Cloud] Google access was already revoked or expired. Nothing to revoke.',
+    gdriveRevokeSkipped: '[Notice] Google Drive is not authorized on this machine. Nothing to revoke.',
+    gdriveRevokeFailed:
+      '[Warning] Could not revoke Google access ({{error}}). Local credentials were still removed. To revoke it manually, remove ACM at https://myaccount.google.com/permissions.',
+    revokeUnsupported: '[Error] --revoke applies only to google-drive (provider={{provider}}). Nothing was removed.',
     gdriveHint: 'Stores memory in the hidden app data folder of your Google Drive (browser sign-in, drive.appdata scope only)',
     gdriveNotice:
       '[Notice] google-drive stores project memory only in the hidden ACM app data folder of your Google Drive (scope: drive.appdata). ACM cannot see your other Drive files.',

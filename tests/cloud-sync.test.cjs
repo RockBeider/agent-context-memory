@@ -453,6 +453,8 @@ function createMockGoogleDrive() {
     issuedCodes: new Map(),
     tokenCalls: { authorization_code: 0, refresh_token: 0 },
     invalidGrant: false,
+    revokeCalls: 0,
+    revokeFail: false,
     failQueue: [],
     onBlobCreated: null,
     resumableSessions: new Map(),
@@ -537,6 +539,17 @@ function createMockGoogleDrive() {
     const u = new URL(url);
     const method = String(init.method || 'GET').toUpperCase();
     const headers = init.headers || {};
+
+    if (u.host === 'oauth2.googleapis.com' && u.pathname === '/revoke') {
+      // 실제 Google과 같이 refresh token 철회는 해당 사용자·Client 승인 전체를 무효화한다.
+      state.revokeCalls += 1;
+      if (state.revokeFail) return json(503, { error: 'backend_error', error_description: 'mock outage' });
+      const token = new URLSearchParams(String(init.body || '')).get('token');
+      if (!state.refreshTokens.has(token)) return json(400, { error: 'invalid_token', error_description: 'Token expired or revoked' });
+      state.refreshTokens.clear();
+      state.validAccessTokens.clear();
+      return json(200, {});
+    }
 
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
       const params = new URLSearchParams(String(init.body || ''));
@@ -713,6 +726,18 @@ async function runGoogleDriveScenarios(tempRoots) {
       { env: {}, bundledClient: bundled }
     );
     assert.strictEqual(storedRes.clientSecret, 'bundled-secret', 'bundled secret must be re-resolved, not stored');
+
+    // [G1c] 릴리스 보호: ACM_GDRIVE_REQUIRE_CLIENT=1이면 Client 없이 패키징을 거부(생성 파일이 없을 때만 검증)
+    console.log('[G1c] generate-google-client refuses to package without a client when required');
+    const {
+      main: generateGoogleClient,
+      TARGET: generatedClientPath,
+    } = require('../scripts/generate-google-client.cjs');
+    if (!fs.existsSync(generatedClientPath)) {
+      assert.strictEqual(generateGoogleClient({ ACM_GDRIVE_REQUIRE_CLIENT: '1' }), 1);
+      assert.strictEqual(generateGoogleClient({}), 0, 'BYO-only packaging is allowed outside the release pipeline');
+      assert.strictEqual(fs.existsSync(generatedClientPath), false);
+    }
 
     // [G2] PKCE/state 유틸, 타임아웃, 브라우저 실패/--no-browser URL 출력
     console.log('[G2] OAuth PKCE S256, timingSafe state, timeout, browser failure URL output');
@@ -979,9 +1004,66 @@ async function runGoogleDriveScenarios(tempRoots) {
     console.log('[G10] google-drive unlink and logout');
     unlinkCloudSync(gdB);
     assert.strictEqual(loadConfig(gdB).online.googleDrive.account, null);
-    logoutCloudSync('google-drive');
+    // logout(--revoke 없음): 이 PC 토큰만 삭제하고 Google 승인은 유지(다른 PC 영향 없음)
+    const logoutLocal = await logoutCloudSync('google-drive', gdOpts);
+    assert.strictEqual(logoutLocal.cleared, true);
+    assert.strictEqual(logoutLocal.googleGrantRemains, true);
+    assert.strictEqual(logoutLocal.revoke, undefined);
+    assert.strictEqual(drive.state.revokeCalls, 0, 'logout without --revoke must not call the revoke endpoint');
+    assert.ok(drive.state.refreshTokens.size > 0, 'grant must remain without --revoke');
     assert.strictEqual(getProviderCredentials('google-drive'), null);
     await assert.rejects(pushCloudSync(gdA, gdOpts), (err) => err.code === 'AUTH_REQUIRED');
+
+    // [G10c] logout --revoke: Google 승인 철회 상태별 처리, 실패해도 로컬 자격 증명은 항상 삭제
+    console.log('[G10c] google-drive logout --revoke (revoked / already / failed / skipped / unsupported)');
+    const revokeClient = { clientId: 'test-client.apps.googleusercontent.com', clientSource: 'explicit' };
+    drive.state.refreshTokens.add('rt-revoke');
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-revoke' });
+    const revoked = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(revoked.revoke.status, 'revoked');
+    assert.strictEqual(revoked.googleGrantRemains, false);
+    assert.strictEqual(drive.state.revokeCalls, 1);
+    assert.strictEqual(drive.state.refreshTokens.size, 0, 'revoke must invalidate the whole grant');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-gone' });
+    const already = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(already.revoke.status, 'already_revoked');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    drive.state.refreshTokens.add('rt-outage');
+    drive.state.revokeFail = true;
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-outage' });
+    const failed = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(failed.revoke.status, 'failed');
+    assert.strictEqual(failed.revoke.reason, 'backend_error');
+    assert.strictEqual(getProviderCredentials('google-drive'), null, 'local credentials must be removed even if revoke fails');
+    drive.state.revokeFail = false;
+
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-offline' });
+    const offline = await logoutCloudSync(null, {
+      revoke: true,
+      fetchImpl: async () => {
+        throw new Error('getaddrinfo ENOTFOUND oauth2.googleapis.com');
+      },
+    });
+    assert.strictEqual(offline.revoke.status, 'failed');
+    assert.strictEqual(offline.revoke.reason, 'network_error');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    const skipped = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(skipped.revoke.status, 'skipped');
+    assert.strictEqual(skipped.googleGrantRemains, false);
+
+    const prevVaultCreds = getProviderCredentials('github-vault');
+    setProviderCredentials('github-vault', { token: 'ghp_keep' });
+    await assert.rejects(
+      logoutCloudSync('github-vault', { revoke: true }),
+      (err) => err.code === 'REVOKE_UNSUPPORTED_PROVIDER'
+    );
+    assert.strictEqual(getProviderCredentials('github-vault').token, 'ghp_keep', 'unsupported --revoke must not clear credentials');
+    if (prevVaultCreds) setProviderCredentials('github-vault', prevVaultCreds);
+    else await logoutCloudSync('github-vault');
 
     // [G10b] dry-run도 Client 미설정이면 GDRIVE_CLIENT_MISSING (config 미변경, OAuth 미실행)
     console.log('[G10b] google-drive setup --dry-run requires a configured OAuth client');

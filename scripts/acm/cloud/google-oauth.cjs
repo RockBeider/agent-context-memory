@@ -14,6 +14,7 @@ const { spawn } = require('child_process');
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const GOOGLE_REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
 const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const DEFAULT_AUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_SKEW_MS = 60 * 1000;
@@ -133,6 +134,36 @@ function mapTokenError(res, phase) {
     );
   }
   return oauthError(`Google OAuth ${phase} failed (${errCode}${desc})`, 'GDRIVE_OAUTH_ERROR', {
+    provider: 'google-drive',
+    reason: errCode,
+    status: res.status,
+  });
+}
+
+/**
+ * Google OAuth 토큰을 철회한다. refresh token을 철회하면 해당 사용자·Client의 승인(grant) 전체가 무효화되어
+ * 같은 계정으로 인증한 다른 PC의 refresh token도 함께 사용할 수 없게 된다.
+ * - 400 invalid_token은 이미 철회·만료된 토큰이므로 성공(alreadyRevoked)으로 취급한다.
+ * 반환: { revoked: true, alreadyRevoked, status }
+ */
+async function revokeGoogleToken({ token, fetchImpl = globalThis.fetch, revokeEndpoint } = {}) {
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (!value) {
+    throw oauthError('Google token to revoke is missing', 'GDRIVE_REVOKE_FAILED', {
+      provider: 'google-drive',
+      reason: 'missing_token',
+    });
+  }
+  const res = await postTokenEndpoint(fetchImpl, revokeEndpoint || GOOGLE_REVOKE_ENDPOINT, { token: value });
+  if (res.ok) {
+    return { revoked: true, alreadyRevoked: false, status: res.status };
+  }
+  const errCode = String((res.body && res.body.error) || `http_${res.status}`);
+  if (res.status === 400 && errCode === 'invalid_token') {
+    return { revoked: true, alreadyRevoked: true, status: res.status };
+  }
+  const desc = res.body && res.body.error_description ? `: ${res.body.error_description}` : '';
+  throw oauthError(`Google token revocation failed (${errCode}${desc})`, 'GDRIVE_REVOKE_FAILED', {
     provider: 'google-drive',
     reason: errCode,
     status: res.status,
@@ -428,6 +459,7 @@ class GoogleTokenManager {
 module.exports = {
   GOOGLE_AUTH_ENDPOINT,
   GOOGLE_TOKEN_ENDPOINT,
+  GOOGLE_REVOKE_ENDPOINT,
   DRIVE_APPDATA_SCOPE,
   DEFAULT_AUTH_TIMEOUT_MS,
   base64Url,
@@ -437,5 +469,6 @@ module.exports = {
   buildAuthorizationUrl,
   openInBrowser,
   runInstalledAppFlow,
+  revokeGoogleToken,
   GoogleTokenManager,
 };

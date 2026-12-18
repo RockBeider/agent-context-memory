@@ -667,7 +667,7 @@ ACM stays 100% local-first by default. When you work across multiple computers (
       <code>acm cloud setup --provider=google-drive</code><br/><br/>
       Signs in through your browser (OAuth PKCE, loopback redirect) and stores snapshots only in the hidden ACM <code>appDataFolder</code> of your Google Drive.<br/><br/>
       &#8226; Requests only the <code>drive.appdata</code> scope: ACM cannot see or change your other Drive files<br/>
-      &#8226; Bring your own OAuth Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
+      &#8226; npm installs include ACM's default OAuth client, so no Google Cloud setup is needed; you can still bring your own Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
       &#8226; The refresh token is stored only in <code>~/.acm/credentials.json</code> (mode <code>0600</code>); <code>config.json</code> keeps just the account email<br/>
       &#8226; <code>--no-browser</code> prints the sign-in URL instead of opening a browser (5-minute timeout)<br/>
       &#8226; ACM has no server or telemetry; your Google data moves only between your PC and your own Drive (see the <a href="https://acm.rockbeider.dev/privacy/">Privacy Policy</a>)
@@ -702,11 +702,13 @@ npx agent-context-memory cloud branch switch main
 <br/>
 
 <details id="gdrive-setup">
-<summary><strong>Google Drive setup (bring your own OAuth client)</strong></summary>
+<summary><strong>Google Drive setup (OAuth client)</strong></summary>
 
 <br/>
 
-`google-drive` needs an OAuth client from your own Google Cloud project. If no client is configured, `acm cloud setup --provider=google-drive` (including `--dry-run`) stops with `GDRIVE_CLIENT_MISSING`.
+Packages installed from npm include ACM's default OAuth client, so `npx agent-context-memory cloud setup --provider=google-drive` works without any Google Cloud configuration. Bring your own client only when you install from the Git `dist` branch, which never bundles a client, or when you want to use your own Google Cloud project. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) always takes precedence over the default one. If no client is available, `acm cloud setup --provider=google-drive` (including `--dry-run`) stops with `GDRIVE_CLIENT_MISSING`.
+
+To bring your own client:
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
 2. Configure the **OAuth consent screen** and add the scope `https://www.googleapis.com/auth/drive.appdata`.
@@ -726,12 +728,11 @@ npx agent-context-memory cloud setup --provider=google-drive
 npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
 ```
 
-- **Publish the app to production.** While the consent screen's publishing status is **Testing**, only listed test users can sign in and Google expires refresh tokens after **7 days**, so sync stops with `AUTH_REQUIRED` and setup must be run again. Set the publishing status to **In production** for long-lived sign-in.
+- **Publish your own app to production.** While the consent screen's publishing status is **Testing**, only listed test users can sign in and Google expires refresh tokens after **7 days**, so sync stops with `AUTH_REQUIRED` and setup must be run again. Set the publishing status to **In production** for long-lived sign-in.
 - **Each PC signs in once.** Tokens live in each machine's `~/.acm/credentials.json`; on the second PC run setup with the same client and choose the existing project slot.
 - **Where the data lives.** `appDataFolder` is hidden from the Drive UI. Removing ACM's connection or its hidden app data under Google Drive **Settings > Manage apps** permanently deletes the synced snapshots, so pull or back up first.
-- **Installs from the Git `dist` branch.** They never include a bundled OAuth client, so always provide `--client-id` / `--client-secret` or `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`.
 - **Concurrent pushes.** The Drive API has no conditional write. ACM uploads the new revision first, re-checks the `head.json` version, and only then updates `head.json` (detected changes fail with `CONFLICT` and are retried), but a short race window remains between that re-check and the update. Avoid pushing the same project from two PCs at the same moment.
-- **Signing out.** `acm cloud logout --provider=google-drive` removes the refresh token from this machine. To revoke ACM's access to your Google account as well, remove it at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+- **Signing out.** `acm cloud logout --provider=google-drive` removes the refresh token from this machine only; your other PCs keep syncing. Add `--revoke` to also revoke ACM's access in your Google account. Google revokes the whole grant, so every PC that uses the same Google account must run setup again. If the revoke request fails (for example, while offline), the local token is still removed; you can then revoke access manually at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 
 </details>
 
@@ -1117,7 +1118,7 @@ npx agent-context-memory cloud setup
 # Non-interactive setup examples
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
-npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # needs ACM_GDRIVE_CLIENT_ID (see Google Drive setup)
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # npm installs include a default client (see Google Drive setup)
 
 # Check revision & link state, or list remote project slots
 npx agent-context-memory cloud status --json
@@ -1150,6 +1151,7 @@ npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
 npx agent-context-memory cloud logout --provider=google-drive
+npx agent-context-memory cloud logout --provider=google-drive --revoke   # also revoke Google access (signs out every PC)
 ```
 
 | Option | Subcommand(s) | Description |
@@ -1157,6 +1159,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | Target online sync provider |
 | `--client-id=<id>`, `--client-secret=<secret>` | `setup` | Google OAuth Desktop client for `google-drive` (default: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
 | `--no-browser` | `setup` | `google-drive`: print the sign-in URL instead of opening a browser |
+| `--revoke` | `logout` | `google-drive`: also revoke ACM's access in your Google account (every PC on that account must run setup again) |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub vault repo (default `<user>/acm-memory-vault`) and branch (default `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT (stored only in `~/.acm/credentials.json`) / skip auto-creating missing private repo |
 | `--folder=<path>` | `setup`, `list` | Local OneDrive / Google Drive / iCloud / Dropbox folder path |

@@ -20,7 +20,12 @@ const {
   setMachineProjectConfig,
   removeMachineProjectConfig,
 } = require('./credentials.cjs');
-const { GoogleTokenManager, runInstalledAppFlow, DEFAULT_AUTH_TIMEOUT_MS } = require('./google-oauth.cjs');
+const {
+  GoogleTokenManager,
+  runInstalledAppFlow,
+  revokeGoogleToken,
+  DEFAULT_AUTH_TIMEOUT_MS,
+} = require('./google-oauth.cjs');
 const { resolveGoogleClient, resolveStoredGoogleClient } = require('./google-client.cjs');
 const { deriveProjectId, isValidProjectId } = require('./project-identity.cjs');
 const { mergeSnapshots, applyMergedToStore } = require('./merge-engine.cjs');
@@ -1187,8 +1192,60 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
   };
 }
 
-function logoutCloudSync(provider = null, options = {}) {
-  return clearProviderCredentials(provider, options);
+function hasStoredGoogleRefreshToken(options = {}) {
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  return Boolean(stored && typeof stored.refreshToken === 'string' && stored.refreshToken.trim());
+}
+
+/**
+ * 이 PC에 저장된 Google refresh token으로 ACM 승인(grant)을 철회한다.
+ * 실패해도 예외를 던지지 않고 상태만 반환한다(로컬 자격 증명 삭제는 호출자가 항상 수행).
+ * 반환 status: revoked | already_revoked | skipped(not_authorized) | failed
+ */
+async function revokeStoredGoogleGrant(options = {}) {
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  const token = stored && typeof stored.refreshToken === 'string' ? stored.refreshToken.trim() : '';
+  if (!token) {
+    return { provider: GOOGLE_DRIVE, status: 'skipped', reason: 'not_authorized' };
+  }
+  try {
+    const res = await revokeGoogleToken({
+      token,
+      fetchImpl: options.fetchImpl,
+      revokeEndpoint: options.googleRevokeEndpoint,
+    });
+    return { provider: GOOGLE_DRIVE, status: res.alreadyRevoked ? 'already_revoked' : 'revoked' };
+  } catch (err) {
+    return {
+      provider: GOOGLE_DRIVE,
+      status: 'failed',
+      reason: (err && err.reason) || (err && err.code) || 'network_error',
+      error: (err && err.message) || String(err),
+    };
+  }
+}
+
+/**
+ * 로컬 자격 증명(~/.acm/credentials.json)을 삭제한다.
+ * - options.revoke: google-drive 승인을 Google에서도 철회한다(같은 계정을 쓰는 다른 PC도 재인증 필요).
+ *   철회 실패와 관계없이 로컬 자격 증명은 항상 삭제한다.
+ * - google-drive 승인이 남아 있으면 googleGrantRemains=true로 철회 방법 안내를 가능하게 한다.
+ */
+async function logoutCloudSync(provider = null, options = {}) {
+  const name = provider ? String(provider).trim().toLowerCase() : null;
+  const targetsGoogle = !name || name === GOOGLE_DRIVE;
+  if (options.revoke && !targetsGoogle) {
+    const err = new Error(t('cloud.revokeUnsupported', { provider: name }, options.lang));
+    err.code = 'REVOKE_UNSUPPORTED_PROVIDER';
+    err.provider = name;
+    throw err;
+  }
+  const hadGoogle = targetsGoogle && hasStoredGoogleRefreshToken(options);
+  const revoke = options.revoke ? await revokeStoredGoogleGrant(options) : null;
+  const cleared = clearProviderCredentials(provider, options);
+  const result = { ...cleared, googleGrantRemains: Boolean(hadGoogle && !revoke) };
+  if (revoke) result.revoke = revoke;
+  return result;
 }
 
 // ----------------------------------------------------------------------

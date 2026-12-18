@@ -667,7 +667,7 @@ ACM은 기본적으로 100% 로컬 퍼스트로 동작합니다. 회사 PC와 �
       <code>acm cloud setup --provider=google-drive</code><br/><br/>
       브라우저 로그인(OAuth PKCE, 루프백 리디렉션)으로 인증하고, Google Drive의 숨김 ACM 전용 <code>appDataFolder</code>에만 스냅샷을 저장합니다.<br/><br/>
       &#8226; <code>drive.appdata</code> 권한만 요청하므로 Drive의 다른 파일은 보거나 변경할 수 없음<br/>
-      &#8226; 직접 발급한 OAuth 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
+      &#8226; npm 설치본에는 ACM 기본 OAuth Client가 포함되어 Google Cloud 설정 없이 사용 가능. 직접 발급한 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정할 수도 있음 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
       &#8226; refresh token은 <code>~/.acm/credentials.json</code>(<code>0600</code>)에만 저장하고 <code>config.json</code>에는 계정 이메일만 기록<br/>
       &#8226; <code>--no-browser</code>는 브라우저를 여는 대신 로그인 URL을 출력 (5분 타임아웃)<br/>
       &#8226; ACM은 서버·텔레메트리가 없으며 Google 데이터는 사용자 PC와 본인 Drive 사이에서만 이동 (<a href="https://acm.rockbeider.dev/privacy/">개인정보처리방침</a> 참고)
@@ -702,11 +702,13 @@ npx agent-context-memory cloud branch switch main
 <br/>
 
 <details id="gdrive-setup">
-<summary><strong>Google Drive 설정 (OAuth Client 직접 발급)</strong></summary>
+<summary><strong>Google Drive 설정 (OAuth Client)</strong></summary>
 
 <br/>
 
-`google-drive`는 본인의 Google Cloud 프로젝트에서 발급한 OAuth Client가 필요합니다. Client가 설정되지 않으면 `acm cloud setup --provider=google-drive`는 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다.
+npm으로 설치한 패키지에는 ACM 기본 OAuth Client가 포함되어 있으므로, Google Cloud 설정 없이 `npx agent-context-memory cloud setup --provider=google-drive`를 바로 실행할 수 있습니다. Client를 직접 발급해야 하는 경우는 번들 Client가 없는 Git `dist` 브랜치로 설치했을 때와, 본인의 Google Cloud 프로젝트를 쓰려는 경우뿐입니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)는 항상 기본 Client보다 우선합니다. 사용할 Client가 없으면 `acm cloud setup --provider=google-drive`는 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다.
+
+Client를 직접 발급하는 방법:
 
 1. [Google Cloud Console](https://console.cloud.google.com/)에서 프로젝트를 만들고 **Google Drive API**를 사용 설정합니다.
 2. **OAuth 동의 화면**을 구성하고 범위 `https://www.googleapis.com/auth/drive.appdata`를 추가합니다.
@@ -726,12 +728,11 @@ npx agent-context-memory cloud setup --provider=google-drive
 npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
 ```
 
-- **앱을 프로덕션으로 게시하십시오.** 동의 화면 게시 상태가 **테스트**이면 등록한 테스트 사용자만 로그인할 수 있고 Google이 refresh token을 **7일** 후 만료시키므로, 동기화가 `AUTH_REQUIRED`로 중단되어 setup을 다시 실행해야 합니다. 장기 로그인을 유지하려면 게시 상태를 **프로덕션**으로 전환하십시오.
+- **직접 발급한 앱은 프로덕션으로 게시하십시오.** 동의 화면 게시 상태가 **테스트**이면 등록한 테스트 사용자만 로그인할 수 있고 Google이 refresh token을 **7일** 후 만료시키므로, 동기화가 `AUTH_REQUIRED`로 중단되어 setup을 다시 실행해야 합니다. 장기 로그인을 유지하려면 게시 상태를 **프로덕션**으로 전환하십시오.
 - **PC마다 한 번씩 로그인합니다.** 토큰은 각 PC의 `~/.acm/credentials.json`에 저장되므로, 두 번째 PC에서는 같은 Client로 setup을 실행하고 기존 프로젝트 슬롯을 선택합니다.
 - **데이터 위치.** `appDataFolder`는 Drive 화면에 보이지 않습니다. Google Drive **설정 > 앱 관리**에서 ACM 연결이나 숨김 앱 데이터를 삭제하면 동기화된 스냅샷이 영구 삭제되므로, 먼저 pull하거나 백업하십시오.
-- **Git `dist` 브랜치 설치.** 번들 OAuth Client가 포함되지 않으므로 항상 `--client-id` / `--client-secret` 또는 `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`을 지정해야 합니다.
 - **동시 푸시.** Drive API에는 조건부 쓰기가 없습니다. ACM은 새 리비전을 먼저 업로드하고 `head.json` version을 재확인한 뒤에만 `head.json`을 갱신하지만(변경이 감지되면 `CONFLICT` 후 재시도), 재확인과 갱신 사이에 짧은 경합 구간이 남아 있습니다. 같은 프로젝트를 두 PC에서 동시에 push하지 마십시오.
-- **로그아웃.** `acm cloud logout --provider=google-drive`는 이 PC의 refresh token을 삭제합니다. Google 계정에서 ACM 접근 권한까지 철회하려면 [myaccount.google.com/permissions](https://myaccount.google.com/permissions)에서 제거하십시오.
+- **로그아웃.** `acm cloud logout --provider=google-drive`는 이 PC의 refresh token만 삭제하며, 다른 PC는 계속 동기화됩니다. `--revoke`를 붙이면 Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 setup을 다시 실행해야 합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, 이때는 [myaccount.google.com/permissions](https://myaccount.google.com/permissions)에서 직접 철회할 수 있습니다.
 
 </details>
 
@@ -1117,7 +1118,7 @@ npx agent-context-memory cloud setup
 # 비대화형 설정 예시
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
-npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # ACM_GDRIVE_CLIENT_ID 필요 (Google Drive 설정 참고)
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # npm 설치본은 기본 Client 포함 (Google Drive 설정 참고)
 
 # 동기화 리비전·연결 상태 확인 및 원격 프로젝트 슬롯 조회
 npx agent-context-memory cloud status --json
@@ -1150,6 +1151,7 @@ npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
 npx agent-context-memory cloud logout --provider=google-drive
+npx agent-context-memory cloud logout --provider=google-drive --revoke   # Google 접근 권한까지 철회 (모든 PC 로그아웃)
 ```
 
 | 옵션 | 하위 명령어 | 설명 |
@@ -1157,6 +1159,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | 대상 온라인 동기화 제공자 |
 | `--client-id=<id>`, `--client-secret=<secret>` | `setup` | `google-drive`용 Google OAuth 데스크톱 Client (기본값: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
 | `--no-browser` | `setup` | `google-drive`: 브라우저를 여는 대신 로그인 URL 출력 |
+| `--revoke` | `logout` | `google-drive`: Google 계정의 ACM 접근 권한까지 철회 (같은 계정의 모든 PC에서 setup 재실행 필요) |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub 저장소(기본 `<user>/acm-memory-vault`) 및 브랜치(기본 `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT(`~/.acm/credentials.json`에만 저장) / 미존재 시 저장소 자동 생성 생략 |
 | `--folder=<path>` | `setup`, `list` | 로컬 OneDrive / Google Drive / iCloud / Dropbox 폴더 경로 |

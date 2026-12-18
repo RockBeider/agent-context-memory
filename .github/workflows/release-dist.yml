@@ -38,6 +38,19 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      # Fails before the dist branch is pushed when the npm package would ship
+      # without the default Google OAuth client.
+      - name: Check Google OAuth Client Secrets
+        if: ${{ env.NPM_TOKEN != '' }}
+        env:
+          ACM_GDRIVE_CLIENT_ID: ${{ secrets.ACM_GDRIVE_CLIENT_ID }}
+          ACM_GDRIVE_CLIENT_SECRET: ${{ secrets.ACM_GDRIVE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$ACM_GDRIVE_CLIENT_ID" ] || [ -z "$ACM_GDRIVE_CLIENT_SECRET" ]; then
+            echo "::error::Repository secrets ACM_GDRIVE_CLIENT_ID and ACM_GDRIVE_CLIENT_SECRET are required to publish to npm."
+            exit 1
+          fi
+
       # Fails before anything is published when the tag differs from package.json
       # or CHANGELOG.md has no section for this version.
       - name: Prepare GitHub Release Notes
@@ -55,8 +68,15 @@ jobs:
       - name: Sync and Push dist Branch
         run: node scripts/sync-dist-branch.cjs --push
 
+      # npm prepack (scripts/generate-google-client.cjs) bundles the default Google OAuth
+      # Desktop client into the npm package only. ACM_GDRIVE_REQUIRE_CLIENT=1 aborts the
+      # publish when the repository secrets are missing.
       - name: Publish to npm from dist Branch
         if: ${{ env.NPM_TOKEN != '' }}
+        env:
+          ACM_GDRIVE_CLIENT_ID: ${{ secrets.ACM_GDRIVE_CLIENT_ID }}
+          ACM_GDRIVE_CLIENT_SECRET: ${{ secrets.ACM_GDRIVE_CLIENT_SECRET }}
+          ACM_GDRIVE_REQUIRE_CLIENT: '1'
         run: |
           git checkout dist
           npm publish --access public

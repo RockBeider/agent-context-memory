@@ -64,6 +64,7 @@ const BOOLEAN_FLAGS = new Set([
   'non-interactive',
   'json',
   'no-browser',
+  'revoke',
   'empty',
   'switch',
   'create',
@@ -1245,10 +1246,23 @@ async function main() {
       }
 
       case 'logout': {
-        const result = logoutCloudSync(flags.provider || null);
-        emitResult(flags, { ok: true, ...result }, [
-          tr('cloud.logoutDone', { provider: result.provider || 'all' }),
-        ]);
+        const result = await logoutCloudSync(flags.provider || null, {
+          revoke: Boolean(flags.revoke),
+          lang: effectiveLang,
+        });
+        const lines = [tr('cloud.logoutDone', { provider: result.provider || 'all' })];
+        if (result.revoke) {
+          const revokeKeys = {
+            revoked: 'cloud.gdriveRevoked',
+            already_revoked: 'cloud.gdriveRevokeAlready',
+            skipped: 'cloud.gdriveRevokeSkipped',
+            failed: 'cloud.gdriveRevokeFailed',
+          };
+          lines.push(tr(revokeKeys[result.revoke.status], { error: result.revoke.error || '-' }));
+        } else if (result.googleGrantRemains) {
+          lines.push(tr('cloud.gdriveRevokeHint'));
+        }
+        emitResult(flags, { ok: true, ...result }, lines);
         break;
       }
 

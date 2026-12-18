@@ -7,6 +7,14 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+### 추가
+
+- **`acm cloud logout --provider=google-drive --revoke`**: Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다. `--revoke` 없이 실행하면 지금처럼 이 PC의 토큰만 삭제하고, 접근 권한을 철회하는 방법을 안내합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, [myaccount.google.com/permissions](https://myaccount.google.com/permissions)를 안내하는 경고를 표시합니다. 다른 Provider에 `--revoke`를 쓰면 아무것도 삭제하지 않고 오류로 중단합니다.
+
+### 변경
+
+- **npm 패키지에 기본 Google OAuth Client 포함**: npm에 게시하는 패키지에 ACM 기본 Google OAuth Client를 포함하므로, Google Cloud Client를 직접 만들지 않아도 `acm cloud setup --provider=google-drive`를 사용할 수 있습니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)가 여전히 우선합니다. Git `dist` 브랜치 설치본은 계속 Client를 직접 지정해야 합니다.
+
 ## [0.8.0] - 2026-12-18
 
 ### 추가
