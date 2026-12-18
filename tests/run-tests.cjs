@@ -56,6 +56,7 @@ const SUITES = [
       'viewer-src/',
       'scripts/acm/viewer/',
       'scripts/acm/cli-viewer.cjs',
+      'scripts/release-notes.cjs',
       'scripts/acm/ui-viewer.cjs',
       'scripts/acm/acm-db-cli.cjs',
       'scripts/acm/acm-manifest.cjs',
