@@ -39,6 +39,8 @@ const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
 const SORTABLE_TABS = ['tasks', 'patterns'];
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+// 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
+const BANNER_AUTO_DISMISS_MS = 4000;
 const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
 
@@ -229,6 +231,7 @@ export function App({ initialConfig }) {
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
+  const [bannerHovered, setBannerHovered] = useState(false);
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -629,6 +632,21 @@ export function App({ initialConfig }) {
   useEffect(() => {
     writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
   }, [initialConfig.mode, tab, statusFilter, selectedUid]);
+
+  // 정보성 알림 배너는 일정 시간 후 자동으로 닫는다(오류 배너는 유지, 마우스를 올린 동안은 일시정지).
+  // setBanner는 매번 새 객체를 만들므로 새 알림이 뜰 때마다 타이머가 다시 시작된다.
+  useEffect(() => {
+    if (!banner.msg || banner.isErr || bannerHovered) return undefined;
+    const timer = setTimeout(() => {
+      setBanner({ msg: '', isErr: false, actionItem: null });
+    }, BANNER_AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [banner, bannerHovered]);
+
+  // 마우스를 올린 채 배너가 닫히면 mouseleave가 발생하지 않으므로 hover 상태를 초기화한다.
+  useEffect(() => {
+    if (!banner.msg) setBannerHovered(false);
+  }, [banner.msg]);
 
   // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
   useEffect(() => {
@@ -1698,6 +1716,8 @@ export function App({ initialConfig }) {
               : ''
           }`}
           role="status"
+          onMouseEnter={() => setBannerHovered(true)}
+          onMouseLeave={() => setBannerHovered(false)}
         >
           <div class="status-banner-row">
             <span>{banner.msg || workspaceNotice}</span>
