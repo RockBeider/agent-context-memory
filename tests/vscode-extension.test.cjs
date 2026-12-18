@@ -602,8 +602,12 @@ async function testBackends(tmpBase) {
   );
   assert.throws(() => resolveRuntimeDir(path.join(tmpBase, 'a', 'b', 'c')), /ACM runtime not found/);
 
-  const probe = probeNode(process.execPath);
-  assert.ok(probe.ok && probe.version === process.versions.node, 'probeNode must accept current Node');
+  // 병렬 테스트 부하(npm test concurrency=5)에서는 Node 콜드 스타트가 기본 5초를 넘길 수 있어 여유 있는 타임아웃을 주입한다.
+  const probe = probeNode(process.execPath, { timeoutMs: 60000 });
+  assert.ok(
+    probe.ok && probe.version === process.versions.node,
+    `probeNode must accept current Node: ${JSON.stringify(probe)}`
+  );
   assert.strictEqual(probeNode(path.join(tmpBase, 'no-such-node')).ok, false);
 
   const assertItems = (result, label) => {

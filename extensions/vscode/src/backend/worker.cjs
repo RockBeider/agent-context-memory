@@ -11,6 +11,8 @@ const { spawn, spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const MIN_NODE_VERSION = [22, 13, 0];
+// probeNode는 확장 호스트에서 spawnSync로 실행되므로 블로킹 상한을 짧게 유지한다.
+const DEFAULT_PROBE_TIMEOUT_MS = 5000;
 const PROTOCOL_VERSION = '2025-06-18';
 const MAX_RESTARTS_PER_WINDOW = 3;
 const RESTART_WINDOW_MS = 60 * 1000;
@@ -25,17 +27,28 @@ function compareVersions(a, b) {
 
 /**
  * nodePath 실행 파일의 버전을 확인한다.
+ * @param {string} nodePath
+ * @param {object} [opts]
+ * @param {number} [opts.timeoutMs] spawnSync 타임아웃(기본 5000ms). 부하가 큰 테스트 환경에서만 늘린다.
  * @returns {{ ok: boolean, version?: string, reason?: string }}
  */
-function probeNode(nodePath) {
+function probeNode(nodePath, opts = {}) {
+  const timeoutMs =
+    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_PROBE_TIMEOUT_MS;
   try {
     const res = spawnSync(nodePath, ['-p', 'process.versions.node'], {
       encoding: 'utf-8',
-      timeout: 5000,
+      timeout: timeoutMs,
       windowsHide: true,
     });
     if (res.error || res.status !== 0) {
-      return { ok: false, reason: res.error ? res.error.message : `exit ${res.status}` };
+      let reason = res.error ? res.error.message : `exit ${res.status}`;
+      if (res.error && res.error.code === 'ETIMEDOUT') {
+        reason = `timed out after ${timeoutMs}ms (${res.error.message})`;
+      } else if (!res.error && res.signal) {
+        reason = `killed by ${res.signal}`;
+      }
+      return { ok: false, reason };
     }
     const version = String(res.stdout || '').trim();
     const parts = version.split('.').map((n) => Number(n) || 0);
