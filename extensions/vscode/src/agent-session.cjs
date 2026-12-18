@@ -9,6 +9,8 @@
  *   - vscode-chat : VS Code 기본 채팅(GitHub Copilot Chat) 명령
  *                   workbench.action.chat.newChat → workbench.action.chat.open({ mode:'agent', query, isPartialQuery:true })
  * 두 경로 모두 자동 전송하지 않고 입력창만 채운다. vscode API는 주입받아 단위 테스트가 가능하다.
+ * 선택 경로·위치 설정값·사이드바 명령 실패 사유·URI 폴백 여부는 주입받은 log('ACM Memory' 출력 채널)에 남긴다
+ * (프롬프트 본문은 남기지 않고 길이만 기록한다).
  */
 
 const CLAUDE_CODE_EXTENSION_ID = 'anthropic.claude-code';
@@ -40,11 +42,22 @@ function isVsCodeProper(appName) {
   return /^Visual Studio Code\b/.test(String(appName || ''));
 }
 
+function describeError(err) {
+  return err && err.message ? err.message : String(err);
+}
+
 /**
  * @param {object} vscodeApi `require('vscode')` 또는 동일 형태의 테스트 더블
+ * @param {{ log?: (msg: string) => void }} [options] log: 진단 로그 출력 함수(기본: 기록 안 함)
  */
-function createAgentSessionLauncher(vscodeApi) {
+function createAgentSessionLauncher(vscodeApi, { log } = {}) {
   const api = vscodeApi;
+  const trace = (msg) => {
+    if (typeof log !== 'function') return;
+    try {
+      log(`[agent-session] ${msg}`);
+    } catch (_) {}
+  };
 
   function hasClaudeCode() {
     try {
@@ -58,25 +71,48 @@ function createAgentSessionLauncher(vscodeApi) {
    * Claude Code가 열리는 위치 설정('sidebar' | 'panel'). 다른 확장 뷰의 표시 여부는 API로 알 수 없으므로
    * 사용자가 'Open in Side Bar' / 'Open in New Tab'으로 바꾸는 이 설정을 기준으로 삼는다.
    */
-  function getClaudePreferredLocation() {
+  function readClaudePreferredLocation() {
     try {
-      return api.workspace.getConfiguration('claudeCode').get('preferredLocation') === 'sidebar'
-        ? 'sidebar'
-        : 'panel';
-    } catch (_) {
-      return 'panel';
+      const raw = api.workspace.getConfiguration('claudeCode').get('preferredLocation');
+      return { raw, location: raw === 'sidebar' ? 'sidebar' : 'panel' };
+    } catch (err) {
+      return { raw: undefined, location: 'panel', error: describeError(err) };
     }
   }
 
+  function getClaudePreferredLocation() {
+    return readClaudePreferredLocation().location;
+  }
+
+  /**
+   * @returns {Promise<{ ok: true } | { ok: false, reason: string }>}
+   */
   async function openClaudeCodeInSidebar(text) {
     try {
       const commands = await api.commands.getCommands(true);
-      if (!(commands || []).includes(CLAUDE_SIDEBAR_COMMAND)) return false;
+      if (!(commands || []).includes(CLAUDE_SIDEBAR_COMMAND)) return { ok: false, reason: 'command_missing' };
       await api.commands.executeCommand(CLAUDE_SIDEBAR_COMMAND, { prompt: String(text || '') });
-      return true;
-    } catch (_) {
-      return false;
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: `command_failed: ${describeError(err)}` };
     }
+  }
+
+  async function openClaudeCodeViaUri(text) {
+    const uri = api.Uri.from(buildClaudeCodeUriComponents(api.env.uriScheme, text));
+    let opened;
+    try {
+      opened = await api.env.openExternal(uri);
+    } catch (err) {
+      trace(`claude-code: URI handler failed (${uri.scheme}://${CLAUDE_CODE_EXTENSION_ID}/open): ${describeError(err)}`);
+      throw err;
+    }
+    if (opened === false) {
+      trace(`claude-code: URI handler declined by host (${uri.scheme}://${CLAUDE_CODE_EXTENSION_ID}/open)`);
+      return { ok: false, reason: 'host_declined' };
+    }
+    trace(`claude-code: opened via URI handler (${uri.scheme}://${CLAUDE_CODE_EXTENSION_ID}/open) -> editor tab`);
+    return { ok: true, location: 'panel' };
   }
 
   async function hasVsCodeChat() {
@@ -111,27 +147,50 @@ function createAgentSessionLauncher(vscodeApi) {
    * @returns {Promise<{ ok: true } | { ok: false, reason: string, error?: string }>}
    */
   async function open(agent, text) {
+    const promptLength = String(text || '').length;
     if (agent === 'claude-code') {
-      if (!hasClaudeCode()) return { ok: false, reason: 'not_installed' };
-      if (getClaudePreferredLocation() === 'sidebar' && (await openClaudeCodeInSidebar(text))) {
-        return { ok: true, location: 'sidebar' };
+      if (!hasClaudeCode()) {
+        trace(`open claude-code: not installed (${CLAUDE_CODE_EXTENSION_ID} extension not found)`);
+        return { ok: false, reason: 'not_installed' };
       }
-      const uri = api.Uri.from(buildClaudeCodeUriComponents(api.env.uriScheme, text));
-      const opened = await api.env.openExternal(uri);
-      return opened === false ? { ok: false, reason: 'host_declined' } : { ok: true, location: 'panel' };
+      const pref = readClaudePreferredLocation();
+      trace(
+        `open claude-code: claudeCode.preferredLocation=${JSON.stringify(pref.raw)} -> ${pref.location}` +
+          `${pref.error ? ` (config read failed: ${pref.error})` : ''}, promptLength=${promptLength}`
+      );
+      if (pref.location === 'sidebar') {
+        const sidebar = await openClaudeCodeInSidebar(text);
+        if (sidebar.ok) {
+          trace(`claude-code: opened via ${CLAUDE_SIDEBAR_COMMAND} -> sidebar`);
+          return { ok: true, location: 'sidebar' };
+        }
+        trace(`claude-code: ${CLAUDE_SIDEBAR_COMMAND} unavailable (${sidebar.reason}); falling back to URI handler`);
+      }
+      return openClaudeCodeViaUri(text);
     }
     if (agent === 'vscode-chat') {
-      if (!(await hasVsCodeChat())) return { ok: false, reason: 'not_installed' };
-      // 채팅 뷰를 먼저 드러낸 뒤 새 대화로 전환하고, 입력창에만 프롬프트를 채운다.
-      await api.commands.executeCommand(CHAT_OPEN_COMMAND);
-      await api.commands.executeCommand(CHAT_NEW_COMMAND);
-      await api.commands.executeCommand(CHAT_OPEN_COMMAND, {
-        mode: 'agent',
-        query: String(text || ''),
-        isPartialQuery: true,
-      });
+      if (!(await hasVsCodeChat())) {
+        trace(`open vscode-chat: unavailable (appName=${JSON.stringify(api.env && api.env.appName)}, AI features disabled or chat commands missing)`);
+        return { ok: false, reason: 'not_installed' };
+      }
+      trace(`open vscode-chat: ${CHAT_OPEN_COMMAND} -> ${CHAT_NEW_COMMAND} -> ${CHAT_OPEN_COMMAND}(mode=agent), promptLength=${promptLength}`);
+      try {
+        // 채팅 뷰를 먼저 드러낸 뒤 새 대화로 전환하고, 입력창에만 프롬프트를 채운다.
+        await api.commands.executeCommand(CHAT_OPEN_COMMAND);
+        await api.commands.executeCommand(CHAT_NEW_COMMAND);
+        await api.commands.executeCommand(CHAT_OPEN_COMMAND, {
+          mode: 'agent',
+          query: String(text || ''),
+          isPartialQuery: true,
+        });
+      } catch (err) {
+        trace(`vscode-chat: chat command failed: ${describeError(err)}`);
+        throw err;
+      }
+      trace('vscode-chat: opened new chat session');
       return { ok: true };
     }
+    trace(`open ${JSON.stringify(String(agent).slice(0, 64))}: unsupported agent`);
     return { ok: false, reason: 'unsupported_agent' };
   }
 

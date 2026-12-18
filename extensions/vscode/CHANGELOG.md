@@ -5,6 +5,8 @@ The extension version follows the [agent-context-memory](https://github.com/rock
 
 ## [Unreleased]
 
+- Opening a task in a new agent session now writes diagnostics to the **ACM Memory** output channel: the chosen path (Claude Code sidebar or editor tab, VS Code Chat), the raw `claudeCode.preferredLocation` value, why the Claude Code sidebar command was skipped (`command_missing` / `command_failed`), and whether the URI handler fallback was used. The prompt text itself is not logged, only its length.
+
 ## [0.8.0] - 2026-12-15
 
 - `ACM: New ACM Task` (`+` icon in the view title, trusted workspaces only) opens the new task dialog: in the editor tab when it is open, otherwise in the sidebar. The sidebar no longer shows its own new task button, and other surfaces show it as an icon in narrow layouts.

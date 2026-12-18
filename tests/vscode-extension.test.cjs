@@ -502,6 +502,67 @@ async function testAgentSession() {
     assert.strictEqual(createAgentSessionLauncher(api).getClaudePreferredLocation(), 'panel');
   }
 
+  // 진단 로그: 선택 경로·preferredLocation 값·사이드바 실패 사유·URI 폴백 여부를 기록하고 프롬프트 본문은 남기지 않는다
+  {
+    const secret = 'Run TSK-1 secret-prompt-body';
+    const runWithLog = async (opts, agent, mutate) => {
+      const logs = [];
+      const { api } = createFakeVscode(opts);
+      if (mutate) mutate(api);
+      const res = await createAgentSessionLauncher(api, { log: (m) => logs.push(m) }).open(agent, secret);
+      assert.ok(logs.length > 0, `diagnostic log expected for ${agent} ${JSON.stringify(opts)}`);
+      assert.ok(logs.every((m) => m.startsWith('[agent-session] ')), 'log lines must carry the [agent-session] prefix');
+      assert.ok(!logs.some((m) => m.includes('secret-prompt-body')), 'prompt body must not be logged');
+      return { res, text: logs.join('\n') };
+    };
+
+    let out = await runWithLog({}, 'claude-code');
+    assert.match(out.text, /claudeCode\.preferredLocation=undefined -> panel/);
+    assert.match(out.text, new RegExp(`promptLength=${secret.length}`));
+    assert.match(out.text, /opened via URI handler \(vscode:\/\/anthropic\.claude-code\/open\) -> editor tab/);
+    assert.doesNotMatch(out.text, /falling back/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar' }, 'claude-code');
+    assert.match(out.text, /claudeCode\.preferredLocation="sidebar" -> sidebar/);
+    assert.match(out.text, /opened via claude-vscode\.sidebar\.open -> sidebar/);
+    assert.doesNotMatch(out.text, /URI handler/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar', commands: [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND] }, 'claude-code');
+    assert.match(out.text, /unavailable \(command_missing\); falling back to URI handler/);
+    assert.match(out.text, /opened via URI handler/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar', failCommand: CLAUDE_SIDEBAR_COMMAND }, 'claude-code');
+    assert.match(out.text, /unavailable \(command_failed: claude-vscode\.sidebar\.open failed\); falling back to URI handler/);
+
+    out = await runWithLog({}, 'claude-code', (api) => {
+      api.env.openExternal = async () => false;
+    });
+    assert.deepStrictEqual(out.res, { ok: false, reason: 'host_declined' });
+    assert.match(out.text, /URI handler declined by host/);
+
+    out = await runWithLog({ claudeInstalled: false }, 'claude-code');
+    assert.match(out.text, /open claude-code: not installed/);
+
+    out = await runWithLog({}, 'vscode-chat');
+    assert.match(out.text, /open vscode-chat: workbench\.action\.chat\.open -> workbench\.action\.chat\.newChat/);
+    assert.match(out.text, /vscode-chat: opened new chat session/);
+
+    out = await runWithLog({ appName: 'Antigravity' }, 'vscode-chat');
+    assert.match(out.text, /open vscode-chat: unavailable \(appName="Antigravity"/);
+
+    out = await runWithLog({}, 'cline');
+    assert.match(out.text, /open "cline": unsupported agent/);
+
+    // log 함수가 throw해도 세션 열기는 영향받지 않는다
+    const { api } = createFakeVscode();
+    const res = await createAgentSessionLauncher(api, {
+      log: () => {
+        throw new Error('output channel disposed');
+      },
+    }).open('claude-code', 'x');
+    assert.deepStrictEqual(res, { ok: true, location: 'panel' });
+  }
+
   // 포크 IDE + Claude Code 미설치: Claude Code는 비활성 노출, VS Code Chat은 숨김
   {
     const { api, calls } = createFakeVscode({ appName: 'Antigravity', claudeInstalled: false });

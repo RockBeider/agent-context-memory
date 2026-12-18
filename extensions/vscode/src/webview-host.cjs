@@ -38,7 +38,8 @@ function createViewerHost(services) {
   const mediaUri = vscode.Uri.joinPath(extensionUri, 'media');
   /** @type {Set<{ webview: vscode.Webview, render: () => void }>} */
   const live = new Set();
-  const agentSessions = createAgentSessionLauncher(vscode);
+  // 에이전트 새 세션 선택 경로·위치 설정·폴백 사유를 'ACM Memory' 출력 채널에 남긴다.
+  const agentSessions = createAgentSessionLauncher(vscode, { log });
 
   function renderFallbackHtml(message) {
     return `<!DOCTYPE html><html><head><meta charset="UTF-8" />
