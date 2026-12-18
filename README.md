@@ -41,8 +41,8 @@
   <a href="#cli-reference">CLI Reference</a> &bull;
   <a href="#why-acm">Why ACM</a> &bull;
   <a href="#structure">Structure</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a> &bull;
-  <a href="https://rockbeider.github.io/agent-context-memory/terms/">Terms of Service</a>
+  <a href="https://acm.rockbeider.dev/privacy/">Privacy Policy</a> &bull;
+  <a href="https://acm.rockbeider.dev/terms/">Terms of Service</a>
 </p>
 
 <br/>
@@ -670,7 +670,7 @@ ACM stays 100% local-first by default. When you work across multiple computers (
       &#8226; Bring your own OAuth Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
       &#8226; The refresh token is stored only in <code>~/.acm/credentials.json</code> (mode <code>0600</code>); <code>config.json</code> keeps just the account email<br/>
       &#8226; <code>--no-browser</code> prints the sign-in URL instead of opening a browser (5-minute timeout)<br/>
-      &#8226; ACM has no server or telemetry; your Google data moves only between your PC and your own Drive (see the <a href="https://rockbeider.github.io/agent-context-memory/privacy/">Privacy Policy</a>)
+      &#8226; ACM has no server or telemetry; your Google data moves only between your PC and your own Drive (see the <a href="https://acm.rockbeider.dev/privacy/">Privacy Policy</a>)
     </td>
   </tr>
 </table>
