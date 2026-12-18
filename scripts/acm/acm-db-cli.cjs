@@ -47,7 +47,13 @@ const {
 } = require('./storage/global-store.cjs');
 const { isAcmWorkspace } = require('./storage/workspace-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
-const { generateShortCode, toDisplayStatus } = require('./storage/id-utils.cjs');
+const {
+  generateShortCode,
+  toDisplayStatus,
+  toTaskDisplayStatus,
+  isTaskPushPending,
+} = require('./storage/id-utils.cjs');
+const { reconcilePushState } = require('./push-state.cjs');
 const {
   importMarkdownToStore,
   exportStoreToMarkdown,
@@ -81,6 +87,15 @@ const {
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
+const { runTokenStats, buildTokenReportLines } = require('./token-stats.cjs');
+const {
+  buildTransitionHints,
+  formatRelatedLines,
+  formatCandidateLines,
+  formatHealthLines,
+  serializeHints,
+  summarizeKnowledgeHealth,
+} = require('./knowledge-advisor.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
@@ -123,6 +138,13 @@ const VALUE_FLAGS = new Set([
   'project-id',
   'history',
   'scope',
+  'since',
+  'until',
+  'session',
+  'sessions-dir',
+  'last',
+  'top',
+  'weights',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -340,6 +362,16 @@ function promptDeleteConfirm(tr) {
   });
 }
 
+/**
+ * 상태 전환 시 지식 힌트를 텍스트 줄과 JSON 필드로 만든다(in_progress: 관련 지식, ready: L2 후보).
+ */
+function buildTaskHintOutput(store, task, previousStatus, tr) {
+  const hints = buildTransitionHints(store, task, previousStatus);
+  if (!hints) return { lines: [], json: {} };
+  const lines = hints.related ? formatRelatedLines(hints.related, tr) : formatCandidateLines(hints.candidates, tr);
+  return { lines, json: { knowledgeHints: serializeHints(hints) } };
+}
+
 function buildCleanupSuggestionLines(suggestions, lang, tr) {
   if (!Array.isArray(suggestions) || suggestions.length === 0) return [];
   const lines = ['', tr('dbCli.cleanupSuggestionsHeader', { count: suggestions.length })];
@@ -369,7 +401,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
   }
 
   const sub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
-  const validSubs = new Set(['list', 'show', 'add', 'update', 'complete', 'delete', 'rm', 'remove', 'lease']);
+  const validSubs = new Set([
+    'list',
+    'show',
+    'add',
+    'update',
+    'complete',
+    'pushed',
+    'delete',
+    'rm',
+    'remove',
+    'lease',
+  ]);
   if (!validSubs.has(sub)) {
     emitError(flags, tr('dbCli.unknownSubcommand', { command: 'task', subcommand: sub }));
     return 1;
@@ -378,15 +421,28 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
   const store = createMemoryStore(rootDir, { lang });
   try {
     if (sub === 'list') {
+      // 조회 전에 푸시 대기(커밋 완료) 태스크의 원격 반영을 확인한다(비치명).
+      reconcilePushState(rootDir, store, { lang });
+      const rawStatus = flags.status !== undefined ? String(flags.status).trim().toLowerCase() : '';
+      const unpushedOnly = rawStatus === 'unpushed' || rawStatus === 'committed' || rawStatus === '커밋 완료';
       const includeDone = Boolean(
-        flags.all || flags.done || flags.status === 'done' || flags.status === '완료'
+        flags.all || flags.done || flags.status === 'done' || flags.status === '완료' || unpushedOnly
       );
-      const tasks = store.listTasks({
-        status: flags.status,
+      let tasks = store.listTasks({
+        status: unpushedOnly ? 'done' : flags.status,
         includeDone,
         parentCode: flags.parent,
         groupName: flags.group,
       });
+      if (unpushedOnly) {
+        tasks = tasks.filter((item) => isTaskPushPending(item));
+      } else if (!includeDone && !flags.status) {
+        // 기본 목록: 푸시 대기 태스크는 아직 끝나지 않은 작업으로 보고 함께 표시한다.
+        const pendingDone = store
+          .listTasks({ status: 'done', includeDone: true, parentCode: flags.parent, groupName: flags.group })
+          .filter((item) => isTaskPushPending(item) && !item.archivedAt);
+        tasks = [...tasks, ...pendingDone];
+      }
       const allTasksForHygiene = store.listTasks({ includeDone: true });
       const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
 
@@ -436,7 +492,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         }
         for (const task of tasks) {
           if (task.parentUid && presentUids.has(task.parentUid)) continue;
-          const displayStatus = toDisplayStatus(task.status, lang);
+          const displayStatus = toTaskDisplayStatus(task, lang);
           const sum = summaryMap.get(task.uid);
           const progSuffix = sum ? ` [${sum.done}/${sum.total}]` : '';
           const groupPrefix = task.groupName ? `[${task.groupName}] ` : '';
@@ -444,13 +500,13 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
           const subs = childrenByParent.get(task.uid) || [];
           for (const subTask of subs) {
-            const subStatus = toDisplayStatus(subTask.status, lang);
+            const subStatus = toTaskDisplayStatus(subTask, lang);
             console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
           }
         }
       } else {
         for (const task of tasks) {
-          const displayStatus = toDisplayStatus(task.status, lang);
+          const displayStatus = toTaskDisplayStatus(task, lang);
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
           console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}`);
         }
@@ -487,7 +543,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         ? { ...task, subtaskSummary, subtasks }
         : task;
       const lines = [
-        `${task.code}: ${task.title} [${toDisplayStatus(task.status, lang)}]`,
+        `${task.code}: ${task.title} [${toTaskDisplayStatus(task, lang)}]`,
         `  UID       : ${task.uid}`,
         `  Group     : ${task.groupName || '-'}`,
         `  Parent    : ${task.parentCode || '-'}`,
@@ -497,11 +553,12 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         `  Targets   : ${task.targets.length ? task.targets.join(', ') : '-'}`,
         `  Lease     : ${task.leaseOwner ? `${task.leaseOwner} (${task.leaseExpiresAt})` : '-'}`,
         `  CommitSHA : ${task.commitSha || '-'}`,
+        `  PushState : ${task.pushState ? `${task.pushState}${task.pushedAt ? ` (${task.pushedAt})` : ''}` : '-'}`,
       ];
       if (subtasks.length > 0) {
         lines.push(`  Subtasks  : ${doneSubCount}/${subtasks.length}`);
         for (const s of subtasks) {
-          lines.push(`    - [${toDisplayStatus(s.status, lang)}] ${s.code}: ${s.title}`);
+          lines.push(`    - [${toTaskDisplayStatus(s, lang)}] ${s.code}: ${s.title}`);
         }
       }
       emitOutput(flags, jsonPayload, lines);
@@ -538,14 +595,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         skipValidation: Boolean(flags['skip-validation']),
         lang,
       });
+      const createdHints = buildTaskHintOutput(store, created, null, tr);
       emitOutput(
         flags,
-        { ok: true, task: created },
-        tr('dbCli.taskCreated', {
-          code: created.code,
-          title: created.title,
-          status: toDisplayStatus(created.status, lang),
-        })
+        { ok: true, task: created, ...createdHints.json },
+        [
+          tr('dbCli.taskCreated', {
+            code: created.code,
+            title: created.title,
+            status: toDisplayStatus(created.status, lang),
+          }),
+          ...createdHints.lines,
+        ]
       );
       return 0;
     }
@@ -581,14 +642,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         skipValidation: Boolean(flags['skip-validation']),
         lang,
       });
+      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
       emitOutput(
         flags,
-        { ok: true, task: updated },
-        tr('dbCli.taskUpdated', {
-          code: updated.code,
-          title: updated.title,
-          status: toDisplayStatus(updated.status, lang),
-        })
+        { ok: true, task: updated, ...updatedHints.json },
+        [
+          tr('dbCli.taskUpdated', {
+            code: updated.code,
+            title: updated.title,
+            status: toDisplayStatus(updated.status, lang),
+          }),
+          ...updatedHints.lines,
+        ]
       );
       return 0;
     }
@@ -608,6 +673,30 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           code: completed.code,
           title: completed.title,
           sha: completed.commitSha || 'Non-Git',
+        })
+      );
+      return 0;
+    }
+
+    if (sub === 'pushed') {
+      const id = positionals[1] || flags.id;
+      if (!id) {
+        emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
+        return 1;
+      }
+      if (typeof store.markTaskPushed !== 'function') {
+        emitError(flags, tr('dbCli.taskPushedUnsupported'));
+        return 1;
+      }
+      const sha = flags.sha !== undefined ? String(flags.sha).trim() : '';
+      const pushed = store.markTaskPushed(id, { lang, ...(sha ? { commitSha: sha } : {}) });
+      emitOutput(
+        flags,
+        { ok: true, task: pushed },
+        tr('dbCli.taskPushed', {
+          code: pushed.code,
+          title: pushed.title,
+          sha: pushed.commitSha ? String(pushed.commitSha).slice(0, 7) : '-',
         })
       );
       return 0;
@@ -2712,10 +2801,50 @@ async function handleMirrorCommand(rootDir, positionals, flags, lang, tr) {
   return 0;
 }
 
+function handleTokenStatsCommand(rootDir, flags, tr) {
+  let report;
+  try {
+    report = runTokenStats({
+      cwd: rootDir,
+      sessionsDir: flags['sessions-dir'],
+      session: flags.session,
+      last: flags.last,
+      since: flags.since,
+      until: flags.until,
+      top: flags.top,
+      weights: flags.weights,
+    });
+  } catch (err) {
+    if (err && err.code === 'SESSIONS_DIR_NOT_FOUND') {
+      emitError(flags, tr('dbCli.tokenStatsDirMissing', { dir: err.dir }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_WEIGHTS') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidWeights', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_DATE') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidDate', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_INT') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidInt', { flag: err.flag, value: err.message }));
+      return 1;
+    }
+    throw err;
+  }
+  emitOutput(flags, report, buildTokenReportLines(report, tr));
+  return 0;
+}
+
 function handleStatsCommand(rootDir, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.statsHelp'));
     return 0;
+  }
+  // 세션 기록 기반 토큰 오버헤드 측정은 ACM 저장소를 열지 않는다.
+  if (flags.tokens) {
+    return handleTokenStatsCommand(rootDir, flags, tr);
   }
 
   const cfg = loadConfig(rootDir);
@@ -2724,6 +2853,12 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
     const stats = store.getStats();
     const allTasksForHygiene = store.listTasks({ includeDone: true });
     const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
+    let knowledgeHealth = null;
+    try {
+      knowledgeHealth = summarizeKnowledgeHealth(store);
+    } catch (_) {
+      knowledgeHealth = null;
+    }
     let globalStats = null;
     if (shouldAllowImplicitGlobalFallback(rootDir)) {
       const gs = openGlobalStore({ lang });
@@ -2740,6 +2875,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
       globalStore: globalStats,
       retention: cfg.retention,
       cleanupSuggestions,
+      knowledgeHealth,
     };
     if (flags.json) {
       emitOutput(flags, payload);
@@ -2767,6 +2903,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
           ]
         : []),
       tr('dbCli.statsRetention', cfg.retention),
+      ...formatHealthLines(knowledgeHealth, tr),
       ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
     emitOutput(flags, payload, lines);

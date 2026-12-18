@@ -80,6 +80,43 @@ const READY_LINE2_EN =
 const READY_LINE2_KO =
   '2. [태스크 라이프사이클, 3요소 & 안전 삭제] 상태 전이: `todo`(`[ ]`) -> `in_progress` / `paused` -> `ready` -> `done`(`[x]`). 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며(Tier·계획서·보고서 요구 여부와 무관), 사용자의 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 경미한 수정을 포함한 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내 요약), `대상영역(Targets)`(변경 파일·폴더 경로) 3요소를 필수로 한다. (`/태스크`, `/task` 프리픽스는 태스크 조회·등록·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현 시 표준 실행 게이트 준수) 안전 삭제: `in_progress`/`ready` 태스크는 삭제 불가이며 `todo`/`paused`/`done`만 "태스크 기록만 삭제되며 코드 변경·Git 커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 삭제한다.';
 
+// Rule 6 (cloud sync) bodies. The legacy variants predate the google-drive provider and are kept
+// so drift checks recognize unmodified cloud-enabled installs (see getAllValidGovernanceBodies).
+const LEGACY_CLOUD_LINE6 = {
+  en: {
+    global:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+    local:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+  },
+  ko: {
+    global:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+    local:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+  },
+};
+const CLOUD_LINE6 = {
+  en: {
+    global:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled (`github-vault`, `google-drive` appDataFolder, or `local-folder`): use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; provider credentials (GitHub token, Google OAuth refresh token) live only in the user-level `credentials.json`, so never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+    local:
+      '6. [Cloud Sync] Multi-PC cloud sync is enabled (`github-vault`, `google-drive` appDataFolder, or `local-folder`): use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; provider credentials (GitHub token, Google OAuth refresh token) live only in the user-level `credentials.json`, so never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.',
+  },
+  ko: {
+    global:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화(`github-vault`, `google-drive` appDataFolder, `local-folder`)가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며, Provider 자격 증명(GitHub 토큰, Google OAuth refresh token)은 사용자 수준 `credentials.json`에만 보관되므로 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+    local:
+      '6. [클라우드 동기화] 멀티 PC 클라우드 동기화(`github-vault`, `google-drive` appDataFolder, `local-folder`)가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며, Provider 자격 증명(GitHub 토큰, Google OAuth refresh token)은 사용자 수준 `credentials.json`에만 보관되므로 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.',
+  },
+};
+
+function composeCloudLine6(lang, isGlobal, options = {}) {
+  const table = options && options.legacyCloudLine ? LEGACY_CLOUD_LINE6 : CLOUD_LINE6;
+  const byLang = table[lang === 'ko' ? 'ko' : 'en'];
+  return isGlobal ? byLang.global : byLang.local;
+}
+
 function normalizeRuleProfile(raw = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const lang = normalizeLanguage(src.lang) || DEFAULT_LANGUAGE;
@@ -177,23 +214,36 @@ function resolveRuleProfileFromProject(targetDir, options = {}) {
   });
 }
 
-function composeGovernancePointer(lang = DEFAULT_LANGUAGE) {
-  const norm = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
-  if (norm === 'ko') {
-    return [
-      '# Agent Context Memory (ACM) 열람 규칙',
-      '- [활성화 가드] 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 ACM을 적용한다. 파일이 없으면(로컬 미설치) 이 블록을 완전히 무시하고(`acm` 명령 실행, `.agents/acm/` 생성, 임의 자동 설치 금지) 프로젝트 고유 규칙만 따른다.',
-      '- [필수 열람] `.agents/acm/config.json`이 존재하면 작업 전 반드시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 열람하고 그 규칙을 따른다.',
-    ].join('\n');
-  }
-  return [
-    '# Agent Context Memory (ACM) Pointer',
-    '- [Activation Guard] Apply ACM ONLY when `.agents/acm/config.json` exists in this workspace. If missing, ignore this block completely (do NOT run `acm` commands, do NOT create `.agents/acm/` files, and never auto-install) and follow project rules normally.',
-    '- [Mandatory Read] When `.agents/acm/config.json` exists, read and follow [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) before starting work.',
-  ].join('\n');
+const POINTER_GUARD_LINE = {
+  en: '- [Activation Guard] Apply ACM ONLY when `.agents/acm/config.json` exists in this workspace. If missing, ignore this block completely (do NOT run `acm` commands, do NOT create `.agents/acm/` files, and never auto-install) and follow project rules normally.',
+  ko: '- [활성화 가드] 워크스페이스에 `.agents/acm/config.json`이 존재할 때만 ACM을 적용한다. 파일이 없으면(로컬 미설치) 이 블록을 완전히 무시하고(`acm` 명령 실행, `.agents/acm/` 생성, 임의 자동 설치 금지) 프로젝트 고유 규칙만 따른다.',
+};
+const POINTER_TITLE = {
+  en: '# Agent Context Memory (ACM) Pointer',
+  ko: '# Agent Context Memory (ACM) 열람 규칙',
+};
+// Entry pointers before v0.9 sent agents to read the whole ACM_GOVERNANCE.md every session.
+// They are kept so drift checks treat unmodified older entry files as EXACT_MATCH and upgrade them.
+const LEGACY_POINTER_READ_LINE = {
+  en: '- [Mandatory Read] When `.agents/acm/config.json` exists, read and follow [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) before starting work.',
+  ko: '- [필수 열람] `.agents/acm/config.json`이 존재하면 작업 전 반드시 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)를 열람하고 그 규칙을 따른다.',
+};
+// The marker block of ACM_GOVERNANCE.md is at most GOVERNANCE_BLOCK_MAX_LINES lines long in every profile
+// (tests enforce this), so agents can read just that range. Never write the literal end marker comment
+// here: marker-block parsing uses the first occurrence of it.
+const GOVERNANCE_BLOCK_MAX_LINES = 12;
+const POINTER_READ_LINE = {
+  en: `- [Mandatory Read] When \`.agents/acm/config.json\` exists, before starting work read ONLY the top marker block of [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md) (through the \`ACM_GOVERNANCE_END\` marker, within the first ${GOVERNANCE_BLOCK_MAX_LINES} lines) and follow it; read the Canonical Spec below the block only under the conditions the block lists.`,
+  ko: `- [필수 열람] \`.agents/acm/config.json\`이 존재하면 작업 전 [.agents/acm/ACM_GOVERNANCE.md](.agents/acm/ACM_GOVERNANCE.md)의 상단 마커 블록(\`ACM_GOVERNANCE_END\` 마커까지, 처음 ${GOVERNANCE_BLOCK_MAX_LINES}줄 이내)만 열람하고 그 규칙을 따른다. 블록 아래 상세 규격(Canonical Spec)은 블록에 명시된 조건에서만 해당 절을 열람한다.`,
+};
+
+function composeGovernancePointer(lang = DEFAULT_LANGUAGE, options = {}) {
+  const norm = (normalizeLanguage(lang) || DEFAULT_LANGUAGE) === 'ko' ? 'ko' : 'en';
+  const readLine = options && options.legacyPointer ? LEGACY_POINTER_READ_LINE[norm] : POINTER_READ_LINE[norm];
+  return [POINTER_TITLE[norm], POINTER_GUARD_LINE[norm], readLine].join('\n');
 }
 
-function buildEnglishLines(profile, options = {}) {
+function buildLegacyV08EnglishLines(profile, options = {}) {
   const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
   const legacyIdeRuleRef = Boolean(options && options.legacyIdeRuleRef);
   const line2 = options && options.legacyReadyLine ? LEGACY_READY_LINE2_EN : READY_LINE2_EN;
@@ -243,17 +293,13 @@ function buildEnglishLines(profile, options = {}) {
   }
 
   if (cloudEnabled) {
-    lines.push(
-      isGlobal
-        ? '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npx -y agent-context-memory cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
-        : '6. [Cloud Sync] Multi-PC cloud sync is enabled: use `acm cloud` (`npm run acm:cloud`) or MCP `acm_cloud_sync` to sync memory and config across machines; never commit `credentials.json`, `machine.json`, or `.acm-backup-*`.'
-    );
+    lines.push(composeCloudLine6('en', isGlobal, options));
   }
 
   return lines.join('\n');
 }
 
-function buildKoreanLines(profile, options = {}) {
+function buildLegacyV08KoreanLines(profile, options = {}) {
   const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
   const legacyIdeRuleRef = Boolean(options && options.legacyIdeRuleRef);
   const line2 = options && options.legacyReadyLine ? LEGACY_READY_LINE2_KO : READY_LINE2_KO;
@@ -303,25 +349,169 @@ function buildKoreanLines(profile, options = {}) {
   }
 
   if (cloudEnabled) {
-    lines.push(
-      isGlobal
-        ? '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npx -y agent-context-memory cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
-        : '6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다. `acm cloud`(`npm run acm:cloud`) 또는 MCP `acm_cloud_sync`로 기기 간 메모리·설정을 동기화하며 `credentials.json`, `machine.json`, `.acm-backup-*`는 절대 커밋하지 않는다.'
-    );
+    lines.push(composeCloudLine6('ko', isGlobal, options));
   }
 
   return lines.join('\n');
 }
 
 /**
+ * Command names for the compact marker block: the global `acm` engine, or a legacy local runtime.
+ */
+function resolveCliNames(runtimeRoot) {
+  if (runtimeRoot === 'global') {
+    return {
+      cli: 'acm',
+      cliUsage: '`acm <cmd>` or `npx -y agent-context-memory <cmd>`',
+      commit: 'acm commit',
+      auditPush: 'acm audit-push',
+      cloud: 'acm cloud',
+    };
+  }
+  return {
+    cli: 'npm run acm --',
+    cliUsage: `\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\``,
+    commit: 'npm run acm:commit',
+    auditPush: 'npm run acm:audit-push',
+    cloud: 'npm run acm:cloud',
+  };
+}
+
+/**
+ * Compact marker block (v0.9+): the only part of ACM_GOVERNANCE.md agents read every session.
+ * Keeps working rules only; the Canonical Spec below it is read on the listed triggers.
+ */
+function buildCompactEnglishLines(profile, options = {}) {
+  const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
+  const n = resolveCliNames(runtimeRoot);
+  // legacyNoKnowledgeLine: v0.9 개발 중(Phase 1) 블록. 지식 규칙이 없고 클라우드 규칙이 6번이다.
+  const withKnowledge = !(options && options.legacyNoKnowledgeLine);
+  const lines = [
+    '# Context Memory & Execution Guardrails (STRICT)',
+    '1. [IDs] Issue every `TSK-`/`P-`/`LOG-` ID via `acm` CLI or MCP tools; never invent IDs or treat format samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) as real records.',
+    '2. [Task Lifecycle & Ready Gate] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. Finishing implementation or verification does NOT authorize `ready`: report results with draft 3 elements, keep the task `in_progress`, and ask the user every time; switch to `ready` ONLY after explicit confirmation (an explicit commit instruction counts). Every commit needs `ready` with `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed paths). Delete only `todo`/`paused`/`done` tasks after user re-confirmation that only the ACM record is removed (code and commits are NOT reverted). `/task`, `/태스크` skip exploration/plans only for task-record edits.',
+    '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.',
+  ];
+
+  if (storageProvider === 'sqlite' && !markdownProjection) {
+    lines.push(
+      `4. [Storage & Search] \`.agents/acm/local/memory.db\` is the sole canonical store: use \`acm\` CLI (${n.cliUsage}) or MCP \`acm_*\` tools; search on demand via \`acm search\` / \`acm_search\` (never dump all records) and never hand-edit Markdown memory files (\`acm export --format=md\` for snapshots).`
+    );
+  } else if (storageProvider === 'sqlite' && markdownProjection) {
+    lines.push(
+      `4. [Storage & Search] \`.agents/acm/local/memory.db\` is the canonical store with auto-projected read-only \`.agents/acm/task/task.md\` / \`task-completed.md\` (\`markdownProjection: true\`; never hand-edit): write via \`acm\` CLI (${n.cliUsage}) or MCP \`acm_*\` tools and search on demand via \`acm search\` / \`acm_search\` (never dump all records).`
+    );
+  } else {
+    lines.push(
+      `4. [Storage & Search] Canonical Markdown stores (\`storage.provider: markdown\`): \`.agents/acm/task/task.md\` (<=5KB; temporary overflow for queued \`ready\` tasks) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, and \`.agents/acm/memory/project-changelog.md\`. Issue IDs via \`acm\` CLI (${n.cliUsage}) or MCP tools. Never read all \`patterns/\` files or \`project-changelog.md\` routinely: keyword-search \`patterns-index.md\` / the top \`ADR Index Map\` (lines 1-35) and read only matched \`P-*\` / \`LOG-*\` entries.`
+    );
+  }
+
+  if (hasGit) {
+    lines.push(
+      `5. [Commit Gate] Plan approval does NOT authorize commits: run \`${n.commit}\` ONCE only on an explicit user commit instruction (e.g. "commit"); it commits \`ready\` tasks atomically and archives them. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
+    );
+  } else {
+    lines.push(
+      '5. [Non-Git Completion Gate] Non-Git workspace: after verification and explicit user confirmation, complete the task via `acm task complete TSK-X` / `acm_task_complete` (or `(Completed: YYYY-MM-DD / Non-Git)` in Markdown mode).'
+    );
+  }
+
+  if (withKnowledge) {
+    lines.push(
+      '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+    );
+  }
+
+  if (cloudEnabled) {
+    lines.push(
+      `${withKnowledge ? 7 : 6}. [Cloud Sync] Multi-PC cloud sync is enabled: use \`${n.cloud}\` or MCP \`acm_cloud_sync\`; provider credentials live only in the user-level \`credentials.json\`, so never commit \`credentials.json\`, \`machine.json\`, or \`.acm-backup-*\`.`
+    );
+  }
+
+  lines.push(
+    '* [Conditional Spec] Read the matching section of the Canonical Spec below this block ONLY when needed: `P-*` pattern distillation (§3), `LOG-*` ADR lookup/recording (§4), non-Git archiving (§2.4), multi-agent work (§5), storage/cloud/MCP details (§6).',
+    `* [CLI Quick Reference] \`${n.cli} task list\` | \`${n.cli} task show TSK-X\` | \`${n.cli} task add "Title" --parent=TSK-P --purpose="..."\` | \`${n.cli} task update TSK-X --status=in_progress\` | \`${n.cli} task update TSK-X --status=ready --purpose="..." --result="..." --result="..." --target=path\` | \`${n.cli} search "keyword"\` | ${
+      hasGit ? `\`${n.commit}\`` : `\`${n.cli} task complete TSK-X\``
+    } (add \`--json\` for machine-readable output).`
+  );
+
+  return lines.join('\n');
+}
+
+function buildCompactKoreanLines(profile, options = {}) {
+  const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
+  const n = resolveCliNames(runtimeRoot);
+  const withKnowledge = !(options && options.legacyNoKnowledgeLine);
+  const cliUsageKo = n.cliUsage.replace(' or ', ' 또는 ');
+  const lines = [
+    '# Context Memory & Execution Guardrails (STRICT)',
+    '1. [ID 발급] 모든 `TSK-`/`P-`/`LOG-` ID는 `acm` CLI 또는 MCP 도구로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.',
+    '2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.',
+    '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.',
+  ];
+
+  if (storageProvider === 'sqlite' && !markdownProjection) {
+    lines.push(
+      `4. [저장소 & 검색] \`.agents/acm/local/memory.db\`가 유일한 정본이다: \`acm\` CLI(${cliUsageKo}) 또는 MCP \`acm_*\` 도구만 사용하고, \`acm search\`/\`acm_search\`로 필요할 때만 검색하며(전체 통조회 금지) Markdown 메모리 파일을 수기 편집하지 않는다(스냅숏은 \`acm export --format=md\`).`
+    );
+  } else if (storageProvider === 'sqlite' && markdownProjection) {
+    lines.push(
+      `4. [저장소 & 검색] \`.agents/acm/local/memory.db\`가 정본이며 \`.agents/acm/task/task.md\`/\`task-completed.md\`는 자동 투영되는 읽기 전용 뷰다(\`markdownProjection: true\`, 수기 편집 금지): 쓰기는 \`acm\` CLI(${cliUsageKo}) 또는 MCP \`acm_*\` 도구로 하고 \`acm search\`/\`acm_search\`로 필요할 때만 검색한다(전체 통조회 금지).`
+    );
+  } else {
+    lines.push(
+      `4. [저장소 & 검색] 정본 Markdown 저장소(\`storage.provider: markdown\`): \`.agents/acm/task/task.md\`(5KB 상한, \`ready\` 대기 누적 시 일시 초과 허용) & \`task-completed.md\`, \`.agents/acm/memory/patterns-index.md\` & \`patterns/\`, \`.agents/acm/memory/project-changelog.md\`. ID는 \`acm\` CLI(${cliUsageKo}) 또는 MCP 도구로 발급한다. \`patterns/\` 전수 조회와 \`project-changelog.md\` 평시 조회를 금지하고 \`patterns-index.md\`/상단 \`ADR Index Map\`(1~35라인) 키워드 검색으로 매칭된 \`P-*\`/\`LOG-*\`만 열람한다.`
+    );
+  }
+
+  if (hasGit) {
+    lines.push(
+      `5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`${n.commit}\`을 단 1회 실행해 \`ready\` 태스크를 원자 커밋·완료 이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
+    );
+  } else {
+    lines.push(
+      '5. [비-Git 완료 게이트] 비-Git 워크스페이스: 검증 보고 및 사용자 명시적 확인 후 `acm task complete TSK-X`/`acm_task_complete`(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관한다.'
+    );
+  }
+
+  if (withKnowledge) {
+    lines.push(
+      '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+    );
+  }
+
+  if (cloudEnabled) {
+    lines.push(
+      `${withKnowledge ? 7 : 6}. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다: \`${n.cloud}\` 또는 MCP \`acm_cloud_sync\`를 사용하며, Provider 자격 증명은 사용자 수준 \`credentials.json\`에만 보관되므로 \`credentials.json\`, \`machine.json\`, \`.acm-backup-*\`는 절대 커밋하지 않는다.`
+    );
+  }
+
+  lines.push(
+    '* [조건부 상세 규격] 이 블록 아래 Canonical Spec은 필요할 때만 해당 절을 열람한다: `P-*` 패턴 증류(3절), `LOG-*` ADR 조회·기록(4절), 비-Git 수동 이관(2.4절), 멀티 에이전트 병행 작업(5절), 저장소·클라우드·MCP 상세(6절).',
+    `* [CLI 빠른 참조] \`${n.cli} task list\` | \`${n.cli} task show TSK-X\` | \`${n.cli} task add "제목" --parent=TSK-P --purpose="..."\` | \`${n.cli} task update TSK-X --status=in_progress\` | \`${n.cli} task update TSK-X --status=ready --purpose="..." --result="..." --result="..." --target=경로\` | \`${n.cli} search "키워드"\` | ${
+      hasGit ? `\`${n.commit}\`` : `\`${n.cli} task complete TSK-X\``
+    } (기계 판독 출력은 \`--json\`).`
+  );
+
+  return lines.join('\n');
+}
+
+/**
  * Composes the canonical governance rule body tailored to the given installation profile.
+ * options.legacyComposition selects the pre-v0.9 (long) marker block, and options.legacyNoKnowledgeLine the
+ * compact block before the knowledge reuse rule; both are kept only for drift checks.
  */
 function composeGovernanceRule(rawProfile = {}, options = {}) {
   const profile = normalizeRuleProfile(rawProfile);
-  if (profile.lang === 'ko') {
-    return buildKoreanLines(profile, options);
+  if (options && options.legacyComposition) {
+    return profile.lang === 'ko'
+      ? buildLegacyV08KoreanLines(profile, options)
+      : buildLegacyV08EnglishLines(profile, options);
   }
-  return buildEnglishLines(profile, options);
+  return profile.lang === 'ko'
+    ? buildCompactKoreanLines(profile, options)
+    : buildCompactEnglishLines(profile, options);
 }
 
 /**
@@ -342,25 +532,29 @@ function getAllValidGovernanceBodies() {
 
   for (const lang of langs) {
     bodies.add(composeGovernancePointer(lang));
+    bodies.add(composeGovernancePointer(lang, { legacyPointer: true }));
     for (const [storageProvider, markdownProjection] of storageModes) {
       for (const hasGit of gitModes) {
         for (const cloudEnabled of cloudModes) {
           for (const runtimeRoot of runtimeRoots) {
+            const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
+            // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
+            bodies.add(composeGovernanceRule(profile));
+            bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
+            // Pre-v0.9 long marker block and its historical wording variants.
             for (const legacyIdeRuleRef of [false, true]) {
               for (const legacyReadyLine of [false, true]) {
-                bodies.add(
-                  composeGovernanceRule(
-                    {
-                      lang,
-                      storageProvider,
-                      markdownProjection,
-                      hasGit,
-                      cloudEnabled,
-                      runtimeRoot,
-                    },
-                    { legacyIdeRuleRef, legacyReadyLine }
-                  )
-                );
+                // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
+                for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
+                  bodies.add(
+                    composeGovernanceRule(profile, {
+                      legacyComposition: true,
+                      legacyIdeRuleRef,
+                      legacyReadyLine,
+                      legacyCloudLine,
+                    })
+                  );
+                }
               }
             }
           }
@@ -383,12 +577,13 @@ function composeMcpInstructions() {
   return [
     'Agent Context Memory (ACM) MCP server is connected.',
     'Only call ACM tools when ".agents/acm/config.json" exists in the active workspace; otherwise ignore ACM, do not create ".agents/acm/" files, and never auto-install without explicit user consent.',
-    'When installed, read ".agents/acm/ACM_GOVERNANCE.md" and use acm_status / acm_search / acm_task_* for three-tier memory and task-centric commits.',
+    'When installed, read only the top marker block of ".agents/acm/ACM_GOVERNANCE.md" (its Canonical Spec below only on the triggers the block lists) and use acm_status / acm_search / acm_task_* for three-tier memory and task-centric commits.',
   ].join(' ');
 }
 
 module.exports = {
   DEFAULT_RULE_PROFILE,
+  GOVERNANCE_BLOCK_MAX_LINES,
   LEGACY_GOVERNANCE_BODIES,
   normalizeRuleProfile,
   isAcmSelfRepository,

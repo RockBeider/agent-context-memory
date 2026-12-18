@@ -1,6 +1,6 @@
 {
   "name": "agent-context-memory",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Agentic Three-Tier Agent Context Memory & Task-Centric Git Engine",
   "keywords": [
     "ai-agent",
@@ -47,6 +47,7 @@
     "doc": "docs"
   },
   "scripts": {
+    "prepack": "node scripts/generate-google-client.cjs",
     "init": "node bin/agent-context-memory.js init",
     "acm": "node scripts/acm/acm-db-cli.cjs",
     "acm:mcp": "node scripts/acm/mcp-server.cjs",

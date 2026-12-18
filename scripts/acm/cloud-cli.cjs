@@ -2,7 +2,8 @@
 /**
  * scripts/acm/cloud-cli.cjs
  *
- * 멀티 작업환경(회사/집) 온라인 동기화 CLI (acm cloud <setup|status|list|push|pull|unlink|logout>).
+ * 멀티 작업환경(회사/집) 온라인 동기화 CLI (acm cloud <setup|status|list|push|pull|unlink|logout|branch>).
+ * Provider: github-vault, local-folder, google-drive(appDataFolder + 브라우저 OAuth PKCE).
  */
 
 const path = require('path');
@@ -15,6 +16,7 @@ const { deriveProjectId } = require('./cloud/project-identity.cjs');
 const { GitHubVaultProvider, DEFAULT_VAULT_REPO_NAME } = require('./cloud/providers/github-vault.cjs');
 const { LocalFolderProvider } = require('./cloud/providers/local-folder.cjs');
 const {
+  authorizeGoogleDrive,
   setupCloudSync,
   getCloudStatus,
   listCloudProjects,
@@ -22,6 +24,12 @@ const {
   pullCloudSync,
   unlinkCloudSync,
   logoutCloudSync,
+  diffCloudSync,
+  listCloudBranches,
+  createCloudBranch,
+  switchCloudBranch,
+  resetCloudBranch,
+  deleteCloudBranch,
 } = require('./cloud/cloud-sync.cjs');
 
 const VALUE_FLAGS = new Set([
@@ -34,6 +42,11 @@ const VALUE_FLAGS = new Set([
   'strategy',
   'lang',
   'api-base-url',
+  'client-id',
+  'client-secret',
+  'from',
+  'prefer',
+  'direction',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -50,6 +63,12 @@ const BOOLEAN_FLAGS = new Set([
   'dry-run',
   'non-interactive',
   'json',
+  'no-browser',
+  'empty',
+  'switch',
+  'create',
+  'all',
+  'yes',
   'help',
 ]);
 
@@ -61,6 +80,10 @@ function parseArgs(argv = []) {
     const arg = String(argv[i] || '');
     if (arg === '-h' || arg === '--help') {
       flags.help = true;
+      continue;
+    }
+    if (arg === '-y') {
+      flags.yes = true;
       continue;
     }
     if (arg === '-l') {
@@ -165,7 +188,35 @@ function formatCloudError(err, tr) {
   if (err.code === 'REPO_NOT_FOUND') {
     return `${err.message}\n${tr('cloud.githubRepoNotFoundHint')}`;
   }
+  if (err.code === 'BRANCH_EXISTS') {
+    return tr('cloud.branchExists', { branch: err.branch || '' });
+  }
+  if (err.code === 'BRANCH_NOT_FOUND' && err.branch && !String(err.message).startsWith('[')) {
+    return tr('cloud.branchNotFound', { branch: err.branch, repo: err.repo || 'the vault' });
+  }
+  if (err.code === 'BRANCH_IS_DEFAULT') {
+    return tr('cloud.branchIsDefault', { branch: err.branch || '' });
+  }
+  if (err.code === 'GDRIVE_CLIENT_MISSING') {
+    return tr('cloud.gdriveClientMissing');
+  }
+  if (err.code === 'AUTH_TIMEOUT') {
+    return tr('cloud.gdriveAuthTimeout');
+  }
+  if (err.code === 'AUTH_REQUIRED' && err.provider === 'google-drive') {
+    return err.reason === 'invalid_grant' ? tr('cloud.gdriveReauthRequired') : tr('cloud.gdriveAuthRequired');
+  }
   return err.message || String(err);
+}
+
+/**
+ * OAuth 진행 안내는 --json 출력과 섞이지 않도록 stderr로 보낸다.
+ */
+function createAuthLogger(flags) {
+  return (line) => {
+    if (flags.json) console.error(line);
+    else console.log(line);
+  };
 }
 
 function emitResult(flags, payload, lines = []) {
@@ -181,13 +232,26 @@ function emitResult(flags, payload, lines = []) {
   }
 }
 
-async function runInteractiveSetup(rootDir, flags, cfg, tr) {
+function buildGoogleDriveOptions(flags) {
+  return {
+    clientId: flags['client-id'],
+    clientSecret: flags['client-secret'],
+    noBrowser: Boolean(flags['no-browser']),
+  };
+}
+
+async function runInteractiveSetup(rootDir, flags, cfg, tr, lang) {
   const clack = await loadClack();
   const providerChoices = [
     {
       value: 'github-vault',
       label: 'github-vault',
       hint: tr('cloud.githubPrivateRepoHint'),
+    },
+    {
+      value: 'google-drive',
+      label: 'google-drive',
+      hint: tr('cloud.gdriveHint'),
     },
     {
       value: 'local-folder',
@@ -299,6 +363,17 @@ async function runInteractiveSetup(rootDir, flags, cfg, tr) {
     }
     setupOpts.folderPath = folderInput;
     probeProvider = new LocalFolderProvider({ folderPath: folderInput });
+  } else if (provider === 'google-drive') {
+    if (!flags.json) {
+      console.log(tr('cloud.gdriveNotice'));
+    }
+    Object.assign(setupOpts, buildGoogleDriveOptions(flags));
+    // 인증을 먼저 완료(credentials.json 저장)해 기존 원격 프로젝트 슬롯을 조회하고,
+    // 이후 setupCloudSync는 저장된 refresh token을 재사용한다.
+    const authRes = setupOpts.dryRun
+      ? null
+      : await authorizeGoogleDrive({ ...setupOpts, lang, log: createAuthLogger(flags) });
+    probeProvider = authRes ? authRes.provider : null;
   }
 
   const derived = deriveProjectId(rootDir, cfg);
@@ -374,6 +449,544 @@ async function runInteractiveSetup(rootDir, flags, cfg, tr) {
   return setupOpts;
 }
 
+// ----------------------------------------------------------------------
+// push/pull 차이 비교 표시와 선택
+// ----------------------------------------------------------------------
+
+const MAX_REPORT_FIELDS = 6;
+const MAX_REPORT_HUNK_LINES = 12;
+
+function shortValue(value) {
+  const text = typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value === undefined ? null : value);
+  const oneLine = String(text).replace(/\s+/g, ' ');
+  return oneLine.length > 100 ? `${oneLine.slice(0, 97)}...` : oneLine;
+}
+
+function shortTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatBytes(n) {
+  if (!Number.isFinite(n)) return '-';
+  if (n < 1024) return `${n}B`;
+  return `${(n / 1024).toFixed(1)}KB`;
+}
+
+function sideLabel(side, tr) {
+  if (side === 'local') return tr('cloud.diffSideLocal');
+  if (side === 'remote') return tr('cloud.diffSideRemote');
+  return tr('cloud.diffNewerSame');
+}
+
+function itemLabel(item) {
+  if (item.type === 'record') return `[${item.kind}] ${item.code || item.uid} "${item.title}"`;
+  if (item.type === 'config') return `config ${item.path}`;
+  return item.path;
+}
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * 공유 설정 차이 표시: 객체 값이면 달라진 하위 키만 보여준다.
+ */
+function configDetailLines(item) {
+  if (isPlainObject(item.local) && isPlainObject(item.remote)) {
+    const lines = [];
+    for (const k of Array.from(new Set([...Object.keys(item.local), ...Object.keys(item.remote)])).sort()) {
+      if (JSON.stringify(item.local[k]) === JSON.stringify(item.remote[k])) continue;
+      lines.push(`      ${k}`);
+      lines.push(`        L: ${shortValue(item.local[k])}`);
+      lines.push(`        R: ${shortValue(item.remote[k])}`);
+    }
+    if (lines.length > 0) return lines;
+  }
+  return [`        L: ${shortValue(item.local)}`, `        R: ${shortValue(item.remote)}`];
+}
+
+function recordDetailLines(item) {
+  const lines = [];
+  for (const f of item.fields.slice(0, MAX_REPORT_FIELDS)) {
+    lines.push(`      ${f.field}`);
+    lines.push(`        L: ${shortValue(f.local)}`);
+    lines.push(`        R: ${shortValue(f.remote)}`);
+  }
+  if (item.fields.length > MAX_REPORT_FIELDS) lines.push(`      ... +${item.fields.length - MAX_REPORT_FIELDS}`);
+  return lines;
+}
+
+function fileDetailLines(item, tr) {
+  if (!Array.isArray(item.hunks)) return [];
+  const lines = item.hunks
+    .slice(0, MAX_REPORT_HUNK_LINES)
+    .map((h) => `      ${h.side === 'local' ? 'L' : 'R'} ${String(h.line).padStart(4)}│ ${h.text}`);
+  const total = (item.localOnlyLines || 0) + (item.remoteOnlyLines || 0);
+  if (total > lines.length) lines.push(tr('cloud.diffMore', { count: total - lines.length }));
+  return lines;
+}
+
+/**
+ * 차이 보고서 문자열 목록을 만든다(대화형 선택 전 표시, diff 명령, dry-run 출력에 공용).
+ */
+function renderDiffReport(plan, tr) {
+  const { diff, direction } = plan;
+  if (!plan.remoteExists) return [tr('cloud.diffNoRemote')];
+  const lines = [
+    tr(plan.remoteUpdatedAt ? 'cloud.diffHeader' : 'cloud.diffHeaderShort', {
+      direction,
+      flow: direction === 'push' ? tr('cloud.diffFlowPush') : tr('cloud.diffFlowPull'),
+      remoteRevision: plan.remoteRevision,
+      remoteUpdatedAt: shortTime(plan.remoteUpdatedAt),
+      remoteMachine: plan.remoteMachine || '-',
+    }),
+  ];
+  if (!diff.summary.hasDifferences) {
+    lines.push(tr('cloud.diffNone'));
+    return lines;
+  }
+  const r = diff.records;
+  lines.push(
+    tr('cloud.diffRecordsSummary', {
+      conflicts: r.conflicts.length,
+      localOnly: r.localOnly.length,
+      remoteOnly: r.remoteOnly.length,
+      identical: r.identical,
+    })
+  );
+  for (const item of r.conflicts) {
+    lines.push(
+      tr('cloud.diffRecordLine', {
+        kind: item.kind,
+        code: item.code || item.uid,
+        title: item.title,
+        localTime: shortTime(item.localUpdatedAt),
+        remoteTime: shortTime(item.remoteUpdatedAt),
+        newer: sideLabel(item.newer, tr),
+      })
+    );
+    lines.push(...recordDetailLines(item));
+  }
+  if (diff.config.length > 0) {
+    lines.push(tr('cloud.diffConfigHeader', { count: diff.config.length }));
+    for (const item of diff.config) {
+      lines.push(`  - ${item.path}`);
+      lines.push(...configDetailLines(item));
+    }
+  }
+  const f = diff.files;
+  if (!f.skipped && (f.changed.length || f.localOnly.length || f.remoteOnly.length)) {
+    lines.push(
+      tr('cloud.diffFilesSummary', {
+        changed: f.changed.length,
+        localOnly: f.localOnly.length,
+        remoteOnly: f.remoteOnly.length,
+      })
+    );
+    for (const item of f.changed) {
+      lines.push(
+        item.binary || !Array.isArray(item.hunks)
+          ? tr('cloud.diffFileBinary', {
+              path: item.path,
+              localSize: formatBytes(item.localSize),
+              remoteSize: formatBytes(item.remoteSize),
+            })
+          : tr('cloud.diffFileLine', {
+              path: item.path,
+              localSize: formatBytes(item.localSize),
+              remoteSize: formatBytes(item.remoteSize),
+              localLines: item.localOnlyLines,
+              remoteLines: item.remoteOnlyLines,
+            })
+      );
+      lines.push(...fileDetailLines(item, tr));
+    }
+    for (const item of f.localOnly) {
+      lines.push(
+        tr('cloud.diffFileLocalOnly', {
+          path: item.path,
+          effect: direction === 'push' ? tr('cloud.diffEffectUpload') : tr('cloud.diffEffectKeepLocal'),
+        })
+      );
+    }
+    for (const item of f.remoteOnly) {
+      lines.push(
+        tr(direction === 'push' ? 'cloud.diffFileRemoteOnlyPush' : 'cloud.diffFileRemoteOnlyPull', { path: item.path })
+      );
+    }
+  }
+  return lines;
+}
+
+/**
+ * 대화형 터미널에서 push/pull 전에 차이를 보여주고 일괄/항목별 선택을 받는다.
+ * 반환: { prefer, choices } | { cancelled: true } | {} (선택 불필요·비대화형)
+ */
+async function resolveSyncChoicesInteractively(rootDir, flags, tr, lang, direction, extra = {}) {
+  if (flags.prefer || flags.json || flags.force || flags['dry-run']) return {};
+  if (!isInteractiveTerminal({ nonInteractive: Boolean(flags['non-interactive']) })) return {};
+
+  const plan = await diffCloudSync(rootDir, {
+    direction,
+    lang,
+    apiBaseUrl: flags['api-base-url'],
+    ...extra,
+  });
+  if (!plan.remoteExists) return {};
+  for (const line of renderDiffReport(plan, tr)) console.log(line);
+  const items = plan.choiceItems;
+  if (items.length === 0) return {};
+
+  const recommended = direction === 'push' ? 'local' : 'remote';
+  const clack = await loadClack();
+  const bulkChoices = [
+    { value: 'local', label: tr('cloud.diffBulkLocal') },
+    { value: 'remote', label: tr('cloud.diffBulkRemote') },
+  ];
+  // 방향별 권장 쪽(push=로컬, pull=원격)을 맨 앞(기본값)에 둔다.
+  if (recommended === 'remote') bulkChoices.reverse();
+  bulkChoices[0].hint = tr('cloud.diffRecommendedHint');
+  bulkChoices.push(
+    { value: 'each', label: tr('cloud.diffBulkEach') },
+    { value: 'newer', label: tr('cloud.diffBulkNewer') },
+    { value: 'cancel', label: tr('cloud.diffBulkCancel') }
+  );
+
+  const bulk = await promptSelect(
+    clack,
+    tr('cloud.diffPromptBulk', { count: items.length, direction, recommended: sideLabel(recommended, tr) }),
+    bulkChoices
+  );
+  if (!bulk || bulk === 'cancel') return { cancelled: true };
+  if (bulk === 'local' || bulk === 'remote' || bulk === 'newer') return { prefer: bulk };
+
+  const choices = {};
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.type === 'record') console.log(recordDetailLines(item).join('\n'));
+    else if (item.type === 'config') console.log(configDetailLines(item).join('\n'));
+    else if (item.remoteOnly) console.log(tr('cloud.diffFileRemoteOnlyPush', { path: item.path }));
+    else console.log(fileDetailLines(item, tr).join('\n'));
+
+    const localHint = item.type === 'record' ? shortTime(item.localUpdatedAt) : undefined;
+    const remoteHint = item.type === 'record' ? shortTime(item.remoteUpdatedAt) : undefined;
+    const sideChoices = [
+      { value: 'local', label: tr('cloud.diffSideLocal'), hint: localHint },
+      { value: 'remote', label: tr('cloud.diffSideRemote'), hint: remoteHint },
+    ];
+    if (item.defaultSide === 'remote') sideChoices.reverse();
+    sideChoices.push({ value: 'cancel', label: tr('cloud.diffBulkCancel') });
+    const picked = await promptSelect(
+      clack,
+      tr('cloud.diffPromptItem', { index: i + 1, total: items.length, label: itemLabel(item) }),
+      sideChoices
+    );
+    if (!picked || picked === 'cancel') return { cancelled: true };
+    choices[item.key] = picked;
+  }
+  return { choices };
+}
+
+function choiceSummaryLine(result, tr, direction) {
+  const c = result && result.choices;
+  if (!c) return null;
+  if (direction === 'push') {
+    const files = [...(c.filesAdopted || []), ...(c.remoteFilesKept || [])];
+    if (!c.records && !(c.configAdopted || []).length && !files.length) return null;
+    return tr('cloud.pushChoicesSummary', {
+      records: c.records || 0,
+      config: (c.configAdopted || []).join(', ') || '-',
+      files: files.join(', ') || '-',
+    });
+  }
+  if (!c.records && !(c.configKeptLocal || []).length && !(c.filesKeptLocal || []).length) return null;
+  return tr('cloud.pullChoicesSummary', {
+    records: c.records || 0,
+    config: (c.configKeptLocal || []).join(', ') || '-',
+    files: (c.filesKeptLocal || []).join(', ') || '-',
+  });
+}
+
+function formatBranchSlot(slot, tr) {
+  if (!slot) return tr('cloud.branchListNoSlot');
+  return `rev ${slot.revision} | ${slot.updatedAt || '-'}${slot.machineName ? ` | ${slot.machineName}` : ''}`;
+}
+
+/**
+ * 데이터를 바꾸는 브랜치 작업 확인. --yes 또는 --dry-run이면 통과, 대화형이면 프롬프트,
+ * 비대화형(--non-interactive / --json / 비TTY)이면 CONFIRMATION_REQUIRED로 중단한다.
+ */
+async function confirmBranchAction(flags, tr, message) {
+  if (flags.yes || flags['dry-run']) return true;
+  const interactive =
+    !flags.json && isInteractiveTerminal({ nonInteractive: Boolean(flags['non-interactive']) });
+  if (!interactive) {
+    const err = new Error(tr('cloud.branchConfirmRequired'));
+    err.code = 'CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  const clack = await loadClack();
+  const ok = await promptConfirm(clack, message, false);
+  return ok === true;
+}
+
+/**
+ * 이름을 생략한 switch/delete에서 대화형 터미널이면 목록에서 대상 브랜치를 고르게 한다.
+ * 반환: 브랜치 이름 | null(취소) | undefined(비대화형: 호출부가 BRANCH_NAME_REQUIRED로 처리)
+ */
+async function pickBranchInteractively(rootDir, flags, tr, lang, exclude) {
+  const interactive =
+    !flags.json && isInteractiveTerminal({ nonInteractive: Boolean(flags['non-interactive']) });
+  if (!interactive) return undefined;
+  const res = await listCloudBranches(rootDir, {
+    lang,
+    apiBaseUrl: flags['api-base-url'],
+    all: Boolean(flags.all),
+  });
+  const choices = res.branches
+    .filter((b) => !exclude(b))
+    .map((b) => ({
+      value: b.name,
+      label: b.name,
+      hint: [b.isDefault ? 'default' : null, formatBranchSlot(b.slot, tr)].filter(Boolean).join(' | '),
+    }));
+  if (choices.length === 0) {
+    const err = new Error(tr('cloud.branchPickNone'));
+    err.code = 'BRANCH_PICK_NONE';
+    throw err;
+  }
+  choices.push({ value: '__cancel__', label: tr('cloud.diffBulkCancel') });
+  const clack = await loadClack();
+  const picked = await promptSelect(clack, tr('cloud.branchPickPrompt'), choices);
+  if (!picked || picked === '__cancel__') return null;
+  return picked;
+}
+
+function pullPassthroughOptions(flags) {
+  return {
+    noBackup: Boolean(flags['no-backup']),
+    applyRootRules: Boolean(flags['apply-root-rules']),
+    skipCustomConfig: Boolean(flags['skip-custom-config']),
+  };
+}
+
+function formatSwitchLines(result, tr) {
+  if (result.alreadyCurrent) {
+    return [tr('cloud.branchAlreadyCurrent', { branch: result.branch })];
+  }
+  const lines = [];
+  if (result.created || result.wouldCreate) {
+    lines.push(
+      tr(result.dryRun ? 'cloud.branchCreateDryRun' : 'cloud.branchCreated', {
+        branch: result.branch,
+        source: result.createdFrom
+          ? tr('cloud.branchSourceFrom', { from: result.createdFrom })
+          : tr('cloud.branchSourceEmpty'),
+      })
+    );
+  }
+  if (result.dryRun) {
+    const effect = result.replaced
+      ? tr('cloud.branchSwitchDryRunReplace', { revision: result.revision, pulled: result.pulled })
+      : tr('cloud.branchSwitchDryRunKeep');
+    lines.push(tr('cloud.branchSwitchDryRun', { branch: result.branch, previous: result.previousBranch, effect }));
+  } else if (result.replaced) {
+    lines.push(
+      tr('cloud.branchSwitchedReplaced', {
+        branch: result.branch,
+        previous: result.previousBranch,
+        revision: result.revision,
+        pulled: result.pulled,
+        backup: result.backupPath || 'none',
+      })
+    );
+  } else {
+    lines.push(tr('cloud.branchSwitchedKept', { branch: result.branch, previous: result.previousBranch }));
+  }
+  return lines;
+}
+
+async function runBranchCommand(rootDir, positionals, flags, tr, lang) {
+  const action = positionals[1] ? String(positionals[1]).toLowerCase() : 'list';
+  let name = positionals[2] !== undefined ? String(positionals[2]) : undefined;
+  const base = {
+    lang,
+    apiBaseUrl: flags['api-base-url'],
+    dryRun: Boolean(flags['dry-run']),
+  };
+  const cancelled = () => emitResult(flags, { ok: false, cancelled: true }, [tr('cloud.branchCancelled')]);
+
+  const requireName = () => {
+    if (name) return;
+    const err = new Error(tr('cloud.branchNameRequired'));
+    err.code = 'BRANCH_NAME_REQUIRED';
+    throw err;
+  };
+
+  // 프로필 이름은 자동 발급만 허용: 생성 경로에 이름이 오면 확인 프롬프트 전에 거부한다.
+  const isCreatePath = action === 'create' || (['switch', 'checkout', 'use'].includes(action) && flags.create);
+  if (isCreatePath && name !== undefined && String(name).trim()) {
+    const err = new Error(tr('cloud.branchNameAutoOnly', { branch: name }));
+    err.code = 'BRANCH_NAME_AUTO_ONLY';
+    err.branch = name;
+    throw err;
+  }
+
+  switch (action) {
+    case 'list':
+    case 'ls': {
+      const result = await listCloudBranches(rootDir, { ...base, all: Boolean(flags.all) });
+      const lines =
+        result.branches.length === 0
+          ? [tr('cloud.branchListEmpty')]
+          : [
+              tr('cloud.branchListHeader', {
+                repo: result.repo,
+                count: result.count,
+                projectId: result.projectId,
+              }),
+              ...result.branches.map((b) => {
+                const marks = [b.current ? 'current' : null, b.isDefault ? 'default' : null].filter(Boolean);
+                const markText = marks.length ? ` (${marks.join(', ')})` : '';
+                const slotText = b.slotError ? `error: ${b.slotError}` : formatBranchSlot(b.slot, tr);
+                return `  ${b.current ? '*' : '-'} ${b.name}${markText} | ${slotText}`;
+              }),
+            ];
+      if (result.hiddenCount > 0) lines.push(tr('cloud.branchListHidden', { hidden: result.hiddenCount }));
+      emitResult(flags, result, lines);
+      return;
+    }
+
+    case 'create': {
+      if (flags.switch) {
+        const ok = await confirmBranchAction(
+          flags,
+          tr,
+          tr('cloud.branchConfirmSwitch', { branch: tr('cloud.branchNewProfileLabel') })
+        );
+        if (!ok) return cancelled();
+      }
+      const result = await createCloudBranch(rootDir, {
+        ...base,
+        ...pullPassthroughOptions(flags),
+        branch: name,
+        from: flags.from,
+        empty: Boolean(flags.empty),
+        switchTo: Boolean(flags.switch),
+      });
+      const source = result.empty
+        ? tr('cloud.branchSourceEmpty')
+        : tr('cloud.branchSourceFrom', { from: result.from });
+      const lines = [
+        tr(result.dryRun ? 'cloud.branchCreateDryRun' : 'cloud.branchCreated', { branch: result.branch, source }),
+      ];
+      if (result.switched && !result.switched.wouldSwitch) {
+        lines.push(...formatSwitchLines(result.switched, tr));
+      }
+      emitResult(flags, result, lines);
+      return;
+    }
+
+    case 'switch':
+    case 'checkout':
+    case 'use': {
+      if (!flags.create && !name) {
+        const picked = await pickBranchInteractively(rootDir, flags, tr, lang, (b) => b.current);
+        if (picked === null) return cancelled();
+        name = picked;
+        requireName();
+      }
+      const label = flags.create && !name ? tr('cloud.branchNewProfileLabel') : name || '';
+      const ok = await confirmBranchAction(flags, tr, tr('cloud.branchConfirmSwitch', { branch: label }));
+      if (!ok) return cancelled();
+      const result = await switchCloudBranch(rootDir, {
+        ...base,
+        ...pullPassthroughOptions(flags),
+        branch: name,
+        create: Boolean(flags.create),
+        from: flags.from,
+        empty: Boolean(flags.empty),
+      });
+      emitResult(flags, result, formatSwitchLines(result, tr));
+      return;
+    }
+
+    case 'reset': {
+      const cfg = loadConfig(rootDir);
+      const online = cfg.online || {};
+      const target = name || (online.githubVault && online.githubVault.branch) || 'main';
+      const message = flags.all
+        ? tr('cloud.branchConfirmResetAll', { branch: target })
+        : tr('cloud.branchConfirmResetProject', { branch: target, projectId: online.projectId || '-' });
+      const ok = await confirmBranchAction(flags, tr, message);
+      if (!ok) return cancelled();
+      const result = await resetCloudBranch(rootDir, { ...base, branch: name, all: Boolean(flags.all) });
+      const projectsText =
+        Array.isArray(result.removedProjects) && result.removedProjects.length
+          ? result.removedProjects.join(', ')
+          : result.scope === 'all'
+            ? '-'
+            : result.projectId;
+      const lines = [];
+      if (result.dryRun) {
+        lines.push(
+          tr('cloud.branchResetDryRun', {
+            branch: result.branch,
+            scope: result.scope,
+            files: result.removedFiles,
+            projects: projectsText,
+          })
+        );
+      } else if (result.scope === 'all') {
+        lines.push(tr('cloud.branchResetAllDone', { branch: result.branch, projects: projectsText }));
+      } else if (result.changed) {
+        lines.push(
+          tr('cloud.branchResetProjectDone', {
+            branch: result.branch,
+            projectId: result.projectId,
+            files: result.removedFiles,
+          })
+        );
+      } else {
+        lines.push(tr('cloud.branchResetProjectNoop', { branch: result.branch, projectId: result.projectId }));
+      }
+      if (!result.dryRun && result.changed && result.isCurrent) {
+        lines.push(tr('cloud.branchResetLocalHint'));
+      }
+      emitResult(flags, result, lines);
+      return;
+    }
+
+    case 'delete':
+    case 'remove':
+    case 'rm': {
+      if (!name) {
+        const picked = await pickBranchInteractively(rootDir, flags, tr, lang, (b) => b.current || b.isDefault);
+        if (picked === null) return cancelled();
+        name = picked;
+        requireName();
+      }
+      const ok = await confirmBranchAction(flags, tr, tr('cloud.branchConfirmDelete', { branch: name || '' }));
+      if (!ok) return cancelled();
+      const result = await deleteCloudBranch(rootDir, { ...base, branch: name });
+      emitResult(flags, result, [
+        tr(result.dryRun ? 'cloud.branchDeleteDryRun' : 'cloud.branchDeleted', { branch: result.branch }),
+      ]);
+      return;
+    }
+
+    default: {
+      const err = new Error(tr('cloud.branchUnknownAction', { action }));
+      err.code = 'UNKNOWN_BRANCH_ACTION';
+      throw err;
+    }
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const { lang: parsedLang } = parseLangFlag(argv);
@@ -399,14 +1012,17 @@ async function main() {
 
         let setupOpts;
         if (interactive && !flags.provider) {
-          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr);
+          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr, effectiveLang);
           if (!setupOpts) process.exit(0);
-        } else if (interactive && (flags.provider === 'github-vault' || flags.provider === 'local-folder') && !flags.repo && !flags.folder && !flags['non-interactive']) {
-          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr);
+        } else if (interactive && (flags.provider === 'github-vault' || flags.provider === 'local-folder' || flags.provider === 'google-drive') && !flags.repo && !flags.folder && !flags['non-interactive']) {
+          setupOpts = await runInteractiveSetup(rootDir, flags, cfg, tr, effectiveLang);
           if (!setupOpts) process.exit(0);
         } else {
           if (flags.provider === 'github-vault' && !flags.json) {
             console.log(tr('cloud.githubPrivateNotice'));
+          }
+          if (flags.provider === 'google-drive' && !flags.json) {
+            console.log(tr('cloud.gdriveNotice'));
           }
           setupOpts = {
             provider: flags.provider,
@@ -425,10 +1041,12 @@ async function main() {
             dryRun: Boolean(flags['dry-run']),
             apiBaseUrl: flags['api-base-url'],
             lang: effectiveLang,
+            ...buildGoogleDriveOptions(flags),
           };
         }
 
         setupOpts.lang = effectiveLang;
+        setupOpts.log = createAuthLogger(flags);
         const result = await setupCloudSync(rootDir, setupOpts);
         const lines = [];
         if (result.notice) lines.push(result.notice);
@@ -466,6 +1084,7 @@ async function main() {
         ];
         if (result.repo) lines.push(`  repo                : ${result.repo} (${result.branch})`);
         if (result.folderPath) lines.push(`  folderPath          : ${result.folderPath}`);
+        if (result.account) lines.push(`  account             : ${result.account}`);
         if (result.remoteError) lines.push(`  remoteError         : ${result.remoteError}`);
         emitResult(flags, result, lines);
         break;
@@ -495,21 +1114,52 @@ async function main() {
         break;
       }
 
-      case 'push': {
-        const result = await pushCloudSync(rootDir, {
-          dryRun: Boolean(flags['dry-run']),
-          force: Boolean(flags.force),
+      case 'diff': {
+        const result = await diffCloudSync(rootDir, {
+          direction: flags.direction || 'push',
+          lang: effectiveLang,
+          apiBaseUrl: flags['api-base-url'],
           includeCustomConfig: flags['include-custom-config']
             ? true
             : flags['no-custom-config']
               ? false
               : undefined,
+          skipCustomConfig: Boolean(flags['skip-custom-config']),
+        });
+        emitResult(flags, result, renderDiffReport(result, tr));
+        break;
+      }
+
+      case 'push': {
+        const includeCustomConfig = flags['include-custom-config']
+          ? true
+          : flags['no-custom-config']
+            ? false
+            : undefined;
+        const picked = await resolveSyncChoicesInteractively(rootDir, flags, tr, effectiveLang, 'push', {
+          includeCustomConfig,
+        });
+        if (picked.cancelled) {
+          emitResult(flags, { ok: false, cancelled: true }, [tr('cloud.diffCancelled')]);
+          break;
+        }
+        const result = await pushCloudSync(rootDir, {
+          dryRun: Boolean(flags['dry-run']),
+          force: Boolean(flags.force),
+          includeCustomConfig,
           autoScrub: flags['no-scrub'] ? false : flags.scrub ? true : undefined,
           apiBaseUrl: flags['api-base-url'],
           lang: effectiveLang,
+          applyRootRules: Boolean(flags['apply-root-rules']),
+          prefer: picked.prefer || flags.prefer,
+          choices: picked.choices,
         });
         const key = result.dryRun ? 'cloud.pushDryRun' : 'cloud.pushDone';
-        emitResult(flags, result, [
+        const lines = [];
+        if (result.dryRun && result.diff) {
+          lines.push(...renderDiffReport({ direction: 'push', remoteExists: true, remoteRevision: result.revision - 1, diff: result.diff }, tr));
+        }
+        lines.push(
           tr(key, {
             projectId: result.projectId,
             revision: result.revision,
@@ -517,14 +1167,30 @@ async function main() {
             pulled: result.pulled,
             conflicts: result.conflictsResolved,
             redacted: result.redactedCount,
-          }),
-        ]);
+          })
+        );
+        const summary = choiceSummaryLine(result, tr, 'push');
+        if (summary) lines.push(summary);
+        emitResult(flags, result, lines);
         break;
       }
 
       case 'pull': {
+        const strategy = flags.strategy || 'merge';
+        const picked =
+          strategy === 'merge'
+            ? await resolveSyncChoicesInteractively(rootDir, flags, tr, effectiveLang, 'pull', {
+                skipCustomConfig: Boolean(flags['skip-custom-config']),
+              })
+            : {};
+        if (picked.cancelled) {
+          emitResult(flags, { ok: false, cancelled: true }, [tr('cloud.diffCancelled')]);
+          break;
+        }
         const result = await pullCloudSync(rootDir, {
-          strategy: flags.strategy || 'merge',
+          prefer: picked.prefer || flags.prefer,
+          choices: picked.choices,
+          strategy,
           dryRun: Boolean(flags['dry-run']),
           applyRootRules: Boolean(flags['apply-root-rules']),
           noBackup: Boolean(flags['no-backup']),
@@ -537,7 +1203,11 @@ async function main() {
           break;
         }
         const key = result.dryRun ? 'cloud.pullDryRun' : 'cloud.pullDone';
-        const lines = [
+        const lines = [];
+        if (result.dryRun && result.diff) {
+          lines.push(...renderDiffReport({ direction: 'pull', remoteExists: true, remoteRevision: result.revision, diff: result.diff }, tr));
+        }
+        lines.push(
           tr(key, {
             projectId: result.projectId,
             revision: result.revision,
@@ -545,8 +1215,10 @@ async function main() {
             pulled: result.pulled,
             conflicts: result.conflictsResolved,
             backup: result.backupPath || 'none',
-          }),
-        ];
+          })
+        );
+        const pullSummary = choiceSummaryLine(result, tr, 'pull');
+        if (pullSummary) lines.push(pullSummary);
         if (Array.isArray(result.skippedRootRules) && result.skippedRootRules.length > 0) {
           lines.push(
             tr('cloud.pullSkippedRootRules', {
@@ -563,6 +1235,12 @@ async function main() {
         emitResult(flags, result, [
           tr('cloud.unlinkDone', { projectId: result.projectId || '-' }),
         ]);
+        break;
+      }
+
+      case 'branch':
+      case 'branches': {
+        await runBranchCommand(rootDir, positionals, flags, tr, effectiveLang);
         break;
       }
 

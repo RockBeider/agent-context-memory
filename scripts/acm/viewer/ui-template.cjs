@@ -9,26 +9,41 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_BUNDLE_PATH = require.resolve('./ui-bundle.cjs');
+const SELF_PATH = path.resolve(__filename);
 const bundleCache = new Map();
+const copyCache = new Map();
+
+function readFileSig(filePath) {
+  const stat = fs.statSync(filePath);
+  return `${stat.mtimeMs}:${stat.size}`;
+}
+
+// 모듈 기동 시점의 자기 파일 시그니처: 이후 디스크 변경 여부 판정 기준
+let SELF_LOAD_SIG = '';
+try {
+  SELF_LOAD_SIG = readFileSig(SELF_PATH);
+} catch (_) {
+  SELF_LOAD_SIG = '';
+}
 
 /**
- * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
- * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ * 파일 시그니처(mtimeMs/size) 기반 공용 핫 리로드 로더.
+ * 시그니처가 같으면 캐시값을, 다르면 require 캐시를 비우고 다시 읽어 `extract` 결과를 캐시한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시값으로 폴백해 무중단을 보장한다.
+ * `restoreModuleCache`가 true면 성공 시에도 기존 require 캐시 항목을 복원해 모듈 식별성을 유지한다.
  */
-function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
-  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
-  const cached = bundleCache.get(resolvedPath);
+function loadHotModule(resolvedPath, cache, extract, { restoreModuleCache = false } = {}) {
+  const cached = cache.get(resolvedPath);
 
   let sig = '';
   try {
-    const stat = fs.statSync(resolvedPath);
-    sig = `${stat.mtimeMs}:${stat.size}`;
+    sig = readFileSig(resolvedPath);
     if (cached && cached.sig === sig) {
-      return cached.bundle;
+      return cached.value;
     }
   } catch (err) {
-    if (cached && cached.bundle) {
-      return cached.bundle;
+    if (cached) {
+      return cached.value;
     }
     throw err;
   }
@@ -36,7 +51,30 @@ function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
   const prevModule = require.cache[resolvedPath];
   try {
     delete require.cache[resolvedPath];
-    const loaded = require(resolvedPath);
+    const value = extract(require(resolvedPath));
+    if (restoreModuleCache && prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    cache.set(resolvedPath, { sig, value });
+    return value;
+  } catch (err) {
+    if (prevModule) {
+      require.cache[resolvedPath] = prevModule;
+    }
+    if (cached) {
+      return cached.value;
+    }
+    throw err;
+  }
+}
+
+/**
+ * 디스크상의 ui-bundle.cjs 변경(mtimeMs/size)을 감지해 핫 리로드한다.
+ * 쓰기 경합 또는 일시적 로딩 오류 시 직전 정상 캐시 번들로 폴백해 무중단을 보장한다.
+ */
+function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
+  const resolvedPath = path.resolve(bundleFilePath || DEFAULT_BUNDLE_PATH);
+  return loadHotModule(resolvedPath, bundleCache, (loaded) => {
     if (
       !loaded ||
       typeof loaded.BUNDLE_CSS !== 'string' ||
@@ -44,18 +82,50 @@ function loadViewerBundle(bundleFilePath = DEFAULT_BUNDLE_PATH) {
     ) {
       throw new Error(`Invalid viewer bundle exports: ${resolvedPath}`);
     }
-    const bundle = {
+    return {
       BUNDLE_CSS: loaded.BUNDLE_CSS,
       BUNDLE_JS: loaded.BUNDLE_JS,
     };
-    bundleCache.set(resolvedPath, { sig, bundle });
-    return bundle;
+  });
+}
+
+function isValidUiCopy(copy) {
+  return Boolean(
+    copy &&
+      copy.en &&
+      typeof copy.en === 'object' &&
+      copy.ko &&
+      typeof copy.ko === 'object'
+  );
+}
+
+/**
+ * UI 문구 사전(UI_COPY)을 디스크 변경 시 다시 읽어 반환한다.
+ * 기본 경로는 이 모듈 자신(ui-template.cjs)이며, 장기 실행 서버(acm ui, MCP)가
+ * 재시작 없이 신규 문구 키를 반영하도록 한다. 기동 시점과 시그니처가 같으면 메모리 상수를 그대로 쓰고,
+ * 다시 읽을 때도 require 캐시는 원래 모듈로 복원해 기존 참조의 식별성을 유지한다.
+ * 문법 오류 등으로 다시 읽지 못하면 직전 정상 사전으로 폴백한다.
+ */
+function loadUiCopy(copyFilePath = SELF_PATH) {
+  const resolvedPath = path.resolve(copyFilePath || SELF_PATH);
+  if (resolvedPath === SELF_PATH && !copyCache.has(resolvedPath) && SELF_LOAD_SIG) {
+    copyCache.set(resolvedPath, { sig: SELF_LOAD_SIG, value: UI_COPY });
+  }
+  try {
+    return loadHotModule(
+      resolvedPath,
+      copyCache,
+      (loaded) => {
+        if (!loaded || !isValidUiCopy(loaded.UI_COPY)) {
+          throw new Error(`Invalid UI copy exports: ${resolvedPath}`);
+        }
+        return loaded.UI_COPY;
+      },
+      { restoreModuleCache: true }
+    );
   } catch (err) {
-    if (prevModule) {
-      require.cache[resolvedPath] = prevModule;
-    }
-    if (cached && cached.bundle) {
-      return cached.bundle;
+    if (resolvedPath === SELF_PATH) {
+      return UI_COPY;
     }
     throw err;
   }
@@ -98,6 +168,7 @@ const UI_COPY = {
     filterAll: 'All',
     filterActive: 'Active',
     filterReady: 'Ready',
+    filterUnpushed: 'Committed',
     filterDone: 'Done',
     itemsShown: '{count} shown',
     noItems: 'No matching records.',
@@ -120,6 +191,10 @@ const UI_COPY = {
     impact: 'Impact',
     relatedArea: 'Related Area',
     commitSha: 'Commit',
+    openCommit: 'Open commit {sha} on the remote repository',
+    openCommitFailed: 'Could not open the commit page: {url}',
+    pushStateLabel: 'Push',
+    pushPendingValue: 'Awaiting push (link opens after pushing)',
     owner: 'Owner',
     author: 'Author',
     accessCount: 'Views',
@@ -154,6 +229,7 @@ const UI_COPY = {
     clearSearch: 'Clear search',
     groupInProgress: 'In Progress',
     groupReady: 'Ready to Commit',
+    groupUnpushed: 'Committed (Awaiting Push)',
     groupTodo: 'Todo',
     groupPaused: 'Paused',
     groupDone: 'Done',
@@ -196,6 +272,18 @@ const UI_COPY = {
     versionLabel: 'Version',
     workspace: 'Workspace',
     switchWorkspace: 'Switch Workspace',
+    wsNotInstalled: 'ACM not installed',
+    wsGroupIde: 'Open Folders',
+    wsGroupRecent: 'Recent Projects',
+    filterTitle: 'Filter',
+    filterStatusLabel: 'Status',
+    filterScopeLabel: 'Scope',
+    filterSearchScopeLabel: 'Search Scope',
+    filterQueryLabel: 'Search',
+    searchOpen: 'Search',
+    searchClose: 'Close search',
+    activeFiltersLabel: 'Active filters',
+    clearFilterPill: 'Clear {label}',
     uninitializedBanner:
       'ACM is not initialized in this folder. Write actions are disabled (run "npx -y agent-context-memory init").',
     noWorkspaceHint:
@@ -204,7 +292,7 @@ const UI_COPY = {
     cloudTitle: 'ACM Cloud Sync',
     cloudLoading: 'Checking cloud sync status...',
     cloudUnconfigured: 'Cloud sync is not configured for this workspace.',
-    cloudUnconfiguredHint: 'Run "acm cloud setup" in terminal to link github-vault or local-folder.',
+    cloudUnconfiguredHint: 'Run "acm cloud setup" in terminal to link github-vault, google-drive, or local-folder.',
     cloudProvider: 'Provider',
     cloudProject: 'Project',
     cloudTarget: 'Target',
@@ -297,6 +385,9 @@ const UI_COPY = {
     viewModeLabel: 'Task View Mode',
     viewModeGrouped: 'Grouped',
     viewModeFlat: 'Flat',
+    sortLabel: 'Sort Order',
+    sortUpdated: 'Last Changed',
+    sortCreated: 'Created',
     expandGroup: 'Expand group',
     collapseGroup: 'Collapse group',
     subtasksProgressTitle: '{done} of {total} subtasks done',
@@ -317,7 +408,12 @@ const UI_COPY = {
     openInEditorFailed: 'Could not open the viewer in an editor tab.',
     exportSaved: 'Saved export to {path}.',
     exportFailed: 'Export failed: {error}',
-    vscodeRunHint: 'Copy this prompt and paste it into your AI agent chat (e.g. Claude Code, Copilot Chat) to run or resume the task.',
+    vscodeRunHint: 'Agent buttons open a new session with the prompt filled in; review and send it yourself. For other agents, copy the prompt.',
+    runInAgentSession: 'New {agent} Session',
+    agentNotInstalled: '{agent} is not installed.',
+    agentSessionOpened: 'Opened a new {agent} session with the prompt for {code}. Review it and send.',
+    agentSessionFailedCopied: 'Could not open {agent}. Copied the prompt for {code} to the clipboard instead.',
+    agentSessionFailed: 'Could not open {agent} for {code}.',
   },
   ko: {
     appTitle: 'ACM 로컬 뷰어',
@@ -337,6 +433,7 @@ const UI_COPY = {
     filterAll: '전체',
     filterActive: '활성',
     filterReady: '커밋 대기',
+    filterUnpushed: '커밋 완료',
     filterDone: '완료',
     itemsShown: '{count}건 표시',
     noItems: '일치하는 레코드가 없습니다.',
@@ -359,6 +456,10 @@ const UI_COPY = {
     impact: '예상 영향',
     relatedArea: '관련 영역',
     commitSha: '커밋',
+    openCommit: '원격 저장소에서 커밋 {sha} 열기',
+    openCommitFailed: '커밋 페이지를 열 수 없습니다: {url}',
+    pushStateLabel: '푸시',
+    pushPendingValue: '푸시 대기 (푸시 후 링크 연결)',
     owner: '담당자',
     author: '작성자',
     accessCount: '조회수',
@@ -393,6 +494,7 @@ const UI_COPY = {
     clearSearch: '검색 초기화',
     groupInProgress: '진행 중',
     groupReady: '커밋 대기',
+    groupUnpushed: '커밋 완료 (푸시 대기)',
     groupTodo: '대기',
     groupPaused: '보류',
     groupDone: '완료',
@@ -435,6 +537,18 @@ const UI_COPY = {
     versionLabel: '버전',
     workspace: '워크스페이스',
     switchWorkspace: '워크스페이스 전환',
+    wsNotInstalled: 'ACM 미설치',
+    wsGroupIde: '열린 폴더',
+    wsGroupRecent: '최근 프로젝트',
+    filterTitle: '필터',
+    filterStatusLabel: '상태',
+    filterScopeLabel: '범위',
+    filterSearchScopeLabel: '검색 범위',
+    filterQueryLabel: '검색',
+    searchOpen: '검색',
+    searchClose: '검색 닫기',
+    activeFiltersLabel: '적용된 조건',
+    clearFilterPill: '{label} 조건 해제',
     uninitializedBanner:
       '이 폴더에는 ACM이 초기화되지 않았습니다. 쓰기 기능이 제한됩니다 ("npx -y agent-context-memory init" 실행 필요).',
     noWorkspaceHint:
@@ -443,7 +557,7 @@ const UI_COPY = {
     cloudTitle: 'ACM 클라우드 동기화',
     cloudLoading: '클라우드 동기화 상태를 확인하는 중...',
     cloudUnconfigured: '이 워크스페이스에 클라우드 동기화가 설정되지 않았습니다.',
-    cloudUnconfiguredHint: '터미널에서 "acm cloud setup"을 실행해 github-vault 또는 local-folder를 연결하세요.',
+    cloudUnconfiguredHint: '터미널에서 "acm cloud setup"을 실행해 github-vault, google-drive 또는 local-folder를 연결하세요.',
     cloudProvider: '프로바이더',
     cloudProject: '프로젝트',
     cloudTarget: '대상',
@@ -536,6 +650,9 @@ const UI_COPY = {
     viewModeLabel: '태스크 보기 방식',
     viewModeGrouped: '그룹',
     viewModeFlat: '목록',
+    sortLabel: '정렬 기준',
+    sortUpdated: '최종 변경 일시',
+    sortCreated: '생성 일시',
     expandGroup: '그룹 펼치기',
     collapseGroup: '그룹 접기',
     subtasksProgressTitle: '서브태스크 {total}건 중 {done}건 완료',
@@ -556,7 +673,12 @@ const UI_COPY = {
     openInEditorFailed: '뷰어를 에디터 탭으로 열지 못했습니다.',
     exportSaved: '{path}에 저장했습니다.',
     exportFailed: '내보내기 실패: {error}',
-    vscodeRunHint: '프롬프트를 복사해 AI 에이전트 대화창(예: Claude Code, Copilot Chat)에 붙여넣어 태스크를 실행하거나 재개하세요.',
+    vscodeRunHint: '에이전트 버튼은 새 세션 입력창에 프롬프트를 채웁니다(검토 후 직접 전송). 다른 에이전트는 프롬프트를 복사해 사용하세요.',
+    runInAgentSession: '{agent} 새 세션으로 진행',
+    agentNotInstalled: '{agent} 확장이 설치되어 있지 않습니다.',
+    agentSessionOpened: '{agent} 새 세션에 {code} 실행 프롬프트를 채웠습니다. 검토 후 전송하세요.',
+    agentSessionFailedCopied: '{agent} 열기에 실패해 {code} 실행 프롬프트를 클립보드에 복사했습니다.',
+    agentSessionFailed: '{agent} 열기에 실패했습니다({code}).',
   },
 };
 
@@ -574,8 +696,9 @@ function renderViewerHtml({
   bundlePath,
 } = {}) {
   const { BUNDLE_CSS, BUNDLE_JS } = loadViewerBundle(bundlePath);
+  const uiCopy = loadUiCopy();
   const effLang = lang === 'ko' ? 'ko' : 'en';
-  const copy = UI_COPY[effLang];
+  const copy = uiCopy[effLang];
   const writable = mode !== 'snapshot' && !readOnly;
   const configObj = {
     mode,
@@ -586,7 +709,7 @@ function renderViewerHtml({
     hostLabel: String(hostLabel || ''),
     snapshot: mode === 'snapshot' ? snapshot : null,
     copy,
-    copyMap: UI_COPY,
+    copyMap: uiCopy,
   };
 
   return `<!DOCTYPE html>
@@ -643,7 +766,8 @@ function renderVsCodeWebviewHtml({
 
   const effLang = lang === 'ko' ? 'ko' : 'en';
   const effSurface = surface === 'editor' ? 'editor' : 'sidebar';
-  const copy = UI_COPY[effLang];
+  const uiCopy = loadUiCopy();
+  const copy = uiCopy[effLang];
   const configObj = {
     mode: 'vscode',
     surface: effSurface,
@@ -654,7 +778,7 @@ function renderVsCodeWebviewHtml({
     hostLabel: String(hostLabel || ''),
     snapshot: null,
     copy,
-    copyMap: UI_COPY,
+    copyMap: uiCopy,
   };
   const csp = [
     "default-src 'none'",
@@ -686,6 +810,7 @@ module.exports = {
   escapeHtml,
   serializeInlineJson,
   loadViewerBundle,
+  loadUiCopy,
   renderViewerHtml,
   renderVsCodeWebviewHtml,
   UI_COPY,

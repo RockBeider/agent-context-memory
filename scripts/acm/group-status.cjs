@@ -21,8 +21,10 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const readline = require('readline');
 const checkGitMod = require('./check-git.cjs');
+const { resolveInitialPushState, reconcilePushState } = require('./push-state.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
+const { assessTaskInStore, formatCandidateLines, serializeHints } = require('./knowledge-advisor.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
 const {
   TASK_ID_REGEX_SOURCE,
@@ -94,20 +96,28 @@ function resolveGitToplevel(rootDir) {
   return path.resolve(rootDir);
 }
 
-function getShortHeadSha() {
+/**
+ * HEAD의 전체(40자리) 커밋 SHA를 반환한다. 태스크 레코드에는 전체 SHA를 저장하고,
+ * 로그·반환값 표시는 shortSha()로 7자리만 노출한다.
+ */
+function getHeadSha() {
   if (!process.env.GIT_DIR && typeof checkGitMod.resolveGitRefFast === 'function') {
     const fastSha = checkGitMod.resolveGitRefFast(GIT_TOPLEVEL, 'HEAD');
     if (fastSha) {
-      return fastSha.slice(0, 7);
+      return fastSha;
     }
   }
-  const res = spawnSync(getGitBin(), ['rev-parse', '--short', 'HEAD'], {
+  const res = spawnSync(getGitBin(), ['rev-parse', 'HEAD'], {
     cwd: GIT_TOPLEVEL,
     encoding: 'utf-8',
     shell: false,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   return !res.error && res.status === 0 ? String(res.stdout || '').trim() : '';
+}
+
+function shortSha(sha) {
+  return sha ? String(sha).slice(0, 7) : '';
 }
 
 function resolveGitSubdirPrefix(gitToplevel, rootDir) {
@@ -716,13 +726,131 @@ function isDirectoryPattern(pattern) {
   }
 }
 
+// 커밋 scope 분류: 파일별로 위에서부터 처음 일치하는 규칙 하나만 적용한다(경로 세그먼트 기준).
+const RULE_FILE_NAMES = new Set([
+  'agents.md',
+  'claude.md',
+  'claude.local.md',
+  'gemini.md',
+  '.clinerules',
+  '.cursorrules',
+  '.windsurfrules',
+  'acm_governance.md',
+]);
+const DOC_FILE_RE = /^(readme|changelog|contributing|license)([.-].*)?$/;
+const CONFIG_FILE_RE = /^(package(-lock)?\.json|tsconfig([.-].*)?\.json)$/;
+const SCOPE_TOKEN_RE = /[^a-z0-9-]/g;
+
+// 다수결 동률 시 우선순위(앞쪽 우선). 확장 디렉터리 scope(예: vscode)는 'extension' 슬롯 순위를 따른다.
+const COMMIT_SCOPE_PRIORITY = [
+  'task',
+  'memory',
+  'rules',
+  'viewer',
+  'extension',
+  'ci',
+  'scripts',
+  'docs',
+  'config',
+  'ui',
+  'components',
+  'tests',
+];
+// 보조 scope: 다른 scope가 하나도 없을 때만 집계한다.
+const SUPPORTING_COMMIT_SCOPES = new Set(['tests']);
+
+function normalizeScopePath(filePath, subdirPrefix) {
+  let p = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  const prefix = String(subdirPrefix || '').replace(/\\/g, '/').replace(/^\.\/|\/+$/g, '');
+  if (prefix && p.startsWith(`${prefix}/`)) {
+    p = p.slice(prefix.length + 1);
+  }
+  return p;
+}
+
+/**
+ * 단일 파일 경로를 커밋 scope로 분류한다. 일치 규칙이 없으면 빈 문자열을 반환한다.
+ * @returns {{ scope: string, slot: string }}
+ */
+function classifyCommitScopeFile(filePath, subdirPrefix) {
+  const p = normalizeScopePath(filePath, subdirPrefix);
+  const none = { scope: '', slot: '' };
+  if (!p) return none;
+  const segs = p.split('/').filter(Boolean);
+  const base = (segs[segs.length - 1] || '').toLowerCase();
+  const dirs = segs.slice(0, -1).map((s) => s.toLowerCase());
+  const hit = (scope) => ({ scope, slot: scope });
+
+  if (p.startsWith('.agents/acm/task/') || p.startsWith('.agents/task/')) return hit('task');
+  if (p.startsWith('.agents/acm/memory/') || p.startsWith('.agents/memory/')) return hit('memory');
+  if (RULE_FILE_NAMES.has(base) || dirs.includes('rules')) return hit('rules');
+  if (dirs.includes('viewer') || dirs.includes('viewer-src')) return hit('viewer');
+  if (dirs[0] === 'extensions') {
+    const name = dirs.length >= 2 ? dirs[1].replace(SCOPE_TOKEN_RE, '') : '';
+    return { scope: name || 'extensions', slot: 'extension' };
+  }
+  if (dirs[0] === '.github') return hit('ci');
+  if (dirs.includes('scripts') || dirs[0] === 'bin') return hit('scripts');
+  if (dirs.includes('docs') || DOC_FILE_RE.test(base)) return hit('docs');
+  if (CONFIG_FILE_RE.test(base) || /\.config\.[a-z0-9]+$/.test(base)) return hit('config');
+  if (dirs.includes('ui') || dirs.includes('styles') || /\.(css|scss|sass|less)$/.test(base)) return hit('ui');
+  if (dirs.includes('components')) return hit('components');
+  if (
+    dirs.includes('tests') ||
+    dirs.includes('test') ||
+    dirs.includes('__tests__') ||
+    /\.(test|spec)\.[a-z0-9]+$/.test(base)
+  ) {
+    return hit('tests');
+  }
+  return none;
+}
+
+/**
+ * 변경 파일 목록에서 커밋 scope를 추론한다: 파일별 분류 후 다수결, 동률은 COMMIT_SCOPE_PRIORITY 순.
+ * @param {string[]} filePaths git 최상위 기준(또는 ACM 루트 기준) 경로 목록
+ * @param {{ subdirPrefix?: string }} [options] 모노레포 하위 프로젝트 접두사(제거 후 판정)
+ * @returns {string} scope (일치 규칙이 없으면 '')
+ */
+function inferCommitScope(filePaths, options = {}) {
+  const subdirPrefix = options.subdirPrefix || '';
+  const tally = new Map();
+  for (const fp of filePaths || []) {
+    const { scope, slot } = classifyCommitScopeFile(fp, subdirPrefix);
+    if (!scope) continue;
+    const entry = tally.get(scope) || { count: 0, slot };
+    entry.count += 1;
+    tally.set(scope, entry);
+  }
+  const hasPrimary = [...tally.values()].some((e) => !SUPPORTING_COMMIT_SCOPES.has(e.slot));
+  const rank = (slot) => {
+    const idx = COMMIT_SCOPE_PRIORITY.indexOf(slot);
+    return idx === -1 ? COMMIT_SCOPE_PRIORITY.length : idx;
+  };
+
+  let best = '';
+  let bestEntry = null;
+  for (const [scope, entry] of tally) {
+    if (hasPrimary && SUPPORTING_COMMIT_SCOPES.has(entry.slot)) continue;
+    if (
+      !bestEntry ||
+      entry.count > bestEntry.count ||
+      (entry.count === bestEntry.count && rank(entry.slot) < rank(bestEntry.slot)) ||
+      (entry.count === bestEntry.count && rank(entry.slot) === rank(bestEntry.slot) && scope < best)
+    ) {
+      best = scope;
+      bestEntry = entry;
+    }
+  }
+  return best;
+}
+
 /**
  * 6. Builds Conventional Commit header and body.
  */
 function buildCommitMessage(task, files) {
   const title = task.title;
   let type = 'feat';
-  let scope = '';
 
   if (/perf|optimiz|cach|speed|latency|benchmark|성능|최적화|프로파일링|캐싱|속도/i.test(title)) {
     type = 'perf';
@@ -736,24 +864,10 @@ function buildCommitMessage(task, files) {
     type = 'chore';
   }
 
-  const filePaths = files.map((f) => f.file);
-  if (filePaths.some((p) => p.includes('rules/') || p.includes('GEMINI.md') || p.includes('AGENTS.md') || p.includes('README'))) {
-    scope = 'rules';
-  } else if (filePaths.some((p) => p.startsWith('.agents/acm/task/') || p.startsWith('.agents/task/'))) {
-    scope = 'task';
-  } else if (filePaths.some((p) => p.startsWith('.agents/acm/memory/') || p.startsWith('.agents/memory/'))) {
-    scope = 'memory';
-  } else if (filePaths.some((p) => p.includes('scripts/') || p.includes('.agents/acm/scripts/') || p.includes('.agents/scripts/'))) {
-    scope = 'scripts';
-  } else if (filePaths.some((p) => p.includes('docs/'))) {
-    scope = 'docs';
-  } else if (filePaths.some((p) => p.includes('package.json') || p.includes('tsconfig') || p.includes('.config'))) {
-    scope = 'config';
-  } else if (filePaths.some((p) => p.includes('ui') || p.includes('styles') || p.includes('.css'))) {
-    scope = 'ui';
-  } else if (filePaths.some((p) => p.includes('components/'))) {
-    scope = 'components';
-  }
+  const scope = inferCommitScope(
+    files.map((f) => f.file),
+    { subdirPrefix: GIT_SUBDIR_PREFIX }
+  );
 
   const prefix = scope ? `${type}(${scope})` : type;
   const taskPrefix = task.tskId ? `[${task.tskId}] ` : task.taskNum ? `[Task #${task.taskNum}] ` : '';
@@ -1046,8 +1160,53 @@ function getLocalDateString() {
 }
 
 /**
+ * `acm status` 조회 시 푸시 대기(커밋 완료) 태스크의 원격 반영을 확인하고 결과를 요약 출력한다(SQLite 전용, 비치명).
+ */
+function reportPushPendingTasks(isCompact) {
+  const cfg = loadConfig(ROOT_DIR);
+  if (!cfg.storage || cfg.storage.provider !== 'sqlite') return;
+  let store = null;
+  try {
+    store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
+    const res = reconcilePushState(ROOT_DIR, store, { lang: ACTIVE_LANG });
+    for (const hit of res.pushed) {
+      console.log(tr('groupStatus.pushConfirmed', { tskId: hit.code, sha: String(hit.commitSha || '').slice(0, 7) }));
+    }
+    const pending = store.listPushPendingTasks();
+    if (pending.length === 0) return;
+    const codes = pending.map((tItem) => tItem.code);
+    if (isCompact) {
+      console.log(tr('groupStatus.pushPendingCompact', { count: pending.length }));
+    } else {
+      console.log(tr('groupStatus.pushPendingList', { count: pending.length, codes: codes.join(', ') }));
+    }
+  } catch (err) {
+    if (process.env.ACM_DEBUG === '1') console.error('[ACM push-state]', err && err.message ? err.message : err);
+  } finally {
+    if (store) store.close();
+  }
+}
+
+/**
  * 8-1. Automatically archives a committed TSK task from task.md into task-completed.md.
  */
+/**
+ * 커밋 대상 태스크가 패턴·ADR 기록 후보인지 판정한다(완료 이관 전에 호출, 후보가 없으면 null).
+ */
+function assessKnowledgeCandidate(group) {
+  if (!group || !group.tskId) return null;
+  let store = null;
+  try {
+    const cfg = loadConfig(ROOT_DIR);
+    store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG, skipProjection: true });
+    return assessTaskInStore(store, group.tskId);
+  } catch (_) {
+    return null;
+  } finally {
+    if (store) store.close();
+  }
+}
+
 function autoCompleteTask(group, sha) {
   if (!group || !group.tskId || !sha) return;
 
@@ -1056,10 +1215,13 @@ function autoCompleteTask(group, sha) {
     let store = null;
     try {
       store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
-      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG });
+      // 원격이 있으면 '커밋 완료(푸시 대기)'로 기록하고, 원격 반영은 조회 시점(viewer·status)에 확인한다.
+      const pushState = resolveInitialPushState(ROOT_DIR);
+      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState });
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
       out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
+      if (pushState === 'pending') out.log(tr('groupStatus.pushPendingHint', { tskId: group.tskId }));
     } catch (err) {
       out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
     } finally {
@@ -1349,13 +1511,14 @@ function executeCommitGroup(group, { customMessage } = {}) {
     const remainingDirty = sharedList.filter((item) => dirtySet.has(item.file));
 
     if (remainingDirty.length === 0) {
-      const sha = getShortHeadSha();
+      const fullSha = getHeadSha();
+      const sha = shortSha(fullSha);
       if (!sha) {
         out.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
         return false;
       }
       out.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
-      autoCompleteTask(group, sha);
+      autoCompleteTask(group, fullSha);
       out.log('');
       return sha;
     }
@@ -1403,7 +1566,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
   }
   const hasCachedOnlyRemoval = uniqueFilesToRemove.some((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p)));
 
-  let sha = '';
+  let fullSha = '';
 
   if (hasCachedOnlyRemoval) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
@@ -1544,7 +1707,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
         });
       }
 
-      sha = getShortHeadSha();
+      fullSha = getHeadSha();
     } finally {
       if (tempIndexPath && fs.existsSync(tempIndexPath)) {
         try {
@@ -1639,13 +1802,19 @@ function executeCommitGroup(group, { customMessage } = {}) {
       return false;
     }
 
-    sha = getShortHeadSha();
+    fullSha = getHeadSha();
   }
 
+  const sha = shortSha(fullSha);
   out.log(tr('groupStatus.commitSuccess', { sha }));
   out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
-  autoCompleteTask(group, sha);
+  const knowledgeCandidate = assessKnowledgeCandidate(group);
+  autoCompleteTask(group, fullSha);
+  if (knowledgeCandidate) {
+    group.knowledgeHints = serializeHints({ candidates: knowledgeCandidate });
+    for (const line of formatCandidateLines(knowledgeCandidate, tr)) out.log(line);
+  }
   out.log('');
   return sha;
 }
@@ -1794,6 +1963,10 @@ function main() {
     }
     reportNonGitMemoryStatus(isCompact);
     process.exit(0);
+  }
+
+  if (!commitArg && !isAll) {
+    reportPushPendingTasks(isCompact);
   }
 
   if (totalFiles === 0) {
@@ -2167,6 +2340,7 @@ function executeTaskCommit(
           sha,
           header: g.message.header,
           fileCount: (g.sharedOnly ? g.sharedFiles || [] : g.files || []).length,
+          ...(g.knowledgeHints ? { knowledgeHints: g.knowledgeHints } : {}),
         });
       }
       return { ok: true, mode: 'all', committed, preservedFiles };
@@ -2194,6 +2368,7 @@ function executeTaskCommit(
       sha,
       header: usedHeader,
       fileCount: (target.sharedOnly ? target.sharedFiles || [] : target.files || []).length,
+      ...(target.knowledgeHints ? { knowledgeHints: target.knowledgeHints } : {}),
     });
     return { ok: true, mode: 'single', committed, preservedFiles };
   });
@@ -2204,6 +2379,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  inferCommitScope,
   normalizeCustomCommitMessage,
   previewTaskCommit,
   executeTaskCommit,

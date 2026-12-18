@@ -54,6 +54,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력
+  stats --tokens [옵션]   Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정
   view [옵션]             터미널 텍스트 또는 대화형 TUI(-i)로 로컬 메모리 조회
   ui [옵션]               원샷 로컬 루프백 브라우저 뷰어 실행 (http://127.0.0.1:43821)
   mcp [--print-config]    순수 stdio MCP 서버 실행 (또는 클라이언트 JSON 설정 출력)
@@ -189,6 +190,9 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     specifiedAgents: '지정된 에이전트 프로파일: {{agents}} -> {{files}}',
     detectedRuleFiles: '기존 AI 에이전트 규칙 파일 {{count}}건 자동 감지: {{files}}',
     detectedSingleAgent: '프로젝트 AI 에이전트 감지({{agents}}) -> {{files}} 에 포인터 적용',
+    detectedRuntimeAgent: '실행 중인 AI 에이전트 감지({{agents}}) -> {{files}} 에 포인터 적용',
+    detectedUnionAgents: '실행 에이전트와 프로젝트 신호가 달라 모두 적용({{agents}}) -> {{files}}',
+    bridgeFilesPlanned: 'AGENTS.md를 읽지 않는 에이전트용 한 줄 @AGENTS.md 임포트 브리지: {{files}}',
     detectedMultipleAgents: '복수 AI 에이전트 환경 감지({{files}}) — 적용 대상을 선택하세요.',
     detectionUnreadable: '프로젝트 디렉터리를 탐색할 수 없어 적용 대상을 직접 선택합니다.',
     spinnerStart: '템플릿 파일 복제 및 거버넌스 규칙 동기화 중...',
@@ -376,6 +380,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     ruleRemovedFile: '  [규칙 파일 삭제] {{file}} (거버넌스 제거 후 빈 파일 정리)',
     ruleCleaned: '  [규칙 블록 절삭] {{file}} (거버넌스 제거 및 사용자 프롬프트 보존)',
     rulePreserved: '  [규칙 보존] {{file}} ({{detail}})',
+    bridgeRemoved: '  [규칙 파일 삭제] {{file}} (ACM이 만든 @AGENTS.md 임포트 브리지)',
+    bridgePreserved: '  [규칙 보존] {{file}} (설치 후 수정된 임포트 브리지; 필요 없으면 직접 삭제하세요)',
+    dryBridgeRemove: '  [미리보기] {{file}} (수정되지 않은 ACM 임포트 브리지 -> 삭제 예정)',
+    dryBridgePreserve: '  [미리보기] {{file}} (수정된 임포트 브리지 -> 보존 예정)',
     doneDryRun1: '  [완료] 시뮬레이션(Dry-run) 검사가 완료되었습니다.',
     doneDryRun2: '  실제 파일은 변경되지 않았습니다.',
     doneReal: '  Agent Context Memory 제거 및 롤백이 완료되었습니다.',
@@ -420,15 +428,22 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     clackNoRules: '대상 프로젝트에서 기존 AI 에이전트 규칙 파일이 감지되지 않았습니다.',
     clackMultipleDetected: '복수의 AI 에이전트 환경({{files}})이 감지되었습니다. .agents/acm/ACM_GOVERNANCE.md 열람 규칙을 추가할 파일을 선택하세요:',
     clackUnreadable: '프로젝트 파일을 자동 탐색할 수 없습니다({{error}}). .agents/acm/ACM_GOVERNANCE.md 열람 규칙을 추가할 파일을 선택하세요:',
+    clackHostDetected: '프로젝트 규칙 파일은 없지만 호스트 설치 흔적에서 {{agents}}이(가) 확인됩니다. .agents/acm/ACM_GOVERNANCE.md 열람 규칙을 추가할 파일을 선택하세요:',
     clackSelectPrompt: '사용할 AI 에이전트 규칙 파일을 선택하세요 (↑/↓ 이동, Space 선택, Enter 확인):',
     clackCustomPrompt: '직접 추가할 규칙 파일명을 입력하세요 (쉼표 구분 다중 지정 가능):',
     clackCustomRequired: '최소 1개 이상의 파일명을 입력해야 합니다.',
     autoScanDetected: '  [자동 스캔] 대상 AI 에이전트 규칙 파일 {{count}}건 감지: {{files}}',
+    autoScanRuntime: '  [자동 스캔] 실행 중인 AI 에이전트 감지({{signals}}).',
+    autoScanUnion: '  [자동 스캔] 실행 에이전트({{runtime}})와 프로젝트 신호({{project}})가 달라 모두 적용합니다.',
+    autoScanBridges: '  [자동 스캔] AGENTS.md를 읽지 않는 에이전트용 한 줄 @AGENTS.md 임포트 브리지: {{files}}',
+    hostHint: '  [힌트] 호스트 설치 흔적에서 {{agents}}이(가) 확인됩니다. 적용하려면 --agent=<ids>로 지정하세요.',
     autoFallbackDefault: '  [자동 폴백] 감지된 에이전트 환경이 없어 AGENTS.md에 열람 포인터를 적용합니다.',
     autoFallbackMultiple: '  [자동 폴백] 비대화형 환경에서 복수 에이전트({{files}})가 감지되어 안전을 위해 AGENTS.md에 포인터를 적용합니다 (--agent 또는 --rule-file로 명시 가능).',
     autoFallbackUnreadable: '  [자동 폴백] 비대화형 환경에서 디렉터리를 탐색할 수 없어 AGENTS.md에 열람 포인터를 적용합니다.',
     ruleCreated: '  [규칙 생성] {{file}} (Agent Context Memory 거버넌스 주입)',
     ruleSynced: '  [규칙 동기화] {{file}} (기존 내용 보존 및 거버넌스 갱신)',
+    bridgeCreated: '  [브리지 생성] {{file}} (한 줄 @AGENTS.md 임포트; 포인터는 AGENTS.md에만 둠)',
+    pointerDeduped: '  [중복 제거] {{file}} (AGENTS.md를 이미 임포트하므로 중복 포인터 제거)',
     langDriftWarn: '[경고] 규칙 파일 언어가 config.json(language: {{lang}})과 다릅니다:',
     langDriftItem: '{{file}} ({{part}}): {{lang}}',
     langDriftPart_pointer: '진입 포인터',
@@ -478,6 +493,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     statusUnregistered: '미등록 (task.md 등록 필요)',
     sourceAuto: '자동 분류',
     autoCompleteSqlite: '[자동 이관] {{tskId}} 완료 내역이 SQLite DB{{projMsg}}에 자동 기록되었습니다.',
+    pushPendingHint: '[커밋 완료] {{tskId}}: 원격에 푸시되면 다음 조회(acm status·뷰어) 시 완료로 전환되고 커밋 링크가 연결됩니다.',
+    pushConfirmed: '[푸시 확인] {{tskId}} 커밋({{sha}})이 원격에 반영되어 완료로 전환되었습니다.',
+    pushPendingCompact: '[커밋 완료] 푸시 대기 {{count}}건',
+    pushPendingList: '[커밋 완료] 푸시 대기 {{count}}건: {{codes}} (푸시 후 acm status 또는 뷰어에서 자동 확인, 수동: acm task pushed <code>)',
     autoCompleteSqliteProj: ' 및 task-completed.md 투영',
     autoCompleteSqliteWarn: '[경고] SQLite 완료 태스크 자동 이관 중 예외 발생: {{message}}',
     autoCompleteMd: '[자동 이관] {{tskId}} 완료 내역이 {{file}}에 자동 기록되었습니다.',
@@ -709,6 +728,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskInputRequired: '태스크 입력 객체가 필요합니다.',
     taskTitleRequired: '태스크 제목(title)이 필요합니다.',
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotFoundPush: '푸시 확인 처리할 태스크를 찾을 수 없습니다: {{id}}',
+    taskNotDoneForPush: '완료(done) 상태 태스크만 푸시 확인 처리할 수 있습니다: {{code}}',
     taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
     taskDeleteStatusBlocked:
       '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
@@ -766,6 +787,7 @@ ACM 메모리 DB CLI
   compact [--dry-run] [--days=N]                     오래된 완료 태스크 아카이빙, sync_log 정리 및 DB 최적화
   config [show|get|set]                              .agents/acm/config.json 설정 조회 및 변경
   stats [--json]                                     DB 건수, 용량 및 보존 설정 현황 출력
+  stats --tokens [--since=..] [--last=N] [--json]    Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정
 
 공통 옵션:
   --json                 JSON 형식으로 출력
@@ -776,11 +798,12 @@ ACM 메모리 DB CLI
 사용법: acm task <하위명령> [옵션]
 
 하위명령:
-  list [--status=todo|in_progress|ready|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
+  list [--status=todo|in_progress|ready|unpushed|done|paused] [--parent=<idOrCode>] [--group=<name>] [--all|--done] [--json]
   show <idOrCode> [--json]
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--json]
+  pushed <idOrCode> [--sha=<sha>] [--json]   (커밋 완료(푸시 대기) 태스크를 원격 반영 확인 처리)
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -878,6 +901,8 @@ ACM 메모리 DB CLI
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
+    taskPushed: '[푸시 확인] {{code}}: {{title}} (커밋: {{sha}})',
+    taskPushedUnsupported: '푸시 확인 처리는 SQLite 저장소에서만 지원합니다.',
     taskDeleted:
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
@@ -978,9 +1003,22 @@ ACM 메모리 DB CLI
 `,
     statsHelp: `
 사용법: acm stats [옵션]
+        acm stats --tokens [토큰 옵션]
 
 옵션:
   --json                 JSON 형식으로 출력
+
+토큰 옵션 (--tokens):
+  Claude Code 세션 기록(~/.claude/projects/<인코딩된 cwd>/*.jsonl, CLAUDE_CONFIG_DIR 반영)을 읽어
+  API 호출 간 컨텍스트 증가분을 문자 비율로 ACM 범주와 명령별로 나누고,
+  컴팩션 전까지의 캐시 재읽기를 포함한 가중 비용 비율을 보고합니다.
+  --sessions-dir=<dir>   세션 기록 디렉터리 (기본값: 현재 프로젝트의 디렉터리)
+  --session=<id|경로>    세션 하나만 분석 (id, id 접두어 또는 .jsonl 경로)
+  --since=<날짜>         이 시각 이후 시작한 세션만 (YYYY-MM-DD 또는 ISO)
+  --until=<날짜>         이 시각 이전 시작한 세션만 (날짜만 주면 그날 전체 포함)
+  --last=<N>             (다른 필터 적용 후) 최근 N개 세션만
+  --top=<N>              표시할 명령 수 (기본값: 10)
+  --weights=<i,cw,cr,o>  입력·캐시쓰기·캐시읽기·출력 가중치 (기본값: 1,2,0.1,5)
 `,
     invalidIntFlag: '[오류] {{flag}} 옵션 값이 올바르지 않습니다: "{{value}}". -1 이상의 정수를 입력하십시오.',
     compactSkipped: '[정리 건너뜀] "{{provider}}" 저장소 모드에서는 DB 정리가 생략됩니다.',
@@ -1013,6 +1051,31 @@ ACM 메모리 DB CLI
     statsAdrs: '  ADR      : 전체={{total}} | sync_log={{syncLogs}}',
     statsGlobal: '  전역패턴 : 전체={{total}}, 활성={{active}} ({{path}})',
     statsRetention: '  보존정책 : doneTaskFtsDays={{doneTaskFtsDays}}, doneTaskProjectionLimit={{doneTaskProjectionLimit}}, syncLogMaxRows={{syncLogMaxRows}}',
+    tokenStatsHeader: '[ACM 토큰 오버헤드] 세션={{sessions}} 호출={{calls}} 가중비용={{cost}} (가중치 입력 {{wi}} / 캐시쓰기 {{wcw}} / 캐시읽기 {{wcr}} / 출력 {{wo}})',
+    tokenStatsDir: '  기록 위치 : {{dir}}',
+    tokenStatsFilter: '  필터      : {{filter}}',
+    tokenStatsAcmTotal: '  ACM 합계  : 가중비용의 {{ratio}} ({{cost}})',
+    tokenStatsCategoryHeader: '  범주별:',
+    tokenStatsCategoryRow: '    {{label}}{{ratio}} 횟수={{count}} 토큰={{tokens}}',
+    tokenStatsCommandHeader: '  명령별 상위 {{top}}개:',
+    tokenStatsCommandRow: '    {{key}}{{category}}{{ratio}} 횟수={{count}} 토큰={{tokens}}',
+    tokenStatsBucketHeader: '  세션 길이별(호출 수):',
+    tokenStatsBucketRow: '    {{bucket}} 세션={{sessions}} ACM={{ratio}} (최소 {{min}} / 최대 {{max}})',
+    tokenStatsSessionHeader: '  세션별:',
+    tokenStatsSessionTruncated: '    (전체 {{total}}개 중 최근 {{shown}}개 표시, 전체는 --json)',
+    tokenStatsSessionRow: '    {{started}}  {{id}}  호출={{calls}} 컴팩션={{compactions}} ACM={{ratio}}',
+    tokenStatsNote: '  참고: 고정 지시문(진입 포인터, MCP 서버 지시문)은 세션별 토큰/문자 비율로 환산한 추정치이며, 시스템 프롬프트에 직접 들어가는 내용(로드된 도구 스키마 등)은 측정하지 않습니다.',
+    tokenStatsEmpty: '[ACM 토큰 오버헤드] 분석할 세션 기록이 없습니다: {{dir}}',
+    tokenStatsDirMissing: '[오류] Claude Code 세션 기록 디렉터리를 찾을 수 없습니다: {{dir}} (--sessions-dir로 지정하십시오)',
+    tokenStatsInvalidWeights: '[오류] --weights 값이 올바르지 않습니다: "{{value}}". 입력,캐시쓰기,캐시읽기,출력 순서의 0 이상 숫자 4개를 입력하십시오 (예: 1,2,0.1,5).',
+    tokenStatsInvalidDate: '[오류] 날짜 형식이 올바르지 않습니다: "{{value}}". YYYY-MM-DD 또는 ISO 날짜·시각을 입력하십시오.',
+    tokenStatsInvalidInt: '[오류] {{flag}} 옵션 값이 올바르지 않습니다: "{{value}}". 1 이상의 정수를 입력하십시오.',
+    tokenStatsCatInstructions: '고정 지시문',
+    tokenStatsCatGovernance: '거버넌스 읽기',
+    tokenStatsCatTaskCli: '태스크 CLI',
+    tokenStatsCatCommit: 'commit',
+    tokenStatsCatCliOther: '기타 ACM CLI',
+    tokenStatsCatMcp: 'MCP',
     mirrorStatusHeader: '[섀도 미러] projectId={{projectId}} enabled={{enabled}} autoScrub={{autoScrub}}',
     mirrorStatusMissing: '(이 프로젝트에 아직 생성된 섀도 미러 스냅샷이 없습니다.)',
     mirrorListHeader: '[섀도 미러 목록] ({{dir}}) - 총 {{count}}개 프로젝트:',
@@ -1030,6 +1093,30 @@ ACM 메모리 DB CLI
     mirrorPurgeNeedsYes: '[재확인 필요] 섀도 미러를 영구 삭제하려면 --yes (-y) 또는 --force (-f) 옵션을 함께 지정하십시오.',
     mirrorPurgeCancelled: '[취소] 섀도 미러 삭제가 취소되었습니다.',
     mirrorNotFound: '[미러 안내] "{{id}}"에 해당하는 섀도 미러를 찾을 수 없습니다.',
+  },
+
+  knowledge: {
+    relatedHeader: '[관련 지식] {{items}}',
+    relatedHint: '  -> 관련이 있으면 착수 전에 확인하십시오(acm pattern show <P-코드> / acm adr show <LOG-코드>).',
+    candidatePattern: '[L2 후보] {{code}} 패턴(P-) 후보 - 근거: {{reasons}}',
+    candidateAdr: '[L2 후보] {{code}} ADR(LOG-) 후보 - 근거: {{reasons}}',
+    candidateHint:
+      '  -> 거버넌스 3·4절 기준으로 판정해 기록 초안을 사용자에게 제안하고, 승인 후 기록하십시오(acm pattern add --tag={{code}} / acm adr add --task={{code}}).',
+    reasonRootCause: '근본 원인·재발({{terms}})',
+    reasonFix: '수정 유형({{terms}})',
+    reasonReuse: '재사용 해법({{terms}})',
+    reasonStructure: '구조·설정 결정({{terms}})',
+    reasonConfigPath: '설정·구조 파일({{terms}})',
+    reasonBreadth: '광범위 변경(최상위 {{dirs}}개 영역, {{files}}개 경로)',
+    healthLine:
+      '  L2 지식  : 패턴={{patterns}}(마지막 {{lastPattern}}), ADR={{adrs}}(마지막 {{lastAdr}}), 마지막 기록 이후 완료 태스크={{since}}',
+    staleWarning:
+      '[L2 경고] 마지막 패턴·ADR 기록 이후 태스크 {{since}}건이 완료되었습니다(기준 {{threshold}}건). 재사용할 지식이 기록되지 않고 있습니다.',
+    staleNoCandidates: '  최근 완료 태스크 {{recent}}건에서 기록 후보를 찾지 못했습니다.',
+    staleCandidatesHeader: '  최근 완료 태스크 {{recent}}건 중 기록 후보 {{count}}건:',
+    staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
+    staleCandidatesHint:
+      '  -> acm task show <코드>로 내용을 확인하고 거버넌스 3·4절 기준에 맞으면 사용자에게 기록을 제안하십시오.',
   },
 
   mcp: {
@@ -1130,21 +1217,26 @@ ACM Stdio MCP 서버
 사용법: acm cloud <하위명령> [옵션]
 
 하위 명령:
-  setup               온라인 동기화 Provider 설정 (github-vault 또는 local-folder)
+  setup               온라인 동기화 Provider 설정 (github-vault, google-drive 또는 local-folder)
   status              로컬 vs 원격 리비전 및 온라인 동기화 상태 조회
   list                원격 저장소/폴더에 등록된 전체 프로젝트 목록 조회
   push                원격 변경사항 선병합 후 DB/MD 메모리·설정·선택적 커스텀 설정 업로드
   pull                원격 스냅샷 다운로드, 사전 백업 생성 후 로컬 병합/복원
+  diff                변경 없이 로컬과 원격의 차이(레코드·공유 설정·커스텀 파일) 비교
   unlink              현재 프로젝트의 온라인 동기화 연결 해제
-  logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json)
+  logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json, 특정 Provider는 --provider=<이름>)
+  branch <동작>       (github-vault) 금고 브랜치를 프로필처럼 관리: list | create | switch | reset | delete
 
 setup 옵션:
-  --provider=<이름>         Provider 지정: github-vault 또는 local-folder
+  --provider=<이름>         Provider 지정: github-vault, google-drive 또는 local-folder
   --repo=<owner/repo>       비공개 GitHub 금고 저장소명 (기본값: <사용자>/acm-memory-vault)
   --branch=<이름>           GitHub 금고 브랜치 (기본값: main)
   --token=<pat>             GitHub 토큰 (~/.acm/credentials.json에만 격리 저장, 프로젝트에 미저장)
   --no-create-repo          대상 비공개 저장소가 없을 때 자동 생성하지 않음
   --folder=<경로>           로컬 클라우드 동기화 폴더 경로 (OneDrive / Google Drive 앱 / iCloud / Dropbox)
+  --client-id=<ID>          (google-drive) 직접 발급한 OAuth Desktop 클라이언트 ID (또는 ACM_GDRIVE_CLIENT_ID)
+  --client-secret=<값>      (google-drive) OAuth Desktop 클라이언트 Secret (또는 ACM_GDRIVE_CLIENT_SECRET)
+  --no-browser              (google-drive) 브라우저를 열지 않고 인증 URL만 출력
   --project-id=<ID>         자동 생성되는 프로젝트 식별자 직접 지정
   --include-custom-config   ACM 기본 자산 외 프로젝트별 커스텀 규칙/스킬/에이전트 설정도 함께 동기화
   --no-custom-config        프로젝트별 커스텀 설정 제외 (기본값)
@@ -1159,9 +1251,38 @@ push / pull 옵션:
   --apply-root-rules          (pull) Git 추적 중인 루트 규칙 파일(AGENTS.md 등) 덮어쓰기 허용
   --no-backup                 (pull) 적용 전 .acm-backup-cloud-*.zip 사전 백업 생성 건너뛰기
   --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
+  --prefer=<newer|local|remote>
+                              (push/pull) 차이가 있는 레코드·설정·파일을 프롬프트 없이 결정:
+                              newer = 레코드는 최근 수정 우선, 설정·파일은 방향 기준(push=로컬, pull=원격) (기본값)
+                              local / remote = 항상 해당 쪽 사용
+  --direction=<push|pull>     (diff) 권장 쪽을 정하는 비교 방향 (기본값: push)
+
+  대화형 터미널에서 push/pull(merge)은 먼저 로컬과 원격의 차이를 보여주고 '모두 로컬 / 모두 원격 /
+  항목별 선택 / 최근 수정 우선' 중에서 고르게 합니다. 권장 쪽: push=로컬, pull=원격.
+  한쪽에만 있는 레코드는 항상 자동으로 합칩니다.
+
+branch (github-vault 프로필) 사용법:
+  프로필 브랜치 이름은 자동 발급됩니다: <projectId>--<6자 코드> (예: my-app-1a2b3c4d--K7M29A).
+  switch/delete에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다.
+  acm cloud branch [list]                 기본·현재 브랜치와 이 프로젝트의 프로필, 브랜치별 슬롯(리비전, 갱신 시각, PC) 조회
+      --all                               다른 프로젝트 브랜치까지 모두 표시
+  acm cloud branch create                 새 프로필 생성 (현재 브랜치 HEAD 복제, 이름 자동 발급)
+      --from=<브랜치>                     현재 브랜치 대신 지정 브랜치에서 복제
+      --empty                             프로젝트가 없는 빈 초기 커밋에서 시작
+      --switch                            생성 직후 새 프로필로 전환
+  acm cloud branch switch [이름]          프로필처럼 전환: 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로
+                                          교체 (브랜치에 아직 슬롯이 없으면 로컬 데이터 유지)
+      --create [--from=<b>|--empty]       이름 없이 새 프로필을 발급·생성한 뒤 전환
+      --no-backup / --apply-root-rules / --skip-custom-config   pull과 동일
+  acm cloud branch reset [이름]           브랜치에서 현재 프로젝트 슬롯만 삭제 (이력 보존, 기본: 현재 브랜치)
+      --all                               브랜치 전체를 빈 초기 커밋으로 강제 재설정
+                                          (모든 프로젝트와 해당 브랜치 이력 제거)
+  acm cloud branch delete [이름]          브랜치 삭제 (현재 사용 중이거나 저장소 기본 브랜치는 불가)
+  -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
+  --dry-run                               원격/로컬 변경 없이 미리보기
 `,
     notConfigured: '[오류] 이 프로젝트에 온라인 동기화가 설정되지 않았습니다. 먼저 `acm cloud setup`을 실행하십시오.',
-    providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|local-folder).',
+    providerRequired: '[오류] 온라인 동기화 Provider를 지정하십시오 (--provider=github-vault|google-drive|local-folder).',
     unsupportedProvider: '[오류] 지원하지 않는 온라인 Provider입니다: "{{provider}}". 지원 목록: {{supported}}',
     invalidProjectId: '[오류] 잘못된 projectId입니다: "{{projectId}}". 영문 소문자, 숫자, ".", "_", "-"만 사용할 수 있습니다.',
     invalidStrategy: '[오류] 잘못된 pull 전략입니다: "{{strategy}}". "merge" 또는 "replace"를 지정하십시오.',
@@ -1207,5 +1328,95 @@ push / pull 옵션:
     pullSkippedRootRules: '[안내] Git 추적 보호로 루트 규칙 파일 덮어쓰기를 건너뛰었습니다: {{files}} (강제 적용은 --apply-root-rules)',
     unlinkDone: '[Cloud] 현재 프로젝트의 온라인 동기화 연결을 해제했습니다 (projectId={{projectId}}).',
     logoutDone: '[Cloud] 로컬에 저장된 온라인 인증 정보를 삭제했습니다 (provider={{provider}}).',
+    gdriveHint: 'Google Drive의 숨김 앱 전용 폴더에 저장 (브라우저 로그인, drive.appdata 권한만 사용)',
+    gdriveNotice:
+      '[안내] google-drive는 Google Drive의 ACM 전용 숨김 앱 데이터 폴더(scope: drive.appdata)에만 메모리를 저장하며, 다른 Drive 파일에는 접근하지 않습니다.',
+    gdriveOpeningBrowser: '[Cloud] Google 로그인을 위해 브라우저를 엽니다...',
+    gdriveOpenManually:
+      '[Cloud] 이 PC의 브라우저에서 아래 URL을 열어 ACM을 인증하십시오 (SSH 환경에서는 127.0.0.1 콜백 포트를 포워딩하십시오):',
+    gdriveBrowserFailed: '[Cloud] 브라우저를 자동으로 열지 못했습니다. 아래 URL을 직접 여십시오:',
+    gdriveWaiting: '[Cloud] Google 인증 완료를 기다리는 중입니다 (5분 후 타임아웃)...',
+    gdriveLinked: '[Cloud] Google Drive 앱 데이터 폴더에 연결했습니다 (계정: {{account}})',
+    gdriveWouldAuthorize: '[Dry-Run] Google Drive 인증(drive.appdata 권한)을 위해 브라우저를 열 예정입니다.',
+    gdriveAuthRequired:
+      '[오류] 이 PC에서 Google Drive 인증이 되어 있지 않습니다. `acm cloud setup --provider=google-drive`를 실행하십시오.',
+    gdriveReauthRequired:
+      '[오류] Google Drive 인증이 만료되었거나 철회되었습니다 (invalid_grant). `acm cloud setup --provider=google-drive`를 다시 실행하십시오.',
+    gdriveClientMissing:
+      '[오류] Google OAuth 클라이언트 ID가 설정되지 않았습니다. ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET 환경변수를 설정하거나 --client-id / --client-secret을 지정하십시오.',
+    gdriveAuthTimeout: '[오류] Google 인증 대기 시간(5분)이 초과되었습니다. setup을 다시 실행해 브라우저에서 로그인을 완료하십시오.',
+    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}).',
+    branchNameRequired: '[오류] 대상 브랜치를 지정하십시오. `acm cloud branch list`로 이름을 확인하거나, 대화형 터미널에서 이름 없이 실행해 목록에서 고르십시오.',
+    branchNameAutoOnly: '[오류] 프로필 브랜치 이름은 자동으로 발급되므로 직접 지정할 수 없습니다: "{{branch}}". 이름 없이 `acm cloud branch create`(또는 `switch --create`)를 실행하십시오.',
+    branchNameIssueFailed: '[오류] 프로젝트 "{{projectId}}"의 새 프로필 이름을 발급하지 못했습니다(이름 충돌 반복). 잠시 후 다시 시도하십시오.',
+    branchPickPrompt: '대상 금고 브랜치를 고르십시오',
+    branchNewProfileLabel: '새 프로필(이름 자동 발급)',
+    branchPickNone: '[Cloud] 고를 수 있는 금고 브랜치가 없습니다.',
+    branchListHidden: '  (다른 프로젝트 브랜치 {{hidden}}개 숨김, --all로 전체 표시)',
+    branchInvalidName: '[오류] 잘못된 브랜치 이름입니다: "{{branch}}". 영문, 숫자, ".", "_", "-"만 사용할 수 있고 영문/숫자로 시작해야 합니다 ("/" 불가).',
+    branchNotFound: '[오류] 금고 브랜치 "{{branch}}"가 {{repo}}에 없습니다. 새 프로필은 이름 없이 `acm cloud branch create`로 만드십시오.',
+    branchExists: '[오류] 금고 브랜치 "{{branch}}"가 이미 있습니다.',
+    branchIsDefault: '[오류] "{{branch}}"는 저장소 기본 브랜치라 삭제할 수 없습니다.',
+    branchDeleteCurrent: '[오류] "{{branch}}"는 이 워크스페이스가 현재 사용 중인 브랜치입니다. 먼저 다른 브랜치로 전환하십시오.',
+    branchListEmpty: '[Cloud] 금고 저장소에 브랜치가 없습니다.',
+    branchListHeader: '[Cloud] {{repo}} 금고 브랜치 ({{count}}개, 프로젝트={{projectId}}):',
+    branchListNoSlot: '슬롯 없음',
+    branchCreated: '[Cloud] 금고 브랜치 "{{branch}}"를 생성했습니다 ({{source}}).',
+    branchCreateDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 생성할 예정입니다 ({{source}}).',
+    branchSourceEmpty: '빈 브랜치',
+    branchSourceFrom: '{{from}}에서 복제',
+    branchAlreadyCurrent: '[Cloud] 이미 금고 브랜치 "{{branch}}"를 사용 중입니다.',
+    branchSwitchedReplaced: '[Cloud] 금고 브랜치 "{{branch}}"로 전환했습니다 (이전: {{previous}}). 로컬 메모리를 rev {{revision}}으로 교체했습니다 ({{pulled}}건, 백업={{backup}}).',
+    branchSwitchedKept: '[Cloud] 금고 브랜치 "{{branch}}"로 전환했습니다 (이전: {{previous}}). 이 프로젝트 슬롯이 아직 없어 로컬 메모리를 유지했습니다. `acm cloud push`로 업로드하십시오.',
+    branchSwitchDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"로 전환할 예정입니다 (이전: {{previous}}): {{effect}}',
+    branchSwitchDryRunReplace: '로컬 메모리가 rev {{revision}}으로 교체됩니다 ({{pulled}}건).',
+    branchSwitchDryRunKeep: '이 프로젝트 슬롯이 없어 로컬 메모리는 유지됩니다.',
+    branchResetProjectDone: '[Cloud] 금고 브랜치 "{{branch}}"에서 프로젝트 슬롯 "{{projectId}}"를 삭제했습니다 (파일 {{files}}개).',
+    branchResetProjectNoop: '[Cloud] 금고 브랜치 "{{branch}}"에 프로젝트 "{{projectId}}" 슬롯이 없어 리셋할 내용이 없습니다.',
+    branchResetAllDone: '[Cloud] 금고 브랜치 "{{branch}}"를 빈 초기 커밋으로 리셋했습니다 (제거된 프로젝트: {{projects}}).',
+    branchResetDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 리셋할 예정입니다 (범위={{scope}}, 파일={{files}}개, 프로젝트={{projects}}).',
+    branchResetLocalHint: '[안내] 로컬 메모리는 변경되지 않았습니다. 다시 업로드하려면 `acm cloud push`를 실행하십시오.',
+    branchDeleted: '[Cloud] 금고 브랜치 "{{branch}}"를 삭제했습니다.',
+    branchDeleteDryRun: '[Dry-Run] 금고 브랜치 "{{branch}}"를 삭제할 예정입니다.',
+    branchConfirmSwitch: '금고 브랜치 "{{branch}}"로 전환할까요? 브랜치에 이 프로젝트 슬롯이 있으면 로컬 메모리가 그 내용으로 교체됩니다 (--no-backup이 아니면 사전 백업 생성).',
+    branchConfirmResetProject: '금고 브랜치 "{{branch}}"에서 프로젝트 슬롯 "{{projectId}}"를 삭제할까요? (로컬 메모리는 변경되지 않습니다.)',
+    branchConfirmResetAll: '금고 브랜치 "{{branch}}" 전체를 비울까요? 모든 프로젝트와 해당 브랜치 이력이 제거됩니다.',
+    branchConfirmDelete: '금고 브랜치 "{{branch}}"를 삭제할까요? GitHub에서 해당 브랜치 이력이 제거됩니다.',
+    branchConfirmRequired: '[오류] 데이터를 변경하는 브랜치 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
+    branchCancelled: '[Cloud] 브랜치 작업을 취소했습니다.',
+    branchUnknownAction: '[오류] 알 수 없는 branch 동작입니다: "{{action}}". list, create, switch, reset, delete 중 하나를 지정하십시오.',
+    invalidDirection: '[오류] 잘못된 비교 방향입니다: "{{direction}}". push 또는 pull을 지정하십시오.',
+    diffHeader: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}}, 갱신 {{remoteUpdatedAt}}, PC {{remoteMachine}})',
+    diffHeaderShort: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}})',
+    diffFlowPush: '로컬 -> 원격',
+    diffFlowPull: '원격 -> 로컬',
+    diffNoRemote: '[Cloud 비교] 원격에 이 프로젝트 슬롯이 아직 없습니다. push하면 로컬 내용이 그대로 업로드됩니다.',
+    diffNone: '[Cloud 비교] 로컬과 원격의 내용이 같습니다.',
+    diffRecordsSummary: '  레코드: 차이 {{conflicts}}건 / 로컬에만 {{localOnly}}건 / 원격에만 {{remoteOnly}}건 / 동일 {{identical}}건 (한쪽에만 있는 레코드는 자동으로 합칩니다)',
+    diffRecordLine: '  - [{{kind}}] {{code}} "{{title}}" | 로컬 {{localTime}} | 원격 {{remoteTime}} | 최근 수정: {{newer}}',
+    diffNewerSame: '동일 시각',
+    diffSideLocal: '로컬',
+    diffSideRemote: '원격',
+    diffConfigHeader: '  공유 설정 차이 {{count}}건:',
+    diffFilesSummary: '  커스텀 설정 파일: 변경 {{changed}}개 / 로컬에만 {{localOnly}}개 / 원격에만 {{remoteOnly}}개',
+    diffFileLine: '  - {{path}} (로컬 {{localSize}} / 원격 {{remoteSize}}, 로컬에만 있는 줄 {{localLines}} / 원격에만 있는 줄 {{remoteLines}})',
+    diffFileBinary: '  - {{path}} (바이너리, 로컬 {{localSize}} / 원격 {{remoteSize}})',
+    diffFileLocalOnly: '  - {{path}} (로컬에만 있음: {{effect}})',
+    diffEffectUpload: '업로드됨',
+    diffEffectKeepLocal: '로컬 유지',
+    diffFileRemoteOnlyPush: '  - {{path}} (원격에만 있음: 로컬 선택 시 원격에서 제거, 원격 선택 시 유지)',
+    diffFileRemoteOnlyPull: '  - {{path}} (원격에만 있음: 로컬에 추가)',
+    diffMore: '      ... 외 {{count}}줄',
+    diffPromptBulk: '차이가 있는 {{count}}개 항목을 어떻게 처리할까요? ({{direction}} 권장: {{recommended}})',
+    diffBulkLocal: '모두 로컬 버전 사용',
+    diffBulkRemote: '모두 원격 버전 사용',
+    diffBulkEach: '항목별로 선택',
+    diffBulkNewer: '최근 수정 우선 (레코드는 수정 시각 기준, 설정·파일은 push=로컬 / pull=원격)',
+    diffBulkCancel: '취소',
+    diffRecommendedHint: '권장',
+    diffPromptItem: '[{{index}}/{{total}}] {{label}}: 어느 쪽 버전을 사용할까요?',
+    diffCancelled: '[Cloud] 작업을 취소했습니다. 변경된 내용은 없습니다.',
+    pushChoicesSummary: '[Cloud 선택 적용] 선택으로 결정한 레코드={{records}}건, 원격 설정 채택={{config}}, 원격 파일 채택/유지={{files}}',
+    pullChoicesSummary: '[Cloud 선택 적용] 선택으로 결정한 레코드={{records}}건, 로컬 유지 설정={{config}}, 로컬 유지 파일={{files}}',
   },
 };

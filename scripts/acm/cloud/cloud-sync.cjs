@@ -12,12 +12,16 @@ const { createMemoryStore } = require('../storage/memory-store.cjs');
 const { t, normalizeLanguage } = require('../i18n.cjs');
 const {
   resolveGitHubToken,
+  getProviderCredentials,
   setProviderCredentials,
+  patchProviderCredentials,
   clearProviderCredentials,
   getMachineProjectConfig,
   setMachineProjectConfig,
   removeMachineProjectConfig,
 } = require('./credentials.cjs');
+const { GoogleTokenManager, runInstalledAppFlow, DEFAULT_AUTH_TIMEOUT_MS } = require('./google-oauth.cjs');
+const { resolveGoogleClient, resolveStoredGoogleClient } = require('./google-client.cjs');
 const { deriveProjectId, isValidProjectId } = require('./project-identity.cjs');
 const { mergeSnapshots, applyMergedToStore } = require('./merge-engine.cjs');
 const {
@@ -26,8 +30,23 @@ const {
   createPrePullBackup,
   buildPushPayload,
   verifyPayloadChecksums,
+  collectCustomConfigEntries,
+  readCustomConfigEntries,
 } = require('./bundle-engine.cjs');
+const {
+  computeCloudDiff,
+  listChoiceItems,
+  resolveChoiceSides,
+  applyRecordChoices,
+  applyConfigChoicesForPull,
+  applyConfigChoicesForPush,
+  planFileChoices,
+  normalizePrefer,
+  normalizeChoices,
+} = require('./diff-engine.cjs');
 const { createOnlineProvider } = require('./provider-registry.cjs');
+const { isValidBranchName } = require('./providers/github-vault.cjs');
+const { generateShortToken, SHORT_ID_LENGTH } = require('../storage/id-utils.cjs');
 const {
   syncRulesFromCurrentConfig,
   planLanguageSync,
@@ -35,6 +54,133 @@ const {
 } = require('../sync-agent-rules.cjs');
 
 const MAX_CONFLICT_RETRIES = 2;
+const GOOGLE_DRIVE = 'google-drive';
+
+function createGoogleDriveProvider(auth, options = {}) {
+  return createOnlineProvider(GOOGLE_DRIVE, {
+    auth,
+    fetchImpl: options.fetchImpl,
+    apiBaseUrl: options.googleApiBaseUrl,
+    uploadBaseUrl: options.googleUploadBaseUrl,
+    maxHistory: options.maxHistory,
+    retryBaseMs: options.retryBaseMs,
+    sleepImpl: options.sleepImpl,
+  });
+}
+
+/**
+ * 저장된 refresh token(~/.acm/credentials.json)으로 Google Drive Provider를 구성한다.
+ * 미인증이면 AUTH_REQUIRED.
+ */
+function createStoredGoogleDriveSession(options = {}) {
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  if (!stored || typeof stored.refreshToken !== 'string' || !stored.refreshToken.trim()) {
+    const err = new Error(t('cloud.gdriveAuthRequired', {}, options.lang));
+    err.code = 'AUTH_REQUIRED';
+    err.provider = GOOGLE_DRIVE;
+    err.reason = 'missing_refresh_token';
+    throw err;
+  }
+  const client = resolveStoredGoogleClient(stored, options);
+  const auth = new GoogleTokenManager({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    refreshToken: stored.refreshToken.trim(),
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    onRefreshTokenRotated: (refreshToken) => {
+      patchProviderCredentials(GOOGLE_DRIVE, { refreshToken }, options);
+    },
+  });
+  return { stored, client, auth, provider: createGoogleDriveProvider(auth, options) };
+}
+
+/**
+ * Google Drive 인증을 확보한다. 동일 Client로 발급된 유효한 refresh token이 있으면 재사용하고,
+ * 없거나 invalid_grant이면 브라우저 OAuth(PKCE) 흐름을 실행해 credentials.json에 저장한다.
+ */
+async function authorizeGoogleDrive(options = {}) {
+  const lang = options.lang;
+  const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+  const explicitClientId = options.clientId && String(options.clientId).trim();
+  const canReuse =
+    stored &&
+    typeof stored.refreshToken === 'string' &&
+    stored.refreshToken.trim() &&
+    !options.reauthorize &&
+    (!explicitClientId || explicitClientId === stored.clientId);
+
+  if (canReuse) {
+    const session = createStoredGoogleDriveSession(options);
+    try {
+      const conn = await session.provider.testConnection();
+      const account = conn.account || stored.account || null;
+      return { provider: session.provider, auth: session.auth, account, reused: true, authorized: true };
+    } catch (err) {
+      if (!err || err.code !== 'AUTH_REQUIRED') throw err;
+      if (options.dryRun) {
+        // dry-run도 실제 재인증과 동일하게 신규 인증용 Client 설정 여부를 검증한다(GDRIVE_CLIENT_MISSING).
+        resolveGoogleClient(options);
+        return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
+      }
+    }
+  } else if (options.dryRun) {
+    resolveGoogleClient(options);
+    return { provider: null, auth: null, account: null, reused: false, authorized: false, wouldAuthorize: true };
+  }
+
+  const client = resolveGoogleClient(options);
+  const log = typeof options.log === 'function' ? options.log : () => {};
+  const tokens = await runInstalledAppFlow({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    authEndpoint: options.googleAuthEndpoint,
+    timeoutMs: Number(options.authTimeoutMs) > 0 ? Number(options.authTimeoutMs) : DEFAULT_AUTH_TIMEOUT_MS,
+    noBrowser: Boolean(options.noBrowser),
+    openBrowser: options.openBrowser,
+    onAuthUrl: options.onAuthUrl,
+    log,
+    messages: {
+      openingBrowser: t('cloud.gdriveOpeningBrowser', {}, lang),
+      openManually: t('cloud.gdriveOpenManually', {}, lang),
+      browserFailed: t('cloud.gdriveBrowserFailed', {}, lang),
+      waiting: t('cloud.gdriveWaiting', {}, lang),
+    },
+  });
+
+  const auth = new GoogleTokenManager({
+    clientId: client.clientId,
+    clientSecret: client.clientSecret,
+    refreshToken: tokens.refreshToken,
+    accessToken: tokens.accessToken,
+    expiresAt: tokens.expiresAt,
+    fetchImpl: options.fetchImpl,
+    tokenEndpoint: options.googleTokenEndpoint,
+    onRefreshTokenRotated: (refreshToken) => {
+      patchProviderCredentials(GOOGLE_DRIVE, { refreshToken }, options);
+    },
+  });
+  const provider = createGoogleDriveProvider(auth, options);
+  const conn = await provider.testConnection();
+  const account = conn.account || null;
+
+  // 번들 Client는 Secret을 디스크에 복제하지 않는다(갱신 시 번들/env에서 재해석).
+  const credPayload = {
+    refreshToken: tokens.refreshToken,
+    clientId: client.clientId,
+    clientSource: client.source,
+    scope: tokens.scope,
+    account,
+  };
+  if (client.source !== 'bundled' && client.clientSecret) {
+    credPayload.clientSecret = client.clientSecret;
+  }
+  setProviderCredentials(GOOGLE_DRIVE, credPayload, options);
+
+  return { provider, auth, account, reused: false, authorized: true };
+}
 
 function getCloudStatePath(rootDir) {
   return path.join(path.resolve(rootDir), '.agents', 'acm', 'local', 'cloud-sync-state.json');
@@ -67,6 +213,81 @@ function saveMarkdownSyncState(rootDir, { provider, ref, revision, snapshot }) {
       : null,
   };
   fs.writeFileSync(statePath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
+}
+
+function parseJsonFile(filesMap, name) {
+  return filesMap && filesMap[name] ? JSON.parse(filesMap[name].toString('utf-8')) : null;
+}
+
+/**
+ * 업로드 시와 같은 조건(마스킹·추가 경로)으로 로컬 커스텀 설정 파일을 비교용 Map으로 수집한다.
+ */
+function collectLocalCustomEntries(rootDir, cfg, autoScrub) {
+  const online = normalizeOnlineConfig(cfg.online);
+  return collectCustomConfigEntries(rootDir, {
+    autoScrub,
+    customConfigPaths: online.customConfigPaths,
+  }).entryData;
+}
+
+/**
+ * 원격 스냅샷과 로컬 상태의 차이를 계산한다(direction: push | pull).
+ */
+function buildCloudDiff({ resolvedRoot, cfg, localSnap, remote, direction, includeCustomFiles, autoScrub }) {
+  const remoteSnap = parseJsonFile(remote && remote.filesMap, 'memory-snapshot.json') || {};
+  const remoteShared = parseJsonFile(remote && remote.filesMap, 'config-shared.json');
+  let localCustom = null;
+  let remoteCustom = null;
+  if (includeCustomFiles) {
+    remoteCustom = readCustomConfigEntries(remote && remote.filesMap && remote.filesMap['custom-config.zip']);
+    localCustom = collectLocalCustomEntries(resolvedRoot, cfg, autoScrub);
+  }
+  const diff = computeCloudDiff({
+    localSnap,
+    remoteSnap,
+    localConfig: cfg,
+    remoteSharedConfig: remoteShared,
+    localCustomEntries: localCustom,
+    remoteCustomEntries: remoteCustom,
+    storageProvider: cfg.storage.provider,
+    autoScrub,
+  });
+  diff.direction = direction;
+  return { diff, remoteSnap, remoteShared, remoteCustom: remoteCustom || new Map() };
+}
+
+/**
+ * 공유 설정 변경(언어/Markdown 투영)이 생기면 meta.json과 미수정 규칙 블록을 config.json에 맞춘다.
+ */
+function syncRulesAfterConfigChange(resolvedRoot, prevCfg, nextCfg, lang) {
+  const prevLang = normalizeLanguage(prevCfg && prevCfg.language) || null;
+  const nextLang = normalizeLanguage(nextCfg && nextCfg.language) || prevLang || normalizeLanguage(lang) || 'en';
+  const languageChanged = Boolean(nextCfg && nextLang !== prevLang && normalizeLanguage(nextCfg.language));
+  const projectionChanged = Boolean(
+    nextCfg &&
+      Boolean(nextCfg.storage && nextCfg.storage.markdownProjection) !==
+        Boolean(prevCfg && prevCfg.storage && prevCfg.storage.markdownProjection)
+  );
+  if (!languageChanged && !projectionChanged) return { languageChanged, language: nextLang, rulesSync: null };
+  try {
+    const plan = planLanguageSync(resolvedRoot, { lang: nextLang, config: loadConfig(resolvedRoot) });
+    const applied = applyLanguageSync(resolvedRoot, plan);
+    return {
+      languageChanged,
+      language: nextLang,
+      rulesSync: {
+        lang: nextLang,
+        selfRepo: applied.selfRepo,
+        meta: applied.meta ? applied.meta.status : null,
+        updated: applied.rules ? applied.rules.updated : [],
+        preserved: applied.rules ? applied.rules.preserved : [],
+        governanceDoc: applied.rules && applied.rules.governanceDoc ? applied.rules.governanceDoc.status : null,
+      },
+    };
+  } catch (_) {
+    // Non-fatal: memory records are already merged; `acm update` re-syncs rules later.
+    return { languageChanged, language: nextLang, rulesSync: null };
+  }
 }
 
 function resolveProviderInstance(rootDir, config, options = {}) {
@@ -129,6 +350,16 @@ function resolveProviderInstance(rootDir, config, options = {}) {
       maxHistory: options.maxHistory,
     });
     return { providerName, projectId, provider, folderPath: path.resolve(String(folderPath)) };
+  }
+
+  if (providerName === GOOGLE_DRIVE) {
+    const session = createStoredGoogleDriveSession(options);
+    return {
+      providerName,
+      projectId,
+      provider: session.provider,
+      account: (online.googleDrive && online.googleDrive.account) || session.stored.account || null,
+    };
   }
 
   const provider = createOnlineProvider(providerName, options);
@@ -292,6 +523,33 @@ async function setupCloudSync(rootDir = process.cwd(), options = {}) {
     };
   }
 
+  if (providerName === GOOGLE_DRIVE) {
+    const authRes = await authorizeGoogleDrive({ ...options, lang, dryRun });
+    const account = authRes.account || null;
+    nextOnline.googleDrive = { account };
+    if (!dryRun) {
+      const saved = saveConfig(resolvedRoot, { ...cfg, online: nextOnline });
+      try {
+        syncRulesFromCurrentConfig(resolvedRoot, { silent: true, config: saved });
+      } catch (_) {}
+    }
+    const notice = authRes.wouldAuthorize
+      ? t('cloud.gdriveWouldAuthorize', {}, lang)
+      : t('cloud.gdriveLinked', { account: account || '-' }, lang);
+    return {
+      ok: true,
+      dryRun,
+      provider: GOOGLE_DRIVE,
+      projectId,
+      includeCustomConfig,
+      autoScrub,
+      account,
+      authReused: Boolean(authRes.reused),
+      wouldAuthorize: Boolean(authRes.wouldAuthorize),
+      notice,
+    };
+  }
+
   const customProvider = createOnlineProvider(providerName, options);
   if (typeof customProvider.testConnection === 'function' && !dryRun) {
     await customProvider.testConnection();
@@ -327,7 +585,7 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     };
   }
 
-  const { providerName, projectId, provider, folderPath } = resolveProviderInstance(resolvedRoot, cfg, {
+  const { providerName, projectId, provider, folderPath, account } = resolveProviderInstance(resolvedRoot, cfg, {
     ...options,
     lang,
   });
@@ -384,6 +642,7 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     repo: providerName === 'github-vault' ? online.githubVault.repo : null,
     branch: providerName === 'github-vault' ? online.githubVault.branch : null,
     folderPath: folderPath || null,
+    account: providerName === GOOGLE_DRIVE ? account || null : null,
     localRevision,
     remoteRevision,
     syncState,
@@ -431,6 +690,9 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
       : Boolean(online.includeCustomConfig);
   const autoScrub =
     options.autoScrub !== undefined ? Boolean(options.autoScrub) : online.autoScrub !== false;
+  // 선택 옵션은 원격을 읽기 전에 검증해 잘못된 입력으로 부분 적용되지 않게 한다.
+  normalizePrefer(options.prefer);
+  normalizeChoices(options.choices);
 
   const store = createMemoryStore(resolvedRoot, {
     config: cfg,
@@ -452,13 +714,32 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
       let outboundSnap = localSnap;
       let pulledCount = 0;
       let conflictsResolved = 0;
+      let diff = null;
+      let sides = new Map();
+      let recordChoicesApplied = 0;
+      let configAdopt = null;
+      let filePlan = { skipPaths: [], overrides: new Map(), writeLocal: [] };
+      let remoteCustom = new Map();
 
       if (remote && !force && remote.filesMap['memory-snapshot.json']) {
-        const remoteSnap = JSON.parse(remote.filesMap['memory-snapshot.json'].toString('utf-8'));
-        const merged = mergeSnapshots(localSnap, remoteSnap, {
+        const built = buildCloudDiff({
+          resolvedRoot,
+          cfg,
+          localSnap,
+          remote,
+          direction: 'push',
+          includeCustomFiles: includeCustomConfig,
+          autoScrub,
+        });
+        diff = built.diff;
+        remoteCustom = built.remoteCustom;
+        sides = resolveChoiceSides(diff, { direction: 'push', prefer: options.prefer, choices: options.choices });
+
+        const merged = mergeSnapshots(localSnap, built.remoteSnap, {
           storageProvider: cfg.storage.provider,
           baselineSnapshot: mdState ? mdState.baselineSnapshot : null,
         });
+        recordChoicesApplied = applyRecordChoices(merged, diff, sides);
         pulledCount = merged.pulledCount;
         conflictsResolved = merged.conflictsResolved;
         outboundSnap = {
@@ -467,8 +748,10 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           patterns: merged.patterns,
           adrs: merged.adrs,
         };
+        configAdopt = applyConfigChoicesForPush(cfg, diff, sides);
+        filePlan = planFileChoices(diff, sides, 'push', remoteCustom);
 
-        if (!dryRun && (pulledCount > 0 || conflictsResolved > 0)) {
+        if (!dryRun && (pulledCount > 0 || conflictsResolved > 0 || recordChoicesApplied > 0)) {
           applyMergedToStore(resolvedRoot, store, merged, {
             strategy: 'merge',
             lang,
@@ -477,17 +760,26 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         }
       }
 
+      const uploadCfg = configAdopt ? configAdopt.config : cfg;
+      const choiceReport = {
+        records: recordChoicesApplied,
+        configAdopted: configAdopt ? configAdopt.adopted : [],
+        filesAdopted: filePlan.writeLocal,
+        remoteFilesKept: Array.from(filePlan.overrides.keys()).filter((p) => !filePlan.writeLocal.includes(p)),
+      };
+
       const nextRevision = (remote && remote.manifest ? Number(remote.manifest.revision) || 0 : 0) + 1;
       const payload = buildPushPayload({
         projectId,
         revision: nextRevision,
         storageProvider: cfg.storage.provider,
         snapshot: outboundSnap,
-        config: cfg,
+        config: uploadCfg,
         rootDir: resolvedRoot,
         includeCustomConfig,
         autoScrub,
         machineName: options.machineName || os.hostname(),
+        customOverrides: filePlan.overrides.size > 0 ? filePlan.overrides : null,
       });
 
       const pushedCount =
@@ -509,6 +801,8 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           redactedCount: payload.redactedCount,
           redactedTypes: payload.redactedTypes,
           customConfigReport: payload.customConfigReport,
+          diff,
+          choices: choiceReport,
         };
       }
 
@@ -540,6 +834,21 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           });
         }
 
+        // 업로드가 끝난 뒤 '원격 채택'을 고른 공유 설정·커스텀 파일을 로컬에도 반영해 양쪽을 일치시킨다.
+        let rulesSyncInfo = null;
+        if (configAdopt) {
+          saveConfig(resolvedRoot, configAdopt.config);
+          rulesSyncInfo = syncRulesAfterConfigChange(resolvedRoot, cfg, loadConfig(resolvedRoot), lang);
+        }
+        let filesRestore = null;
+        if (filePlan.writeLocal.length > 0 && remote && remote.filesMap['custom-config.zip']) {
+          const keep = new Set(filePlan.writeLocal);
+          filesRestore = restoreCustomConfigEntries(resolvedRoot, remote.filesMap['custom-config.zip'], {
+            applyRootRules: Boolean(options.applyRootRules),
+            skipPaths: Array.from(remoteCustom.keys()).filter((p) => !keep.has(p)),
+          });
+        }
+
         return {
           ok: true,
           dryRun: false,
@@ -547,6 +856,11 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           projectId,
           revision: nextRevision,
           ref: writeRes.ref,
+          diff: diff ? diff.summary : null,
+          choices: choiceReport,
+          skippedRootRules: filesRestore ? filesRestore.skippedRootRules : [],
+          languageChanged: Boolean(rulesSyncInfo && rulesSyncInfo.languageChanged),
+          rulesSync: rulesSyncInfo ? rulesSyncInfo.rulesSync : null,
           pushed: pushedCount,
           pulled: pulledCount,
           conflictsResolved,
@@ -623,6 +937,24 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
     let pulledCount = 0;
     let conflictsResolved = 0;
 
+    const hasCustomZip = Boolean(remote.filesMap['custom-config.zip']) && options.skipCustomConfig !== true;
+    const online = normalizeOnlineConfig(cfg.online);
+    const { diff } = buildCloudDiff({
+      resolvedRoot,
+      cfg,
+      localSnap,
+      remote,
+      direction: 'pull',
+      includeCustomFiles: hasCustomZip,
+      autoScrub: online.autoScrub !== false,
+    });
+    // replace는 원격 전체 채택이 명시된 전략이므로 선택을 적용하지 않는다(차이는 보고만 한다).
+    const sides =
+      strategy === 'merge'
+        ? resolveChoiceSides(diff, { direction: 'pull', prefer: options.prefer, choices: options.choices })
+        : new Map();
+    let recordChoicesApplied = 0;
+
     if (strategy === 'replace') {
       finalRecords = {
         tasks: Array.isArray(remoteSnap.tasks) ? remoteSnap.tasks : [],
@@ -637,12 +969,13 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
         storageProvider: cfg.storage.provider,
         baselineSnapshot: mdState ? mdState.baselineSnapshot : null,
       });
+      recordChoicesApplied = applyRecordChoices(merged, diff, sides);
       finalRecords = merged;
       pulledCount = merged.pulledCount;
       conflictsResolved = merged.conflictsResolved;
     }
 
-    const hasCustomZip = Boolean(remote.filesMap['custom-config.zip']) && options.skipCustomConfig !== true;
+    const filePlan = planFileChoices(diff, sides, 'pull');
 
     if (dryRun) {
       return {
@@ -657,6 +990,12 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
         pulled: pulledCount,
         conflictsResolved,
         hasCustomConfig: hasCustomZip,
+        diff,
+        choices: {
+          records: recordChoicesApplied,
+          configKeptLocal: diff.config.filter((item) => sides.get(item.key) === 'local').map((item) => item.path),
+          filesKeptLocal: filePlan.skipPaths,
+        },
       };
     }
 
@@ -668,6 +1007,7 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
     if (mergedCfg && !mergedCfg.online.projectId) {
       mergedCfg.online.projectId = projectId;
     }
+    const configKeptLocal = applyConfigChoicesForPull(mergedCfg, cfg, diff, sides);
     const prevLang = normalizeLanguage(cfg.language) || null;
     const storedLang =
       (mergedCfg && normalizeLanguage(mergedCfg.language)) || prevLang || normalizeLanguage(lang) || 'en';
@@ -675,10 +1015,9 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
     applyMergedToStore(resolvedRoot, store, finalRecords, {
       strategy,
       lang: storedLang,
-      markdownProjection:
-        remoteSharedConfig && remoteSharedConfig.storage
-          ? Boolean(remoteSharedConfig.storage.markdownProjection)
-          : cfg.storage.markdownProjection !== false,
+      markdownProjection: mergedCfg
+        ? Boolean(mergedCfg.storage && mergedCfg.storage.markdownProjection)
+        : cfg.storage.markdownProjection !== false,
     });
 
     if (mergedCfg) {
@@ -690,35 +1029,15 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
       customConfigReport = restoreCustomConfigEntries(
         resolvedRoot,
         remote.filesMap['custom-config.zip'],
-        { applyRootRules: Boolean(options.applyRootRules) }
+        { applyRootRules: Boolean(options.applyRootRules), skipPaths: filePlan.skipPaths }
       );
     }
 
     // A pulled language/projection change must leave meta.json and the canonical (unmodified) rule
     // blocks consistent with config.json. Runs after custom-config restore so restored files are covered.
-    const languageChanged = Boolean(mergedCfg && storedLang !== prevLang && normalizeLanguage(mergedCfg.language));
-    const projectionChanged = Boolean(
-      mergedCfg &&
-        Boolean(mergedCfg.storage && mergedCfg.storage.markdownProjection) !==
-          Boolean(cfg.storage && cfg.storage.markdownProjection)
-    );
-    let rulesSync = null;
-    if (languageChanged || projectionChanged) {
-      try {
-        const plan = planLanguageSync(resolvedRoot, { lang: storedLang, config: loadConfig(resolvedRoot) });
-        const applied = applyLanguageSync(resolvedRoot, plan);
-        rulesSync = {
-          lang: storedLang,
-          selfRepo: applied.selfRepo,
-          meta: applied.meta ? applied.meta.status : null,
-          updated: applied.rules ? applied.rules.updated : [],
-          preserved: applied.rules ? applied.rules.preserved : [],
-          governanceDoc: applied.rules && applied.rules.governanceDoc ? applied.rules.governanceDoc.status : null,
-        };
-      } catch (_) {
-        // Non-fatal: memory records are already merged; `acm update` re-syncs rules later.
-      }
-    }
+    const { languageChanged, rulesSync } = mergedCfg
+      ? syncRulesAfterConfigChange(resolvedRoot, cfg, mergedCfg, lang)
+      : { languageChanged: false, rulesSync: null };
 
     if (typeof store.recordSyncLog === 'function') {
       store.recordSyncLog({
@@ -757,10 +1076,81 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
       languageChanged,
       language: storedLang,
       rulesSync,
+      diff: diff.summary,
+      choices: {
+        records: recordChoicesApplied,
+        configKeptLocal,
+        filesKeptLocal: customConfigReport ? customConfigReport.keptLocalFiles : [],
+      },
     };
   } finally {
     store.close();
   }
+}
+
+/**
+ * push/pull 전에 로컬과 원격의 차이를 계산한다. 아무것도 변경하지 않는다.
+ * direction(push|pull)에 따라 선택 대상 항목과 기본 쪽(push=로컬, pull=원격)이 정해진다.
+ */
+async function diffCloudSync(rootDir = process.cwd(), options = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const cfg = loadConfig(resolvedRoot);
+  const lang = options.lang || cfg.language || 'en';
+  const direction = String(options.direction || 'push').trim().toLowerCase();
+  if (direction !== 'push' && direction !== 'pull') {
+    const err = new Error(t('cloud.invalidDirection', { direction }, lang));
+    err.code = 'INVALID_DIRECTION';
+    throw err;
+  }
+  const { providerName, projectId, provider } = resolveProviderInstance(resolvedRoot, cfg, { ...options, lang });
+  const online = normalizeOnlineConfig(cfg.online);
+
+  const remote = await provider.readProject(projectId);
+  if (remote) verifyPayloadChecksums(remote.manifest, remote.filesMap);
+
+  const store = createMemoryStore(resolvedRoot, { config: cfg, skipProjection: true, lang });
+  let localSnap;
+  let lastOnlineSync = null;
+  try {
+    localSnap = store.exportSnapshot({ includeDeleted: true });
+    if (typeof store.getLastOnlineSync === 'function') lastOnlineSync = store.getLastOnlineSync();
+  } finally {
+    store.close();
+  }
+
+  const includeCustomConfig =
+    options.includeCustomConfig !== undefined ? Boolean(options.includeCustomConfig) : Boolean(online.includeCustomConfig);
+  const includeCustomFiles =
+    direction === 'push'
+      ? includeCustomConfig
+      : Boolean(remote && remote.filesMap['custom-config.zip']) && options.skipCustomConfig !== true;
+  const autoScrub =
+    options.autoScrub !== undefined ? Boolean(options.autoScrub) : online.autoScrub !== false;
+
+  const { diff } = buildCloudDiff({
+    resolvedRoot,
+    cfg,
+    localSnap,
+    remote,
+    direction,
+    includeCustomFiles: Boolean(remote) && includeCustomFiles,
+    autoScrub,
+  });
+
+  return {
+    ok: true,
+    provider: providerName,
+    projectId,
+    branch: providerName === 'github-vault' ? online.githubVault.branch : null,
+    direction,
+    remoteExists: Boolean(remote),
+    remoteRevision: remote && remote.manifest ? Number(remote.manifest.revision) || 0 : 0,
+    remoteUpdatedAt: remote && remote.manifest ? remote.manifest.updatedAt || null : null,
+    remoteMachine: remote && remote.manifest ? remote.manifest.machineName || null : null,
+    localRevision: lastOnlineSync && Number.isFinite(lastOnlineSync.revision) ? lastOnlineSync.revision : 0,
+    diff,
+    choiceItems: remote ? listChoiceItems(diff, direction) : [],
+  };
 }
 
 function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
@@ -778,6 +1168,7 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
         provider: null,
         githubVault: { repo: null, branch: 'main' },
         localFolder: { path: null },
+        googleDrive: { account: null },
       },
     });
     try {
@@ -800,7 +1191,345 @@ function logoutCloudSync(provider = null, options = {}) {
   return clearProviderCredentials(provider, options);
 }
 
+// ----------------------------------------------------------------------
+// github-vault 브랜치(프로필) 관리
+// ----------------------------------------------------------------------
+
+/**
+ * 브랜치 명령 공통 컨텍스트. github-vault로 설정된 워크스페이스에서만 동작한다.
+ * options.branch는 브랜치 명령의 "대상"이므로 Provider 구성(현재 브랜치)에는 전달하지 않는다.
+ */
+function resolveVaultBranchContext(rootDir, options = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const cfg = loadConfig(resolvedRoot);
+  const lang = options.lang || cfg.language || 'en';
+  const online = normalizeOnlineConfig(cfg.online);
+  if (!online.provider) {
+    const err = new Error(t('cloud.notConfigured', {}, lang));
+    err.code = 'CLOUD_NOT_CONFIGURED';
+    throw err;
+  }
+  if (online.provider !== 'github-vault') {
+    const err = new Error(t('cloud.branchUnsupported', { provider: online.provider }, lang));
+    err.code = 'BRANCH_UNSUPPORTED_PROVIDER';
+    throw err;
+  }
+  const { branch: _target, ...providerOpts } = options;
+  const ctx = resolveProviderInstance(resolvedRoot, cfg, { ...providerOpts, lang });
+  return {
+    ...ctx,
+    resolvedRoot,
+    cfg,
+    lang,
+    online,
+    currentBranch: online.githubVault.branch || 'main',
+    repo: online.githubVault.repo,
+  };
+}
+
+function requireBranchName(name, lang) {
+  const value = name === undefined || name === null ? '' : String(name).trim();
+  if (!value) {
+    const err = new Error(t('cloud.branchNameRequired', {}, lang));
+    err.code = 'BRANCH_NAME_REQUIRED';
+    throw err;
+  }
+  if (!isValidBranchName(value)) {
+    const err = new Error(t('cloud.branchInvalidName', { branch: value }, lang));
+    err.code = 'INVALID_BRANCH_NAME';
+    err.branch = value;
+    throw err;
+  }
+  return value;
+}
+
+// 프로필 브랜치 이름: `<projectId>--<6자 Crockford 코드>`. 사용자가 입력하지 않고 자동 발급한다.
+// 파생 projectId는 '-'를 연속으로 쓰지 않으므로 '--'가 구분자로 확실하고, 코드 부분이 정확히
+// 6자 Crockford 형식일 때만 해당 프로젝트 프로필로 본다(다른 프로젝트 프로필과 섞이지 않음).
+const PROFILE_SEPARATOR = '--';
+const PROFILE_CODE_RE = new RegExp(`^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{${SHORT_ID_LENGTH - 1}}$`);
+const PROFILE_NAME_MAX_ATTEMPTS = 5;
+
+function profileBranchPrefix(projectId) {
+  return `${projectId}${PROFILE_SEPARATOR}`;
+}
+
+function isProjectProfileBranch(name, projectId) {
+  const value = String(name || '');
+  const prefix = profileBranchPrefix(projectId);
+  return value.startsWith(prefix) && PROFILE_CODE_RE.test(value.slice(prefix.length));
+}
+
+function generateProfileBranchName(projectId) {
+  return `${profileBranchPrefix(projectId)}${generateShortToken(SHORT_ID_LENGTH)}`;
+}
+
+/**
+ * 원격에 없는 새 프로필 이름을 발급한다. 드물게 겹치면 다시 뽑는다.
+ */
+async function issueProfileBranchName(ctx) {
+  for (let i = 0; i < PROFILE_NAME_MAX_ATTEMPTS; i++) {
+    const candidate = generateProfileBranchName(ctx.projectId);
+    if (isValidBranchName(candidate) && !(await ctx.provider.getBranchRef(candidate))) {
+      return candidate;
+    }
+  }
+  const err = new Error(t('cloud.branchNameIssueFailed', { projectId: ctx.projectId }, ctx.lang));
+  err.code = 'BRANCH_NAME_ISSUE_FAILED';
+  throw err;
+}
+
+/**
+ * 프로필 이름은 자동 발급만 허용한다. 생성 명령에 이름이 넘어오면 거부한다.
+ */
+function rejectManualProfileName(name, lang) {
+  const value = name === undefined || name === null ? '' : String(name).trim();
+  if (value) {
+    const err = new Error(t('cloud.branchNameAutoOnly', { branch: value }, lang));
+    err.code = 'BRANCH_NAME_AUTO_ONLY';
+    err.branch = value;
+    throw err;
+  }
+}
+
+/**
+ * 기본적으로 기본 브랜치·현재 브랜치·현재 프로젝트 프로필만 보여준다. options.all이면 전체.
+ */
+async function listCloudBranches(rootDir = process.cwd(), options = {}) {
+  const ctx = resolveVaultBranchContext(rootDir, options);
+  const showAll = Boolean(options.all);
+  const res = await ctx.provider.listBranches({
+    projectId: ctx.projectId,
+    filter: showAll
+      ? null
+      : (b) => b.isDefault || b.current || isProjectProfileBranch(b.name, ctx.projectId),
+  });
+  for (const b of res.branches) {
+    b.profile = isProjectProfileBranch(b.name, ctx.projectId);
+  }
+  const totalCount = typeof res.totalCount === 'number' ? res.totalCount : res.branches.length;
+  return {
+    ok: true,
+    provider: ctx.providerName,
+    repo: res.repo,
+    projectId: ctx.projectId,
+    profilePrefix: profileBranchPrefix(ctx.projectId),
+    currentBranch: ctx.currentBranch,
+    defaultBranch: res.defaultBranch,
+    all: showAll,
+    count: res.branches.length,
+    totalCount,
+    hiddenCount: totalCount - res.branches.length,
+    branches: res.branches,
+  };
+}
+
+/**
+ * 로컬 설정의 대상 브랜치(online.githubVault.branch)만 교체한다.
+ */
+function saveVaultBranch(resolvedRoot, branch) {
+  const cfg = loadConfig(resolvedRoot);
+  const online = normalizeOnlineConfig(cfg.online);
+  saveConfig(resolvedRoot, {
+    ...cfg,
+    online: { ...online, githubVault: { ...online.githubVault, branch } },
+  });
+}
+
+/**
+ * 브랜치를 프로필처럼 전환한다: 대상 브랜치에 현재 프로젝트 슬롯이 있으면 사전 백업 후 로컬을
+ * 그 내용으로 교체(pull --strategy=replace)하고, 성공한 뒤에 설정의 대상 브랜치를 바꾼다.
+ * 슬롯이 없으면 로컬 데이터는 그대로 두고 대상 브랜치만 바꾼다(다음 push가 슬롯을 만든다).
+ * options.create이면 이름 없이 새 프로필(`<projectId>--<코드>`)을 발급·생성한 뒤 전환한다.
+ * 이름을 지정한 전환은 이미 있는 브랜치만 대상으로 한다.
+ */
+async function switchCloudBranch(rootDir = process.cwd(), options = {}) {
+  const ctx = resolveVaultBranchContext(rootDir, options);
+  const dryRun = Boolean(options.dryRun);
+  if (options.create) {
+    rejectManualProfileName(options.branch, ctx.lang);
+    if (options.from !== undefined && options.from !== null && options.from !== '') {
+      requireBranchName(options.from, ctx.lang);
+    }
+  }
+  const target = options.create ? await issueProfileBranchName(ctx) : requireBranchName(options.branch, ctx.lang);
+
+  if (target === ctx.currentBranch) {
+    return {
+      ok: true,
+      dryRun,
+      provider: ctx.providerName,
+      repo: ctx.repo,
+      projectId: ctx.projectId,
+      previousBranch: ctx.currentBranch,
+      branch: target,
+      changed: false,
+      alreadyCurrent: true,
+    };
+  }
+
+  let created = null;
+  const ref = await ctx.provider.getBranchRef(target);
+  if (!ref) {
+    if (!options.create) {
+      const err = new Error(t('cloud.branchNotFound', { branch: target, repo: ctx.repo || '' }, ctx.lang));
+      err.code = 'BRANCH_NOT_FOUND';
+      err.branch = target;
+      throw err;
+    }
+    created = await ctx.provider.createBranch(target, {
+      from: options.from || null,
+      empty: Boolean(options.empty),
+      dryRun,
+    });
+  } else if (options.create) {
+    // 발급 직후 다른 PC가 같은 이름을 만든 극히 드문 경우: 덮어쓰지 않고 중단한다.
+    const err = new Error(t('cloud.branchExists', { branch: target }, ctx.lang));
+    err.code = 'BRANCH_EXISTS';
+    err.branch = target;
+    throw err;
+  }
+
+  // 빈(empty) 브랜치로 새로 만들면 슬롯이 없으므로 Pull을 건너뛴다. dry-run으로 복제 생성 예정이면
+  // 아직 브랜치가 없으므로 복제 원본 브랜치 기준으로 교체 결과를 미리 보여준다.
+  const skipPull = Boolean(created && created.empty);
+  const pullBranch = created && created.wouldCreate ? created.from : target;
+  let pullRes = null;
+  if (!skipPull) {
+    pullRes = await pullCloudSync(ctx.resolvedRoot, {
+      ...options,
+      branch: pullBranch,
+      strategy: 'replace',
+      dryRun,
+      lang: ctx.lang,
+    });
+  }
+
+  if (!dryRun) {
+    saveVaultBranch(ctx.resolvedRoot, target);
+  }
+
+  const replaced = Boolean(pullRes && !pullRes.empty);
+  return {
+    ok: true,
+    dryRun,
+    provider: ctx.providerName,
+    repo: ctx.repo,
+    projectId: ctx.projectId,
+    previousBranch: ctx.currentBranch,
+    branch: target,
+    changed: true,
+    created: Boolean(created && created.created),
+    wouldCreate: Boolean(created && created.wouldCreate),
+    createdFrom: created ? created.from : null,
+    replaced,
+    localKept: !replaced,
+    revision: pullRes ? pullRes.revision : 0,
+    pulled: pullRes ? pullRes.pulled : 0,
+    backupPath: pullRes ? pullRes.backupPath || null : null,
+  };
+}
+
+/**
+ * 새 프로필 브랜치를 만든다. 이름은 받지 않고 `<projectId>--<코드>`로 자동 발급한다.
+ */
+async function createCloudBranch(rootDir = process.cwd(), options = {}) {
+  const ctx = resolveVaultBranchContext(rootDir, options);
+  rejectManualProfileName(options.branch, ctx.lang);
+  const dryRun = Boolean(options.dryRun);
+  if (options.from !== undefined && options.from !== null && options.from !== '') {
+    requireBranchName(options.from, ctx.lang);
+  }
+
+  const target = await issueProfileBranchName(ctx);
+  const created = await ctx.provider.createBranch(target, {
+    from: options.from || ctx.currentBranch,
+    empty: Boolean(options.empty),
+    dryRun,
+  });
+
+  const result = {
+    ok: true,
+    dryRun,
+    provider: ctx.providerName,
+    repo: ctx.repo,
+    projectId: ctx.projectId,
+    branch: target,
+    from: created.from,
+    empty: created.empty,
+    sha: created.sha || null,
+    created: created.created,
+    wouldCreate: created.wouldCreate,
+    switched: null,
+  };
+
+  if (options.switchTo) {
+    if (dryRun) {
+      result.switched = { dryRun: true, branch: target, wouldSwitch: true };
+    } else {
+      result.switched = await switchCloudBranch(ctx.resolvedRoot, {
+        ...options,
+        branch: target,
+        create: false,
+      });
+    }
+  }
+  return result;
+}
+
+async function resetCloudBranch(rootDir = process.cwd(), options = {}) {
+  const ctx = resolveVaultBranchContext(rootDir, options);
+  const target =
+    options.branch === undefined || options.branch === null || options.branch === ''
+      ? ctx.currentBranch
+      : requireBranchName(options.branch, ctx.lang);
+  const scope = options.all ? 'all' : 'project';
+  const res = await ctx.provider.resetBranch(target, {
+    scope,
+    projectId: ctx.projectId,
+    dryRun: Boolean(options.dryRun),
+  });
+  return {
+    ok: true,
+    dryRun: Boolean(options.dryRun),
+    provider: ctx.providerName,
+    repo: ctx.repo,
+    projectId: ctx.projectId,
+    currentBranch: ctx.currentBranch,
+    isCurrent: target === ctx.currentBranch,
+    ...res,
+  };
+}
+
+async function deleteCloudBranch(rootDir = process.cwd(), options = {}) {
+  const ctx = resolveVaultBranchContext(rootDir, options);
+  const target = requireBranchName(options.branch, ctx.lang);
+  if (target === ctx.currentBranch) {
+    const err = new Error(t('cloud.branchDeleteCurrent', { branch: target }, ctx.lang));
+    err.code = 'BRANCH_IS_CURRENT';
+    err.branch = target;
+    throw err;
+  }
+  const res = await ctx.provider.deleteBranch(target, { dryRun: Boolean(options.dryRun) });
+  return {
+    ok: true,
+    dryRun: Boolean(options.dryRun),
+    provider: ctx.providerName,
+    repo: ctx.repo,
+    projectId: ctx.projectId,
+    ...res,
+  };
+}
+
 module.exports = {
+  diffCloudSync,
+  listCloudBranches,
+  createCloudBranch,
+  switchCloudBranch,
+  resetCloudBranch,
+  deleteCloudBranch,
+  isProjectProfileBranch,
+  generateProfileBranchName,
   setupCloudSync,
   getCloudStatus,
   listCloudProjects,
@@ -808,4 +1537,5 @@ module.exports = {
   pullCloudSync,
   unlinkCloudSync,
   logoutCloudSync,
+  authorizeGoogleDrive,
 };
