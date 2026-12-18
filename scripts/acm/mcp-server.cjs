@@ -35,6 +35,14 @@ const {
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
+  buildTransitionHints,
+  formatRelatedLines,
+  formatCandidateLines,
+  formatHealthLines,
+  serializeHints,
+  summarizeKnowledgeHealth,
+} = require('./knowledge-advisor.cjs');
+const {
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -55,6 +63,12 @@ const {
   listCloudProjects,
   pushCloudSync,
   pullCloudSync,
+  diffCloudSync,
+  listCloudBranches,
+  createCloudBranch,
+  switchCloudBranch,
+  resetCloudBranch,
+  deleteCloudBranch,
 } = require('./cloud/cloud-sync.cjs');
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -86,7 +100,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -174,7 +188,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation).',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -630,14 +644,82 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records by latest edit, config/files push=local, pull=remote). github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'list', 'push', 'pull'],
-          description: 'Cloud sync operation (default: status).',
+          enum: [
+            'status',
+            'list',
+            'diff',
+            'push',
+            'pull',
+            'branch_list',
+            'branch_create',
+            'branch_switch',
+            'branch_reset',
+            'branch_delete',
+          ],
+          description: 'Cloud sync operation (default: status). branch_* actions are github-vault only.',
+        },
+        direction: {
+          type: 'string',
+          enum: ['push', 'pull'],
+          description: 'diff: comparison direction that sets the recommended side of each item (default: push).',
+        },
+        prefer: {
+          type: 'string',
+          enum: ['newer', 'local', 'remote'],
+          description:
+            'push/pull(merge): side for differing items not listed in choices. newer (default) = latest edit wins for records, config/files follow the direction (push=local, pull=remote).',
+        },
+        choices: {
+          type: 'object',
+          additionalProperties: { type: 'string', enum: ['local', 'remote'] },
+          description:
+            'push/pull(merge): per-item side keyed by the diff item key (e.g. "task:TSK-ABC123", "TSK-ABC123", "config:language", "file:.agents/rules/a.md").',
+        },
+        branch: {
+          type: 'string',
+          description:
+            'Existing target vault branch for branch_switch / branch_delete (required) and branch_reset (default: current branch). Take names from branch_list. Must be omitted for branch_create and branch_switch with createIfMissing: profile names are issued automatically as <projectId>--<6-char code>.',
+        },
+        allBranches: {
+          type: 'boolean',
+          description:
+            'branch_list: include every vault branch (default false lists only the default/current branches and this project\'s profiles).',
+        },
+        fromBranch: {
+          type: 'string',
+          description: 'branch_create / branch_switch(createIfMissing): copy from this branch (default: current branch).',
+        },
+        emptyBranch: {
+          type: 'boolean',
+          description: 'branch_create / branch_switch(createIfMissing): start from an empty initial commit instead of copying.',
+        },
+        createIfMissing: {
+          type: 'boolean',
+          description: 'branch_switch: issue and create a new profile branch (omit branch), then switch to it.',
+        },
+        switchAfterCreate: {
+          type: 'boolean',
+          description: 'branch_create: switch to the new branch right after creating it (requires confirm).',
+        },
+        resetAll: {
+          type: 'boolean',
+          description:
+            'branch_reset: force-reset the whole branch to an empty initial commit (removes every project and branch history). Default false removes only the current project slot.',
+        },
+        confirm: {
+          type: 'boolean',
+          description:
+            'Required true for branch_switch, branch_reset, branch_delete, and branch_create with switchAfterCreate (unless dryRun). Set only after explicit user approval.',
+        },
+        noBackup: {
+          type: 'boolean',
+          description: 'branch_switch: skip the pre-pull backup before replacing local memory.',
         },
         strategy: {
           type: 'string',
@@ -668,6 +750,55 @@ const TOOLS = [
 ];
 
 const TOOLS_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
+
+/**
+ * acm_cloud_sync branch_* 액션 처리. 데이터를 바꾸는 작업은 confirm: true(또는 dryRun)를 요구한다.
+ */
+function runCloudBranchTool(action, args, rootDir, lang) {
+  const dryRun = Boolean(args.dryRun);
+  const needsConfirm =
+    action === 'branch_switch' ||
+    action === 'branch_reset' ||
+    action === 'branch_delete' ||
+    (action === 'branch_create' && Boolean(args.switchAfterCreate));
+  if (needsConfirm && !dryRun && args.confirm !== true) {
+    const err = new Error(
+      `acm_cloud_sync ${action} changes remote or local data. Ask the user for explicit approval, then retry with confirm: true (or use dryRun: true to preview).`
+    );
+    err.code = 'CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  const base = { lang, dryRun };
+  if (action === 'branch_list') {
+    return listCloudBranches(rootDir, { lang, all: Boolean(args.allBranches) });
+  }
+  if (action === 'branch_create') {
+    return createCloudBranch(rootDir, {
+      ...base,
+      branch: args.branch,
+      from: args.fromBranch,
+      empty: Boolean(args.emptyBranch),
+      switchTo: Boolean(args.switchAfterCreate),
+      noBackup: Boolean(args.noBackup),
+      applyRootRules: Boolean(args.applyRootRules),
+    });
+  }
+  if (action === 'branch_switch') {
+    return switchCloudBranch(rootDir, {
+      ...base,
+      branch: args.branch,
+      create: Boolean(args.createIfMissing),
+      from: args.fromBranch,
+      empty: Boolean(args.emptyBranch),
+      noBackup: Boolean(args.noBackup),
+      applyRootRules: Boolean(args.applyRootRules),
+    });
+  }
+  if (action === 'branch_reset') {
+    return resetCloudBranch(rootDir, { ...base, branch: args.branch, all: Boolean(args.resetAll) });
+  }
+  return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+}
 
 function pickDefined(obj, keys) {
   const out = {};
@@ -829,6 +960,25 @@ function getPersistedWorkspaces() {
   return loadRegisteredWorkspaces().filter((r) => r && !isBlockedInternalWorkspaceDir(r));
 }
 
+/**
+ * 뷰어 프로젝트 선택상자 후보 목록을 만든다.
+ * IDE가 연 폴더(clientRoots)는 'ide' 그룹, 세션 최근 사용·레지스트리·서버 cwd는 'recent' 그룹으로 전달한다.
+ */
+function buildViewerWorkspaceList(ctx, activeRootDir, clientRoots) {
+  return listViewerWorkspaces(
+    activeRootDir,
+    [
+      ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+      ...getPersistedWorkspaces(),
+      ctx.rootDir,
+    ],
+    {
+      ideRoots: Array.isArray(clientRoots) ? clientRoots : [],
+      excludeUninitializedFallbackRoots: [ctx.rootDir],
+    }
+  );
+}
+
 function recordRecentWorkspace(ctx, dirPath, options = {}) {
   if (!ctx || !dirPath) return;
   const resolved = path.resolve(dirPath);
@@ -947,18 +1097,7 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
         lang,
       });
 
-  const workspaces = listViewerWorkspaces(
-    effectiveRootDir,
-    [
-      ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
-      ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-      ...getPersistedWorkspaces(),
-      ctx.rootDir,
-    ],
-    {
-      excludeUninitializedFallbackRoots: [ctx.rootDir],
-    }
-  );
+  const workspaces = buildViewerWorkspaceList(ctx, effectiveRootDir, ctx.clientRoots);
 
   const topLines = (listRes.items || [])
     .slice(0, 5)
@@ -1025,8 +1164,23 @@ function executeToolCall(name, rawArgs, ctx) {
 
   if (name === 'acm_cloud_sync') {
     const action = args.action || 'status';
-    if (!['status', 'list', 'push', 'pull'].includes(String(action))) {
-      throw new Error(`Invalid cloud action: "${action}". Expected status, list, push, or pull.`);
+    const CLOUD_ACTIONS = [
+      'status',
+      'list',
+      'diff',
+      'push',
+      'pull',
+      'branch_list',
+      'branch_create',
+      'branch_switch',
+      'branch_reset',
+      'branch_delete',
+    ];
+    if (!CLOUD_ACTIONS.includes(String(action))) {
+      throw new Error(`Invalid cloud action: "${action}". Expected ${CLOUD_ACTIONS.join(', ')}.`);
+    }
+    if (String(action).startsWith('branch_')) {
+      return runCloudBranchTool(action, args, effectiveRootDir, effectiveLang);
     }
     if (action === 'status') {
       return getCloudStatus(effectiveRootDir, { lang: effectiveLang });
@@ -1034,10 +1188,15 @@ function executeToolCall(name, rawArgs, ctx) {
     if (action === 'list') {
       return listCloudProjects(effectiveRootDir, { lang: effectiveLang });
     }
+    if (action === 'diff') {
+      return diffCloudSync(effectiveRootDir, { direction: args.direction || 'push', lang: effectiveLang });
+    }
     if (action === 'push') {
       return pushCloudSync(effectiveRootDir, {
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force),
+        prefer: args.prefer,
+        choices: args.choices,
         includeCustomConfig:
           args.includeCustomConfig !== undefined ? Boolean(args.includeCustomConfig) : undefined,
         lang: effectiveLang,
@@ -1049,6 +1208,8 @@ function executeToolCall(name, rawArgs, ctx) {
     }
     return pullCloudSync(effectiveRootDir, {
       strategy,
+      prefer: args.prefer,
+      choices: args.choices,
       dryRun: Boolean(args.dryRun),
       applyRootRules: Boolean(args.applyRootRules),
       lang: effectiveLang,
@@ -1078,18 +1239,7 @@ function executeToolCall(name, rawArgs, ctx) {
       const finishWorkspaces = (roots) => {
         const list = Array.isArray(roots) ? roots : [];
         const chosenRoot = resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, list, ctx);
-        const workspaces = listViewerWorkspaces(
-          chosenRoot,
-          [
-            ...list,
-            ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-            ...getPersistedWorkspaces(),
-            ctx.rootDir,
-          ],
-          {
-            excludeUninitializedFallbackRoots: [ctx.rootDir],
-          }
-        );
+        const workspaces = buildViewerWorkspaceList(ctx, chosenRoot, list);
         const activeEntry = workspaces.find((w) => w.active) || workspaces[0] || null;
         const activeRootDir = activeEntry ? activeEntry.path : '';
         const data = {
@@ -1128,18 +1278,7 @@ function executeToolCall(name, rawArgs, ctx) {
       });
       const targetLang = resolveLanguage(targetDir, ctx.explicitLang || null);
       const overview = getViewerOverview(targetDir, { lang: targetLang });
-      const workspaces = listViewerWorkspaces(
-        targetDir,
-        [
-          ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
-          ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-          ...getPersistedWorkspaces(),
-          ctx.rootDir,
-        ],
-        {
-          excludeUninitializedFallbackRoots: [ctx.rootDir],
-        }
-      );
+      const workspaces = buildViewerWorkspaceList(ctx, targetDir, ctx.clientRoots);
       const data = {
         ok: true,
         activeRootDir: targetDir,
@@ -1441,6 +1580,16 @@ function executeToolCall(name, rawArgs, ctx) {
             };
           }
         } catch (_) {}
+        // L2 지식 축적이 정체되었을 때만 경고와 회고 후보를 포함한다.
+        try {
+          const knowledgeHealth = summarizeKnowledgeHealth(store);
+          if (knowledgeHealth.stale) {
+            payload.knowledgeHealth = {
+              ...knowledgeHealth,
+              message: formatHealthLines(knowledgeHealth, effectiveTr).join('\n'),
+            };
+          }
+        } catch (_) {}
         const legacyCheck = detectLegacyHostInstallation(effectiveRootDir);
         if (legacyCheck.upgradeRecommended) {
           payload.legacyRuntime = {
@@ -1544,10 +1693,19 @@ function executeToolCall(name, rawArgs, ctx) {
           skipValidation: Boolean(args.skipValidation),
           lang: effectiveLang,
         });
-        return {
+        const result = {
           action: existing ? 'updated' : 'created',
           task,
         };
+        // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
+        const hints = buildTransitionHints(store, task, existing ? existing.status : null);
+        if (hints) {
+          const lines = hints.related
+            ? formatRelatedLines(hints.related, effectiveTr)
+            : formatCandidateLines(hints.candidates, effectiveTr);
+          result.knowledgeHints = { ...serializeHints(hints), message: lines.join('\n') };
+        }
+        return result;
       }
 
       case 'acm_task_complete': {

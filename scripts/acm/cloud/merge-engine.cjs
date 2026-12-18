@@ -327,6 +327,7 @@ function applyMergedToStore(rootDir, store, snapshot, options = {}) {
 
 module.exports = {
   alignRecordsForMarkdownCrossMode,
+  recordContentFingerprint,
   mergeSnapshots,
   applyMergedToStore,
 };

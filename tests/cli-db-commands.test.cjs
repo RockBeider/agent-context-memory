@@ -626,7 +626,7 @@ async function runTests() {
       assert.strictEqual(readJson(metaRel).language, 'en', 'meta.json language was not mirrored');
       assert.ok(readText('AGENTS.md').includes('# Agent Context Memory (ACM) Pointer'), 'AGENTS.md pointer not English');
       assert.ok(readText('AGENTS.md').includes('keep me'), 'host content outside the marker block was lost');
-      assert.ok(readText(govRel).includes('0. [Activation Guard]'), 'governance top block not English');
+      assert.ok(readText(govRel).includes('* [Conditional Spec]'), 'governance top block not English');
       assert.ok(
         readText(govRel).includes('# Agent Context Memory Governance Rules (Canonical Spec)') &&
           !readText(govRel).includes('정본'),
@@ -684,7 +684,7 @@ async function runTests() {
       const editedJson = JSON.parse((await acm(['config', 'set', 'language', 'en', '--json'])).stdout);
       assert.strictEqual(editedJson.plan.governance.body, 'preserve', 'edited lower body must be preserved');
       const afterEdited = splitGovernanceDoc(readText(govRel));
-      assert.ok(afterEdited.head.includes('0. [Activation Guard]'), 'top block should still switch');
+      assert.ok(afterEdited.head.includes('* [Conditional Spec]'), 'top block should still switch');
       assert.strictEqual(afterEdited.body, splitGovernanceDoc(editedGov).body, 'edited lower body was rewritten');
 
       // simulate a body ACM wrote itself (recorded fingerprint) -> provably unmodified -> swapped

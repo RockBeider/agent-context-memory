@@ -29,6 +29,7 @@ import {
   flattenVisibleTaskUids,
   fmt,
   fmtBytes,
+  isSameWorkspacePath,
   normalizeRecordSortKey,
   sortRecordsByTime,
 } from './utils.js';
@@ -39,6 +40,8 @@ const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
 const SORTABLE_TABS = ['tasks', 'patterns'];
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
+// 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
+const BANNER_AUTO_DISMISS_MS = 4000;
 const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
 
@@ -222,6 +225,8 @@ export function App({ initialConfig }) {
   const [patternScope, setPatternScope] = useState('project');
   const [searchScope, setSearchScope] = useState('project');
   const [query, setQuery] = useState('');
+  // 좁은 화면(사이드바)에서 헤더 2줄을 검색 입력으로 바꿔 보여주는지 여부. 넓은 화면은 검색창이 항상 보인다.
+  const [searchOpen, setSearchOpen] = useState(false);
   const [items, setItems] = useState([]);
   const [projectTasksCache, setProjectTasksCache] = useState([]);
   const [selectedDetail, setSelectedDetail] = useState(null);
@@ -229,6 +234,7 @@ export function App({ initialConfig }) {
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
+  const [bannerHovered, setBannerHovered] = useState(false);
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -261,7 +267,12 @@ export function App({ initialConfig }) {
     errorMsg: '',
   });
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [hostCapabilities, setHostCapabilities] = useState({ message: false, openFile: false, openLinks: false });
+  const [hostCapabilities, setHostCapabilities] = useState({
+    message: false,
+    openFile: false,
+    openLinks: false,
+    agentSessions: [],
+  });
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -358,6 +369,8 @@ export function App({ initialConfig }) {
     Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
+  /** 호스트 명령(acm/command) 처리기. 렌더마다 최신 상태를 참조하도록 갱신된다. */
+  const hostCommandRef = useRef(null);
   const effectiveConfig = useMemo(
     () => ({ ...config, readOnly: effectiveReadOnly }),
     [config, effectiveReadOnly]
@@ -407,9 +420,13 @@ export function App({ initialConfig }) {
             message: false,
             openFile: Boolean(caps && caps.openFile),
             openLinks: Boolean(caps && caps.openLinks),
+            agentSessions: caps && Array.isArray(caps.agentSessions) ? caps.agentSessions : [],
           });
         },
         onHostContext: applyHostContext,
+        onCommand(name) {
+          if (hostCommandRef.current) hostCommandRef.current(name);
+        },
         onDataChanged() {
           const ctrl = autoRefreshCtrlRef.current;
           if (ctrl && autoRefreshRef.current) {
@@ -428,6 +445,7 @@ export function App({ initialConfig }) {
           openFile: canMessage,
           // MCP Apps 호스트가 hostCapabilities.openLinks를 선언한 경우에만 ui/open-link를 사용한다.
           openLinks: Boolean(caps && caps.openLinks),
+          agentSessions: [],
         });
       },
       onHostContext: applyHostContext,
@@ -617,6 +635,21 @@ export function App({ initialConfig }) {
   useEffect(() => {
     writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
   }, [initialConfig.mode, tab, statusFilter, selectedUid]);
+
+  // 정보성 알림 배너는 일정 시간 후 자동으로 닫는다(오류 배너는 유지, 마우스를 올린 동안은 일시정지).
+  // setBanner는 매번 새 객체를 만들므로 새 알림이 뜰 때마다 타이머가 다시 시작된다.
+  useEffect(() => {
+    if (!banner.msg || banner.isErr || bannerHovered) return undefined;
+    const timer = setTimeout(() => {
+      setBanner({ msg: '', isErr: false, actionItem: null });
+    }, BANNER_AUTO_DISMISS_MS);
+    return () => clearTimeout(timer);
+  }, [banner, bannerHovered]);
+
+  // 마우스를 올린 채 배너가 닫히면 mouseleave가 발생하지 않으므로 hover 상태를 초기화한다.
+  useEffect(() => {
+    if (!banner.msg) setBannerHovered(false);
+  }, [banner.msg]);
 
   // 포커스·가시 상태·모달 닫힘 조건부 경량 폴링 자동 갱신
   useEffect(() => {
@@ -852,6 +885,25 @@ export function App({ initialConfig }) {
     [transport]
   );
 
+  // VS Code 뷰 제목줄 등 호스트 명령(acm/command) 처리. 열린 모달이 있으면 작성 중인 내용을 덮지 않고 포커스만 옮긴다.
+  hostCommandRef.current = (name) => {
+    if (name !== 'newTask' || effectiveReadOnlyRef.current) return;
+    const openModalCards =
+      typeof document !== 'undefined' ? document.querySelectorAll('.modal-backdrop .modal-card') : [];
+    if (hasBlockingModalRef.current || openModalCards.length > 0) {
+      const card = openModalCards[openModalCards.length - 1];
+      const focusable =
+        card &&
+        card.querySelector(
+          'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])'
+        );
+      if (focusable) focusable.focus();
+      return;
+    }
+    setMoreOpen(false);
+    openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
+  };
+
   const handleSelectTaskViewMode = useCallback(
     (nextMode) => {
       const norm = nextMode === 'flat' ? 'flat' : 'grouped';
@@ -1004,6 +1056,10 @@ export function App({ initialConfig }) {
           handleBackToList();
           return;
         }
+        if (searchOpen) {
+          setSearchOpen(false);
+          return;
+        }
         if (query) {
           setQuery('');
         }
@@ -1012,6 +1068,7 @@ export function App({ initialConfig }) {
 
       if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setSearchOpen(true);
         if (searchInputRef.current) {
           searchInputRef.current.focus();
           searchInputRef.current.select();
@@ -1023,6 +1080,7 @@ export function App({ initialConfig }) {
 
       if (e.key === '/') {
         e.preventDefault();
+        setSearchOpen(true);
         if (searchInputRef.current) {
           searchInputRef.current.focus();
         }
@@ -1058,6 +1116,7 @@ export function App({ initialConfig }) {
     moreOpen,
     mobileDetailOpen,
     query,
+    searchOpen,
     effectiveReadOnly,
     items,
     visibleNavUids,
@@ -1183,6 +1242,53 @@ export function App({ initialConfig }) {
       isErr: true,
       actionItem: null,
     });
+  }
+
+  /**
+   * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
+   * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
+   */
+  async function handleRunInAgentSession(task, agent) {
+    if (!task || !agent || dispatching || effectiveReadOnlyRef.current) return;
+    if (!hostBridge || typeof hostBridge.openAgentSession !== 'function') return;
+    setDispatching(true);
+    setBanner({ msg: '', isErr: false, actionItem: null });
+    const label = agent.label || agent.id;
+    try {
+      const prompt = buildTaskRunPrompt(task, activeLang);
+      let res;
+      try {
+        res = await hostBridge.openAgentSession(agent.id, prompt);
+      } catch (err) {
+        res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
+      }
+      if (res && res.ok) {
+        setBanner({
+          msg: fmt(
+            copy.agentSessionOpened ||
+              'Opened a new {agent} session with the prompt for {code}. Review it and send.',
+            { agent: label, code: task.code }
+          ),
+          isErr: false,
+          actionItem: null,
+        });
+        return;
+      }
+      const copied = await copyText(prompt);
+      setBanner({
+        msg: fmt(
+          copied
+            ? copy.agentSessionFailedCopied ||
+                'Could not open {agent}. Copied the prompt for {code} to the clipboard instead.'
+            : copy.agentSessionFailed || 'Could not open {agent} for {code}.',
+          { agent: label, code: task.code }
+        ),
+        isErr: true,
+        actionItem: null,
+      });
+    } finally {
+      setDispatching(false);
+    }
   }
 
   async function handleCopyRunPrompt(task) {
@@ -1423,7 +1529,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleSwitchWorkspace(nextRootDir) {
-    if (!nextRootDir || nextRootDir === rootDirRef.current) return;
+    if (!nextRootDir || isSameWorkspacePath(nextRootDir, rootDirRef.current)) return;
     syncEpochRef.current += 1;
     lastKnownSigRef.current = '';
     if (autoRefreshCtrlRef.current) {
@@ -1433,7 +1539,9 @@ export function App({ initialConfig }) {
     setRootDir(nextRootDir);
     setSelectedUid(null);
     setMobileDetailOpen(false);
-    setWorkspaces((prev) => prev.map((w) => ({ ...w, active: w.path === nextRootDir })));
+    setWorkspaces((prev) =>
+      prev.map((w) => ({ ...w, active: isSameWorkspacePath(w.path, nextRootDir) }))
+    );
     await refreshAll();
   }
 
@@ -1610,6 +1718,42 @@ export function App({ initialConfig }) {
             ? handleOpenInEditor
             : null
         }
+        searchOpen={searchOpen}
+        onOpenSearch={() => setSearchOpen(true)}
+        onCloseSearch={() => setSearchOpen(false)}
+        statusFilter={statusFilter}
+        sortKey={sortKey}
+        taskViewMode={taskViewMode}
+        patternScope={patternScope}
+        searchScope={searchScope}
+        onSelectFilter={(nextFilter) => {
+          setStatusFilter(nextFilter);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onSelectSortKey={handleSelectSortKey}
+        onSelectTaskViewMode={handleSelectTaskViewMode}
+        onSelectPatternScope={(nextScope) => {
+          setPatternScope(nextScope);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onSelectSearchScope={(nextScope) => {
+          setSearchScope(nextScope);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onClearPill={(pillId) => {
+          if (pillId === 'status') setStatusFilter('all');
+          else if (pillId === 'patternScope') setPatternScope('project');
+          else if (pillId === 'searchScope') setSearchScope('project');
+          else if (pillId === 'query') {
+            setQuery('');
+            setSearchOpen(false);
+          }
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
       />
 
       {(banner.msg || workspaceNotice) && (
@@ -1620,6 +1764,8 @@ export function App({ initialConfig }) {
               : ''
           }`}
           role="status"
+          onMouseEnter={() => setBannerHovered(true)}
+          onMouseLeave={() => setBannerHovered(false)}
         >
           <div class="status-banner-row">
             <span>{banner.msg || workspaceNotice}</span>
@@ -1756,34 +1902,14 @@ export function App({ initialConfig }) {
           sortKey={sortKey}
           displayGroups={displayGroups}
           collapsedGroups={collapsedGroups}
-          patternScope={patternScope}
-          searchScope={searchScope}
-          mode={config.mode}
           query={query}
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
-          onSelectFilter={(nextFilter) => {
-            setStatusFilter(nextFilter);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
-          onSelectTaskViewMode={handleSelectTaskViewMode}
-          onSelectSortKey={handleSelectSortKey}
           canCommitAllReady={canCommitReady}
           readyCount={readyTaskCount}
           onRequestCommitAll={() => openCommitModal('all')}
           onToggleGroup={handleToggleGroup}
-          onSelectPatternScope={(nextScope) => {
-            setPatternScope(nextScope);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
-          onSelectSearchScope={(nextScope) => {
-            setSearchScope(nextScope);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
         />
 
         <DetailPane
@@ -1812,6 +1938,12 @@ export function App({ initialConfig }) {
             !auxPaneUnsupported
           }
           copyText={copyText}
+          agentSessions={
+            hostFeatures.bridge && !hostFeatures.chatDispatch && bridgeReady && !effectiveReadOnly
+              ? hostCapabilities.agentSessions || []
+              : []
+          }
+          onRunInAgentSession={handleRunInAgentSession}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}

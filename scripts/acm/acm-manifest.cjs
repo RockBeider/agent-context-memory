@@ -19,7 +19,7 @@ const {
  * Resolves the ACM package version only when reading ACM's own package.json (never host package.json).
  */
 function resolveAcmVersion() {
-  const fallback = '0.7.0';
+  const fallback = '0.8.0';
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -64,6 +64,8 @@ const RUNTIME_RELATIVE_FILES = [
   'backup-git.cjs',
   'uninstall-template.cjs',
   'acm-db-cli.cjs',
+  'token-stats.cjs',
+  'knowledge-advisor.cjs',
   'mcp-server.cjs',
   'ide-plugin-sync.cjs',
   'cli-viewer.cjs',
@@ -85,6 +87,7 @@ const RUNTIME_RELATIVE_FILES = [
   'cloud/credentials.cjs',
   'cloud/project-identity.cjs',
   'cloud/merge-engine.cjs',
+  'cloud/diff-engine.cjs',
   'cloud/bundle-engine.cjs',
   'cloud/provider-registry.cjs',
   'cloud/google-client.cjs',
@@ -354,6 +357,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
   // en: lower body after the marker block
+  'f977e384102c5c7ad2267b1b303d122cd8511164a3693c2e4d9c801a72186da1', // 2026-12-18 (30d801b)
+  '94cb6bd4ad7adf0608cb138ddf9c64684018bef99d75fc3b8337074f88ff9e92', // 2026-12-15 (bd0108b)
+  'ac2dd76beecf09bb5a2a7abe04dc59fb5bcca8ddb03cd9742b20bada15eae431', // 2026-12-11 (716bdef)
   '8c13f2f6bb45f21187cbacd633778a3a9e38c4cd293e40e6ca26816138f0eefe', // 2026-12-10 (74d1b1f)
   'be779b53dfebc2d973fb2e79c534bae9863def36e09234ebbc731839adffdd2c', // 2026-12-10 (9fd5b91)
   '4b1ac3b253808b3aa9ea4ec56f096b5f116ff79eaf0e9ff26f5a869208e3b892', // 2026-12-09 (6dcbba0)
@@ -366,6 +372,9 @@ const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
   'b055a4d84d9316809649e4a324cffc033415f8877893a38d190790b2762ce97e', // 2026-11-26 (d4b7f29)
   'f05c2c7aeb0ab1610bc95fa2437f163ecb059e100cad72b5d2ad6a918141fb4f', // 2026-11-25 (d66abe0)
   // ko: lower body after the marker block
+  '0371c55bc99fecd3239f7ba407d19accbc440f6f13a09fdf8d4242fdaf041494', // 2026-12-18 (30d801b)
+  '57a9d08de4751708af890dfd7c508dc175ef36da0977e3c1dd2625428013c580', // 2026-12-15 (bd0108b)
+  '15a110ef87ef339677e0c172beeabf29d746232727c0dfb54db305091bcb6a34', // 2026-12-11 (716bdef)
   '67926aeec2b57e3ce9a463c700a3756293b8035cac1cbe93cccd4597dad315d5', // 2026-12-10 (74d1b1f)
   '557525be1bc93167c46e916ac4b1d9939f8dbe3860cf443fe9178671766071cf', // 2026-12-10 (9fd5b91)
   'a499a6c8b0a7f7bace3571757580b153afb5b95fcb35a163373b877aa12e820e', // 2026-12-09 (6dcbba0)

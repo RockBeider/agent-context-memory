@@ -373,14 +373,41 @@ function collectCustomConfigEntries(rootDir, options = {}) {
     }
   }
 
+  // 차이 비교에서 사용자가 고른 결과 반영: Buffer면 해당 내용으로 포함(원격 버전 채택), null이면 제외한다.
+  const overrides =
+    options.overrideEntries instanceof Map
+      ? options.overrideEntries
+      : new Map(Object.entries(options.overrideEntries || {}));
+  for (const [rawName, data] of overrides) {
+    const norm = normPosix(rawName);
+    if (!norm || isBuiltinAcmPath(norm) || isDeniedCustomPath(norm)) continue;
+    if (data === null || data === undefined) {
+      collected.delete(norm);
+      delete rootRulesMeta[norm];
+      continue;
+    }
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf-8');
+    collected.set(norm, { name: norm, isDirectory: false, data: buf, mtime: new Date(), mode: 0o644 });
+    if (PRESET_ROOT_RULE_FILES.includes(norm)) {
+      const sec = extractProjectExecutionRulesSection(buf.toString('utf-8'));
+      rootRulesMeta[norm] = {
+        gitTracked: isGitTrackedFile(resolvedRoot, norm),
+        hasExecutionRulesHeading: sec.hasHeading,
+        customSection: sec.body,
+      };
+    }
+  }
+
   const entries = Array.from(collected.values()).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0
   );
+  const entryData = new Map(entries.map((e) => [e.name, e.data]));
 
   if (entries.length === 0) {
     return {
       zipBuffer: null,
       includedFiles: [],
+      entryData,
       skippedFiles,
       redactedCount,
       redactedTypes: Array.from(redactedTypes),
@@ -402,6 +429,7 @@ function collectCustomConfigEntries(rootDir, options = {}) {
   return {
     zipBuffer: createZipBuffer(entriesWithMeta),
     includedFiles: entries.map((e) => e.name),
+    entryData,
     skippedFiles,
     redactedCount,
     redactedTypes: Array.from(redactedTypes),
@@ -414,6 +442,8 @@ function collectCustomConfigEntries(rootDir, options = {}) {
 function restoreCustomConfigEntries(rootDir, zipBuffer, options = {}) {
   const resolvedRoot = path.resolve(rootDir || process.cwd());
   const applyRootRules = Boolean(options.applyRootRules);
+  // 차이 비교에서 로컬 버전 유지를 고른 파일은 복원하지 않는다.
+  const skipPaths = new Set(Array.from(options.skipPaths || []).map((p) => normPosix(p)));
   const entries = readZipEntries(zipBuffer, CUSTOM_CONFIG_EXTRACT_LIMITS);
 
   let rootRulesMeta = {};
@@ -464,8 +494,13 @@ function restoreCustomConfigEntries(rootDir, zipBuffer, options = {}) {
   const restoredFiles = [];
   const mergedRootRules = [];
   const skippedRootRules = [];
+  const keptLocalFiles = [];
 
   for (const op of fileOps) {
+    if (skipPaths.has(op.rel)) {
+      keptLocalFiles.push(op.rel);
+      continue;
+    }
     const isPresetRootRule = PRESET_ROOT_RULE_FILES.includes(op.rel);
     if (!isPresetRootRule) {
       fs.mkdirSync(path.dirname(op.destFull), { recursive: true });
@@ -525,7 +560,29 @@ function restoreCustomConfigEntries(rootDir, zipBuffer, options = {}) {
     restoredFiles,
     mergedRootRules,
     skippedRootRules,
+    keptLocalFiles,
   };
+}
+
+/**
+ * 원격 custom-config.zip의 파일 항목을 비교용 Map(상대 경로 -> 내용)으로 읽는다.
+ * 메타 항목, ACM 기본 파일, Denylist, 위험 경로는 제외한다(복원 시 거부되는 항목과 동일).
+ */
+function readCustomConfigEntries(zipBuffer) {
+  const out = new Map();
+  if (!zipBuffer) return out;
+  for (const entry of readZipEntries(zipBuffer, CUSTOM_CONFIG_EXTRACT_LIMITS)) {
+    if (entry.isDirectory) continue;
+    const rawName = String(entry.name || '').replace(/\\/g, '/');
+    if (!rawName || rawName.includes('\0') || rawName.startsWith('/') || /^[A-Za-z]:/.test(rawName)) continue;
+    const parts = rawName.split('/');
+    if (parts.some((seg) => seg === '..')) continue;
+    const cleanRel = parts.filter((seg) => seg && seg !== '.').join('/');
+    if (!cleanRel || cleanRel === ROOT_RULES_META_ENTRY) continue;
+    if (isBuiltinAcmPath(cleanRel) || isDeniedCustomPath(cleanRel)) continue;
+    out.set(cleanRel, Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || ''));
+  }
+  return out;
 }
 
 /**
@@ -590,6 +647,7 @@ function buildPushPayload({
   includeCustomConfig = false,
   autoScrub = true,
   machineName = os.hostname(),
+  customOverrides = null,
 }) {
   let tasks = Array.isArray(snapshot && snapshot.tasks) ? snapshot.tasks : [];
   let patterns = Array.isArray(snapshot && snapshot.patterns) ? snapshot.patterns : [];
@@ -635,6 +693,7 @@ function buildPushPayload({
     const collected = collectCustomConfigEntries(rootDir, {
       autoScrub,
       customConfigPaths: config && config.online ? config.online.customConfigPaths : [],
+      overrideEntries: customOverrides || undefined,
     });
     customConfigReport = {
       includedFiles: collected.includedFiles,
@@ -730,6 +789,8 @@ module.exports = {
   mergePulledConfig,
   collectCustomConfigEntries,
   restoreCustomConfigEntries,
+  readCustomConfigEntries,
+  isLikelyTextFile,
   createPrePullBackup,
   buildPushPayload,
   verifyPayloadChecksums,

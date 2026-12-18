@@ -4,7 +4,9 @@
  * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App, VS Code 웹뷰 4모드 통신 계층.
  */
 
-const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.7.0' };
+const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.8.0' };
+// VS Code 확장 호스트가 acm/command 알림으로 보낼 수 있는 뷰어 명령(extensions/vscode/src/viewer-commands.cjs와 동일).
+const VSCODE_VIEWER_COMMANDS = new Set(['newTask']);
 
 const HOST_FEATURES = {
   http: {
@@ -64,6 +66,24 @@ const HOST_FEATURES = {
 export function getHostFeatures(mode) {
   const key = Object.prototype.hasOwnProperty.call(HOST_FEATURES, mode) ? mode : 'http';
   return { ...HOST_FEATURES[key] };
+}
+
+/**
+ * VS Code 호스트가 acm/ready로 알린 에이전트 새 세션 목록을 정규화한다.
+ * @returns {Array<{ id: string, label: string, available: boolean }>}
+ */
+export function normalizeAgentSessions(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label: String(entry.label || id), available: entry.available === true });
+  }
+  return out;
 }
 
 /**
@@ -310,7 +330,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
  * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
  * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
  * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText, acm/openExternal
- * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged
+ * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/command(허용 목록의 뷰어 명령만)
  * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
  */
 export function createVsCodeBridge({
@@ -319,6 +339,7 @@ export function createVsCodeBridge({
   onHostContext,
   onHostCapabilities,
   onDataChanged,
+  onCommand,
 } = {}) {
   if (!config || config.mode !== 'vscode') return null;
   const api = vscodeApi || getVsCodeApi();
@@ -353,6 +374,12 @@ export function createVsCodeBridge({
 
     if (msg.method === 'acm/dataChanged') {
       if (onDataChanged) onDataChanged(msg.params || {});
+      return;
+    }
+
+    if (msg.method === 'acm/command') {
+      const name = msg.params && typeof msg.params.name === 'string' ? msg.params.name : '';
+      if (onCommand && VSCODE_VIEWER_COMMANDS.has(name)) onCommand(name);
     }
   }
 
@@ -415,6 +442,7 @@ export function createVsCodeBridge({
           message: false,
           openFile: caps.openFile !== false,
           openLinks: caps.openExternal === true,
+          agentSessions: normalizeAgentSessions(caps.agentSessions),
         });
       }
       if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
@@ -469,6 +497,21 @@ export function createVsCodeBridge({
       if (!/^https?:\/\//i.test(value)) return { ok: false, reason: 'invalid_url' };
       try {
         return normalizeHostAck(await request('acm/openExternal', { url: value }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    /**
+     * 실행 프롬프트를 IDE 에이전트(claude-code / vscode-chat)의 새 세션으로 연다.
+     * 프롬프트는 입력창에만 채워지며 전송은 사용자가 한다.
+     */
+    async openAgentSession(agent, text) {
+      const value = String(text || '');
+      if (!value) return { ok: false, reason: 'empty' };
+      try {
+        return normalizeHostAck(
+          await request('acm/openAgentSession', { agent: String(agent || ''), text: value })
+        );
       } catch (err) {
         return errorAck(err);
       }

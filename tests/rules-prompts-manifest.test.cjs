@@ -67,6 +67,7 @@ const requiredFiles = [
   'scripts/acm/cloud/credentials.cjs',
   'scripts/acm/cloud/project-identity.cjs',
   'scripts/acm/cloud/merge-engine.cjs',
+  'scripts/acm/cloud/diff-engine.cjs',
   'scripts/acm/cloud/bundle-engine.cjs',
   'scripts/acm/cloud/provider-registry.cjs',
   'scripts/acm/cloud/google-client.cjs',
@@ -619,29 +620,81 @@ async function runTests() {
   const { composeGovernanceRule } = require('../scripts/acm/rule-composer.cjs');
   const { scanPresetRules: scanRulesForAdapters } = require('../scripts/acm/sync-agent-rules.cjs');
 
+  // Compact marker block (v0.9+): working rules only; the Activation Guard lives in the entry pointer.
   const enSqliteOnly = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: false });
-  assert.ok(enSqliteOnly.includes('0. [Activation Guard]') && enSqliteOnly.includes('.agents/acm/config.json'));
-  assert.ok(enSqliteOnly.includes('never hand-create or hand-edit Markdown memory files'));
+  assert.ok(!enSqliteOnly.includes('[Activation Guard]'), 'compact block must not repeat the pointer Activation Guard');
+  assert.ok(enSqliteOnly.includes('never hand-edit Markdown memory files'));
+  assert.ok(enSqliteOnly.includes('* [Conditional Spec]') && enSqliteOnly.includes('* [CLI Quick Reference]'));
+  assert.ok(enSqliteOnly.includes('`acm task update TSK-X --status=ready') && enSqliteOnly.includes('`acm commit`'));
   assert.ok(!enSqliteOnly.includes('patterns-index.md'));
-  assert.ok(!enSqliteOnly.includes('6. [Cloud Sync]'));
+  assert.ok(!enSqliteOnly.includes('[Cloud Sync]'));
+  // 6번 L2 지식 규칙: 착수 시 관련 지식 확인, ready·커밋 시 후보 판정 후 승인 기반 기록
+  assert.ok(enSqliteOnly.includes('6. [L2 Knowledge]') && enSqliteOnly.includes('only after approval'));
+  const enPreKnowledge = composeGovernanceRule(
+    { lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: true },
+    { legacyNoKnowledgeLine: true }
+  );
+  assert.ok(!enPreKnowledge.includes('[L2 Knowledge]') && enPreKnowledge.includes('6. [Cloud Sync]'), 'pre-knowledge block keeps cloud as rule 6');
 
   const koSqliteProjCloud = composeGovernanceRule({ lang: 'ko', storageProvider: 'sqlite', markdownProjection: true, hasGit: false, cloudEnabled: true });
-  assert.ok(koSqliteProjCloud.includes('0. [활성화 가드]'));
+  assert.ok(!koSqliteProjCloud.includes('[활성화 가드]'));
   assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
-  assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('npm run acm:commit'));
-  assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
-  assert.ok(koSqliteProjCloud.includes('`google-drive` appDataFolder'), 'cloud rule must list the google-drive provider');
+  assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('acm commit'));
+  assert.ok(koSqliteProjCloud.includes('`acm task complete TSK-X`'), 'non-Git CLI reference must use task complete');
+  assert.ok(koSqliteProjCloud.includes('6. [L2 지식]'), 'ko block must include the L2 knowledge rule');
+  assert.ok(koSqliteProjCloud.includes('7. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
+  assert.ok(koSqliteProjCloud.includes('* [조건부 상세 규격]') && koSqliteProjCloud.includes('* [CLI 빠른 참조]'));
+
+  const localRuntime = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', hasGit: true, runtimeRoot: 'scripts/acm' });
+  assert.ok(localRuntime.includes('`npm run acm -- task list`') && localRuntime.includes('`npm run acm:commit`'));
+
+  const {
+    getAllValidGovernanceBodies,
+    composeGovernancePointer,
+    GOVERNANCE_BLOCK_MAX_LINES,
+  } = require('../scripts/acm/rule-composer.cjs');
+  const validBodies = new Set(getAllValidGovernanceBodies());
+  const govEndMarker = '<!-- ACM_GOVERNANCE_END -->';
+
+  // Every profile's marker block (with its start/end marker lines) fits in the range the pointer tells
+  // agents to read, stays far below the full document, and never embeds the literal end marker.
+  for (const lang of ['en', 'ko']) {
+    for (const [storageProvider, markdownProjection] of [['sqlite', false], ['sqlite', true], ['markdown', false]]) {
+      for (const hasGit of [true, false]) {
+        for (const cloudEnabled of [false, true]) {
+          for (const runtimeRoot of ['global', '.agents/acm/runtime', 'scripts/acm']) {
+            const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
+            const body = composeGovernanceRule(profile);
+            const tag = JSON.stringify(profile);
+            assert.ok(body.split('\n').length + 2 <= GOVERNANCE_BLOCK_MAX_LINES, `marker block exceeds ${GOVERNANCE_BLOCK_MAX_LINES} lines: ${tag}`);
+            assert.ok(Buffer.byteLength(body, 'utf-8') <= 3800, `marker block exceeds 3800 bytes: ${tag}`);
+            assert.ok(!body.includes(govEndMarker), `marker block must not embed the end marker: ${tag}`);
+            assert.ok(validBodies.has(body), `current marker block must be valid: ${tag}`);
+            assert.ok(
+              validBodies.has(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true })),
+              `pre-knowledge-rule compact block must stay valid: ${tag}`
+            );
+            // Pre-v0.9 long marker blocks must stay EXACT_MATCH so `acm update` upgrades them.
+            assert.ok(validBodies.has(composeGovernanceRule(profile, { legacyComposition: true })), `legacy v0.8 block must stay valid: ${tag}`);
+          }
+        }
+      }
+    }
+    const pointer = composeGovernancePointer(lang);
+    assert.ok(pointer.includes(`${GOVERNANCE_BLOCK_MAX_LINES}`) && !pointer.includes(govEndMarker), `${lang} pointer must name the read range without the literal end marker`);
+    assert.ok(validBodies.has(composeGovernancePointer(lang, { legacyPointer: true })), `${lang} legacy pointer must stay valid`);
+  }
 
   // google-drive 이전 6번 규칙 본문(legacyCloudLine)도 유효 본문으로 인정되어 drift 오탐이 없어야 한다.
-  const { getAllValidGovernanceBodies } = require('../scripts/acm/rule-composer.cjs');
-  const validBodies = new Set(getAllValidGovernanceBodies());
   for (const lang of ['en', 'ko']) {
     for (const runtimeRoot of ['global', 'scripts/acm']) {
       const profile = { lang, storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: true, runtimeRoot };
-      const legacyCloud = composeGovernanceRule(profile, { legacyCloudLine: true });
+      const legacyCloud = composeGovernanceRule(profile, { legacyComposition: true, legacyCloudLine: true });
       assert.ok(!legacyCloud.includes('google-drive'), 'legacy cloud rule must keep the pre-google-drive wording');
       assert.ok(validBodies.has(legacyCloud), `legacy cloud rule body must stay valid (${lang}, ${runtimeRoot})`);
-      assert.ok(validBodies.has(composeGovernanceRule(profile)), `current cloud rule body must be valid (${lang}, ${runtimeRoot})`);
+      const legacyCurrentCloud = composeGovernanceRule(profile, { legacyComposition: true });
+      assert.ok(legacyCurrentCloud.includes('`google-drive` appDataFolder'), 'v0.8 cloud rule must list the google-drive provider');
+      assert.ok(validBodies.has(legacyCurrentCloud), `v0.8 cloud rule body must be valid (${lang}, ${runtimeRoot})`);
     }
   }
 
@@ -706,29 +759,40 @@ async function runTests() {
   console.log('[Stage 4] 2-track agent detection, dedicated isolation, ambiguous prompt, and --agent CLI');
   const { detectProjectAgents, parseAgentFlag } = require('../scripts/acm/agent-profiles.cjs');
 
+  // detectedRule: project detection result (unchanged). pointerRule: file that receives the pointer
+  // under single-pointer placement. bridgeRule: one-line `@AGENTS.md` bridge for agents that do not
+  // read AGENTS.md (Claude/Gemini without an entry file). AGENTS.md readers (Cline/Roo) use AGENTS.md.
   for (const setupCase of [
     {
       name: 'claude-md',
       prep: (d) => fs.writeFileSync(path.join(d, 'CLAUDE.md'), '# Existing Claude\n', 'utf-8'),
-      expectedRule: 'CLAUDE.md',
+      detectedRule: 'CLAUDE.md',
+      pointerRule: 'CLAUDE.md',
+      bridgeRule: null,
       expectedAgent: 'claude',
     },
     {
       name: 'claude-dir',
       prep: (d) => fs.mkdirSync(path.join(d, '.claude'), { recursive: true }),
-      expectedRule: 'CLAUDE.md',
+      detectedRule: 'CLAUDE.md',
+      pointerRule: 'AGENTS.md',
+      bridgeRule: 'CLAUDE.md',
       expectedAgent: 'claude',
     },
     {
       name: 'gemini-md',
       prep: (d) => fs.writeFileSync(path.join(d, 'GEMINI.md'), '# Existing Gemini\n', 'utf-8'),
-      expectedRule: 'GEMINI.md',
+      detectedRule: 'GEMINI.md',
+      pointerRule: 'GEMINI.md',
+      bridgeRule: null,
       expectedAgent: 'gemini',
     },
     {
       name: 'cline-dir',
       prep: (d) => fs.mkdirSync(path.join(d, '.roo'), { recursive: true }),
-      expectedRule: '.clinerules',
+      detectedRule: '.clinerules',
+      pointerRule: 'AGENTS.md',
+      bridgeRule: null,
       expectedAgent: 'cline',
     },
   ]) {
@@ -738,19 +802,35 @@ async function runTests() {
       const det = detectProjectAgents(caseDir);
       assert.strictEqual(det.status, 'single', `${setupCase.name} expected single detection`);
       assert.deepStrictEqual(det.agents, [setupCase.expectedAgent]);
-      assert.deepStrictEqual(det.ruleFiles, [setupCase.expectedRule]);
+      assert.deepStrictEqual(det.ruleFiles, [setupCase.detectedRule]);
 
       const res = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], caseDir);
       assert.strictEqual(res.status, 0, res.stderr || res.stdout);
-      assert.ok(!fs.existsSync(path.join(caseDir, 'AGENTS.md')), `${setupCase.name} must NOT create AGENTS.md`);
+      if (setupCase.pointerRule !== 'AGENTS.md') {
+        assert.ok(!fs.existsSync(path.join(caseDir, 'AGENTS.md')), `${setupCase.name} must NOT create AGENTS.md`);
+      }
+      assert.ok(!fs.existsSync(path.join(caseDir, '.clinerules')), `${setupCase.name} must NOT create .clinerules`);
       assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'hooks.json')), `${setupCase.name} must NOT create hooks.json`);
       assert.ok(!fs.existsSync(path.join(caseDir, '.agents', 'rules')), `${setupCase.name} must NOT create .agents/rules`);
-      const entryContent = fs.readFileSync(path.join(caseDir, setupCase.expectedRule), 'utf-8');
+      const entryContent = fs.readFileSync(path.join(caseDir, setupCase.pointerRule), 'utf-8');
       assert.ok(entryContent.includes('.agents/acm/ACM_GOVERNANCE.md') && entryContent.includes('[Activation Guard]'));
-      assert.ok(!entryContent.includes('[3-Tier Memory & Immutable IDs]'), `${setupCase.expectedRule} should contain pointer only`);
+      assert.ok(!entryContent.includes('[Task Lifecycle & Ready Gate]'), `${setupCase.pointerRule} should contain pointer only`);
       assert.ok(
-        fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[3-Tier Memory & Immutable IDs]')
+        fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8').includes('[Task Lifecycle & Ready Gate]')
       );
+      const caseMeta = JSON.parse(fs.readFileSync(path.join(caseDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
+      assert.deepStrictEqual(caseMeta.ruleFiles, [setupCase.pointerRule], `${setupCase.name} meta.ruleFiles`);
+      assert.ok(caseMeta.agents.includes(setupCase.expectedAgent), `${setupCase.name} meta.agents`);
+      if (setupCase.bridgeRule) {
+        assert.strictEqual(
+          fs.readFileSync(path.join(caseDir, setupCase.bridgeRule), 'utf-8'),
+          '@AGENTS.md\n',
+          `${setupCase.name} bridge must be a single @AGENTS.md import line`
+        );
+        assert.deepStrictEqual(caseMeta.bridgeFiles, [setupCase.bridgeRule], `${setupCase.name} meta.bridgeFiles`);
+      } else {
+        assert.strictEqual(caseMeta.bridgeFiles, undefined, `${setupCase.name} must not record bridge files`);
+      }
     } finally {
       fs.rmSync(caseDir, { recursive: true, force: true });
     }
@@ -849,12 +929,249 @@ async function runTests() {
       agentFlagDir
     );
     assert.strictEqual(goodAgentRes.status, 0, goodAgentRes.stderr || goodAgentRes.stdout);
-    assert.ok(fs.existsSync(path.join(agentFlagDir, 'CLAUDE.md')));
-    assert.ok(fs.existsSync(path.join(agentFlagDir, 'GEMINI.md')));
-    assert.ok(!fs.existsSync(path.join(agentFlagDir, 'AGENTS.md')), '--agent=claude,gemini must not create AGENTS.md');
+    // --agent=claude,gemini on an empty project: one AGENTS.md pointer + two one-line bridges.
+    assert.ok(
+      fs.readFileSync(path.join(agentFlagDir, 'AGENTS.md'), 'utf-8').includes('[Activation Guard]'),
+      '--agent=claude,gemini must place the single pointer in AGENTS.md'
+    );
+    assert.strictEqual(fs.readFileSync(path.join(agentFlagDir, 'CLAUDE.md'), 'utf-8'), '@AGENTS.md\n');
+    assert.strictEqual(fs.readFileSync(path.join(agentFlagDir, 'GEMINI.md'), 'utf-8'), '@AGENTS.md\n');
+    const flagMeta = JSON.parse(fs.readFileSync(path.join(agentFlagDir, '.agents', 'acm', 'meta.json'), 'utf-8'));
+    assert.deepStrictEqual(flagMeta.ruleFiles, ['AGENTS.md']);
+    assert.deepStrictEqual(flagMeta.bridgeFiles, ['CLAUDE.md', 'GEMINI.md']);
+    assert.deepStrictEqual(flagMeta.agents, ['claude', 'gemini']);
     assert.deepStrictEqual(parseAgentFlag('antigravity,claude').ruleFiles, ['AGENTS.md', 'CLAUDE.md']);
+    assert.deepStrictEqual(parseAgentFlag('cursor-mdc,claude').explicitRuleFiles, ['.cursor/rules/acm-governance.mdc']);
+    assert.deepStrictEqual(parseAgentFlag('cursor-mdc,claude').plannedAgents, ['claude']);
   } finally {
     fs.rmSync(agentFlagDir, { recursive: true, force: true });
+  }
+
+  // 7b. Layered agent detection (runtime env R > project P > host traces H) and single-pointer placement
+  console.log('[Stage 4b] Layered agent detection (R/P/H), P ∪ R union, bridges, and de-duplication');
+  const {
+    detectRuntimeAgents,
+    detectHostAgents,
+    planPointerTargets,
+    hasAgentsMdImport,
+    resolveAgentDetectionMode,
+  } = require('../scripts/acm/agent-profiles.cjs');
+
+  // R: AI_AGENT convention first, executor variables beat IDE host hints.
+  assert.deepStrictEqual(detectRuntimeAgents({}).agents, []);
+  assert.deepStrictEqual(detectRuntimeAgents({ AI_AGENT: 'claude-code_2-1-351_agent' }).agents, ['claude']);
+  assert.deepStrictEqual(detectRuntimeAgents({ AI_AGENT: 'codex' }).agents, ['standard']);
+  assert.deepStrictEqual(detectRuntimeAgents({ GEMINI_CLI: '1' }).agents, ['gemini']);
+  assert.deepStrictEqual(detectRuntimeAgents({ CLAUDECODE: '0' }).agents, [], 'CLAUDECODE=0 must not count');
+  const executorOverHost = detectRuntimeAgents({
+    CLAUDECODE: '1',
+    VSCODE_CODE_CACHE_PATH: 'C:\\Users\\dev\\AppData\\Roaming\\Antigravity IDE\\CachedData',
+  });
+  assert.strictEqual(executorOverHost.kind, 'executor');
+  assert.deepStrictEqual(executorOverHost.agents, ['claude'], 'Claude Code inside Antigravity must resolve to claude only');
+  const hostOnly = detectRuntimeAgents({ VSCODE_CODE_CACHE_PATH: '/Users/dev/Library/Application Support/Cursor/CachedData' });
+  assert.strictEqual(hostOnly.kind, 'ide-host');
+  assert.deepStrictEqual(hostOnly.agents, ['standard']);
+
+  // Detection mode switch: options > options.env > process.env (test harness pins `project`).
+  assert.strictEqual(resolveAgentDetectionMode({}), 'project');
+  assert.strictEqual(resolveAgentDetectionMode({ env: {} }), 'project', 'empty options.env must not re-enable layers');
+  assert.strictEqual(resolveAgentDetectionMode({ agentDetection: 'auto' }), 'auto');
+
+  // H: fixed home traces only.
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-host-home-'));
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-host-empty-'));
+  try {
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.vscode', 'extensions', 'saoudrizwan.claude-dev-3.40.0'), { recursive: true });
+    assert.deepStrictEqual(detectHostAgents(fakeHome).agents, ['claude', 'cline']);
+    assert.deepStrictEqual(detectHostAgents(emptyHome).agents, []);
+
+    // Import detection ignores fenced code blocks and accepts CRLF.
+    assert.ok(hasAgentsMdImport('# Team\r\n@AGENTS.md\r\n'));
+    assert.ok(hasAgentsMdImport('@./AGENTS.md'));
+    assert.ok(!hasAgentsMdImport('```md\n@AGENTS.md\n```\n'));
+    assert.ok(!hasAgentsMdImport('See @AGENTS.md for details'));
+
+    const layered = async (name, prep, extra) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `acm-layered-${name}-`));
+      prep(dir);
+      const resolved = await resolveInstallTargets(dir, {
+        nonInteractive: true,
+        silent: true,
+        lang: 'en',
+        agentDetection: 'auto',
+        homeDir: emptyHome,
+        env: {},
+        ...extra,
+      });
+      return { dir, resolved };
+    };
+    const write = (file, content) => (d) => fs.writeFileSync(path.join(d, file), content, 'utf-8');
+
+    // R only (empty project, Claude Code running): AGENTS.md pointer + CLAUDE.md bridge.
+    {
+      const { dir, resolved } = await layered('r-only', () => {}, { env: { CLAUDECODE: '1' } });
+      try {
+        assert.strictEqual(resolved.source, 'detected-runtime');
+        assert.deepStrictEqual(resolved.ruleFiles, ['AGENTS.md']);
+        assert.deepStrictEqual(resolved.bridgeFiles, ['CLAUDE.md']);
+        assert.deepStrictEqual(resolved.agents, ['claude']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // R/P conflict (team AGENTS.md, Claude Code running): P ∪ R via a bridge, no prompt even when interactive.
+    for (const interactive of [false, true]) {
+      const { dir, resolved } = await layered('conflict', write('AGENTS.md', '# Team Agents\n'), {
+        env: { CLAUDECODE: '1' },
+        nonInteractive: !interactive,
+        isInteractive: interactive,
+      });
+      try {
+        assert.strictEqual(resolved.source, 'detected-union', `conflict interactive=${interactive}`);
+        assert.deepStrictEqual(resolved.ruleFiles, ['AGENTS.md']);
+        assert.deepStrictEqual(resolved.bridgeFiles, ['CLAUDE.md']);
+        assert.deepStrictEqual(resolved.agents, ['standard', 'claude']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // Multiple P in non-interactive mode: conservative AGENTS.md fallback ∪ R; CLAUDE.md untouched unless R is claude.
+    {
+      const prep = (d) => {
+        write('AGENTS.md', '# Team Agents\n')(d);
+        write('CLAUDE.md', '# Team Claude\n')(d);
+      };
+      const gem = await layered('multi-gemini', prep, { env: { GEMINI_CLI: '1' } });
+      try {
+        assert.strictEqual(gem.resolved.source, 'detected-union');
+        assert.deepStrictEqual(gem.resolved.ruleFiles, ['AGENTS.md']);
+        assert.deepStrictEqual(gem.resolved.bridgeFiles, ['GEMINI.md']);
+      } finally {
+        fs.rmSync(gem.dir, { recursive: true, force: true });
+      }
+      const cla = await layered('multi-claude', prep, { env: { CLAUDECODE: '1' } });
+      try {
+        assert.deepStrictEqual(cla.resolved.ruleFiles, ['AGENTS.md', 'CLAUDE.md'], 'existing non-importing CLAUDE.md gets the pointer directly');
+        assert.deepStrictEqual(cla.resolved.bridgeFiles, []);
+      } finally {
+        fs.rmSync(cla.dir, { recursive: true, force: true });
+      }
+    }
+
+    // H only: never auto-applied in non-interactive mode; preselected in the interactive prompt.
+    {
+      const { dir, resolved } = await layered('host-only', () => {}, { homeDir: fakeHome });
+      try {
+        assert.strictEqual(resolved.source, 'fallback-non-interactive');
+        assert.deepStrictEqual(resolved.ruleFiles, ['AGENTS.md']);
+        assert.deepStrictEqual(resolved.bridgeFiles, []);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-layered-host-prompt-'));
+      const { input, output } = createMockTTY();
+      const stop = driveTtyPrompt(input, output, ['\r']);
+      try {
+        const prompted = await resolveInstallTargets(hostDir, {
+          input,
+          output,
+          env: {},
+          silent: true,
+          lang: 'en',
+          agentDetection: 'auto',
+          homeDir: fakeHome,
+        });
+        assert.strictEqual(prompted.source, 'prompt');
+        assert.deepStrictEqual(
+          [...prompted.ruleFiles].sort(),
+          ['AGENTS.md', 'CLAUDE.md'],
+          'host traces must preselect claude + AGENTS.md readers'
+        );
+      } finally {
+        stop();
+        fs.rmSync(hostDir, { recursive: true, force: true });
+      }
+    }
+
+    // project mode disables R/H entirely.
+    {
+      const { dir, resolved } = await layered('project-mode', () => {}, {
+        env: { CLAUDECODE: '1' },
+        agentDetection: 'project',
+        homeDir: fakeHome,
+      });
+      try {
+        assert.strictEqual(resolved.source, 'fallback-non-interactive');
+        assert.deepStrictEqual(resolved.bridgeFiles, []);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // Planner: existing import -> no extra file; leftover pointer in an importing entry file -> de-duplicated.
+    const planDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-plan-'));
+    try {
+      fs.writeFileSync(path.join(planDir, 'CLAUDE.md'), '@AGENTS.md\n\n# Claude notes\n', 'utf-8');
+      assert.deepStrictEqual(planPointerTargets(['claude'], planDir), {
+        pointerFiles: ['AGENTS.md'],
+        bridgeFiles: [],
+        dedupeFiles: [],
+      });
+      assert.deepStrictEqual(planPointerTargets(['standard', 'cline'], planDir).pointerFiles, ['AGENTS.md']);
+
+      // Simulate an older install that put a pointer into the importing CLAUDE.md, then re-init via --agent.
+      const dupRes = await runAcmInProcess(
+        ['init', '--non-interactive', '--no-restore-backup', '--rule-file=CLAUDE.md'],
+        planDir
+      );
+      assert.strictEqual(dupRes.status, 0, dupRes.stderr || dupRes.stdout);
+      assert.ok(fs.readFileSync(path.join(planDir, 'CLAUDE.md'), 'utf-8').includes('[Activation Guard]'));
+      assert.deepStrictEqual(planPointerTargets(['claude'], planDir).dedupeFiles, ['CLAUDE.md']);
+      const dedupRes = await runAcmInProcess(
+        ['init', '--non-interactive', '--no-restore-backup', '--agent=claude'],
+        planDir
+      );
+      assert.strictEqual(dedupRes.status, 0, dedupRes.stderr || dedupRes.stdout);
+      const claudeAfter = fs.readFileSync(path.join(planDir, 'CLAUDE.md'), 'utf-8');
+      assert.ok(!claudeAfter.includes('[Activation Guard]'), 'importing CLAUDE.md must not keep a duplicate pointer');
+      assert.ok(claudeAfter.includes('@AGENTS.md') && claudeAfter.includes('# Claude notes'), 'user content must be preserved');
+      assert.ok(fs.readFileSync(path.join(planDir, 'AGENTS.md'), 'utf-8').includes('[Activation Guard]'));
+    } finally {
+      fs.rmSync(planDir, { recursive: true, force: true });
+    }
+
+    // CLI end-to-end: runtime env reaches `acm init` through process.env when the layer is enabled.
+    const cliDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-layered-cli-'));
+    try {
+      const cliRes = await runAcmInProcess(['init', '--non-interactive', '--no-restore-backup'], cliDir, {
+        env: {
+          ACM_AGENT_DETECTION: 'auto',
+          ACM_AGENT_HOME: emptyHome,
+          AI_AGENT: 'claude-code_test',
+          CLAUDECODE: '1',
+          CLAUDE_CODE_ENTRYPOINT: null,
+          GEMINI_CLI: null,
+          CODEX_CI: null,
+          CODEX_SANDBOX: null,
+          CODEX_THREAD_ID: null,
+          CURSOR_AGENT: null,
+          COPILOT_CLI: null,
+          COPILOT_AGENT: null,
+        },
+      });
+      assert.strictEqual(cliRes.status, 0, cliRes.stderr || cliRes.stdout);
+      assert.ok(fs.readFileSync(path.join(cliDir, 'AGENTS.md'), 'utf-8').includes('[Activation Guard]'));
+      assert.strictEqual(fs.readFileSync(path.join(cliDir, 'CLAUDE.md'), 'utf-8'), '@AGENTS.md\n');
+    } finally {
+      fs.rmSync(cliDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(emptyHome, { recursive: true, force: true });
   }
 
   console.log('[PASS] Composable rule matrix, 2-track detection, isolated pointers, and --agent CLI verified.');

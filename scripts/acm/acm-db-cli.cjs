@@ -87,6 +87,15 @@ const {
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
+const { runTokenStats, buildTokenReportLines } = require('./token-stats.cjs');
+const {
+  buildTransitionHints,
+  formatRelatedLines,
+  formatCandidateLines,
+  formatHealthLines,
+  serializeHints,
+  summarizeKnowledgeHealth,
+} = require('./knowledge-advisor.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
@@ -129,6 +138,13 @@ const VALUE_FLAGS = new Set([
   'project-id',
   'history',
   'scope',
+  'since',
+  'until',
+  'session',
+  'sessions-dir',
+  'last',
+  'top',
+  'weights',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -344,6 +360,16 @@ function promptDeleteConfirm(tr) {
       finish(trimmed === 'y' || trimmed === 'yes');
     });
   });
+}
+
+/**
+ * 상태 전환 시 지식 힌트를 텍스트 줄과 JSON 필드로 만든다(in_progress: 관련 지식, ready: L2 후보).
+ */
+function buildTaskHintOutput(store, task, previousStatus, tr) {
+  const hints = buildTransitionHints(store, task, previousStatus);
+  if (!hints) return { lines: [], json: {} };
+  const lines = hints.related ? formatRelatedLines(hints.related, tr) : formatCandidateLines(hints.candidates, tr);
+  return { lines, json: { knowledgeHints: serializeHints(hints) } };
 }
 
 function buildCleanupSuggestionLines(suggestions, lang, tr) {
@@ -569,14 +595,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         skipValidation: Boolean(flags['skip-validation']),
         lang,
       });
+      const createdHints = buildTaskHintOutput(store, created, null, tr);
       emitOutput(
         flags,
-        { ok: true, task: created },
-        tr('dbCli.taskCreated', {
-          code: created.code,
-          title: created.title,
-          status: toDisplayStatus(created.status, lang),
-        })
+        { ok: true, task: created, ...createdHints.json },
+        [
+          tr('dbCli.taskCreated', {
+            code: created.code,
+            title: created.title,
+            status: toDisplayStatus(created.status, lang),
+          }),
+          ...createdHints.lines,
+        ]
       );
       return 0;
     }
@@ -612,14 +642,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         skipValidation: Boolean(flags['skip-validation']),
         lang,
       });
+      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
       emitOutput(
         flags,
-        { ok: true, task: updated },
-        tr('dbCli.taskUpdated', {
-          code: updated.code,
-          title: updated.title,
-          status: toDisplayStatus(updated.status, lang),
-        })
+        { ok: true, task: updated, ...updatedHints.json },
+        [
+          tr('dbCli.taskUpdated', {
+            code: updated.code,
+            title: updated.title,
+            status: toDisplayStatus(updated.status, lang),
+          }),
+          ...updatedHints.lines,
+        ]
       );
       return 0;
     }
@@ -2767,10 +2801,50 @@ async function handleMirrorCommand(rootDir, positionals, flags, lang, tr) {
   return 0;
 }
 
+function handleTokenStatsCommand(rootDir, flags, tr) {
+  let report;
+  try {
+    report = runTokenStats({
+      cwd: rootDir,
+      sessionsDir: flags['sessions-dir'],
+      session: flags.session,
+      last: flags.last,
+      since: flags.since,
+      until: flags.until,
+      top: flags.top,
+      weights: flags.weights,
+    });
+  } catch (err) {
+    if (err && err.code === 'SESSIONS_DIR_NOT_FOUND') {
+      emitError(flags, tr('dbCli.tokenStatsDirMissing', { dir: err.dir }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_WEIGHTS') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidWeights', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_DATE') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidDate', { value: err.message }));
+      return 1;
+    }
+    if (err && err.code === 'INVALID_INT') {
+      emitError(flags, tr('dbCli.tokenStatsInvalidInt', { flag: err.flag, value: err.message }));
+      return 1;
+    }
+    throw err;
+  }
+  emitOutput(flags, report, buildTokenReportLines(report, tr));
+  return 0;
+}
+
 function handleStatsCommand(rootDir, flags, lang, tr) {
   if (flags.help) {
     console.log(tr('dbCli.statsHelp'));
     return 0;
+  }
+  // 세션 기록 기반 토큰 오버헤드 측정은 ACM 저장소를 열지 않는다.
+  if (flags.tokens) {
+    return handleTokenStatsCommand(rootDir, flags, tr);
   }
 
   const cfg = loadConfig(rootDir);
@@ -2779,6 +2853,12 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
     const stats = store.getStats();
     const allTasksForHygiene = store.listTasks({ includeDone: true });
     const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
+    let knowledgeHealth = null;
+    try {
+      knowledgeHealth = summarizeKnowledgeHealth(store);
+    } catch (_) {
+      knowledgeHealth = null;
+    }
     let globalStats = null;
     if (shouldAllowImplicitGlobalFallback(rootDir)) {
       const gs = openGlobalStore({ lang });
@@ -2795,6 +2875,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
       globalStore: globalStats,
       retention: cfg.retention,
       cleanupSuggestions,
+      knowledgeHealth,
     };
     if (flags.json) {
       emitOutput(flags, payload);
@@ -2822,6 +2903,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
           ]
         : []),
       tr('dbCli.statsRetention', cfg.retention),
+      ...formatHealthLines(knowledgeHealth, tr),
       ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
     emitOutput(flags, payload, lines);

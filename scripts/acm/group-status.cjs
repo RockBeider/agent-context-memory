@@ -24,6 +24,7 @@ const checkGitMod = require('./check-git.cjs');
 const { resolveInitialPushState, reconcilePushState } = require('./push-state.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
+const { assessTaskInStore, formatCandidateLines, serializeHints } = require('./knowledge-advisor.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
 const {
   TASK_ID_REGEX_SOURCE,
@@ -1189,6 +1190,23 @@ function reportPushPendingTasks(isCompact) {
 /**
  * 8-1. Automatically archives a committed TSK task from task.md into task-completed.md.
  */
+/**
+ * 커밋 대상 태스크가 패턴·ADR 기록 후보인지 판정한다(완료 이관 전에 호출, 후보가 없으면 null).
+ */
+function assessKnowledgeCandidate(group) {
+  if (!group || !group.tskId) return null;
+  let store = null;
+  try {
+    const cfg = loadConfig(ROOT_DIR);
+    store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG, skipProjection: true });
+    return assessTaskInStore(store, group.tskId);
+  } catch (_) {
+    return null;
+  } finally {
+    if (store) store.close();
+  }
+}
+
 function autoCompleteTask(group, sha) {
   if (!group || !group.tskId || !sha) return;
 
@@ -1791,7 +1809,12 @@ function executeCommitGroup(group, { customMessage } = {}) {
   out.log(tr('groupStatus.commitSuccess', { sha }));
   out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
+  const knowledgeCandidate = assessKnowledgeCandidate(group);
   autoCompleteTask(group, fullSha);
+  if (knowledgeCandidate) {
+    group.knowledgeHints = serializeHints({ candidates: knowledgeCandidate });
+    for (const line of formatCandidateLines(knowledgeCandidate, tr)) out.log(line);
+  }
   out.log('');
   return sha;
 }
@@ -2317,6 +2340,7 @@ function executeTaskCommit(
           sha,
           header: g.message.header,
           fileCount: (g.sharedOnly ? g.sharedFiles || [] : g.files || []).length,
+          ...(g.knowledgeHints ? { knowledgeHints: g.knowledgeHints } : {}),
         });
       }
       return { ok: true, mode: 'all', committed, preservedFiles };
@@ -2344,6 +2368,7 @@ function executeTaskCommit(
       sha,
       header: usedHeader,
       fileCount: (target.sharedOnly ? target.sharedFiles || [] : target.files || []).length,
+      ...(target.knowledgeHints ? { knowledgeHints: target.knowledgeHints } : {}),
     });
     return { ok: true, mode: 'single', committed, preservedFiles };
   });

@@ -3,6 +3,19 @@
 All notable changes to the ACM Memory Viewer extension are documented here.
 The extension version follows the [agent-context-memory](https://github.com/rockbeider/agent-context-memory) package version, so a release may contain only core (viewer runtime) updates.
 
+## [Unreleased]
+
+## [0.8.0] - 2026-12-18
+
+- `ACM: New ACM Task` (`+` icon in the view title, trusted workspaces only) opens the new task dialog where Claude Code opens: `claudeCode.preferredLocation` `sidebar` uses the sidebar and `panel` uses the editor tab (opening the tab if needed). When the setting is unavailable, it uses the editor tab if open, otherwise the sidebar. The chosen location is written to the **ACM Memory** output channel. The sidebar no longer shows its own new task button, and other surfaces show it as an icon in narrow layouts.
+- Run a task in a new agent session from the task detail pane: **Claude Code** (in its sidebar when `claudeCode.preferredLocation` is `sidebar`, otherwise in an editor tab via its URI handler; disabled when not installed) and **VS Code Chat** (VS Code only). The run prompt is filled in but not sent; if opening fails, the prompt is copied to the clipboard.
+- Sort task and pattern lists by last change or creation time; each card shows that time.
+- Commit SHAs in task details open the commit page on GitHub, GitLab, or Bitbucket in your browser.
+- Opening a task in a new agent session writes diagnostics to the **ACM Memory** output channel: the chosen path (Claude Code sidebar or editor tab, VS Code Chat), the raw `claudeCode.preferredLocation` value, why the Claude Code sidebar command was skipped (`command_missing` / `command_failed`), and whether the URI handler fallback was used. The prompt text itself is not logged, only its length.
+- The viewer header now uses two rows in the sidebar: the project switcher with actions, then tabs with a funnel (status, sort, view, scope) and a search button. Active conditions show as removable pills only when set.
+- Viewer notices close by themselves after 4 seconds (hovering keeps them open); error notices stay until closed.
+- Fixed the project select box showing a blank value because VS Code reports the drive letter in lower case (`d:\`) while the viewer server uses the real path (`D:\`).
+
 ## [0.7.0] - 2026-12-10
 
 Initial Marketplace and Open VSX release.

@@ -18,6 +18,139 @@ export function fmt(tpl, vars) {
 }
 
 /**
+ * 워크스페이스 경로 비교 키: 구분자를 '/'로 통일하고 끝 구분자를 제거한다.
+ * Windows 드라이브 경로(C:\, \\server\share)는 대소문자를 구분하지 않으므로 소문자로 비교한다.
+ */
+export function normalizeWorkspacePathKey(p) {
+  let s = String(p || '').trim().replace(/\\/g, '/');
+  if (s.length > 1) s = s.replace(/\/+$/, '');
+  if (/^[A-Za-z]:(\/|$)/.test(s) || s.startsWith('//')) s = s.toLowerCase();
+  return s;
+}
+
+export function isSameWorkspacePath(a, b) {
+  if (!a || !b) return false;
+  return normalizeWorkspacePathKey(a) === normalizeWorkspacePathKey(b);
+}
+
+/**
+ * 프로젝트 선택상자 표시 모델을 만든다.
+ * - mode: 'select'(후보 2개 이상) | 'text'(1개) | 'none'(0개)
+ * - value: 활성 경로와 같은 옵션의 path(드라이브 대소문자 차이 무시). 일치 옵션이 없으면
+ *   활성 경로를 임시 옵션으로 추가해 선택상자가 빈칸으로 보이지 않게 한다.
+ * - groups: IDE가 연 폴더와 최근 프로젝트가 모두 있으면 두 그룹으로 나눈다.
+ */
+export function buildWorkspaceSwitcherModel(workspaces, activeRootDir) {
+  const list = (Array.isArray(workspaces) ? workspaces : []).filter((w) => w && w.path);
+  const matched =
+    (activeRootDir && list.find((w) => isSameWorkspacePath(w.path, activeRootDir))) ||
+    list.find((w) => w.active) ||
+    null;
+  const options = list.slice();
+  let value = matched ? matched.path : '';
+  if (!matched && activeRootDir && options.length > 0) {
+    const name = String(activeRootDir).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || activeRootDir;
+    options.push({ path: activeRootDir, name, label: name, initialized: true, active: true, source: 'recent' });
+    value = activeRootDir;
+  }
+  const ideOptions = options.filter((w) => w.source === 'ide');
+  const recentOptions = options.filter((w) => w.source !== 'ide');
+  const groups =
+    ideOptions.length > 0 && recentOptions.length > 0
+      ? [
+          { id: 'ide', options: ideOptions },
+          { id: 'recent', options: recentOptions },
+        ]
+      : [{ id: 'all', options }];
+  const activeEntry = options.find((w) => w.path === value) || null;
+  return {
+    mode: options.length >= 2 ? 'select' : options.length === 1 ? 'text' : 'none',
+    value,
+    options,
+    groups,
+    activeEntry,
+  };
+}
+
+/**
+ * 깔때기 필터 팝오버와 조건 알약이 함께 쓰는 섹션별 선택지(단일 정의).
+ * 첫 번째 선택지가 기본값이다. 스냅샷 모드에는 전체 프로젝트 범위가 없다.
+ */
+export function buildFilterOptions(copy = {}, mode = 'http') {
+  const allProjects = mode !== 'snapshot' ? [['all_projects', copy.scopeAllProjects]] : [];
+  const toOptions = (pairs) => pairs.map(([id, label]) => ({ id, label: label || id }));
+  return {
+    status: toOptions([
+      ['all', copy.filterAll],
+      ['active', copy.filterActive],
+      ['ready', copy.filterReady],
+      ['unpushed', copy.filterUnpushed],
+      ['done', copy.filterDone],
+    ]),
+    patternScope: toOptions([
+      ['project', copy.scopeProject],
+      ['all', copy.scopeProjectGlobal],
+      ['global', copy.scopeGlobal],
+      ...allProjects,
+    ]),
+    searchScope: toOptions([
+      ['project', copy.scopeThisProject],
+      ['all', copy.scopeProjectGlobal],
+      ...allProjects,
+    ]),
+    sort: toOptions([
+      ['updated', copy.sortUpdated],
+      ['created', copy.sortCreated],
+    ]),
+    viewMode: toOptions([
+      ['grouped', copy.viewModeGrouped],
+      ['flat', copy.viewModeFlat],
+    ]),
+  };
+}
+
+/**
+ * 결과를 좁히는 조건(상태·패턴 범위·검색 범위·검색어)을 알약 목록으로 만든다.
+ * 정렬·보기 방식은 표시 선호이므로 포함하지 않는다.
+ * @returns {Array<{ id: 'status'|'patternScope'|'searchScope'|'query', label: string, value: string }>}
+ */
+export function getActiveFilterPills({
+  tab,
+  query,
+  statusFilter,
+  patternScope,
+  searchScope,
+  copy = {},
+}) {
+  const q = String(query || '').trim();
+  const options = buildFilterOptions(copy);
+  const pills = [];
+  const addPill = (id, value, label, enabled) => {
+    if (!enabled || !value || value === options[id][0].id) return;
+    const opt = options[id].find((o) => o.id === value);
+    pills.push({ id, label, value: opt ? opt.label : value });
+  };
+  addPill('status', statusFilter, copy.filterStatusLabel, !q && tab === 'tasks');
+  addPill('patternScope', patternScope, copy.filterScopeLabel, !q && tab === 'patterns');
+  addPill('searchScope', searchScope, copy.filterScopeLabel, Boolean(q) && tab !== 'archive');
+  if (q) pills.push({ id: 'query', label: copy.filterQueryLabel, value: q });
+  return pills;
+}
+
+/**
+ * 깔때기 필터 팝오버에 보여줄 섹션을 탭·검색어 상태로 결정한다.
+ */
+export function getFilterSections(tab, query) {
+  const hasQuery = Boolean(String(query || '').trim());
+  if (hasQuery) {
+    return tab === 'archive' ? [] : ['searchScope'];
+  }
+  if (tab === 'tasks') return ['status', 'sort', 'viewMode'];
+  if (tab === 'patterns') return ['patternScope', 'sort'];
+  return [];
+}
+
+/**
  * 서버가 계산한 커밋 URL 템플릿(`{sha}` 치환자)과 SHA로 원격 커밋 페이지 URL을 만든다.
  * SHA가 7~40자리 16진수가 아니거나 결과가 http(s)가 아니면 null을 반환한다.
  */

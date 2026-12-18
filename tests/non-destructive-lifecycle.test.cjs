@@ -817,11 +817,52 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
       const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
       assert.ok(agentsAfter.includes('[Activation Guard]') && agentsAfter.includes('.agents/acm/ACM_GOVERNANCE.md'), 'acm update did not upgrade legacy v0.5.1 AGENTS.md to pointer');
       const govAfter = fs.readFileSync(path.join(legRuleDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
-      assert.ok(govAfter.includes('0. [Activation Guard]'), 'acm update did not keep Activation Guard inside ACM_GOVERNANCE.md');
+      assert.ok(govAfter.includes('* [Conditional Spec]'), 'acm update did not keep the composed marker block inside ACM_GOVERNANCE.md');
     } finally {
       fs.rmSync(legRuleDir, { recursive: true, force: true });
     }
     console.log('[PASS] 10. Legacy v0.5.1 governance body EXACT_MATCH and acm update upgrade verified.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10a. v0.8 full-read pointer + long marker block -> compact pointer/block on acm update
+  // ---------------------------------------------------------------------------
+  {
+    const {
+      composeGovernancePointer,
+      composeGovernanceRule,
+      resolveRuleProfileFromProject,
+    } = require('../scripts/acm/rule-composer.cjs');
+    const { checkRuleContentDrift } = require('../scripts/acm/sync-agent-rules.cjs');
+    const { splitGovernanceDoc } = require('../scripts/acm/acm-manifest.cjs');
+    const v08Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-v08-rule-'));
+    try {
+      initGitRepoFast(v08Dir);
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en'], v08Dir)).status, 0);
+      const agentsPath = path.join(v08Dir, 'AGENTS.md');
+      const govPath = path.join(v08Dir, '.agents', 'acm', 'ACM_GOVERNANCE.md');
+      const wrap = (body) => `<!-- ACM_GOVERNANCE_START -->\n${body}\n<!-- ACM_GOVERNANCE_END -->`;
+      const profile = resolveRuleProfileFromProject(v08Dir);
+
+      fs.writeFileSync(agentsPath, `${wrap(composeGovernancePointer('en', { legacyPointer: true }))}\n\n---\n\n# Project Execution Rules\n- keep me\n`, 'utf-8');
+      const govBefore = fs.readFileSync(govPath, 'utf-8');
+      const lowerBefore = splitGovernanceDoc(govBefore).body;
+      fs.writeFileSync(govPath, wrap(composeGovernanceRule(profile, { legacyComposition: true })) + lowerBefore, 'utf-8');
+      assert.strictEqual(checkRuleContentDrift(agentsPath).status, 'EXACT_MATCH', 'v0.8 pointer must match as EXACT_MATCH');
+      assert.strictEqual(checkRuleContentDrift(govPath).status, 'EXACT_MATCH', 'v0.8 long marker block must match as EXACT_MATCH');
+
+      const updRes = await runAcmInProcess(['update', '.'], v08Dir);
+      assert.strictEqual(updRes.status, 0, updRes.stderr || updRes.stdout);
+      const agentsAfter = fs.readFileSync(agentsPath, 'utf-8');
+      assert.ok(agentsAfter.includes(composeGovernancePointer('en')), 'acm update did not upgrade the v0.8 pointer');
+      assert.ok(agentsAfter.includes('- keep me'), 'host rules outside the marker block were lost');
+      const govAfter = fs.readFileSync(govPath, 'utf-8');
+      assert.ok(govAfter.includes(composeGovernanceRule(profile)), 'acm update did not upgrade the v0.8 marker block');
+      assert.ok(!govAfter.includes('0. [Activation Guard]'), 'v0.8 marker block text remained after acm update');
+    } finally {
+      fs.rmSync(v08Dir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 10a. v0.8 pointer and long marker block upgraded to the compact form by acm update.');
   }
 
   // ---------------------------------------------------------------------------
@@ -993,6 +1034,66 @@ console.log('=== Starting Non-Destructive Lifecycle & Collision Protection Tests
     }
 
     console.log('[PASS] 11. Self-repository protection guard (init/update/migrate/uninstall) verified.');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 12. One-line @AGENTS.md import bridge lifecycle (init records, re-init keeps, uninstall removes/preserves)
+  // ---------------------------------------------------------------------------
+  {
+    const bridgeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-'));
+    try {
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=claude'], bridgeDir)).status, 0);
+      const bridgePath = path.join(bridgeDir, 'CLAUDE.md');
+      assert.strictEqual(fs.readFileSync(bridgePath, 'utf-8'), '@AGENTS.md\n');
+      const metaPath = path.join(bridgeDir, '.agents', 'acm', 'meta.json');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      // Re-init sees the existing import (no new bridge) and keeps the bridge record.
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=claude'], bridgeDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(bridgePath, 'utf-8'), '@AGENTS.md\n', 'Re-init must not touch the bridge');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      // `acm update` keeps the bridge record.
+      const { upgradeInstalledRuntime: upgradeBridged } = require('../scripts/acm/install-template.cjs');
+      const upRes = await upgradeBridged(bridgeDir, { silent: true, nonInteractive: true });
+      assert.strictEqual(upRes.upgraded, true, 'update should succeed on a bridged install');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(metaPath, 'utf-8')).bridgeFiles, ['CLAUDE.md']);
+
+      const dryRes = await runAcmInProcess(['uninstall', '--dry-run', '--force', '--no-backup'], bridgeDir);
+      assert.strictEqual(dryRes.status, 0, dryRes.stderr);
+      assert.ok(fs.existsSync(bridgePath), 'Dry-run must not delete the bridge');
+
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], bridgeDir)).status, 0);
+      assert.ok(!fs.existsSync(bridgePath), 'Unchanged ACM bridge must be removed on uninstall');
+      assert.ok(!fs.existsSync(path.join(bridgeDir, 'AGENTS.md')), 'Pointer-only AGENTS.md must be removed on uninstall');
+    } finally {
+      fs.rmSync(bridgeDir, { recursive: true, force: true });
+    }
+
+    const editedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-edited-'));
+    try {
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--agent=gemini'], editedDir)).status, 0);
+      const editedPath = path.join(editedDir, 'GEMINI.md');
+      const edited = '@AGENTS.md\n\n# Gemini-specific notes\n';
+      fs.writeFileSync(editedPath, edited, 'utf-8');
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], editedDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(editedPath, 'utf-8'), edited, 'Edited bridge must be preserved on uninstall');
+    } finally {
+      fs.rmSync(editedDir, { recursive: true, force: true });
+    }
+
+    // A user-authored import (not recorded in meta) is never removed.
+    const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-nd-bridge-user-'));
+    try {
+      fs.writeFileSync(path.join(userDir, 'CLAUDE.md'), '@AGENTS.md\n', 'utf-8');
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive'], userDir)).status, 0);
+      assert.strictEqual(JSON.parse(fs.readFileSync(path.join(userDir, '.agents', 'acm', 'meta.json'), 'utf-8')).bridgeFiles, undefined);
+      assert.strictEqual((await runAcmInProcess(['uninstall', '--force', '--no-backup'], userDir)).status, 0);
+      assert.strictEqual(fs.readFileSync(path.join(userDir, 'CLAUDE.md'), 'utf-8'), '@AGENTS.md\n', 'User-authored import must be kept');
+    } finally {
+      fs.rmSync(userDir, { recursive: true, force: true });
+    }
+    console.log('[PASS] 12. One-line @AGENTS.md import bridge lifecycle (record, re-init, update, uninstall) verified.');
   }
 
   console.log('=== All Non-Destructive Lifecycle & Collision Protection Tests Passed ===\n');

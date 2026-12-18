@@ -312,9 +312,11 @@ async function runTests() {
     // Verify single offline bundle integrity, size cap, and single <script> vm.Script execution
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
+    // 상한 이력: 150KB(TSK-YPT0NB 오프라인 번들 도입) → 180KB(TSK-TV79HF) → 220KB(TSK-XJSBSD 부모-서브태스크 계층)
+    // → 240KB(TSK-WMYB7Z B+ 헤더: 필터 팝오버·조건 알약·프로젝트 스위처)
     assert.ok(
-      fs.statSync(bundlePath).size < 220 * 1024,
-      `ui-bundle.cjs must stay under 220KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 240 * 1024,
+      `ui-bundle.cjs must stay under 240KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -1063,11 +1065,11 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.7.0');
+    assert.strictEqual(distInfo.version, '0.8.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.7.0');
+    assert.strictEqual(sanitizedPkg.version, '0.8.0');
     assert.strictEqual(sanitizedPkg.scripts['test:fast'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
@@ -1078,7 +1080,7 @@ async function runTests() {
     assert.ok(npmignoreContent.includes('scripts/build-viewer.cjs'));
     assert.ok(npmignoreContent.includes('viewer-src/'));
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.7.0 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.8.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -1100,7 +1102,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.7.0');
+    assert.strictEqual(dynInitAppVersion, '0.8.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -1123,8 +1125,13 @@ async function runTests() {
     {
       const plain = (v) => JSON.parse(JSON.stringify(v));
       const vsHarness = loadEsmViewerModule('viewer-src/transport.js');
-      const { getHostFeatures, getVsCodeApi, createVsCodeBridge, createTransport: createVsTransport } =
-        vsHarness.exports;
+      const {
+        getHostFeatures,
+        getVsCodeApi,
+        createVsCodeBridge,
+        createTransport: createVsTransport,
+        normalizeAgentSessions,
+      } = vsHarness.exports;
 
       // (1) 기존 3개 모드의 기능 값 불변 + vscode 모드 값
       const fHttp = plain(getHostFeatures('http'));
@@ -1196,7 +1203,15 @@ async function runTests() {
         if (msg.method === 'acm/ready') {
           reply({
             result: {
-              capabilities: { openFile: true },
+              capabilities: {
+                openFile: true,
+                agentSessions: [
+                  { id: 'claude-code', label: 'Claude Code', available: true },
+                  { id: 'vscode-chat', label: 'VS Code Chat', available: false },
+                  { id: 'claude-code', label: 'dup', available: true },
+                  null,
+                ],
+              },
               hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
             },
           });
@@ -1225,12 +1240,21 @@ async function runTests() {
           reply({ result: { ok: true } });
         } else if (msg.method === 'acm/copyText') {
           reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/openAgentSession') {
+          if (msg.params.agent === 'vscode-chat') {
+            reply({ result: { ok: false, reason: 'not_installed' } });
+          } else if (msg.params.agent === 'legacy') {
+            reply({ error: { code: -32601, message: 'Method not found' } });
+          } else {
+            reply({ result: { ok: true } });
+          }
         }
       };
 
       let vsCaps = null;
       const vsHostCtx = [];
       const vsDataChanged = [];
+      const vsCommands = [];
       const vsBridge = createVsCodeBridge({
         config: { mode: 'vscode', readOnly: false },
         onHostCapabilities: (c) => {
@@ -1238,6 +1262,7 @@ async function runTests() {
         },
         onHostContext: (c) => vsHostCtx.push(plain(c)),
         onDataChanged: (p) => vsDataChanged.push(plain(p)),
+        onCommand: (name) => vsCommands.push(name),
       });
       assert.ok(vsBridge, 'createVsCodeBridge should fall back to cached acquireVsCodeApi');
       assert.strictEqual(vsBridge.kind, 'vscode');
@@ -1246,9 +1271,19 @@ async function runTests() {
       await vsBridge.connect();
       const readyReq = hostCalls.find((m) => m.method === 'acm/ready');
       assert.ok(readyReq && readyReq.jsonrpc === '2.0');
-      assert.strictEqual(readyReq.params.appInfo.version, '0.7.0');
+      assert.strictEqual(readyReq.params.appInfo.version, '0.8.0');
       assert.strictEqual(readyReq.params.surface, 'sidebar');
-      assert.deepStrictEqual(vsCaps, { message: false, openFile: true, openLinks: false });
+      assert.deepStrictEqual(vsCaps, {
+        message: false,
+        openFile: true,
+        openLinks: false,
+        agentSessions: [
+          { id: 'claude-code', label: 'Claude Code', available: true },
+          { id: 'vscode-chat', label: 'VS Code Chat', available: false },
+        ],
+      });
+      assert.deepStrictEqual(plain(normalizeAgentSessions(undefined)), []);
+      assert.deepStrictEqual(plain(normalizeAgentSessions([{ id: 'x' }])), [{ id: 'x', label: 'x', available: false }]);
       assert.strictEqual(vsHostCtx[0].theme, 'dark');
       assert.strictEqual(vsHostCtx[0].activeRootDir, sqliteDir);
 
@@ -1308,6 +1343,20 @@ async function runTests() {
       assert.strictEqual((await vsBridge.copyText('TSK-1')).ok, true);
       assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
 
+      // 에이전트 새 세션 디스패치(acm/openAgentSession)
+      assert.strictEqual((await vsBridge.openAgentSession('claude-code', 'Run TSK-1')).ok, true);
+      const agentReq = hostCalls.find((m) => m.method === 'acm/openAgentSession');
+      assert.deepStrictEqual(plain(agentReq.params), { agent: 'claude-code', text: 'Run TSK-1' });
+      assert.deepStrictEqual(plain(await vsBridge.openAgentSession('vscode-chat', 'Run TSK-1')), {
+        ok: false,
+        reason: 'not_installed',
+        error: '',
+      });
+      assert.strictEqual((await vsBridge.openAgentSession('legacy', 'Run TSK-1')).reason, 'unsupported');
+      const callsBeforeEmptyAgent = hostCalls.length;
+      assert.strictEqual((await vsBridge.openAgentSession('claude-code', '')).reason, 'empty');
+      assert.strictEqual(hostCalls.length, callsBeforeEmptyAgent, 'empty prompt must not reach the host');
+
       const emitToWebview = (data) => {
         vsHarness.mockWindow.__onParentPost = (msg, emit) => emit(data);
         vsHarness.mockWindow.parent.postMessage({ probe: true });
@@ -1318,6 +1367,14 @@ async function runTests() {
       emitToWebview({ jsonrpc: '2.0', id: 9999, result: { stray: true } });
       assert.deepStrictEqual(vsDataChanged, [{ reason: 'watch' }]);
       assert.strictEqual(vsHostCtx[vsHostCtx.length - 1].theme, 'light');
+
+      // 뷰 제목줄 명령(acm/command): 허용 목록(newTask)만 전달하고 그 외·비정상 메시지는 무시한다.
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 'newTask' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 'deleteAll' } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command', params: { name: 42 } });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/command' });
+      emitToWebview({ jsonrpc: '1.0', method: 'acm/command', params: { name: 'newTask' } });
+      assert.deepStrictEqual(vsCommands, ['newTask']);
 
       vsBridge.setState({ prefs: { a: '1' } });
       vsBridge.setState({ view: { tab: 'adrs' } });
@@ -1409,6 +1466,7 @@ async function runTests() {
         const assetCss = fs.readFileSync(path.join(assetsTmp, 'media', 'viewer.css'), 'utf-8');
         new vm.Script(assetJs);
         assert.ok(assetJs.includes('acm/openInEditor') && assetJs.includes('acm/dataChanged'));
+        assert.ok(assetJs.includes('acm/command'), 'VS Code assets must handle acm/command (view title new task)');
         assert.ok(assetCss.includes('--vscode-sideBar-background'));
         assert.strictEqual(fs.statSync(bundlePath).mtimeMs, bundleMtimeBefore, '--assets-only must not rewrite ui-bundle.cjs');
         for (const badArgs of [['--emit-assets'], ['--emit-assets='], ['--assets-only'], ['--bogus']]) {
@@ -1420,10 +1478,31 @@ async function runTests() {
       }
 
       // (7) 번들·문구·스타일 정합성
-      for (const k of ['openInEditor', 'hostBridgeUnavailable', 'openInEditorFailed', 'exportSaved', 'exportFailed', 'vscodeRunHint']) {
+      for (const k of [
+        'openInEditor',
+        'hostBridgeUnavailable',
+        'openInEditorFailed',
+        'exportSaved',
+        'exportFailed',
+        'vscodeRunHint',
+        'runInAgentSession',
+        'agentNotInstalled',
+        'agentSessionOpened',
+        'agentSessionFailedCopied',
+        'agentSessionFailed',
+      ]) {
         assert.ok(UI_COPY.en[k] && UI_COPY.ko[k], `Missing VS Code copy key: ${k}`);
       }
+      for (const k of ['runInAgentSession', 'agentNotInstalled', 'agentSessionOpened']) {
+        assert.ok(UI_COPY.en[k].includes('{agent}') && UI_COPY.ko[k].includes('{agent}'), `${k} must use {agent}`);
+      }
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
+      assert.ok(bundleMod.BUNDLE_JS.includes('acm/openAgentSession'), 'Bundle missing agent session bridge');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-agents'), 'CSS missing agent session buttons');
+      assert.ok(
+        appSrc.includes('handleRunInAgentSession') && appSrc.includes('agentSessionFailedCopied'),
+        'App must dispatch agent sessions with clipboard fallback'
+      );
       assert.ok(bundleMod.BUNDLE_CSS.includes('mode-vscode'), 'CSS missing VS Code shell layout');
       assert.ok(bundleMod.BUNDLE_CSS.includes('data-host'), 'CSS missing VS Code theme mapping');
       assert.ok(appSrc.includes('hostFeatures.ctrlKSearch'), 'Ctrl/Cmd+K must be gated for VS Code');
@@ -1431,19 +1510,19 @@ async function runTests() {
       console.log('[PASS] VS Code webview mode (features, bridge, transport, CSP HTML, --emit-assets) verified.');
     }
 
-    // 13. 버전 0.7.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.8.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.7.0');
-    assert.strictEqual(lockPkg.version, '0.7.0');
-    assert.strictEqual(lockPkg.packages[''].version, '0.7.0');
-    assert.strictEqual(ACM_MANIFEST.version, '0.7.0');
+    assert.strictEqual(rootPkg.version, '0.8.0');
+    assert.strictEqual(lockPkg.version, '0.8.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.8.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.8.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.7.0'));
+    assert.ok(bundleContent.includes('0.8.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
     ]) {
@@ -1453,7 +1532,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.7.0 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.8.0 parity verified.');
 
     // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
     {
@@ -1557,10 +1636,10 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs UI_COPY hot reload, fallback, and module identity verified.');
     }
 
-    // 15. Phase 2: getViewerOverview v0.7.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    // 15. Phase 2: getViewerOverview v0.8.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
-      assert.strictEqual(ovMeta.acmVersion, '0.7.0');
+      assert.strictEqual(ovMeta.acmVersion, '0.8.0');
       assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
       assert.strictEqual(ovMeta.online.configured, false);
 
@@ -1630,7 +1709,7 @@ async function runTests() {
           fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch (_) {}
       }
-      console.log('[PASS] Phase 2 overview v0.7.0 meta, workspaces, and HTTP Cloud APIs verified.');
+      console.log('[PASS] Phase 2 overview v0.8.0 meta, workspaces, and HTTP Cloud APIs verified.');
     }
 
     // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증
@@ -1679,6 +1758,40 @@ async function runTests() {
         assert.strictEqual(sameNamed[1].name, 'same-app');
         assert.strictEqual(sameNamed[0].label, 'parent-a/same-app');
         assert.strictEqual(sameNamed[1].label, 'parent-b/same-app');
+
+        // 프로젝트 선택상자 기준: IDE가 연 폴더 → 최근 순, 활성은 위치를 옮기지 않음, 미설치는 IDE/활성일 때만
+        const ordered = listViewerWorkspaces(sameB, [sameA, uninitDir, sqliteDir], {
+          ideRoots: [sqliteDir, uninitDir],
+        });
+        assert.deepStrictEqual(
+          ordered.map((w) => [path.basename(w.path), w.source, w.initialized, w.active]),
+          [
+            [path.basename(sqliteDir), 'ide', true, false],
+            [path.basename(uninitDir), 'ide', false, false],
+            ['same-app', 'recent', true, false],
+            ['same-app', 'recent', true, true],
+          ],
+          'Workspaces must be ordered IDE roots first, then recent; active stays in place (appended when absent)'
+        );
+        const recentUninit = listViewerWorkspaces(sqliteDir, [uninitDir]);
+        assert.strictEqual(recentUninit.length, 1, 'Uninitialized recent/registry folders must be hidden unless active');
+        const activeUninit = listViewerWorkspaces(uninitDir, [sqliteDir]);
+        assert.deepStrictEqual(
+          activeUninit.map((w) => [path.basename(w.path), w.initialized, w.active]),
+          [
+            [path.basename(sqliteDir), true, false],
+            [path.basename(uninitDir), false, true],
+          ],
+          'Active uninitialized folder must stay listed (marked not installed)'
+        );
+        if (process.platform === 'win32' && /^[A-Za-z]:/.test(sqliteDir)) {
+          const lowerDrive = sqliteDir[0].toLowerCase() + sqliteDir.slice(1);
+          const upperDrive = sqliteDir[0].toUpperCase() + sqliteDir.slice(1);
+          const driveList = listViewerWorkspaces(lowerDrive, [upperDrive, lowerDrive]);
+          assert.strictEqual(driveList.length, 1, 'Drive letter case variants must be deduplicated');
+          assert.strictEqual(driveList[0].path[0], sqliteDir[0].toUpperCase(), 'Drive letter must be canonicalized to upper case');
+          assert.strictEqual(driveList[0].active, true, 'Active flag must match regardless of drive letter case');
+        }
 
         const pluginOv = getViewerOverview(geminiPluginDir, { lang: 'en' });
         assert.strictEqual(pluginOv.initialized, false);
@@ -2357,8 +2470,32 @@ async function runTests() {
           'Popover row and toggle switch CSS classes must be defined'
         );
         assert.ok(
-          cssSrc.includes('"brand ws actions"') && cssSrc.includes('"tabs tabs tabs"'),
-          'Compact header must keep workspace fixed next to brand in row 1'
+          cssSrc.includes('"brand ws actions"') &&
+            cssSrc.includes('"nav nav nav"') &&
+            cssSrc.includes('"pills pills pills"') &&
+            !cssSrc.includes('"search search search"'),
+          'B+ header must use 2 rows (project switcher / tabs+filter+search) plus a conditional pills row'
+        );
+        assert.ok(
+          headerSrc.includes('buildWorkspaceSwitcherModel') &&
+            headerSrc.includes('value={wsModel.value}') &&
+            headerSrc.includes('copy.wsNotInstalled') &&
+            !headerSrc.includes("' *'"),
+          'Project switcher must resolve its value via the switcher model and label uninstalled projects explicitly'
+        );
+        assert.ok(
+          headerSrc.includes('id="filterBtn"') &&
+            headerSrc.includes('id="searchToggleBtn"') &&
+            headerSrc.includes('<ActiveFilterPills'),
+          'Header row 2 must provide funnel filter, search toggle, and active filter pills'
+        );
+        const webviewHostSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'extensions', 'vscode', 'src', 'webview-host.cjs'),
+          'utf-8'
+        );
+        assert.ok(
+          webviewHostSrc.includes('normalizeWorkspaceFolders(folders)'),
+          'VS Code host context must send a realpath-normalized activeRootDir'
         );
         assert.ok(
           cssSrc.includes('.header-area-search') &&
@@ -2625,11 +2762,18 @@ async function runTests() {
           topHeaderP4Src.includes('id="metaMirrorRow"') && topHeaderP4Src.includes('id="metaGlobalRow"'),
           'TopHeader popover must include mirror and global pattern rows'
         );
+        const { buildFilterOptions } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const filterOpts = buildFilterOptions(UI_COPY.en, 'mcp-app');
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(filterOpts.patternScope.map((o) => o.id))), ['project', 'all', 'global', 'all_projects']);
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(filterOpts.searchScope.map((o) => o.id))), ['project', 'all', 'all_projects']);
         assert.ok(
-          recordListSrc.includes('patternScopeOptions') &&
-            recordListSrc.includes('searchScopeOptions') &&
-            recordListSrc.includes('source-pill'),
-          'RecordList must include pattern/search scope filter chips and source badges'
+          !buildFilterOptions(UI_COPY.en, 'snapshot').searchScope.some((o) => o.id === 'all_projects'),
+          'Snapshot mode must not offer all_projects scope'
+        );
+        assert.ok(recordListSrc.includes('source-pill'), 'RecordList must keep source badges');
+        assert.ok(
+          !recordListSrc.includes('list-filter-bar') && !recordListSrc.includes('SortSelect'),
+          'RecordList must not render the legacy filter chip / sort bars (moved to header filter popover)'
         );
         assert.ok(
           detailPaneP4Src.includes('isExternalSource') &&
@@ -2772,6 +2916,70 @@ async function runTests() {
         const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
         assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
 
+        // B+ 헤더: 프로젝트 선택상자 경로 비교·표시 모델, 조건 알약, 필터 섹션
+        const {
+          normalizeWorkspacePathKey,
+          isSameWorkspacePath,
+          buildWorkspaceSwitcherModel,
+          getActiveFilterPills,
+          getFilterSections,
+        } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        // vm으로 불러온 모듈의 배열은 realm이 달라 직렬화해 비교한다.
+        const eqPlain = (actual, expected, msg) =>
+          assert.deepStrictEqual(JSON.parse(JSON.stringify(actual)), expected, msg);
+        assert.strictEqual(normalizeWorkspacePathKey('d:\\Work Folder\\acm\\'), 'd:/work folder/acm');
+        assert.ok(isSameWorkspacePath('d:\\Work Folder\\acm', 'D:\\Work Folder\\acm'), 'Drive letter case must be ignored');
+        assert.ok(isSameWorkspacePath('D:/Work Folder/acm/', 'd:\\Work Folder\\acm'), 'Separators/trailing slash must be ignored');
+        assert.ok(!isSameWorkspacePath('/home/u/Proj', '/home/u/proj'), 'POSIX paths stay case-sensitive');
+        assert.ok(!isSameWorkspacePath('', 'D:\\a'));
+
+        const wsFixture = [
+          { path: 'D:\\Work\\alpha', name: 'alpha', label: 'alpha', initialized: true, active: false, source: 'ide' },
+          { path: 'D:\\Work\\beta', name: 'beta', label: 'beta', initialized: false, active: false, source: 'recent' },
+        ];
+        const lowerModel = buildWorkspaceSwitcherModel(wsFixture, 'd:\\Work\\alpha');
+        assert.strictEqual(lowerModel.mode, 'select');
+        assert.strictEqual(lowerModel.value, 'D:\\Work\\alpha', 'Select value must resolve to the matching option path (no blank select)');
+        eqPlain(lowerModel.groups.map((g) => g.id), ['ide', 'recent']);
+        const missingModel = buildWorkspaceSwitcherModel(wsFixture, 'E:\\Other\\gamma');
+        assert.strictEqual(missingModel.value, 'E:\\Other\\gamma', 'Unmatched active path must be added as a fallback option');
+        assert.strictEqual(missingModel.options.length, 3);
+        assert.strictEqual(buildWorkspaceSwitcherModel([wsFixture[0]], 'D:\\Work\\alpha').mode, 'text');
+        assert.strictEqual(buildWorkspaceSwitcherModel([], '').mode, 'none');
+        const flatModel = buildWorkspaceSwitcherModel(
+          wsFixture.map((w) => ({ ...w, source: 'recent' })),
+          'D:\\Work\\beta'
+        );
+        eqPlain(flatModel.groups.map((g) => g.id), ['all'], 'Single source must not use optgroups');
+        assert.strictEqual(flatModel.activeEntry.initialized, false);
+
+        const pillCopy = UI_COPY.ko;
+        const pillsOf = (state) =>
+          getActiveFilterPills({ copy: pillCopy, ...state }).map((p) => [p.id, p.value]);
+        eqPlain(
+          pillsOf({ tab: 'tasks', query: '', statusFilter: 'all', patternScope: 'project', searchScope: 'project' }),
+          [],
+          'Default conditions must not produce pills'
+        );
+        eqPlain(
+          pillsOf({ tab: 'tasks', query: '', statusFilter: 'ready', patternScope: 'all', searchScope: 'all' }),
+          [['status', pillCopy.filterReady]],
+          'Only conditions relevant to the current tab must produce pills'
+        );
+        eqPlain(
+          pillsOf({ tab: 'patterns', query: 'viewer', statusFilter: 'ready', patternScope: 'global', searchScope: 'all_projects' }),
+          [
+            ['searchScope', pillCopy.scopeAllProjects],
+            ['query', 'viewer'],
+          ],
+          'With a query, only search scope and query pills apply'
+        );
+        eqPlain(getFilterSections('tasks', ''), ['status', 'sort', 'viewMode']);
+        eqPlain(getFilterSections('patterns', ''), ['patternScope', 'sort']);
+        eqPlain(getFilterSections('adrs', ''), []);
+        eqPlain(getFilterSections('tasks', 'x'), ['searchScope']);
+        eqPlain(getFilterSections('archive', 'x'), []);
+
         // Card list sort key (updated / created)
         const { sortRecordsByTime, normalizeRecordSortKey, getRecordTimeValue, formatCardDateTime } =
           loadEsmViewerModule('viewer-src/utils.js').exports;
@@ -2825,10 +3033,11 @@ async function runTests() {
         const bundlePathP5 = require.resolve('../scripts/acm/viewer/ui-bundle.cjs');
         delete require.cache[bundlePathP5];
         const p5Bundle = require(bundlePathP5);
-        assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
-        assert.ok(p5Bundle.BUNDLE_JS.includes('sort-select'), 'Bundle JS missing sort-select');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('filter-popover'), 'Bundle JS missing filter-popover');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('filter-pop-option'), 'Bundle JS missing filter popover options');
         assert.ok(p5Bundle.BUNDLE_JS.includes('acm-viewer-sort-key'), 'Bundle JS missing sort key preference');
-        assert.ok(p5Bundle.BUNDLE_CSS.includes('sort-select-wrap'), 'Bundle CSS missing sort-select-wrap');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('filter-popover'), 'Bundle CSS missing filter-popover');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('active-filter-pills'), 'Bundle CSS missing active-filter-pills');
         assert.ok(p5Bundle.BUNDLE_JS.includes('record-time'), 'Bundle JS missing card record-time');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('record-meta-row'), 'Bundle CSS missing record-meta-row');
         assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');

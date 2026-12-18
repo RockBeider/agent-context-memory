@@ -38,6 +38,11 @@ const { install, upgradeInstalledRuntime } = require('../../scripts/acm/install-
 const { uninstall } = require('../../scripts/acm/uninstall-template.cjs');
 const { runDbCli } = require('../../scripts/acm/acm-db-cli.cjs');
 
+// 계층형 에이전트 감지(실행 환경 변수·홈 디렉터리 흔적)가 개발 머신의 CLAUDECODE, AI_AGENT, ~/.claude 등에
+// 영향받지 않도록 테스트 프로세스와 자식 프로세스를 프로젝트 신호 전용 감지로 고정한다.
+// 계층 감지를 검증하는 테스트는 agentDetection/env/homeDir 옵션 또는 env 재정의로 명시적으로 켠다.
+process.env.ACM_AGENT_DETECTION = 'project';
+
 const FAST_GIT_ENV = Object.freeze({
   GIT_PAGER: 'cat',
   PAGER: 'cat',

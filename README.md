@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 16/16 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 20/20 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -173,7 +173,7 @@ set ACM_NON_INTERACTIVE=1 && npx -y agent-context-memory init --lang=ko --storag
 | `--external-db[=<path>]` | `init` / `update` | Store SQLite DB outside the project folder (default: `~/.acm/projects/<projectId>/memory.db`; non-destructive migration on `update`) |
 | `--markdown-projection` / `--no-markdown-projection` | `init` | Enable or disable `.agents/acm/task/*.md` projection in SQLite mode (default: disabled) |
 | `--non-interactive` | `init` / `update` / `uninstall` / Git | Skip prompts safely (also via `ACM_NON_INTERACTIVE=1` or `CI=true`) |
-| `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated) |
+| `-a`, `--agent=<ids>` | `init` | Explicitly select AI agent profile(s): `standard`, `claude`, `gemini`, `cline` (comma-separated); placed with one `AGENTS.md` pointer plus a one-line `@AGENTS.md` bridge for Claude/Gemini when their entry file is missing |
 | `-r`, `--rule-file=<files>` | `init` / `uninstall` | Target specific agent rule file(s), comma-separated (e.g. `CLAUDE.md,AGENTS.md`) |
 | `--mirror` / `--no-mirror` | `init` / `update` | Enable or disable external shadow mirror (`~/.acm/mirrors/`, default: enabled) |
 | `--scrub` / `--no-scrub` | `init` / `update` / `mirror` / `sync` / `cloud` | Control Secret Scrubber redaction per command/channel (mirror default: `--no-scrub`; `sync`/`cloud` default: `--scrub`) |
@@ -224,7 +224,7 @@ It will ask you 3 quick questions on screen:
 
 2. **Storage**: Choose **SQLite (Recommended)** so your memory stays fast and tidy in one database file.
 
-3. **AI Tool Detection / Selection**: ACM automatically probes your project for active AI tools (`CLAUDE.md`, `GEMINI.md`, `.clinerules`, or `AGENTS.md`-compatible tools like Antigravity/Codex/Cursor/Windsurf/Copilot). If multiple or none are found, use the arrow keys and `Space` to pick your target(s), then press `Enter`.
+3. **AI Tool Detection / Selection**: ACM detects the AI agent running the install (for example Claude Code or Codex, via its environment variables) and the AI tools your project already uses (`CLAUDE.md`, `GEMINI.md`, `.clinerules`, or `AGENTS.md`-compatible tools like Antigravity/Codex/Cursor/Windsurf/Copilot), and applies both. Only when the project mixes several tools or none are found do you pick your target(s) with the arrow keys and `Space`, then press `Enter`.
 
 > [!TIP]
 > **Prefer not to answer terminal prompts?** Just copy and paste this sentence into your AI chat instead:
@@ -326,6 +326,8 @@ Inspect and manage your entire project memory—plus shadow mirror health, exter
       &#8226; Compact-First 1-Pane drilldown &amp; Wide 2-Pane Split layout<br/>
       &#8226; Live IDE dark/light theme &amp; CSS variable sync<br/>
       &#8226; 4 tabs (Tasks, Patterns, ADRs, Archive) + FTS search<br/>
+      &#8226; Two-row header: project switcher (open folders, then recent projects) and actions, then tabs with a funnel for status / sort / view / scope and removable condition pills<br/>
+      &#8226; Sort by last change or creation time, and commit SHA links to GitHub / GitLab / Bitbucket<br/>
       &#8226; Pattern &amp; search scope filters (<code>Project</code> / <code>+ Global</code> / <code>Global</code> / <code>All Projects</code>) with read-only external/mirror source badges<br/>
       &#8226; More popover diagnostics: Storage (with <code>external</code> DB tag), Shadow Mirror health, and Global Pattern count<br/>
       &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
@@ -437,10 +439,11 @@ code --install-extension extensions/vscode/acm-memory-viewer-<version>.vsix
 
 <h2 id="agents">4. Supported AI Coding Tools</h2>
 
-ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to `.agents/acm/ACM_GOVERNANCE.md` (which dynamically composes rules for your active storage, Git, and cloud configuration):
+ACM keeps only workspace configuration, governance rules, and memory data inside **`.agents/acm/`** (`/.agents/acm/` and `/.acm-backup-*` in `.gitignore`), powered externally by the single global `acm` CLI / MCP engine. Entry rule files only receive a lightweight 3-line Activation Guard &amp; pointer block (`<!-- ACM_GOVERNANCE_START -->`) directing the agent to read only the top marker block of `.agents/acm/ACM_GOVERNANCE.md` (at most 12 lines of working rules and CLI examples, composed for your active storage, Git, and cloud configuration); the Canonical Spec below it is read section by section only when recording patterns/ADRs, archiving without Git, or running multi-agent work:
 
-- **Dedicated entry files** (`CLAUDE.md` / `CLAUDE.local.md`, `GEMINI.md`, `.clinerules`): Used when Claude Code, Gemini CLI, or Cline/Roo Code is detected (without generating an extra `AGENTS.md`).
-- **Standard shared entry (`AGENTS.md`)**: Used for tools that natively load `AGENTS.md` (Antigravity IDE, Codex CLI, Cursor, Windsurf, GitHub Copilot, OpenCode, and non-interactive fallback).
+- **Single pointer in `AGENTS.md`**: Each agent's loaded context holds the pointer exactly once. The pointer lives in `AGENTS.md`, which Antigravity IDE, Codex (ChatGPT), Cursor, Windsurf, GitHub Copilot, Cline/Roo Code, Grok Build, Kiro, OpenCode, and other `AGENTS.md`-compatible tools read natively (also the non-interactive fallback).
+- **One-line import bridges** (`CLAUDE.md`, `GEMINI.md`): Claude Code and Gemini CLI do not read `AGENTS.md` by default, so when their entry file is missing ACM creates it with a single `@AGENTS.md` import line (recorded as `bridgeFiles` in `meta.json`; `acm uninstall` deletes it only if unchanged). An entry file that already imports `AGENTS.md` is left untouched, and an existing `CLAUDE.md` / `CLAUDE.local.md` / `GEMINI.md` with its own content receives the pointer directly, so the whole `AGENTS.md` body is never pulled into it.
+- **Layered detection**: (1) the agent running the install, from its environment (`AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_*`, `CURSOR_AGENT`, `COPILOT_*`; the executing agent wins over the IDE that hosts it), (2) project root markers, (3) install traces in your home directory (`~/.claude`, `~/.gemini`, `~/.codex`, ...), used only to preselect choices in the interactive prompt. When the running agent and the project disagree, both are applied. Set `ACM_AGENT_DETECTION=project` to use project markers only, use `--agent` / `--rule-file` to choose explicitly, and use `--rule-file=.clinerules` for Cline versions that do not read `AGENTS.md`.
 
 <table>
   <tr>
@@ -506,11 +509,11 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (pointer) | Lightweight pointer without extra `AGENTS.md`, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
 | **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
-| **Gemini CLI / Cline** | `GEMINI.md` / `.clinerules` (pointer) | Dedicated entry pointer without extra `AGENTS.md`, lightweight keyword search, and `acm` CLI / MCP workflow |
+| **Gemini CLI / Cline** | `GEMINI.md` (existing file: pointer; missing file: `@AGENTS.md` bridge) / `AGENTS.md` (Cline/Roo, pointer) | Pointer read exactly once, lightweight keyword search, and `acm` CLI / MCP workflow |
 | **OpenCode** | `AGENTS.md` (pointer) | Markdown rule pointer, lightweight keyword search, and `acm` CLI / MCP workflow |
 
 </details>
@@ -555,6 +558,28 @@ flowchart TD
 
 <br/>
 
+### Knowledge Capture &amp; Reuse (Patterns · ADRs)
+
+L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:
+
+- **Task start**: when a task switches to `in_progress` (`acm task add/update`, MCP `acm_task_upsert`), ACM searches patterns and ADRs with the task title keywords and prints up to 3 related records. Nothing is printed when nothing matches.
+- **Completion and commit**: when a task switches to `ready` and after `acm commit`, ACM reads the task's Purpose, Results, and Targets and flags pattern or ADR candidates together with the signals it found. The agent judges the flag, proposes a draft record to you, and records it only after you approve, linked to the task (`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
+- **Stalled knowledge**: `acm stats` (and MCP `acm_status`) warns when 20 or more tasks were completed since the last pattern or ADR, and lists recent completed tasks that look worth recording.
+
+| Record | Record it for | Not for |
+| --- | --- | --- |
+| Pattern `P-*` | Debugging that found a root cause, problems that recur, solutions or workarounds reusable elsewhere | Typo fixes, one-off bugs, fixes whose cause stayed unknown, plain features |
+| ADR `LOG-*` | Decisions that change configuration systems, architecture, storage or directory structure, schemas, dependencies, or public interfaces | Routine features, bug fixes, refactors, documentation |
+
+```text
+[L2 Candidate] TSK-AB12CD ADR (LOG-) candidate - signals: structural/config decision (dependency, schema), config/structure files (package.json)
+  -> Judge it by governance sections 3/4, propose a draft record to the user, and record only after approval (acm pattern add --tag=TSK-AB12CD / acm adr add --task=TSK-AB12CD).
+```
+
+Flags come from keywords and changed paths, so they are hints for the agent to judge, not decisions. Changed paths or a broad change alone never make an ADR candidate, and tasks already linked to a pattern or ADR, as well as release or version-bump tasks, are not flagged.
+
+<br/>
+
 ### Task Groups &amp; Subtasks
 
 Split large, multi-phase work into a parent task with subtasks (one level deep) so progress rolls up under one card.
@@ -596,7 +621,7 @@ acm task list --parent=K7M2
 
 | Tier / Store | SQLite Store (Default) | Markdown / External Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` / `.clinerules`)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; config-composed rules &amp; full ADR/pattern specs live inside `.agents/acm/ACM_GOVERNANCE.md`. |
+| **L0 (Core Rules)** | `.agents/acm/config.json` | Entry Pointer (`AGENTS.md`, or an existing `CLAUDE.md` / `GEMINI.md`; `@AGENTS.md` bridges otherwise)<br>`.agents/acm/ACM_GOVERNANCE.md` | 3-line Activation Guard pointer in entry file; agents read only the config-composed marker block of `.agents/acm/ACM_GOVERNANCE.md` every session, and its ADR/pattern Canonical Spec only on demand. |
 | **L1 (Working Memory)** | `tasks` + `memory_fts` | `.agents/acm/task/task.md` (**<= 5KB**)<br>Optional `--external-db` (`~/.acm/projects/<id>/memory.db`) | Active, paused, and `[Ready]` tasks (`TSK-XXXXXX` or legacy `TSK-{N}`), multi-agent lease locks, and 3-element pre-commit checks. |
 | **L2 (Project Knowledge)** | `patterns` + `adrs` + FTS5 BM25 | `.agents/acm/memory/patterns-index.md`<br>`.agents/acm/memory/patterns/P-XX-*.md`<br>`.agents/acm/memory/project-changelog.md` | Project reusable fixes (`P-XXXXXX`) and macro ADRs (`LOG-XXXXXX`). Searchable within a token budget via `acm search` or MCP, with `supersedes` chains. |
 | **L3 (Archive)** | `tasks (status='done')` + `sync_log` | `.agents/acm/task/task-completed.md`<br>`.agents/acm/memory/archive/` | Completed tasks with verified commit SHAs, orphan-branch sync logs, and optional yearly JSONL cold archives (`tasks-YYYY.jsonl`). |
@@ -664,6 +689,14 @@ npx agent-context-memory cloud pull
 # Inspect sync revision & remote project slots anytime
 npx agent-context-memory cloud status
 npx agent-context-memory cloud list
+
+# Compare local vs. remote (records, shared config, custom files) before pushing or pulling
+npx agent-context-memory cloud diff --direction=pull
+
+# (github-vault) Use vault branches as profiles
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch create --empty --switch   # name issued: <projectId>--<code>
+npx agent-context-memory cloud branch switch main
 ```
 
 <br/>
@@ -724,6 +757,8 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **Outbound Secret Scrubber Policies**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before `acm sync` and `acm cloud` uploads (`--no-scrub` to disable), while local external shadow mirrors preserve raw records by default (`--scrub` or `mirror.autoScrub: true` to redact).
 - **Pre-Pull Backups & Root Rule Guard**: `acm cloud pull` creates `.acm-backup-cloud-*.zip` before applying remote changes (`--no-backup` to skip) and protects Git-tracked root rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`) from accidental overwrite unless `--apply-root-rules` is passed.
 - **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
+- **Diff & Choose Before Push/Pull**: In an interactive terminal, `acm cloud push`/`pull` (merge) first show how local and remote differ (changed fields and edit times per record, shared config keys, line-level changes in custom config files) and let you pick `all local / all remote / item by item / newer wins`. The recommended side is local for push and remote for pull; records that exist on only one side are always merged automatically. Choosing the older side bumps that record's edit time so the choice survives later merges on other PCs. Non-interactive runs (`--json`, `--non-interactive`, MCP) keep the previous behavior (records: newer wins; config/files: by direction) and accept `--prefer=local|remote|newer`.
+- **github-vault Branch Profiles**: `acm cloud branch` manages vault branches like profiles. Profile names are never typed: `create` issues a unique `<projectId>--<6-char code>` name (e.g. `my-app-1a2b3c4d--K7M29A`), `list` shows the default/current branches and this project's profiles (`--all` for every branch), and `switch`/`delete` without a name let you pick from a list in an interactive terminal. Actions: `create` (copy the current branch or `--empty`), `switch` (back up, then replace local memory with the branch slot; local data is kept when the slot does not exist yet), `reset` (remove only this project's slot, or `--all` to force the whole branch back to an empty initial commit), and `delete` (not the current or default branch). Data-changing actions ask for confirmation and need `--yes` when non-interactive.
 
 </details>
 
@@ -860,7 +895,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `rootDir` | Inspect status, list remote projects, push, or pull online-synced memory, config, and optional custom settings (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, and manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name; data-changing actions need `confirm: true`) (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -1030,8 +1065,14 @@ npx agent-context-memory mirror sync [--scrub|--no-scrub]
 npx agent-context-memory mirror restore [projectId] --strategy=merge --dry-run
 npx agent-context-memory mirror purge [projectId] --yes
 
-# View store counts, external DB path, globalStore counts, schema version, and retention policy
+# View store counts, external DB path, globalStore counts, schema version, retention policy, and L2 knowledge health
 npx agent-context-memory stats --json
+
+# Measure ACM token overhead from Claude Code session logs (read-only; no ACM install needed)
+npx agent-context-memory stats --tokens                          # all sessions of the current project
+npx agent-context-memory stats --tokens --since=2026-12-15T22:22 # only sessions started after a change
+npx agent-context-memory stats --tokens --until=2026-12-15 --last=10 --top=20 --json
+npx agent-context-memory stats --tokens --session=<id|prefix|path.jsonl> --weights=1,2,0.1,5
 
 # Migrate storage backends or export/import snapshots
 npx agent-context-memory migrate --to=sqlite --dry-run
@@ -1057,10 +1098,15 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 > - Before starting work (after `acm pull`): `npx agent-context-memory sync --pull` to pull teammates' latest patterns and ADRs
 > - After committing/pushing code: `npx agent-context-memory sync --push` to share completed tasks and newly distilled patterns/ADRs
 
+> [!TIP]
+> **How `stats --tokens` measures ACM overhead.** It reads Claude Code session logs in `~/.claude/projects/<cwd with non-alphanumerics replaced by ->/*.jsonl` (honoring `CLAUDE_CONFIG_DIR`; override with `--sessions-dir`), skipping subagent logs. For each API call it takes the context size (input + cache write + cache read tokens), splits the growth since the previous call across what was added in between (the previous reply, tool calls and results, user input, injected instructions) by character share, and charges each part one cache write plus one cache read for every later call until the next compaction. Output tokens that generated an ACM tool call are charged at the output weight. The result is shown as a share of the session's actual weighted cost (default weights: input 1, cache write 2, cache read 0.1, output 5), by category (fixed instructions, governance reads, task CLI, `commit`, other ACM CLI, MCP), by command, by session length (1-10, 11-50, 51-100, 101+ calls), and by session. Compare releases or rule changes with `--since` / `--until`.
+>
+> Limits: the entry pointer and the ACM MCP server instructions are estimated from each session's tokens-per-character ratio, content placed directly in the system prompt (such as loaded tool schemas) is not measured, and in a repository that develops ACM itself, ACM commands run for development are counted as overhead too.
+
 </details>
 
 <details>
-<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>push</code>, <code>pull</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1085,6 +1131,21 @@ npx agent-context-memory cloud push --include-custom-config
 npx agent-context-memory cloud pull --strategy=merge
 npx agent-context-memory cloud pull --strategy=replace --apply-root-rules
 
+# Compare without changing anything, and pick a resolution without prompting
+npx agent-context-memory cloud diff --direction=push
+npx agent-context-memory cloud push --prefer=local
+npx agent-context-memory cloud pull --prefer=remote
+
+# (github-vault) Branch profiles: list, create, switch, reset, delete
+npx agent-context-memory cloud branch list
+npx agent-context-memory cloud branch list --all      # include other projects' branches
+npx agent-context-memory cloud branch create --from=main   # issues e.g. my-app-1a2b3c4d--K7M29A
+npx agent-context-memory cloud branch switch --create --empty
+npx agent-context-memory cloud branch switch           # interactive: pick from the list
+npx agent-context-memory cloud branch reset            # remove only this project's slot from the current branch
+npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
+npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
+
 # Disconnect current project or clear saved ~/.acm/credentials.json tokens
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
@@ -1105,6 +1166,10 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--strategy=<merge\|replace>` | `pull` | Record-level LWW merge (default) or replace local records |
 | `--apply-root-rules`, `--no-backup` | `pull` | Overwrite Git-tracked root rule files / skip pre-pull `.acm-backup-cloud-*.zip` |
 | `--force` | `push` | Force overwrite remote snapshot without merging remote changes first |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | Resolve differing items without prompting (default `newer`: records by latest edit, config/files push=local / pull=remote) |
+| `--direction=<push\|pull>` | `diff` | Comparison direction that sets the recommended side (default: `push`) |
+| `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | Source branch to copy / start empty / switch after creating / issue and create a new profile, then switch |
+| `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | Show every branch (list) or reset the whole branch (reset) / skip the confirmation prompt (required when non-interactive) |
 | `--dry-run`, `--non-interactive`, `--json` | All | Preview actions / skip prompts / machine-readable JSON output |
 
 </details>
@@ -1117,7 +1182,8 @@ npx agent-context-memory cloud logout --provider=google-drive
 ACM does **not** inject `acm:*` scripts into your project's `package.json`. Install globally once (`npm install -g agent-context-memory`) or invoke via `npx agent-context-memory`:
 
 ```bash
-acm stats                   # Store counts, external DB path, globalStore & retention policy
+acm stats                   # Store counts, external DB path, globalStore, retention policy & L2 knowledge warning
+acm stats --tokens          # ACM token overhead share from Claude Code session logs
 acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
 acm search "query" --all-projects  # Daemonless cross-project search
@@ -1196,6 +1262,8 @@ agent-context-memory/
 │   ├── agent-profiles.cjs      # Agent profile auto-detection & entry rule file targeting
 │   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
+│   ├── token-stats.cjs         # Session-log token overhead analyzer (`acm stats --tokens`)
+│   ├── knowledge-advisor.cjs   # Pattern/ADR candidate judgment, task-start related knowledge & L2 health check
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
@@ -1206,7 +1274,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
-├── tests/                      # 16 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
+├── tests/                      # 20 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

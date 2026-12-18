@@ -5,9 +5,14 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 ## Features
 
 - **Activity Bar sidebar**: Click the ACM icon to open the viewer in the Primary Sidebar (you can drag it to the Secondary Sidebar). State is kept while the view is hidden.
+- **New task from the view title**: The `+` icon in the view title (or `ACM: New ACM Task`) opens the new task dialog where your agent opens: with Claude Code installed, `claudeCode.preferredLocation` decides (`sidebar` opens it in the sidebar, `panel` in the editor tab, which is opened if needed). Without that setting, it opens in the editor tab if that tab is open, otherwise in the sidebar. Hidden in untrusted workspaces.
 - **Open in Editor**: Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab (single instance).
 - **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
 - **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
+- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically.
+  - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The button is disabled when the Claude Code extension is not installed.
+  - **VS Code Chat** (GitHub Copilot Chat, agent mode): shown only in VS Code itself (not in forks such as Cursor or Antigravity) when chat AI features are enabled.
+  - If a session cannot be opened, the prompt is copied to the clipboard instead. `Copy Run Prompt` remains available for other agents.
 
 ## Installation
 
@@ -20,6 +25,7 @@ The workspace must already have ACM installed (`.agents/acm/config.json`). Run `
 
 | Command | Description |
 | --- | --- |
+| `ACM: New ACM Task` | Open the new task dialog (follows `claudeCode.preferredLocation`; otherwise the editor tab if open, else the sidebar) |
 | `ACM: Open ACM Memory in Editor` | Open the viewer in an editor tab |
 | `ACM: Refresh ACM Memory` | Re-render the viewer |
 | `ACM: Show ACM Viewer Backend Info` | Print the selected backend (`inProcess` / `worker`) and runtime details to the `ACM Memory` output channel |

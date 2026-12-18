@@ -66,9 +66,9 @@ async function runTests() {
     const rootAgentsContent = fs.readFileSync(path.join(tempDir, 'AGENTS.md'), 'utf-8');
     assert.ok(rootAgentsContent.includes('[Activation Guard]'), 'Default AGENTS.md missing Activation Guard');
     assert.ok(rootAgentsContent.includes('.agents/acm/ACM_GOVERNANCE.md'), 'Default AGENTS.md missing pointer to ACM_GOVERNANCE.md');
-    assert.ok(!rootAgentsContent.includes('[3-Tier Memory & Immutable IDs]'), 'Default AGENTS.md should contain pointer only, not full rules');
+    assert.ok(!rootAgentsContent.includes('[Task Lifecycle & Ready Gate]'), 'Default AGENTS.md should contain pointer only, not full rules');
     const rootGovContent = fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md'), 'utf-8');
-    assert.ok(rootGovContent.includes('[3-Tier Memory & Immutable IDs]'), '.agents/acm/ACM_GOVERNANCE.md missing composed governance block');
+    assert.ok(rootGovContent.includes('[Task Lifecycle & Ready Gate]'), '.agents/acm/ACM_GOVERNANCE.md missing composed governance block');
     assert.ok(rootGovContent.includes('acm commit'), '.agents/acm/ACM_GOVERNANCE.md missing global acm commit command');
 
     const metaObj = JSON.parse(fs.readFileSync(path.join(tempDir, '.agents', 'acm', 'meta.json'), 'utf-8'));

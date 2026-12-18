@@ -25,10 +25,25 @@ const { isInside, resolveAllowedRoot, resolveWorkspaceFile, isWithinWorkspaces }
 );
 const {
   createMessageRouter,
+  MAX_AGENT_PROMPT_LENGTH,
   RPC_METHOD_NOT_FOUND,
   RPC_INVALID_PARAMS,
   RPC_SERVER_ERROR,
 } = require(path.join(EXT_DIR, 'src', 'message-router.cjs'));
+const {
+  buildClaudeCodeUriComponents,
+  isVsCodeProper,
+  createAgentSessionLauncher,
+  CLAUDE_SIDEBAR_COMMAND,
+  CHAT_OPEN_COMMAND,
+  CHAT_NEW_COMMAND,
+} = require(path.join(EXT_DIR, 'src', 'agent-session.cjs'));
+const {
+  VIEWER_COMMAND_METHOD,
+  VIEWER_COMMANDS,
+  createCommandChannel,
+  routeViewerCommand,
+} = require(path.join(EXT_DIR, 'src', 'viewer-commands.cjs'));
 const { selectBackend, resolveRuntimeDir } = require(path.join(EXT_DIR, 'src', 'backend', 'index.cjs'));
 const { createInProcessBackend } = require(path.join(EXT_DIR, 'src', 'backend', 'in-process.cjs'));
 const { createWorkerBackend, probeNode } = require(path.join(EXT_DIR, 'src', 'backend', 'worker.cjs'));
@@ -102,6 +117,24 @@ function testManifest() {
       assert.ok(declared.has(item.command), `Menu references undeclared command: ${item.command}`);
     }
   }
+
+  // 뷰 제목줄 새 작업(+) 아이콘: 맨 앞(navigation@0)에 두고 신뢰된 워크스페이스에서만 노출한다.
+  const newTaskCmd = pkg.contributes.commands.find((c) => c.command === 'acm.newTask');
+  assert.ok(newTaskCmd, 'acm.newTask command must be declared');
+  assert.strictEqual(newTaskCmd.icon, '$(add)');
+  assert.strictEqual(newTaskCmd.enablement, 'isWorkspaceTrusted');
+  const viewTitle = pkg.contributes.menus['view/title'];
+  const newTaskMenu = viewTitle.find((m) => m.command === 'acm.newTask');
+  assert.ok(newTaskMenu, 'acm.newTask must be in view/title');
+  assert.strictEqual(newTaskMenu.group, 'navigation@0');
+  assert.ok(/view == acm\.viewer/.test(newTaskMenu.when) && /isWorkspaceTrusted/.test(newTaskMenu.when));
+  const navOrder = viewTitle
+    .filter((m) => /^navigation@\d+$/.test(m.group))
+    .sort((a, b) => Number(a.group.split('@')[1]) - Number(b.group.split('@')[1]))
+    .map((m) => m.command);
+  assert.deepStrictEqual(navOrder, ['acm.newTask', 'acm.refresh', 'acm.openInEditor']);
+  const paletteNewTask = (pkg.contributes.menus.commandPalette || []).find((m) => m.command === 'acm.newTask');
+  assert.ok(paletteNewTask && /isWorkspaceTrusted/.test(paletteNewTask.when));
 
   assert.strictEqual(pkg.capabilities.untrustedWorkspaces.supported, 'limited');
   assert.strictEqual(pkg.capabilities.virtualWorkspaces, false);
@@ -212,6 +245,7 @@ async function testMessageRouter(tmpBase) {
     },
   };
   const externalOpened = [];
+  const agentOpened = [];
   const router = createMessageRouter({
     getBackend: async () => backend,
     host: {
@@ -225,6 +259,15 @@ async function testMessageRouter(tmpBase) {
       openExternal: async (url) => {
         externalOpened.push(url);
         return true;
+      },
+      listAgentSessions: async () => [
+        { id: 'claude-code', label: 'Claude Code', available: false },
+        { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+        { id: 'evil-agent', label: 'Evil', available: true },
+      ],
+      openAgentSession: async (agent, text) => {
+        agentOpened.push({ agent, text });
+        return agent === 'claude-code' ? { ok: false, reason: 'not_installed' } : { ok: true };
       },
     },
   });
@@ -287,7 +330,259 @@ async function testMessageRouter(tmpBase) {
   }
   assert.deepStrictEqual(externalOpened, [commitUrl], 'Only the valid http(s) URL may reach the host');
 
+  // 에이전트 새 세션: 허용 목록·빈 값·길이·Workspace Trust 가드 후 호스트 위임
+  assert.deepStrictEqual(
+    (await rpc('acm/ready')).result.capabilities.agentSessions,
+    [
+      { id: 'claude-code', label: 'Claude Code', available: false },
+      { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+    ],
+    'Unknown agents must be filtered from capabilities'
+  );
+  const agentRpc = (params) => rpc('acm/openAgentSession', params).then((r) => r.result);
+  assert.deepStrictEqual(await agentRpc({ agent: 'evil-agent', text: 'x' }), { ok: false, reason: 'unsupported_agent' });
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: '   ' }), { ok: false, reason: 'empty' });
+  assert.deepStrictEqual(
+    await agentRpc({ agent: 'vscode-chat', text: 'x'.repeat(MAX_AGENT_PROMPT_LENGTH + 1) }),
+    { ok: false, reason: 'too_large' }
+  );
+  trusted = false;
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: 'Run TSK-1' }), { ok: false, reason: 'untrusted' });
+  trusted = true;
+  assert.strictEqual(agentOpened.length, 0, 'Rejected agent requests must not reach the host');
+  assert.deepStrictEqual(await agentRpc({ agent: 'vscode-chat', text: 'Run TSK-1' }), { ok: true });
+  assert.deepStrictEqual(await agentRpc({ agent: 'claude-code', text: 'Run TSK-1' }), {
+    ok: false,
+    reason: 'not_installed',
+  });
+  assert.deepStrictEqual(agentOpened.map((a) => a.agent), ['vscode-chat', 'claude-code']);
+
+  const bareRouter = createMessageRouter({
+    getBackend: async () => backend,
+    host: { getWorkspaceFolders: () => [ws], isTrusted: () => true, getHostContext: () => ({}) },
+  });
+  const bareReady = await bareRouter.handle({ jsonrpc: '2.0', id: 1, method: 'acm/ready' });
+  assert.deepStrictEqual(bareReady.result.capabilities.agentSessions, [], 'Hosts without launcher expose no agents');
+  const bareOpen = await bareRouter.handle({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'acm/openAgentSession',
+    params: { agent: 'claude-code', text: 'x' },
+  });
+  assert.deepStrictEqual(bareOpen.result, { ok: false, reason: 'unsupported' });
+
   console.log('[PASS] 4. message-router allowlist, Workspace Trust gate and rootDir guard verified.');
+}
+
+/**
+ * Claude Code 확장(v2.1.x) URI 핸들러의 prompt 파싱 규칙을 그대로 재현한다.
+ * handleUri가 받는 query(디코딩된 Uri.query 구성요소)에서 prompt 값을 꺼내 %XX를 디코딩한다.
+ */
+function parseClaudeCodePrompt(query) {
+  const m = /(?:^|&)prompt=(.*?)(?=&(?:session|windowId)=|$)/s.exec(query);
+  if (!m) return undefined;
+  const t = m[1];
+  return (t.includes(' ') ? t : t.replaceAll('+', ' ')).replace(/%[0-9a-f]{2}(?:%[89ab][0-9a-f])*/gi, (r) => {
+    try {
+      return decodeURIComponent(r);
+    } catch (_) {
+      return r;
+    }
+  });
+}
+
+function createFakeVscode({
+  appName = 'Visual Studio Code',
+  claudeInstalled = true,
+  commands,
+  disableAI = false,
+  claudeLocation,
+  failCommand = '',
+} = {}) {
+  const calls = { openExternal: [], executeCommand: [] };
+  const api = {
+    env: {
+      appName,
+      uriScheme: appName.startsWith('Visual Studio Code') ? 'vscode' : 'antigravity',
+      openExternal: async (uri) => {
+        calls.openExternal.push(uri);
+        return true;
+      },
+    },
+    Uri: { from: (components) => ({ ...components }) },
+    extensions: {
+      getExtension: (id) => (claudeInstalled && id === 'anthropic.claude-code' ? { id } : undefined),
+    },
+    workspace: {
+      getConfiguration: (section) => ({
+        get: (key) => {
+          if (section === 'chat' && key === 'disableAIFeatures') return disableAI;
+          if (section === 'claudeCode' && key === 'preferredLocation') return claudeLocation;
+          return undefined;
+        },
+      }),
+    },
+    commands: {
+      getCommands: async () =>
+        commands || [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND, CLAUDE_SIDEBAR_COMMAND, 'editor.action.format'],
+      executeCommand: async (...args) => {
+        if (args[0] === failCommand) throw new Error(`${failCommand} failed`);
+        calls.executeCommand.push(args);
+      },
+    },
+  };
+  return { api, calls };
+}
+
+async function testAgentSession() {
+  const samples = [
+    'ACM 태스크 TSK-VD4007 ("VS Code VSIX 뷰어") 작업을 진행해줘.\n- 목적: a+b & c=d %20 100%\n\n끝',
+    'no-spaces+plus&session=fake',
+    'Proceed with ACM task TSK-1 ("x").',
+  ];
+  for (const prompt of samples) {
+    const c = buildClaudeCodeUriComponents('vscode', prompt);
+    assert.deepStrictEqual([c.scheme, c.authority, c.path], ['vscode', 'anthropic.claude-code', '/open']);
+    assert.ok(!/[&\s]/.test(c.query.slice('prompt='.length)), 'prompt value must be fully percent-encoded');
+    assert.strictEqual(parseClaudeCodePrompt(c.query), prompt, 'Claude Code must recover the exact prompt');
+  }
+  assert.strictEqual(buildClaudeCodeUriComponents('cursor', 'x').scheme, 'cursor', 'IDE uriScheme must be used');
+
+  assert.strictEqual(isVsCodeProper('Visual Studio Code'), true);
+  assert.strictEqual(isVsCodeProper('Visual Studio Code - Insiders'), true);
+  for (const fork of ['Cursor', 'Antigravity', 'VSCodium', '']) {
+    assert.strictEqual(isVsCodeProper(fork), false, `${fork || '(empty)'} must not expose VS Code Chat`);
+  }
+
+  // VS Code 본체 + Claude Code 설치
+  {
+    const { api, calls } = createFakeVscode();
+    const launcher = createAgentSessionLauncher(api);
+    assert.deepStrictEqual(await launcher.listAgents(), [
+      { id: 'claude-code', label: 'Claude Code', available: true },
+      { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+    ]);
+    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true, location: 'panel' });
+    assert.strictEqual(calls.executeCommand.length, 0, 'Default panel location must use the URI handler only');
+    assert.deepStrictEqual(calls.openExternal[0], {
+      scheme: 'vscode',
+      authority: 'anthropic.claude-code',
+      path: '/open',
+      query: 'prompt=Run%20TSK-1',
+    });
+    assert.deepStrictEqual(await launcher.open('vscode-chat', 'Run TSK-1'), { ok: true });
+    assert.deepStrictEqual(calls.executeCommand, [
+      [CHAT_OPEN_COMMAND],
+      [CHAT_NEW_COMMAND],
+      [CHAT_OPEN_COMMAND, { mode: 'agent', query: 'Run TSK-1', isPartialQuery: true }],
+    ]);
+    assert.deepStrictEqual(await launcher.open('cline', 'x'), { ok: false, reason: 'unsupported_agent' });
+  }
+
+  // claudeCode.preferredLocation = sidebar: 사이드바 명령으로 새 세션, 명령 부재·실패 시 URI 폴백
+  {
+    const { api, calls } = createFakeVscode({ claudeLocation: 'sidebar' });
+    const launcher = createAgentSessionLauncher(api);
+    assert.strictEqual(launcher.getClaudePreferredLocation(), 'sidebar');
+    assert.deepStrictEqual(await launcher.open('claude-code', 'Run TSK-1'), { ok: true, location: 'sidebar' });
+    assert.deepStrictEqual(calls.executeCommand, [[CLAUDE_SIDEBAR_COMMAND, { prompt: 'Run TSK-1' }]]);
+    assert.strictEqual(calls.openExternal.length, 0, 'Sidebar path must not also open an editor tab');
+  }
+  for (const opts of [
+    { claudeLocation: 'sidebar', commands: [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND] },
+    { claudeLocation: 'sidebar', failCommand: CLAUDE_SIDEBAR_COMMAND },
+  ]) {
+    const { api, calls } = createFakeVscode(opts);
+    const res = await createAgentSessionLauncher(api).open('claude-code', 'Run TSK-1');
+    assert.deepStrictEqual(res, { ok: true, location: 'panel' }, `URI fallback expected for ${JSON.stringify(opts)}`);
+    assert.strictEqual(calls.openExternal.length, 1);
+  }
+  {
+    const { api } = createFakeVscode({ claudeLocation: 'panel' });
+    assert.strictEqual(createAgentSessionLauncher(api).getClaudePreferredLocation(), 'panel');
+  }
+
+  // 진단 로그: 선택 경로·preferredLocation 값·사이드바 실패 사유·URI 폴백 여부를 기록하고 프롬프트 본문은 남기지 않는다
+  {
+    const secret = 'Run TSK-1 secret-prompt-body';
+    const runWithLog = async (opts, agent, mutate) => {
+      const logs = [];
+      const { api } = createFakeVscode(opts);
+      if (mutate) mutate(api);
+      const res = await createAgentSessionLauncher(api, { log: (m) => logs.push(m) }).open(agent, secret);
+      assert.ok(logs.length > 0, `diagnostic log expected for ${agent} ${JSON.stringify(opts)}`);
+      assert.ok(logs.every((m) => m.startsWith('[agent-session] ')), 'log lines must carry the [agent-session] prefix');
+      assert.ok(!logs.some((m) => m.includes('secret-prompt-body')), 'prompt body must not be logged');
+      return { res, text: logs.join('\n') };
+    };
+
+    let out = await runWithLog({}, 'claude-code');
+    assert.match(out.text, /claudeCode\.preferredLocation=undefined -> panel/);
+    assert.match(out.text, new RegExp(`promptLength=${secret.length}`));
+    assert.match(out.text, /opened via URI handler \(vscode:\/\/anthropic\.claude-code\/open\) -> editor tab/);
+    assert.doesNotMatch(out.text, /falling back/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar' }, 'claude-code');
+    assert.match(out.text, /claudeCode\.preferredLocation="sidebar" -> sidebar/);
+    assert.match(out.text, /opened via claude-vscode\.sidebar\.open -> sidebar/);
+    assert.doesNotMatch(out.text, /URI handler/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar', commands: [CHAT_OPEN_COMMAND, CHAT_NEW_COMMAND] }, 'claude-code');
+    assert.match(out.text, /unavailable \(command_missing\); falling back to URI handler/);
+    assert.match(out.text, /opened via URI handler/);
+
+    out = await runWithLog({ claudeLocation: 'sidebar', failCommand: CLAUDE_SIDEBAR_COMMAND }, 'claude-code');
+    assert.match(out.text, /unavailable \(command_failed: claude-vscode\.sidebar\.open failed\); falling back to URI handler/);
+
+    out = await runWithLog({}, 'claude-code', (api) => {
+      api.env.openExternal = async () => false;
+    });
+    assert.deepStrictEqual(out.res, { ok: false, reason: 'host_declined' });
+    assert.match(out.text, /URI handler declined by host/);
+
+    out = await runWithLog({ claudeInstalled: false }, 'claude-code');
+    assert.match(out.text, /open claude-code: not installed/);
+
+    out = await runWithLog({}, 'vscode-chat');
+    assert.match(out.text, /open vscode-chat: workbench\.action\.chat\.open -> workbench\.action\.chat\.newChat/);
+    assert.match(out.text, /vscode-chat: opened new chat session/);
+
+    out = await runWithLog({ appName: 'Antigravity' }, 'vscode-chat');
+    assert.match(out.text, /open vscode-chat: unavailable \(appName="Antigravity"/);
+
+    out = await runWithLog({}, 'cline');
+    assert.match(out.text, /open "cline": unsupported agent/);
+
+    // log 함수가 throw해도 세션 열기는 영향받지 않는다
+    const { api } = createFakeVscode();
+    const res = await createAgentSessionLauncher(api, {
+      log: () => {
+        throw new Error('output channel disposed');
+      },
+    }).open('claude-code', 'x');
+    assert.deepStrictEqual(res, { ok: true, location: 'panel' });
+  }
+
+  // 포크 IDE + Claude Code 미설치: Claude Code는 비활성 노출, VS Code Chat은 숨김
+  {
+    const { api, calls } = createFakeVscode({ appName: 'Antigravity', claudeInstalled: false });
+    const launcher = createAgentSessionLauncher(api);
+    assert.deepStrictEqual(await launcher.listAgents(), [
+      { id: 'claude-code', label: 'Claude Code', available: false },
+    ]);
+    assert.deepStrictEqual(await launcher.open('claude-code', 'x'), { ok: false, reason: 'not_installed' });
+    assert.deepStrictEqual(await launcher.open('vscode-chat', 'x'), { ok: false, reason: 'not_installed' });
+    assert.strictEqual(calls.openExternal.length + calls.executeCommand.length, 0);
+  }
+
+  // VS Code 본체여도 AI 기능 비활성화 또는 채팅 명령 부재 시 VS Code Chat 숨김
+  for (const opts of [{ disableAI: true }, { commands: [CHAT_OPEN_COMMAND] }]) {
+    const { api } = createFakeVscode(opts);
+    const ids = (await createAgentSessionLauncher(api).listAgents()).map((a) => a.id);
+    assert.deepStrictEqual(ids, ['claude-code'], `VS Code Chat must be hidden for ${JSON.stringify(opts)}`);
+  }
+
+  console.log('[PASS] 4-b. Agent session launcher (Claude Code URI / VS Code Chat commands) verified.');
 }
 
 async function testBackends(tmpBase) {
@@ -307,8 +602,12 @@ async function testBackends(tmpBase) {
   );
   assert.throws(() => resolveRuntimeDir(path.join(tmpBase, 'a', 'b', 'c')), /ACM runtime not found/);
 
-  const probe = probeNode(process.execPath);
-  assert.ok(probe.ok && probe.version === process.versions.node, 'probeNode must accept current Node');
+  // 병렬 테스트 부하(npm test concurrency=5)에서는 Node 콜드 스타트가 기본 5초를 넘길 수 있어 여유 있는 타임아웃을 주입한다.
+  const probe = probeNode(process.execPath, { timeoutMs: 60000 });
+  assert.ok(
+    probe.ok && probe.version === process.versions.node,
+    `probeNode must accept current Node: ${JSON.stringify(probe)}`
+  );
   assert.strictEqual(probeNode(path.join(tmpBase, 'no-such-node')).ok, false);
 
   const assertItems = (result, label) => {
@@ -559,6 +858,148 @@ function testPublishing() {
   console.log('[PASS] 9. Marketplace / Open VSX publishing metadata and workflow verified.');
 }
 
+async function testViewerCommands() {
+  // 1) 웹뷰 명령 채널: 연결(acm/ready) 전에는 1건으로 합쳐 보류하고, 연결 후 1회만 전달한다.
+  const posted = [];
+  const channel = createCommandChannel((method, params) => posted.push({ method, params }));
+  assert.strictEqual(channel.isReady(), false);
+  assert.strictEqual(channel.run('newTask'), true);
+  assert.strictEqual(channel.run('newTask'), true);
+  assert.strictEqual(channel.run('deleteAll'), false, 'unknown command must be rejected');
+  assert.strictEqual(posted.length, 0, 'commands must wait until the webview is ready');
+  channel.markReady();
+  assert.deepStrictEqual(posted, [{ method: VIEWER_COMMAND_METHOD, params: { name: 'newTask' } }]);
+  channel.markReady();
+  assert.strictEqual(posted.length, 1, 'pending command must be delivered only once');
+  channel.run('newTask');
+  assert.strictEqual(posted.length, 2, 'ready channel delivers immediately');
+  // 숨김·재렌더로 문서가 해제되면 다시 보류한다.
+  channel.reset();
+  channel.run('newTask');
+  assert.strictEqual(posted.length, 2);
+  channel.markReady();
+  assert.strictEqual(posted.length, 3);
+  channel.reset();
+  channel.run('newTask');
+  channel.dispose();
+  channel.markReady();
+  assert.strictEqual(posted.length, 3, 'disposed channel must drop pending commands');
+  assert.strictEqual(VIEWER_COMMAND_METHOD, 'acm/command');
+  assert.deepStrictEqual([...VIEWER_COMMANDS], ['newTask']);
+
+  // 2) 대상 선택(에이전트 설정 없음): 에디터 패널 우선, 없으면 사이드바. 신뢰되지 않으면 아무 곳에도 보내지 않는다.
+  const calls = [];
+  let panelOpen = true;
+  let trusted = true;
+  let untrustedNotices = 0;
+  let preferred = null;
+  const deps = {
+    isTrusted: () => trusted,
+    editor: { isOpen: () => panelOpen, runCommand: async (n) => calls.push(['editor', n]) },
+    sidebar: { runCommand: async (n) => calls.push(['sidebar', n]) },
+    getPreferredLocation: () => (typeof preferred === 'function' ? preferred() : preferred),
+    onUntrusted: () => {
+      untrustedNotices += 1;
+    },
+  };
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'editor', source: 'default' });
+  panelOpen = false;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar', source: 'default' });
+  assert.deepStrictEqual(calls, [
+    ['editor', 'newTask'],
+    ['sidebar', 'newTask'],
+  ]);
+  trusted = false;
+  panelOpen = true;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: false, reason: 'untrusted' });
+  assert.strictEqual(untrustedNotices, 1);
+  trusted = true;
+  assert.deepStrictEqual(await routeViewerCommand('deleteAll', deps), {
+    ok: false,
+    reason: 'unsupported_command',
+  });
+  assert.strictEqual(calls.length, 2, 'untrusted or unknown commands must not reach any webview');
+
+  // 2b) 에이전트 위치 설정이 있으면 패널 열림 여부와 무관하게 설정을 따른다(editor면 닫힌 패널도 연다).
+  calls.length = 0;
+  preferred = { agent: 'claude-code', location: 'sidebar' };
+  panelOpen = true;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), {
+    ok: true,
+    target: 'sidebar',
+    source: 'agent',
+    agent: 'claude-code',
+  });
+  preferred = { agent: 'claude-code', location: 'editor' };
+  panelOpen = false;
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), {
+    ok: true,
+    target: 'editor',
+    source: 'agent',
+    agent: 'claude-code',
+  });
+  assert.deepStrictEqual(calls, [
+    ['sidebar', 'newTask'],
+    ['editor', 'newTask'],
+  ]);
+  // 알 수 없는 값이나 조회 예외는 기본 규칙으로 폴백한다.
+  for (const bad of [{ agent: 'x', location: 'bottom' }, () => {
+    throw new Error('config read failed');
+  }]) {
+    calls.length = 0;
+    preferred = bad;
+    panelOpen = false;
+    assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: true, target: 'sidebar', source: 'default' });
+    assert.deepStrictEqual(calls, [['sidebar', 'newTask']]);
+  }
+  // 신뢰되지 않으면 에이전트 설정이 있어도 보내지 않는다.
+  calls.length = 0;
+  trusted = false;
+  preferred = { agent: 'claude-code', location: 'editor' };
+  assert.deepStrictEqual(await routeViewerCommand('newTask', deps), { ok: false, reason: 'untrusted' });
+  assert.strictEqual(calls.length, 0);
+  trusted = true;
+
+  // 2c) 에이전트 위치 설정 해석: Claude Code 설치 + sidebar/panel일 때만 결정, 그 외는 null(기본 규칙)
+  assert.deepStrictEqual(createAgentSessionLauncher(createFakeVscode({ claudeLocation: 'sidebar' }).api).getPreferredViewerLocation(), {
+    agent: 'claude-code',
+    location: 'sidebar',
+    setting: 'claudeCode.preferredLocation',
+    value: 'sidebar',
+  });
+  assert.strictEqual(
+    createAgentSessionLauncher(createFakeVscode({ claudeLocation: 'panel' }).api).getPreferredViewerLocation().location,
+    'editor'
+  );
+  for (const opts of [{ claudeLocation: undefined }, { claudeLocation: 'bottom' }, { claudeLocation: 'sidebar', claudeInstalled: false }]) {
+    assert.strictEqual(
+      createAgentSessionLauncher(createFakeVscode(opts).api).getPreferredViewerLocation(),
+      null,
+      `no agent location expected for ${JSON.stringify(opts)}`
+    );
+  }
+
+  // 3) 연결 지점: extension.js가 라우터를 쓰고, 패널·사이드바·웹뷰 호스트가 명령 경로를 노출한다.
+  const extensionJs = fs.readFileSync(path.join(EXT_DIR, 'extension.js'), 'utf-8');
+  assert.ok(/registerCommand\(\s*'acm\.newTask'[\s\S]*?routeViewerCommand\('newTask'/.test(extensionJs));
+  assert.ok(
+    /getPreferredLocation: \(\) => agentSessions\.getPreferredViewerLocation\(\)/.test(extensionJs),
+    'acm.newTask must follow the agent location setting'
+  );
+  const panelSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'editor-panel.cjs'), 'utf-8');
+  assert.ok(/return \{ show, isOpen, runCommand, dispose \}/.test(panelSrc));
+  assert.ok(
+    /function runCommand\(name\) \{\s*if \(!panel \|\| !attachment\) show\(\{\}\);/.test(panelSrc),
+    'editor panel must open itself before running a command'
+  );
+  const sidebarSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'sidebar-provider.cjs'), 'utf-8');
+  assert.ok(/\$\{VIEW_ID\}\.focus/.test(sidebarSrc), 'sidebar must reveal the view before running a command');
+  const hostSrc = fs.readFileSync(path.join(EXT_DIR, 'src', 'webview-host.cjs'), 'utf-8');
+  assert.ok(/msg\.method === 'acm\/ready'\) channel\.markReady\(\)/.test(hostSrc));
+
+  console.log('[PASS] 5b. View title new task command routing (agent location setting first, then editor panel, then sidebar) verified.');
+}
+
 async function runTests() {
   console.log('=== Starting VS Code Extension Tests ===');
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-'));
@@ -567,6 +1008,8 @@ async function runTests() {
     testVscodeIgnore();
     testPathGuard(tmpBase);
     await testMessageRouter(tmpBase);
+    await testAgentSession();
+    await testViewerCommands();
     await testBackends(tmpBase);
     testBuild();
     testDistributionIsolation();

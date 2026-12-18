@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agent-context-memory": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "agent-context-memory@latest",
+        "mcp"
+      ]
+    }
+  }
+}

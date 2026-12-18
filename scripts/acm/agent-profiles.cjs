@@ -1,12 +1,14 @@
 /**
  * scripts/acm/agent-profiles.cjs
  *
- * 2-track AI agent profile registry and non-recursive project environment detector.
+ * 2-track AI agent profile registry, layered agent signal detection (runtime env > project
+ * directory > host traces), and minimal pointer/bridge placement planner.
  * Leaf module: uses only built-in fs/path so rule-composer.cjs, acm-manifest.cjs,
  * and sync-agent-rules.cjs can share it without circular imports.
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ACM_RULE_START_MARKER = '<!-- ACM_GOVERNANCE_START -->';
@@ -288,6 +290,8 @@ function detectProjectAgents(targetDir, options = {}) {
     '.windsurf/rules',
     '.github/instructions',
     '.agents/workflows',
+    '.kiro',
+    '.grok',
   ];
   for (const rel of standardDirChecks) {
     if (safeIsDir(fsImpl, path.join(resolvedDir, rel))) {
@@ -327,8 +331,286 @@ function detectProjectAgents(targetDir, options = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Layered agent signals: runtime environment (R/T1) > project directory (P) > host traces (H/T4)
+// ---------------------------------------------------------------------------
+
+const AGENTS_MD = 'AGENTS.md';
+const BRIDGE_IMPORT_LINE = '@AGENTS.md';
+const BRIDGE_FILE_CONTENT = `${BRIDGE_IMPORT_LINE}\n`;
+
+/**
+ * Dedicated-track agents that do not load AGENTS.md natively but expand `@path` imports
+ * in their own entry file. Every other profile (standard, cline) reads AGENTS.md directly.
+ */
+const BRIDGE_ENTRY_FILES = Object.freeze({
+  claude: 'CLAUDE.md',
+  gemini: 'GEMINI.md',
+});
+
+const AGENT_DETECTION_MODES = Object.freeze(['auto', 'project']);
+
+/** Executor agents export these variables to the commands they run. */
+const RUNTIME_EXECUTOR_ENV = Object.freeze([
+  { key: 'CLAUDECODE', agent: 'claude' },
+  { key: 'CLAUDE_CODE_ENTRYPOINT', agent: 'claude' },
+  { key: 'GEMINI_CLI', agent: 'gemini' },
+  { key: 'CODEX_CI', agent: 'standard' },
+  { key: 'CODEX_SANDBOX', agent: 'standard' },
+  { key: 'CODEX_THREAD_ID', agent: 'standard' },
+  { key: 'CURSOR_AGENT', agent: 'standard' },
+  { key: 'COPILOT_CLI', agent: 'standard' },
+  { key: 'COPILOT_AGENT', agent: 'standard' },
+]);
+
+/** IDE host hints, used only when no executor variable is present. */
+const IDE_HOST_PATH_ENV_KEYS = Object.freeze([
+  'VSCODE_CODE_CACHE_PATH',
+  'VSCODE_CWD',
+  'VSCODE_IPC_HOOK',
+  'VSCODE_GIT_ASKPASS_NODE',
+  '__CFBundleIdentifier',
+]);
+const IDE_HOST_PRODUCT_TOKENS = Object.freeze(['antigravity', 'windsurf', 'cursor']);
+
+const HOST_TRACE_PATHS = Object.freeze([
+  { rel: '.claude', agent: 'claude', type: 'dir' },
+  { rel: '.claude.json', agent: 'claude', type: 'file' },
+  { rel: '.gemini', agent: 'gemini', type: 'dir' },
+  { rel: '.codex', agent: 'standard', type: 'dir' },
+  { rel: '.cursor', agent: 'standard', type: 'dir' },
+  { rel: '.codeium/windsurf', agent: 'standard', type: 'dir' },
+  { rel: '.antigravity', agent: 'standard', type: 'dir' },
+  { rel: '.kiro', agent: 'standard', type: 'dir' },
+  { rel: '.grok', agent: 'standard', type: 'dir' },
+]);
+const HOST_EXTENSION_DIRS = Object.freeze([
+  '.vscode/extensions',
+  '.cursor/extensions',
+  '.windsurf/extensions',
+  '.antigravity/extensions',
+  '.antigravity-ide/extensions',
+]);
+const HOST_EXTENSION_PREFIXES = Object.freeze([
+  { prefix: 'saoudrizwan.claude-dev', agent: 'cline' },
+  { prefix: 'rooveterinaryinc.roo-cline', agent: 'cline' },
+]);
+
+function isEnvSet(value) {
+  if (value === undefined || value === null) return false;
+  const v = String(value).trim().toLowerCase();
+  return v !== '' && v !== '0' && v !== 'false';
+}
+
+function createSignalCollector() {
+  const agents = [];
+  const signals = {};
+  return {
+    agents,
+    signals,
+    add(agent, signal) {
+      if (!agents.includes(agent)) agents.push(agent);
+      if (!signals[agent]) signals[agent] = [];
+      if (!signals[agent].includes(signal)) signals[agent].push(signal);
+    },
+  };
+}
+
+/**
+ * Resolves the layered detection mode. `project` disables runtime/host layers (tests, CI determinism).
+ * The switch is read from options, then options.env, then process.env, so an explicit empty `env`
+ * passed for TTY checks never re-enables layers a test harness turned off.
+ */
+function resolveAgentDetectionMode(options = {}) {
+  const candidates = [
+    options.agentDetection,
+    options.env && options.env.ACM_AGENT_DETECTION,
+    process.env.ACM_AGENT_DETECTION,
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const mode = String(raw).trim().toLowerCase();
+    return AGENT_DETECTION_MODES.includes(mode) ? mode : 'auto';
+  }
+  return 'auto';
+}
+
+/** Maps an `AI_AGENT` value (e.g. `claude-code_2-1-351_agent`) to a profile ID. */
+function mapAiAgentValue(value) {
+  const v = String(value || '').trim().toLowerCase();
+  if (!v) return null;
+  if (v.startsWith('claude')) return 'claude';
+  if (v.startsWith('gemini')) return 'gemini';
+  if (v.startsWith('cline') || v.startsWith('roo')) return 'cline';
+  return 'standard';
+}
+
+/**
+ * Layer R (T1): identifies the agent executing the current process from its environment.
+ * Executor variables win over IDE host hints (e.g. Claude Code running inside Antigravity -> claude).
+ * Returns { kind: 'executor' | 'ide-host' | null, agents, signals }.
+ */
+function detectRuntimeAgents(env = process.env) {
+  const source = env || {};
+  const executor = createSignalCollector();
+  const aiAgent = mapAiAgentValue(source.AI_AGENT);
+  if (aiAgent) executor.add(aiAgent, 'AI_AGENT');
+  for (const spec of RUNTIME_EXECUTOR_ENV) {
+    if (isEnvSet(source[spec.key])) executor.add(spec.agent, spec.key);
+  }
+  if (executor.agents.length > 0) {
+    return { kind: 'executor', agents: executor.agents, signals: executor.signals };
+  }
+
+  const host = createSignalCollector();
+  if (isEnvSet(source.CURSOR_TRACE_ID)) host.add('standard', 'CURSOR_TRACE_ID');
+  for (const key of IDE_HOST_PATH_ENV_KEYS) {
+    const val = String(source[key] || '').toLowerCase();
+    if (!val) continue;
+    const token = IDE_HOST_PRODUCT_TOKENS.find((t) => val.includes(t));
+    if (token) host.add('standard', `${key}(${token})`);
+  }
+  return {
+    kind: host.agents.length > 0 ? 'ide-host' : null,
+    agents: host.agents,
+    signals: host.signals,
+  };
+}
+
+function resolveHostHomeDir(options = {}) {
+  if (options.homeDir) return options.homeDir;
+  if (options.env && options.env.ACM_AGENT_HOME) return options.env.ACM_AGENT_HOME;
+  if (process.env.ACM_AGENT_HOME) return process.env.ACM_AGENT_HOME;
+  try {
+    return os.homedir();
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Layer H (T4): non-recursive probe of fixed host install traces under the user's home directory.
+ * Weak hint only: used to preselect interactive choices, never to auto-apply rules.
+ */
+function detectHostAgents(homeDir, options = {}) {
+  const fsImpl = options.fsImpl || fs;
+  const collector = createSignalCollector();
+  if (!homeDir) {
+    return { agents: [], signals: {} };
+  }
+  const root = path.resolve(homeDir);
+  for (const trace of HOST_TRACE_PATHS) {
+    const full = path.join(root, trace.rel);
+    const found = trace.type === 'dir' ? safeIsDir(fsImpl, full) : safeIsFile(fsImpl, full);
+    if (found) collector.add(trace.agent, `~/${trace.rel}${trace.type === 'dir' ? '/' : ''}`);
+  }
+  for (const relDir of HOST_EXTENSION_DIRS) {
+    const names = safeReaddirNames(fsImpl, path.join(root, relDir));
+    for (const rawName of names) {
+      const name = String(rawName).toLowerCase();
+      const match = HOST_EXTENSION_PREFIXES.find((ext) => name.startsWith(ext.prefix));
+      if (match) collector.add(match.agent, `~/${relDir}/${match.prefix}`);
+    }
+  }
+  return { agents: collector.agents, signals: collector.signals };
+}
+
+/**
+ * Collects all three signal layers for installation target resolution.
+ */
+function detectAgentSignals(targetDir, options = {}) {
+  const mode = resolveAgentDetectionMode(options);
+  const project = detectProjectAgents(targetDir, options);
+  if (mode === 'project') {
+    return {
+      mode,
+      project,
+      runtime: { kind: null, agents: [], signals: {} },
+      host: { agents: [], signals: {} },
+    };
+  }
+  return {
+    mode,
+    project,
+    runtime: detectRuntimeAgents(options.env || process.env),
+    host: detectHostAgents(resolveHostHomeDir(options), { fsImpl: options.hostFsImpl }),
+  };
+}
+
+function stripFencedCode(text) {
+  return String(text || '').replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*\r?$/gm, '');
+}
+
+/** True when a rule file imports AGENTS.md via a standalone `@AGENTS.md` / `@./AGENTS.md` line. */
+function hasAgentsMdImport(text) {
+  return /^[ \t]*@(?:\.\/)?AGENTS\.md[ \t]*\r?$/m.test(stripFencedCode(text));
+}
+
+/** True when a file still holds exactly the one-line bridge ACM created. */
+function isBridgeFileContent(text) {
+  return String(text || '').replace(/\r\n/g, '\n').trim() === BRIDGE_IMPORT_LINE;
+}
+
+/**
+ * Plans the minimal pointer placement for a set of agents so each agent's loaded context
+ * contains the ACM pointer exactly once:
+ * - AGENTS.md readers (standard, cline) -> AGENTS.md pointer.
+ * - claude/gemini without an entry file -> one-line `@AGENTS.md` bridge + AGENTS.md pointer.
+ * - claude/gemini whose entry file already imports AGENTS.md -> AGENTS.md pointer only
+ *   (a leftover pointer inside that entry file is scheduled for de-duplication).
+ * - claude/gemini with an existing non-importing entry file -> pointer injected there directly
+ *   (importing would pull the whole AGENTS.md body into that agent's context).
+ * Returns { pointerFiles, bridgeFiles, dedupeFiles }.
+ */
+function planPointerTargets(agents, targetDir, options = {}) {
+  const fsImpl = options.fsImpl || fs;
+  const root = path.resolve(targetDir || process.cwd());
+  const list = Array.from(new Set((Array.isArray(agents) ? agents : []).filter((a) => AGENT_PROFILES[a])));
+  const directFiles = [];
+  const bridgeFiles = [];
+  const dedupeFiles = [];
+  let needsAgentsMd = false;
+
+  for (const agentId of list) {
+    const entryRel = BRIDGE_ENTRY_FILES[agentId];
+    if (!entryRel) {
+      needsAgentsMd = true;
+      continue;
+    }
+    const entryFull = path.join(root, entryRel);
+    const hasEntry = safeIsFile(fsImpl, entryFull);
+    const entryText = hasEntry ? safeReadUtf8(fsImpl, entryFull) : '';
+
+    if (agentId === 'claude') {
+      const localFull = path.join(root, 'CLAUDE.local.md');
+      if (safeIsFile(fsImpl, localFull)) {
+        const localHasMarker = safeReadUtf8(fsImpl, localFull).includes(ACM_RULE_START_MARKER);
+        if (!hasEntry || (localHasMarker && !entryText.includes(ACM_RULE_START_MARKER))) {
+          directFiles.push('CLAUDE.local.md');
+          continue;
+        }
+      }
+    }
+
+    if (!hasEntry) {
+      bridgeFiles.push(entryRel);
+      needsAgentsMd = true;
+    } else if (hasAgentsMdImport(entryText)) {
+      needsAgentsMd = true;
+      if (entryText.includes(ACM_RULE_START_MARKER)) dedupeFiles.push(entryRel);
+    } else {
+      directFiles.push(entryRel);
+    }
+  }
+
+  const pointerFiles = Array.from(new Set(needsAgentsMd ? [AGENTS_MD, ...directFiles] : directFiles));
+  return { pointerFiles, bridgeFiles, dedupeFiles };
+}
+
 /**
  * Parses --agent=<ids> values into canonical agent IDs and target entry rule file paths.
+ * `plannedAgents` lists agents to place via planPointerTargets(); `explicitRuleFiles` lists
+ * files named by explicit adapter aliases (e.g. cursor-mdc, claude-local).
  */
 function parseAgentFlag(spec) {
   const rawList = Array.isArray(spec)
@@ -350,6 +632,8 @@ function parseAgentFlag(spec) {
 
   const agents = [];
   const ruleFiles = [];
+  const plannedAgents = [];
+  const explicitRuleFiles = [];
   for (const rawToken of rawList) {
     const token = String(rawToken || '').trim().toLowerCase();
     const mapped = AGENT_ALIASES.get(token);
@@ -359,6 +643,8 @@ function parseAgentFlag(spec) {
         invalid: rawToken,
         agents: [],
         ruleFiles: [],
+        plannedAgents: [],
+        explicitRuleFiles: [],
         supported: [...SUPPORTED_AGENT_TOKENS],
       };
     }
@@ -369,6 +655,11 @@ function parseAgentFlag(spec) {
     if (!ruleFiles.includes(targetFile)) {
       ruleFiles.push(targetFile);
     }
+    if (mapped.ruleFile) {
+      if (!explicitRuleFiles.includes(mapped.ruleFile)) explicitRuleFiles.push(mapped.ruleFile);
+    } else if (!plannedAgents.includes(mapped.agentId)) {
+      plannedAgents.push(mapped.agentId);
+    }
   }
 
   return {
@@ -376,6 +667,8 @@ function parseAgentFlag(spec) {
     invalid: null,
     agents,
     ruleFiles,
+    plannedAgents,
+    explicitRuleFiles,
     supported: [...SUPPORTED_AGENT_TOKENS],
   };
 }
@@ -407,7 +700,16 @@ module.exports = {
   EXPLICIT_ADAPTER_ALIASES,
   AGENT_ALIASES,
   SUPPORTED_AGENT_TOKENS,
+  BRIDGE_ENTRY_FILES,
+  BRIDGE_FILE_CONTENT,
   detectProjectAgents,
+  detectRuntimeAgents,
+  detectHostAgents,
+  detectAgentSignals,
+  resolveAgentDetectionMode,
+  planPointerTargets,
+  hasAgentsMdImport,
+  isBridgeFileContent,
   parseAgentFlag,
   inferAgentsFromRuleFiles,
 };
