@@ -35,6 +35,14 @@ const {
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
+  buildTransitionHints,
+  formatRelatedLines,
+  formatCandidateLines,
+  formatHealthLines,
+  serializeHints,
+  summarizeKnowledgeHealth,
+} = require('./knowledge-advisor.cjs');
+const {
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -92,7 +100,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -180,7 +188,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation).',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1586,6 +1594,16 @@ function executeToolCall(name, rawArgs, ctx) {
             };
           }
         } catch (_) {}
+        // L2 지식 축적이 정체되었을 때만 경고와 회고 후보를 포함한다.
+        try {
+          const knowledgeHealth = summarizeKnowledgeHealth(store);
+          if (knowledgeHealth.stale) {
+            payload.knowledgeHealth = {
+              ...knowledgeHealth,
+              message: formatHealthLines(knowledgeHealth, effectiveTr).join('\n'),
+            };
+          }
+        } catch (_) {}
         const legacyCheck = detectLegacyHostInstallation(effectiveRootDir);
         if (legacyCheck.upgradeRecommended) {
           payload.legacyRuntime = {
@@ -1689,10 +1707,19 @@ function executeToolCall(name, rawArgs, ctx) {
           skipValidation: Boolean(args.skipValidation),
           lang: effectiveLang,
         });
-        return {
+        const result = {
           action: existing ? 'updated' : 'created',
           task,
         };
+        // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
+        const hints = buildTransitionHints(store, task, existing ? existing.status : null);
+        if (hints) {
+          const lines = hints.related
+            ? formatRelatedLines(hints.related, effectiveTr)
+            : formatCandidateLines(hints.candidates, effectiveTr);
+          result.knowledgeHints = { ...serializeHints(hints), message: lines.join('\n') };
+        }
+        return result;
       }
 
       case 'acm_task_complete': {

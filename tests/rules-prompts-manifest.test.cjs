@@ -627,14 +627,22 @@ async function runTests() {
   assert.ok(enSqliteOnly.includes('* [Conditional Spec]') && enSqliteOnly.includes('* [CLI Quick Reference]'));
   assert.ok(enSqliteOnly.includes('`acm task update TSK-X --status=ready') && enSqliteOnly.includes('`acm commit`'));
   assert.ok(!enSqliteOnly.includes('patterns-index.md'));
-  assert.ok(!enSqliteOnly.includes('6. [Cloud Sync]'));
+  assert.ok(!enSqliteOnly.includes('[Cloud Sync]'));
+  // 6번 L2 지식 규칙: 착수 시 관련 지식 확인, ready·커밋 시 후보 판정 후 승인 기반 기록
+  assert.ok(enSqliteOnly.includes('6. [L2 Knowledge]') && enSqliteOnly.includes('only after approval'));
+  const enPreKnowledge = composeGovernanceRule(
+    { lang: 'en', storageProvider: 'sqlite', markdownProjection: false, hasGit: true, cloudEnabled: true },
+    { legacyNoKnowledgeLine: true }
+  );
+  assert.ok(!enPreKnowledge.includes('[L2 Knowledge]') && enPreKnowledge.includes('6. [Cloud Sync]'), 'pre-knowledge block keeps cloud as rule 6');
 
   const koSqliteProjCloud = composeGovernanceRule({ lang: 'ko', storageProvider: 'sqlite', markdownProjection: true, hasGit: false, cloudEnabled: true });
   assert.ok(!koSqliteProjCloud.includes('[활성화 가드]'));
   assert.ok(koSqliteProjCloud.includes('markdownProjection: true'));
   assert.ok(koSqliteProjCloud.includes('5. [비-Git 완료 게이트]') && !koSqliteProjCloud.includes('acm commit'));
   assert.ok(koSqliteProjCloud.includes('`acm task complete TSK-X`'), 'non-Git CLI reference must use task complete');
-  assert.ok(koSqliteProjCloud.includes('6. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
+  assert.ok(koSqliteProjCloud.includes('6. [L2 지식]'), 'ko block must include the L2 knowledge rule');
+  assert.ok(koSqliteProjCloud.includes('7. [클라우드 동기화]') && koSqliteProjCloud.includes('acm_cloud_sync'));
   assert.ok(koSqliteProjCloud.includes('* [조건부 상세 규격]') && koSqliteProjCloud.includes('* [CLI 빠른 참조]'));
 
   const localRuntime = composeGovernanceRule({ lang: 'en', storageProvider: 'sqlite', hasGit: true, runtimeRoot: 'scripts/acm' });
@@ -662,6 +670,10 @@ async function runTests() {
             assert.ok(Buffer.byteLength(body, 'utf-8') <= 3800, `marker block exceeds 3800 bytes: ${tag}`);
             assert.ok(!body.includes(govEndMarker), `marker block must not embed the end marker: ${tag}`);
             assert.ok(validBodies.has(body), `current marker block must be valid: ${tag}`);
+            assert.ok(
+              validBodies.has(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true })),
+              `pre-knowledge-rule compact block must stay valid: ${tag}`
+            );
             // Pre-v0.9 long marker blocks must stay EXACT_MATCH so `acm update` upgrades them.
             assert.ok(validBodies.has(composeGovernanceRule(profile, { legacyComposition: true })), `legacy v0.8 block must stay valid: ${tag}`);
           }

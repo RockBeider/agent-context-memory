@@ -1081,6 +1081,30 @@ ACM 메모리 DB CLI
     mirrorNotFound: '[미러 안내] "{{id}}"에 해당하는 섀도 미러를 찾을 수 없습니다.',
   },
 
+  knowledge: {
+    relatedHeader: '[관련 지식] {{items}}',
+    relatedHint: '  -> 관련이 있으면 착수 전에 확인하십시오(acm pattern show <P-코드> / acm adr show <LOG-코드>).',
+    candidatePattern: '[L2 후보] {{code}} 패턴(P-) 후보 - 근거: {{reasons}}',
+    candidateAdr: '[L2 후보] {{code}} ADR(LOG-) 후보 - 근거: {{reasons}}',
+    candidateHint:
+      '  -> 거버넌스 3·4절 기준으로 판정해 기록 초안을 사용자에게 제안하고, 승인 후 기록하십시오(acm pattern add --tag={{code}} / acm adr add --task={{code}}).',
+    reasonRootCause: '근본 원인·재발({{terms}})',
+    reasonFix: '수정 유형({{terms}})',
+    reasonReuse: '재사용 해법({{terms}})',
+    reasonStructure: '구조·설정 결정({{terms}})',
+    reasonConfigPath: '설정·구조 파일({{terms}})',
+    reasonBreadth: '광범위 변경(최상위 {{dirs}}개 영역, {{files}}개 경로)',
+    healthLine:
+      '  L2 지식  : 패턴={{patterns}}(마지막 {{lastPattern}}), ADR={{adrs}}(마지막 {{lastAdr}}), 마지막 기록 이후 완료 태스크={{since}}',
+    staleWarning:
+      '[L2 경고] 마지막 패턴·ADR 기록 이후 태스크 {{since}}건이 완료되었습니다(기준 {{threshold}}건). 재사용할 지식이 기록되지 않고 있습니다.',
+    staleNoCandidates: '  최근 완료 태스크 {{recent}}건에서 기록 후보를 찾지 못했습니다.',
+    staleCandidatesHeader: '  최근 완료 태스크 {{recent}}건 중 기록 후보 {{count}}건:',
+    staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
+    staleCandidatesHint:
+      '  -> acm task show <코드>로 내용을 확인하고 거버넌스 3·4절 기준에 맞으면 사용자에게 기록을 제안하십시오.',
+  },
+
   mcp: {
     help: `
 ACM Stdio MCP 서버

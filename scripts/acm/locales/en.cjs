@@ -1081,6 +1081,30 @@ Token options (--tokens):
     mirrorNotFound: '[Mirror] No shadow mirror found for "{{id}}".',
   },
 
+  knowledge: {
+    relatedHeader: '[Related Knowledge] {{items}}',
+    relatedHint: '  -> If relevant, check them before starting (acm pattern show <P-code> / acm adr show <LOG-code>).',
+    candidatePattern: '[L2 Candidate] {{code}} pattern (P-) candidate - signals: {{reasons}}',
+    candidateAdr: '[L2 Candidate] {{code}} ADR (LOG-) candidate - signals: {{reasons}}',
+    candidateHint:
+      '  -> Judge it by governance sections 3/4, propose a draft record to the user, and record only after approval (acm pattern add --tag={{code}} / acm adr add --task={{code}}).',
+    reasonRootCause: 'root cause/recurrence ({{terms}})',
+    reasonFix: 'fix type ({{terms}})',
+    reasonReuse: 'reusable solution ({{terms}})',
+    reasonStructure: 'structural/config decision ({{terms}})',
+    reasonConfigPath: 'config/structure files ({{terms}})',
+    reasonBreadth: 'broad change ({{dirs}} top-level areas, {{files}} paths)',
+    healthLine:
+      '  L2 Knowledge: patterns={{patterns}} (last {{lastPattern}}), ADRs={{adrs}} (last {{lastAdr}}), tasks done since last record={{since}}',
+    staleWarning:
+      '[L2 Warning] {{since}} tasks were completed since the last pattern/ADR record (threshold {{threshold}}). Reusable knowledge is not being recorded.',
+    staleNoCandidates: '  No record candidates found in the last {{recent}} completed tasks.',
+    staleCandidatesHeader: '  {{count}} record candidates in the last {{recent}} completed tasks:',
+    staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
+    staleCandidatesHint:
+      '  -> Review them with acm task show <code> and propose recording to the user when they meet governance sections 3/4.',
+  },
+
   mcp: {
     help: `
 ACM Stdio MCP Server

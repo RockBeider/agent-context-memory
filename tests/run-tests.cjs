@@ -301,6 +301,22 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/knowledge-advisor.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/knowledge-advisor.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/markdown-provider.cjs',
+      'scripts/acm/i18n.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
     file: 'tests/commit-scope.test.cjs',
     tier: 'fast',
     matches: ['scripts/acm/group-status.cjs'],

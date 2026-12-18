@@ -556,6 +556,28 @@ flowchart TD
 
 <br/>
 
+### 지식 축적과 재사용 (패턴 · ADR)
+
+L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은 태스크 기록에 작업 내용이 이미 담긴 시점에 두 가지를 모두 유도합니다.
+
+- **착수 시**: 태스크가 `in_progress`로 바뀌면(`acm task add/update`, MCP `acm_task_upsert`) 태스크 제목 키워드로 패턴과 ADR을 검색해 관련 기록을 최대 3건 보여줍니다. 일치하는 기록이 없으면 아무것도 출력하지 않습니다.
+- **완료와 커밋 시**: 태스크가 `ready`로 바뀔 때와 `acm commit` 직후 목적(Purpose)·수행결과(Results)·대상영역(Targets)을 읽어 패턴이나 ADR 후보를 근거와 함께 표시합니다. 에이전트는 이를 판정해 기록 초안을 사용자에게 제안하고, 승인을 받은 뒤에만 태스크와 연결해 기록합니다(`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
+- **축적 정체 경고**: 마지막 패턴·ADR 기록 이후 완료된 태스크가 20건 이상이면 `acm stats`(및 MCP `acm_status`)가 경고하고, 기록할 만해 보이는 최근 완료 태스크를 보여줍니다.
+
+| 기록 | 기록 대상 | 기록하지 않는 대상 |
+| --- | --- | --- |
+| 패턴 `P-*` | 근본 원인을 밝힌 디버깅, 재발하는 문제, 다른 곳에서도 쓸 수 있는 해법이나 우회책 | 오타 수정, 일회성 버그, 원인을 밝히지 못한 수정, 단순 기능 추가 |
+| ADR `LOG-*` | 설정 체계, 아키텍처, 저장소·디렉터리 구조, 스키마, 의존성, 공용 인터페이스를 바꾸는 결정 | 통상 기능, 버그 수정, 리팩터링, 문서 수정 |
+
+```text
+[L2 후보] TSK-AB12CD ADR(LOG-) 후보 - 근거: 구조·설정 결정(의존성, 스키마), 설정·구조 파일(package.json)
+  -> 거버넌스 3·4절 기준으로 판정해 기록 초안을 사용자에게 제안하고, 승인 후 기록하십시오(acm pattern add --tag=TSK-AB12CD / acm adr add --task=TSK-AB12CD).
+```
+
+후보 표시는 키워드와 변경 경로로 판정하는 힌트일 뿐 결정이 아니며, 최종 판단은 에이전트가 합니다. 변경 경로나 광범위 변경만으로는 ADR 후보가 되지 않고, 이미 패턴이나 ADR과 연결된 태스크와 릴리스·버전 상향 태스크는 표시되지 않습니다.
+
+<br/>
+
 ### 태스크 그룹 &amp; 서브태스크
 
 여러 단계로 나뉘는 큰 작업은 상위 태스크 아래 서브태스크(1단계 계층)로 나눠 진행률을 한 카드에서 볼 수 있습니다.
@@ -1041,7 +1063,7 @@ npx agent-context-memory mirror sync [--scrub|--no-scrub]
 npx agent-context-memory mirror restore [projectId] --strategy=merge --dry-run
 npx agent-context-memory mirror purge [projectId] --yes
 
-# 저장소 레코드 수, 외부 DB 경로, 전역 스토어 현황, 스키마 버전 및 보존 정책 확인
+# 저장소 레코드 수, 외부 DB 경로, 전역 스토어 현황, 스키마 버전, 보존 정책 및 L2 지식 축적 상태 확인
 npx agent-context-memory stats --json
 
 # Claude Code 세션 기록으로 ACM 토큰 오버헤드 측정 (읽기 전용, ACM 설치 불필요)
@@ -1158,7 +1180,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 ACM은 호스트 프로젝트의 `package.json`에 `acm:*` 스크립트를 주입하지 않습니다. 전역 설치(`npm install -g agent-context-memory`) 후 `acm <명령>`으로 바로 호출하거나 `npx agent-context-memory <명령>`으로 실행하세요:
 
 ```bash
-acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어 및 보존 정책 확인
+acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어, 보존 정책 및 L2 지식 경고 확인
 acm stats --tokens          # Claude Code 세션 기록 기반 ACM 토큰 오버헤드 비율
 acm task list               # 현재 작업 기억 태스크 목록 확인
 acm pattern list --all-projects  # 프로젝트·전역(~/.acm/global/)·미러 패턴 통합 조회
@@ -1239,6 +1261,7 @@ agent-context-memory/
 │   ├── rule-composer.cjs       # 설치 설정 기반 모듈러 거버넌스 규칙·포인터 동적 조합기
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
 │   ├── token-stats.cjs         # 세션 기록 기반 토큰 오버헤드 분석기 (`acm stats --tokens`)
+│   ├── knowledge-advisor.cjs   # 패턴·ADR 후보 판정, 착수 시 관련 지식 검색, L2 축적 상태 진단
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault, google-drive & local-folder 제공자
 │   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)

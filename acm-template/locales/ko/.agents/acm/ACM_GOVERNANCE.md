@@ -5,6 +5,7 @@
 3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.
 4. [저장소 & 검색] `.agents/acm/local/memory.db`가 유일한 정본이다: `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`) 또는 MCP `acm_*` 도구만 사용하고, `acm search`/`acm_search`로 필요할 때만 검색하며(전체 통조회 금지) Markdown 메모리 파일을 수기 편집하지 않는다(스냅숏은 `acm export --format=md`).
 5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** `acm commit`을 단 1회 실행해 `ready` 태스크를 원자 커밋·완료 이관한다. `.agents/` ACM 파일은 별도로 커밋하지 않으며 푸시 전 `acm audit-push`를 실행한다.
+6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.
 * [조건부 상세 규격] 이 블록 아래 Canonical Spec은 필요할 때만 해당 절을 열람한다: `P-*` 패턴 증류(3절), `LOG-*` ADR 조회·기록(4절), 비-Git 수동 이관(2.4절), 멀티 에이전트 병행 작업(5절), 저장소·클라우드·MCP 상세(6절).
 * [CLI 빠른 참조] `acm task list` | `acm task show TSK-X` | `acm task add "제목" --parent=TSK-P --purpose="..."` | `acm task update TSK-X --status=in_progress` | `acm task update TSK-X --status=ready --purpose="..." --result="..." --result="..." --target=경로` | `acm search "키워드"` | `acm commit` (기계 판독 출력은 `--json`).
 <!-- ACM_GOVERNANCE_END -->
@@ -62,22 +63,26 @@
 
 ## 3. 0토큰 온디맨드 검색 및 패턴 증류 규격 (`P-XXXXXX`)
 1. **전수 통조회 100% 금지**: 세션 시작 시 SQLite 레코드 전체 조회나 `patterns/` 하위 파일 통독을 엄격히 금지한다.
-2. **정밀 검색**: `sqlite` 모드에서는 `acm search` / `acm_search`(FTS5 BM25)로 키워드 조회한다. `markdown` 모드에서는 `patterns-index.md` 요약열을 키워드 검색해 매칭된 `patterns/P-*-*.md`만 핀포인트 열람한다(`P-00` 샘플 제외).
+2. **착수 시 관련 지식 힌트와 정밀 검색**: 태스크가 `in_progress`로 전환되면(`acm task add/update`, `acm_task_upsert`) ACM이 태스크 제목 키워드로 패턴·ADR을 검색해 관련 `P-*` / `LOG-*`를 최대 3건 출력한다(JSON·MCP 출력은 `knowledgeHints`). 관련 있는 기록은 착수 전에 확인한다(`acm pattern show` / `acm adr show`). 디버깅, 재발 문제, 설정·구조 작업에서는 키워드 검색도 수행한다: `sqlite` 모드에서는 `acm search` / `acm_search`(FTS5 BM25), `markdown` 모드에서는 `patterns-index.md` 요약열을 키워드 검색해 매칭된 `patterns/P-*-*.md`만 핀포인트 열람한다(`P-00` 샘플 제외).
 3. **바이패스 프리픽스**: `/스킵`, `/태스크`, `/task` 프리픽스나 단순 질의 시 지식 검색을 생략한다.
-4. **사후 지식 증류 (패턴 `P-XXXXXX`)**:
+4. **패턴 기록 기준**: (a) 근본 원인을 밝혀낸 디버깅, (b) 재발했거나 재발할 수 있는 문제(환경, 인코딩, 프로세스·페이저 멈춤, 동시성, 도구 함정 등), (c) 다른 곳에서도 재사용할 수 있는 해법이나 우회책을 패턴으로 기록한다. 오타 수정, 일회성 버그, 원인을 밝히지 못한 수정, 단순 기능 추가는 기록하지 않는다.
+5. **후보 판정과 제안**: `ready` 전환(`acm task update --status=ready`, `acm_task_upsert`) 시와 `acm commit` 직후 ACM이 태스크의 목적(Purpose)·수행결과(Results)·대상영역(Targets)으로 L2 후보를 표시한다(패턴: 근본 원인·재발, 수정 유형, 재사용 어휘 / ADR: 4.4절). 표시는 규칙 기반 힌트일 뿐 결정이 아니다. 3.4절·4.3절 기준으로 판정하고, 해당하면 기록 초안(제목, 증상과 근본 원인, 해법, 관련 파일 / ADR은 배경, 결정, 영향)을 완료 보고나 커밋 보고에 넣어 사용자에게 묻는다. 승인 후에만 태스크와 연결해 기록하며(`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`), 연결된 태스크와 다른 태스크의 변경을 요약하는 릴리스·버전 상향 태스크는 후보로 표시되지 않는다. `acm stats`(및 `acm_status`)는 마지막 패턴·ADR 기록 이후 완료 태스크가 20건 이상이면 경고하고 최근 후보를 회고 검토용으로 보여준다.
+6. **사후 지식 증류 (패턴 `P-XXXXXX`)**:
    - `sqlite` 모드(`.agents/acm/config.json`, `markdownProjection: false` 기본값)에서는 검증된 범용 재사용 솔루션에 한해 `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`: `pattern add`, `search`) 또는 MCP 도구(`acm_pattern_save`, `acm_pattern_get`, `acm_search`)로만 기록·조회하고 `supersedes` 버전 체이닝을 연결한다(Markdown 패턴 파일 수기 작성 금지).
    - `markdown` 모드에서는 불변 샤딩 파일(`.agents/acm/memory/patterns/P-XXXXXX-*.md`, `acm pattern add` / `id pattern` 또는 MCP 발급; `P-00`은 양식 샘플, 기존 `P-XX` 호환)을 5줄 압축 포맷(`**Date**:`, `**Category**:`, `**Symptom & Root Cause**:`, `**Solution Pattern**:`, `**Related Files**:`)으로 작성하고 `patterns-index.md`에 1행 요약을 추가한다.
 
 ---
 
 ## 4. 거시 아키텍처 ADR 색인 기반 조건부 열람·기록 규격 (`LOG-XXXXXX`)
-1. **평소 조회 금지**: 통상 작업 시 ADR / `project-changelog.md`를 조회하지 않는다(0토큰 유지).
+1. **평소 전체 조회 금지**: 착수 시 자동 힌트(3.2절) 외에는 통상 작업 중 ADR / `project-changelog.md`를 조회하지 않는다(0토큰 유지).
 2. **3대 조건부 이벤트 시 최상단 색인 조회**:
    - 1) 전역 인프라/설정 수정
    - 2) 회귀 결함 역추적
    - 3) 원격 대규모 머지 직후
    - 위 조건 발생 시에만 `sqlite` 모드에서는 `acm adr list` / `acm search --kind=adr`(`npx -y agent-context-memory ...`) 또는 `acm_search`를, `markdown` 모드에서는 `.agents/acm/memory/project-changelog.md` 상단 `ADR Index Map`(1~35라인) 슬라이스 또는 키워드 검색으로 `LOG-*`를 특정해 해당 블록만 열람한다.
-3. **거시 ADR 기록**: 통상 기능 구현·단순 버그 수정은 `task` 계층에만 유지하고, 거시 아키텍처 변경 시에만 `sqlite` 모드에서 `adr add` CLI 또는 `acm_adr_add`로 기록한다(Markdown 수기 편집 금지). `markdown` 모드에서는 `ADR Index Map` 1행 추가 및 상세 최상단에 `### [LOG-XXXXXX] [YYYY-MM-DD] 제목`(`acm adr add` / `id adr` 또는 MCP 발급; `LOG-00`은 양식 샘플 전용) 블록을 Prepend한다.
+3. **ADR 기록 기준**: 설정 체계, 아키텍처, 저장소·디렉터리 구조, 데이터 스키마, 의존성, 공용 인터페이스(CLI, MCP, 파일 포맷)를 대안 중에서 골라 바꾼 결정만 ADR로 기록한다. 통상 기능 구현, 버그 수정, 리팩터링, 문서 수정은 `task` 계층에만 둔다.
+4. **후보 신호**: `ready`·커밋 힌트는 구조·설정 어휘(아키텍처, 스키마, 마이그레이션, 저장소 구조, 의존성, 폐기, 호환성, 공용 인터페이스, 개편 등)가 대상영역(Targets)의 설정·구조 경로(`package.json`, lock 파일, `*.config.*`, CI 워크플로, 마이그레이션, 스키마 파일, 거버넌스·진입 규칙 파일)나 광범위 변경(최상위 영역 3개 이상 또는 경로 10개 이상)과 함께 나타날 때 ADR 후보로 표시한다. 경로나 광범위 변경만으로는 후보가 되지 않는다. 판정과 제안은 3.5절을 따른다.
+5. **거시 ADR 기록**: `sqlite` 모드에서는 `adr add --task=TSK-X` CLI 또는 `acm_adr_add`(`relatedTaskCode`)로 기록한다(Markdown 수기 편집 금지). `markdown` 모드에서는 `ADR Index Map` 1행 추가 및 상세 최상단에 `### [LOG-XXXXXX] [YYYY-MM-DD] 제목`(`acm adr add` / `id adr` 또는 MCP 발급; `LOG-00`은 양식 샘플 전용) 블록을 Prepend한다.
 
 ---
 

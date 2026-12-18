@@ -381,9 +381,11 @@ function resolveCliNames(runtimeRoot) {
  * Compact marker block (v0.9+): the only part of ACM_GOVERNANCE.md agents read every session.
  * Keeps working rules only; the Canonical Spec below it is read on the listed triggers.
  */
-function buildCompactEnglishLines(profile) {
+function buildCompactEnglishLines(profile, options = {}) {
   const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
   const n = resolveCliNames(runtimeRoot);
+  // legacyNoKnowledgeLine: v0.9 개발 중(Phase 1) 블록. 지식 규칙이 없고 클라우드 규칙이 6번이다.
+  const withKnowledge = !(options && options.legacyNoKnowledgeLine);
   const lines = [
     '# Context Memory & Execution Guardrails (STRICT)',
     '1. [IDs] Issue every `TSK-`/`P-`/`LOG-` ID via `acm` CLI or MCP tools; never invent IDs or treat format samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) as real records.',
@@ -415,9 +417,15 @@ function buildCompactEnglishLines(profile) {
     );
   }
 
+  if (withKnowledge) {
+    lines.push(
+      '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+    );
+  }
+
   if (cloudEnabled) {
     lines.push(
-      `6. [Cloud Sync] Multi-PC cloud sync is enabled: use \`${n.cloud}\` or MCP \`acm_cloud_sync\`; provider credentials live only in the user-level \`credentials.json\`, so never commit \`credentials.json\`, \`machine.json\`, or \`.acm-backup-*\`.`
+      `${withKnowledge ? 7 : 6}. [Cloud Sync] Multi-PC cloud sync is enabled: use \`${n.cloud}\` or MCP \`acm_cloud_sync\`; provider credentials live only in the user-level \`credentials.json\`, so never commit \`credentials.json\`, \`machine.json\`, or \`.acm-backup-*\`.`
     );
   }
 
@@ -431,9 +439,10 @@ function buildCompactEnglishLines(profile) {
   return lines.join('\n');
 }
 
-function buildCompactKoreanLines(profile) {
+function buildCompactKoreanLines(profile, options = {}) {
   const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
   const n = resolveCliNames(runtimeRoot);
+  const withKnowledge = !(options && options.legacyNoKnowledgeLine);
   const cliUsageKo = n.cliUsage.replace(' or ', ' 또는 ');
   const lines = [
     '# Context Memory & Execution Guardrails (STRICT)',
@@ -466,9 +475,15 @@ function buildCompactKoreanLines(profile) {
     );
   }
 
+  if (withKnowledge) {
+    lines.push(
+      '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+    );
+  }
+
   if (cloudEnabled) {
     lines.push(
-      `6. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다: \`${n.cloud}\` 또는 MCP \`acm_cloud_sync\`를 사용하며, Provider 자격 증명은 사용자 수준 \`credentials.json\`에만 보관되므로 \`credentials.json\`, \`machine.json\`, \`.acm-backup-*\`는 절대 커밋하지 않는다.`
+      `${withKnowledge ? 7 : 6}. [클라우드 동기화] 멀티 PC 클라우드 동기화가 활성화되어 있다: \`${n.cloud}\` 또는 MCP \`acm_cloud_sync\`를 사용하며, Provider 자격 증명은 사용자 수준 \`credentials.json\`에만 보관되므로 \`credentials.json\`, \`machine.json\`, \`.acm-backup-*\`는 절대 커밋하지 않는다.`
     );
   }
 
@@ -484,7 +499,8 @@ function buildCompactKoreanLines(profile) {
 
 /**
  * Composes the canonical governance rule body tailored to the given installation profile.
- * options.legacyComposition selects the pre-v0.9 (long) marker block, kept only for drift checks.
+ * options.legacyComposition selects the pre-v0.9 (long) marker block, and options.legacyNoKnowledgeLine the
+ * compact block before the knowledge reuse rule; both are kept only for drift checks.
  */
 function composeGovernanceRule(rawProfile = {}, options = {}) {
   const profile = normalizeRuleProfile(rawProfile);
@@ -493,7 +509,9 @@ function composeGovernanceRule(rawProfile = {}, options = {}) {
       ? buildLegacyV08KoreanLines(profile, options)
       : buildLegacyV08EnglishLines(profile, options);
   }
-  return profile.lang === 'ko' ? buildCompactKoreanLines(profile) : buildCompactEnglishLines(profile);
+  return profile.lang === 'ko'
+    ? buildCompactKoreanLines(profile, options)
+    : buildCompactEnglishLines(profile, options);
 }
 
 /**
@@ -520,8 +538,9 @@ function getAllValidGovernanceBodies() {
         for (const cloudEnabled of cloudModes) {
           for (const runtimeRoot of runtimeRoots) {
             const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
-            // Current compact marker block (v0.9+).
+            // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
             bodies.add(composeGovernanceRule(profile));
+            bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
             // Pre-v0.9 long marker block and its historical wording variants.
             for (const legacyIdeRuleRef of [false, true]) {
               for (const legacyReadyLine of [false, true]) {

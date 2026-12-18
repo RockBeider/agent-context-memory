@@ -556,6 +556,28 @@ flowchart TD
 
 <br/>
 
+### Knowledge Capture &amp; Reuse (Patterns · ADRs)
+
+L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:
+
+- **Task start**: when a task switches to `in_progress` (`acm task add/update`, MCP `acm_task_upsert`), ACM searches patterns and ADRs with the task title keywords and prints up to 3 related records. Nothing is printed when nothing matches.
+- **Completion and commit**: when a task switches to `ready` and after `acm commit`, ACM reads the task's Purpose, Results, and Targets and flags pattern or ADR candidates together with the signals it found. The agent judges the flag, proposes a draft record to you, and records it only after you approve, linked to the task (`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
+- **Stalled knowledge**: `acm stats` (and MCP `acm_status`) warns when 20 or more tasks were completed since the last pattern or ADR, and lists recent completed tasks that look worth recording.
+
+| Record | Record it for | Not for |
+| --- | --- | --- |
+| Pattern `P-*` | Debugging that found a root cause, problems that recur, solutions or workarounds reusable elsewhere | Typo fixes, one-off bugs, fixes whose cause stayed unknown, plain features |
+| ADR `LOG-*` | Decisions that change configuration systems, architecture, storage or directory structure, schemas, dependencies, or public interfaces | Routine features, bug fixes, refactors, documentation |
+
+```text
+[L2 Candidate] TSK-AB12CD ADR (LOG-) candidate - signals: structural/config decision (dependency, schema), config/structure files (package.json)
+  -> Judge it by governance sections 3/4, propose a draft record to the user, and record only after approval (acm pattern add --tag=TSK-AB12CD / acm adr add --task=TSK-AB12CD).
+```
+
+Flags come from keywords and changed paths, so they are hints for the agent to judge, not decisions. Changed paths or a broad change alone never make an ADR candidate, and tasks already linked to a pattern or ADR, as well as release or version-bump tasks, are not flagged.
+
+<br/>
+
 ### Task Groups &amp; Subtasks
 
 Split large, multi-phase work into a parent task with subtasks (one level deep) so progress rolls up under one card.
@@ -1041,7 +1063,7 @@ npx agent-context-memory mirror sync [--scrub|--no-scrub]
 npx agent-context-memory mirror restore [projectId] --strategy=merge --dry-run
 npx agent-context-memory mirror purge [projectId] --yes
 
-# View store counts, external DB path, globalStore counts, schema version, and retention policy
+# View store counts, external DB path, globalStore counts, schema version, retention policy, and L2 knowledge health
 npx agent-context-memory stats --json
 
 # Measure ACM token overhead from Claude Code session logs (read-only; no ACM install needed)
@@ -1158,7 +1180,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 ACM does **not** inject `acm:*` scripts into your project's `package.json`. Install globally once (`npm install -g agent-context-memory`) or invoke via `npx agent-context-memory`:
 
 ```bash
-acm stats                   # Store counts, external DB path, globalStore & retention policy
+acm stats                   # Store counts, external DB path, globalStore, retention policy & L2 knowledge warning
 acm stats --tokens          # ACM token overhead share from Claude Code session logs
 acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
@@ -1239,6 +1261,7 @@ agent-context-memory/
 │   ├── rule-composer.cjs       # Config-driven modular governance rule & pointer composer
 │   ├── acm-db-cli.cjs          # DB CLI (id, task, pattern, adr, search, migrate, export, import, sync, mirror, compact, config, stats)
 │   ├── token-stats.cjs         # Session-log token overhead analyzer (`acm stats --tokens`)
+│   ├── knowledge-advisor.cjs   # Pattern/ADR candidate judgment, task-start related knowledge & L2 health check
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
 │   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)

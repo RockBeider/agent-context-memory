@@ -485,6 +485,52 @@ async function runTests() {
     );
     assert.strictEqual(patGetPayload.pattern.uid, pat2Payload.pattern.uid);
 
+    // 3-8b. acm_task_upsert knowledgeHints: in_progress -> related patterns, ready -> L2 candidates
+    const hintStartPayload = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'Stdio JSON-RPC hygiene follow-up', status: 'in_progress' } },
+        901
+      )
+    );
+    assert.ok(
+      hintStartPayload.knowledgeHints &&
+        hintStartPayload.knowledgeHints.related.some((r) => r.kind === 'pattern') &&
+        hintStartPayload.knowledgeHints.message.includes('[Related Knowledge]'),
+      `in_progress upsert must return related knowledge hints: ${JSON.stringify(hintStartPayload.knowledgeHints)}`
+    );
+    const hintReadyPayload = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_upsert',
+          arguments: {
+            idOrCode: hintStartPayload.task.code,
+            status: 'ready',
+            purpose: 'Root cause: stdout logs corrupted the JSON-RPC stream; fix the regression.',
+            results: ['mcp-server.cjs: log to stderr only'],
+            targets: ['scripts/mcp-server.cjs'],
+          },
+        },
+        902
+      )
+    );
+    assert.ok(
+      hintReadyPayload.knowledgeHints && hintReadyPayload.knowledgeHints.candidates.pattern.candidate === true,
+      'ready upsert must return a pattern candidate hint'
+    );
+    assert.ok(hintReadyPayload.knowledgeHints.message.includes('[L2 Candidate]'));
+    const hintNonePayload = parseToolPayload(
+      await client.sendRequest('tools/call', { name: 'acm_task_upsert', arguments: { title: 'Plain todo item' } }, 903)
+    );
+    assert.ok(!('knowledgeHints' in hintNonePayload), 'todo upsert must not include knowledgeHints');
+    const hintDeleteResp = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_delete', arguments: { idOrCode: hintNonePayload.task.code } },
+      904
+    );
+    assert.ok(!hintDeleteResp.result.isError, 'cleanup of the hint todo task failed');
+
     const patMissingResp = await client.sendRequest(
       'tools/call',
       { name: 'acm_pattern_get', arguments: { idOrCode: 'P-99' } },
