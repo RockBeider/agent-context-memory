@@ -419,12 +419,26 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
 }
 
 /**
+ * Windows 드라이브 문자(d:\ → D:\)를 대문자로 통일한다. 호스트마다 드라이브 대소문자가 달라
+ * 뷰어 선택상자의 값과 옵션이 어긋나는 문제를 막기 위한 표기 정규화다.
+ */
+function canonicalizeDriveLetter(p) {
+  return typeof p === 'string' && /^[a-z]:[\\/]/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
+}
+
+/**
  * Normalizes, deduplicates, and summarizes candidate workspaces for the viewer switcher.
+ *
+ * 프로젝트 선택상자 기준:
+ * - 후보: IDE가 연 폴더(options.ideRoots) → 최근 사용(candidateRoots, 최근 순) → 활성 프로젝트(목록에 없을 때만 끝에 추가).
+ *   활성 프로젝트는 위치를 옮기지 않고 active 플래그로만 표시한다(전환할 때마다 순서가 바뀌지 않게).
+ * - ACM 미설치 폴더는 IDE가 연 폴더이거나 활성 프로젝트일 때만 포함한다.
+ * - 각 항목의 source는 'ide' | 'recent'이다.
  */
 function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) {
   const activeResolved =
     typeof activeRootDir === 'string' && activeRootDir.trim()
-      ? path.resolve(activeRootDir.trim())
+      ? canonicalizeDriveLetter(path.resolve(activeRootDir.trim()))
       : null;
   const activeKey = activeResolved ? normalizeWorkspaceKey(activeResolved) : null;
   const excludeFallbackKeys = new Set(
@@ -438,31 +452,37 @@ function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) 
 
   const seen = new Set();
   const entries = [];
+  const ideRoots = options && Array.isArray(options.ideRoots) ? options.ideRoots : [];
   const rawList = [
-    ...(activeResolved ? [activeResolved] : []),
-    ...(Array.isArray(candidateRoots) ? candidateRoots : []),
+    ...ideRoots.map((p) => ({ raw: p, source: 'ide' })),
+    ...(Array.isArray(candidateRoots) ? candidateRoots : []).map((p) => ({ raw: p, source: 'recent' })),
+    ...(activeResolved ? [{ raw: activeResolved, source: 'recent' }] : []),
   ];
 
-  for (const raw of rawList) {
+  for (const { raw, source } of rawList) {
     if (!raw || typeof raw !== 'string' || !raw.trim()) continue;
     let resolved;
     try {
-      resolved = path.resolve(raw.trim());
+      resolved = canonicalizeDriveLetter(path.resolve(raw.trim()));
       if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) continue;
     } catch (_) {
       continue;
     }
     const key = normalizeWorkspaceKey(resolved);
     if (seen.has(key)) continue;
-    seen.add(key);
     const initialized = isAcmWorkspace(resolved);
     if (isIdeInternalOrPluginDir(resolved) && !initialized) continue;
+    const active = activeKey !== null && key === activeKey;
+    // 최근 목록·레지스트리의 미설치 폴더는 활성일 때만 노출한다(IDE가 연 폴더는 항상 노출).
+    if (!initialized && source !== 'ide' && !active) continue;
+    seen.add(key);
     entries.push({
       path: resolved,
       key,
       name: path.basename(resolved) || resolved,
       initialized,
-      active: activeKey !== null && key === activeKey,
+      active,
+      source,
     });
   }
 
@@ -488,6 +508,7 @@ function listViewerWorkspaces(activeRootDir, candidateRoots = [], options = {}) 
       label,
       initialized: item.initialized,
       active: item.active,
+      source: item.source,
     };
   });
 }

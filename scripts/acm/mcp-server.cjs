@@ -960,6 +960,25 @@ function getPersistedWorkspaces() {
   return loadRegisteredWorkspaces().filter((r) => r && !isBlockedInternalWorkspaceDir(r));
 }
 
+/**
+ * 뷰어 프로젝트 선택상자 후보 목록을 만든다.
+ * IDE가 연 폴더(clientRoots)는 'ide' 그룹, 세션 최근 사용·레지스트리·서버 cwd는 'recent' 그룹으로 전달한다.
+ */
+function buildViewerWorkspaceList(ctx, activeRootDir, clientRoots) {
+  return listViewerWorkspaces(
+    activeRootDir,
+    [
+      ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
+      ...getPersistedWorkspaces(),
+      ctx.rootDir,
+    ],
+    {
+      ideRoots: Array.isArray(clientRoots) ? clientRoots : [],
+      excludeUninitializedFallbackRoots: [ctx.rootDir],
+    }
+  );
+}
+
 function recordRecentWorkspace(ctx, dirPath, options = {}) {
   if (!ctx || !dirPath) return;
   const resolved = path.resolve(dirPath);
@@ -1078,18 +1097,7 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
         lang,
       });
 
-  const workspaces = listViewerWorkspaces(
-    effectiveRootDir,
-    [
-      ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
-      ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-      ...getPersistedWorkspaces(),
-      ctx.rootDir,
-    ],
-    {
-      excludeUninitializedFallbackRoots: [ctx.rootDir],
-    }
-  );
+  const workspaces = buildViewerWorkspaceList(ctx, effectiveRootDir, ctx.clientRoots);
 
   const topLines = (listRes.items || [])
     .slice(0, 5)
@@ -1231,18 +1239,7 @@ function executeToolCall(name, rawArgs, ctx) {
       const finishWorkspaces = (roots) => {
         const list = Array.isArray(roots) ? roots : [];
         const chosenRoot = resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, list, ctx);
-        const workspaces = listViewerWorkspaces(
-          chosenRoot,
-          [
-            ...list,
-            ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-            ...getPersistedWorkspaces(),
-            ctx.rootDir,
-          ],
-          {
-            excludeUninitializedFallbackRoots: [ctx.rootDir],
-          }
-        );
+        const workspaces = buildViewerWorkspaceList(ctx, chosenRoot, list);
         const activeEntry = workspaces.find((w) => w.active) || workspaces[0] || null;
         const activeRootDir = activeEntry ? activeEntry.path : '';
         const data = {
@@ -1281,18 +1278,7 @@ function executeToolCall(name, rawArgs, ctx) {
       });
       const targetLang = resolveLanguage(targetDir, ctx.explicitLang || null);
       const overview = getViewerOverview(targetDir, { lang: targetLang });
-      const workspaces = listViewerWorkspaces(
-        targetDir,
-        [
-          ...(Array.isArray(ctx.clientRoots) ? ctx.clientRoots : []),
-          ...(Array.isArray(ctx.recentWorkspaces) ? ctx.recentWorkspaces : []),
-          ...getPersistedWorkspaces(),
-          ctx.rootDir,
-        ],
-        {
-          excludeUninitializedFallbackRoots: [ctx.rootDir],
-        }
-      );
+      const workspaces = buildViewerWorkspaceList(ctx, targetDir, ctx.clientRoots);
       const data = {
         ok: true,
         activeRootDir: targetDir,

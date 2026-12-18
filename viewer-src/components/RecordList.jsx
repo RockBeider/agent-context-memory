@@ -2,22 +2,14 @@
  * viewer-src/components/RecordList.jsx
  *
  * 좌측 리스트 패널:
- * - Tasks 탭 전용 상태 필터 칩(All/Active/Ready/Unpushed/Done) 및 그룹/목록 보기 전환 토글
- * - Tasks/Patterns 탭 정렬 기준 선택(최종 변경 일시/생성 일시)
+ * - 상태·범위·정렬·보기 조건은 헤더 깔때기 팝오버(FilterPopover)와 조건 알약(ActiveFilterPills)에서 다룬다.
+ * - Tasks 탭 Ready 일괄 커밋 바
  * - 부모-서브태스크 1단계 아코디언 트리 및 groupName 보조 그룹 표시
  * - 분리형 3줄 스캔 카드(1줄 코드+상태, 2줄 제목, 3줄 그룹·타겟·담당자 요약 + 정렬 기준 일시)
  * - 하단 건수 및 단축키 푸터
  */
 
-import {
-  ArrowDownUp,
-  ChevronDown,
-  ChevronRight,
-  FolderTree,
-  GitCommitHorizontal,
-  Layers,
-  List,
-} from 'lucide-preact';
+import { ChevronDown, ChevronRight, FolderTree, GitCommitHorizontal } from 'lucide-preact';
 import {
   buildTaskDisplayGroups,
   fmt,
@@ -27,24 +19,6 @@ import {
   getTaskViewStatus,
   isGroupCollapsed,
 } from '../utils.js';
-
-function SortSelect({ sortKey, copy, onChange }) {
-  const label = copy.sortLabel || 'Sort';
-  return (
-    <label class="sort-select-wrap" title={label}>
-      <ArrowDownUp size={11} class="icon" aria-hidden="true" />
-      <select
-        class="sort-select"
-        aria-label={label}
-        value={sortKey}
-        onChange={(e) => onChange && onChange(e.currentTarget.value)}
-      >
-        <option value="updated">{copy.sortUpdated || 'Last Changed'}</option>
-        <option value="created">{copy.sortCreated || 'Created'}</option>
-      </select>
-    </label>
-  );
-}
 
 function formatRecordCardMeta(item, copy, { hideGroupName = false } = {}) {
   if (!item) return '';
@@ -207,57 +181,24 @@ export function RecordList({
   sortKey = 'updated',
   displayGroups = null,
   collapsedGroups = {},
-  patternScope = 'project',
-  searchScope = 'project',
-  mode = 'http',
   query,
   copy,
   listScrollRef,
   onSelect,
-  onSelectFilter,
-  onSelectTaskViewMode,
-  onSelectSortKey,
   onToggleGroup,
-  onSelectPatternScope,
-  onSelectSearchScope,
   canCommitAllReady = false,
   readyCount = 0,
   onRequestCommitAll = null,
 }) {
   const hasQuery = Boolean(String(query || '').trim());
-  const showFilters = tab === 'tasks' && !hasQuery;
-  const showPatternScopeFilters = tab === 'patterns' && !hasQuery;
-  const showSearchScopeFilters = hasQuery && tab !== 'archive';
+  const isTaskListView = tab === 'tasks' && !hasQuery;
   // Tasks/Patterns 카드에는 현재 정렬 기준의 일시를 함께 표시한다.
   const cardTimeKey = tab === 'tasks' || tab === 'patterns' ? sortKey : null;
 
-  const groups = showFilters
+  const groups = isTaskListView
     ? displayGroups ||
       buildTaskDisplayGroups(items, { viewMode: taskViewMode, statusFilter, copy, sortKey })
     : null;
-
-  const filters = [
-    { id: 'all', label: copy.filterAll },
-    { id: 'active', label: copy.filterActive },
-    { id: 'ready', label: copy.filterReady },
-    { id: 'unpushed', label: copy.filterUnpushed || 'Committed' },
-    { id: 'done', label: copy.filterDone },
-  ];
-  const patternScopeOptions = [
-    { id: 'project', label: copy.scopeProject || 'Project' },
-    { id: 'all', label: copy.scopeProjectGlobal || '+ Global' },
-    { id: 'global', label: copy.scopeGlobal || 'Global' },
-    ...(mode !== 'snapshot'
-      ? [{ id: 'all_projects', label: copy.scopeAllProjects || 'All Projects' }]
-      : []),
-  ];
-  const searchScopeOptions = [
-    { id: 'project', label: copy.scopeThisProject || 'This Project' },
-    { id: 'all', label: copy.scopeProjectGlobal || '+ Global' },
-    ...(mode !== 'snapshot'
-      ? [{ id: 'all_projects', label: copy.scopeAllProjects || 'All Projects' }]
-      : []),
-  ];
 
   const footerText = [
     fmt(copy.itemsShown, { count: items.length }),
@@ -268,47 +209,7 @@ export function RecordList({
 
   return (
     <section class="list-pane" aria-label="Record List">
-      {showFilters && (
-        <div class="list-filter-bar" role="group" aria-label="Status Filter">
-          <div class="filter-chips-left">
-            {filters.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                class={`filter-chip ${statusFilter === f.id ? 'active' : ''}`}
-                onClick={() => onSelectFilter && onSelectFilter(f.id)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <div class="list-filter-right">
-            <SortSelect sortKey={sortKey} copy={copy} onChange={onSelectSortKey} />
-            <div class="view-mode-toggle" role="group" aria-label={copy.viewModeLabel || 'View Mode'}>
-              <button
-                type="button"
-                class={`view-mode-btn ${taskViewMode === 'grouped' ? 'active' : ''}`}
-                title={copy.viewModeGrouped || 'Grouped'}
-                onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('grouped')}
-              >
-                <Layers size={11} class="icon" />
-                <span>{copy.viewModeGrouped || 'Grouped'}</span>
-              </button>
-              <button
-                type="button"
-                class={`view-mode-btn ${taskViewMode === 'flat' ? 'active' : ''}`}
-                title={copy.viewModeFlat || 'Flat'}
-                onClick={() => onSelectTaskViewMode && onSelectTaskViewMode('flat')}
-              >
-                <List size={11} class="icon" />
-                <span>{copy.viewModeFlat || 'Flat'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showFilters && canCommitAllReady && readyCount > 0 && onRequestCommitAll && (
+      {isTaskListView && canCommitAllReady && readyCount > 0 && onRequestCommitAll && (
         <div class="ready-commit-bar">
           <button type="button" class="btn btn-sm btn-primary" onClick={onRequestCommitAll}>
             <GitCommitHorizontal size={12} class="icon" />
@@ -316,41 +217,6 @@ export function RecordList({
           </button>
         </div>
       )}
-      {showPatternScopeFilters && (
-        <div class="list-filter-bar" role="group" aria-label="Pattern Scope">
-          <div class="filter-chips-left">
-            {patternScopeOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                class={`filter-chip ${patternScope === opt.id ? 'active' : ''}`}
-                onClick={() => onSelectPatternScope && onSelectPatternScope(opt.id)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <div class="list-filter-right">
-            <SortSelect sortKey={sortKey} copy={copy} onChange={onSelectSortKey} />
-          </div>
-        </div>
-      )}
-
-      {showSearchScopeFilters && (
-        <div class="list-filter-bar" role="group" aria-label="Search Scope">
-          {searchScopeOptions.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              class={`filter-chip ${searchScope === opt.id ? 'active' : ''}`}
-              onClick={() => onSelectSearchScope && onSelectSearchScope(opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      )}
-
       <div class="list-scroll" ref={listScrollRef} role="listbox">
         {items.length === 0 ? (
           <div class="empty-state">{copy.noItems}</div>

@@ -207,17 +207,17 @@ button, input, select, textarea {
   min-height: 480px;
 }
 
-/* Top Header (3-tier Grid: Compact default, Wide via container query) */
+/* Top Header (B+ 2-row Grid: 1줄 프로젝트 스위처 / 2줄 탭·필터·검색 / 조건 적용 시 알약 줄) */
 .top-header {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 10px 12px 0;
+  padding: 8px 12px 0;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "brand ws actions"
-    "search search search"
-    "tabs tabs tabs";
+    "nav nav nav"
+    "pills pills pills";
   align-items: center;
   gap: 8px 6px;
   flex-shrink: 0;
@@ -234,7 +234,7 @@ button, input, select, textarea {
 
 .header-area-ws {
   grid-area: ws;
-  justify-self: start;
+  justify-self: stretch;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -244,9 +244,217 @@ button, input, select, textarea {
   padding-bottom: 0;
 }
 
-.header-area-search {
-  grid-area: search;
+/* 2줄: 탭 | 깔때기·검색 도구 */
+.header-area-nav {
+  grid-area: nav;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
+}
+
+.header-nav-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+/* 좁은 화면: 검색 입력은 검색 토글을 눌렀을 때만 2줄을 차지한다 */
+.header-area-search {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  order: -1;
+}
+
+.header-area-nav.is-search-open {
+  padding: 4px 0 6px;
+}
+
+.header-area-nav.is-search-open .header-area-tabs,
+.header-area-nav.is-search-open .search-toggle-btn {
+  display: none;
+}
+
+.header-area-nav.is-search-open .header-nav-tools {
+  flex: 1 1 auto;
+}
+
+.header-area-nav.is-search-open .header-area-search {
+  display: flex;
+  flex: 1 1 auto;
+}
+
+.nav-tool-btn {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.nav-tool-btn:hover:not(:disabled),
+.nav-tool-btn.is-open {
+  color: var(--fg);
+  background: var(--surface-elevated);
+  border-color: var(--border);
+}
+
+.nav-tool-btn:disabled {
+  opacity: 0.35;
+}
+
+.nav-tool-btn.has-indicator {
+  color: var(--primary);
+}
+
+.nav-tool-btn.has-indicator::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+/* 깔때기 필터 팝오버 */
+.filter-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 220px;
+  max-width: calc(100cqi - 16px);
+  max-height: 70vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.filter-pop-section + .filter-pop-section {
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.filter-pop-title {
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--subtle);
+}
+
+.filter-pop-options {
+  display: flex;
+  flex-direction: column;
+}
+
+.filter-pop-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-pop-option:hover {
+  background: var(--surface-elevated);
+}
+
+.filter-pop-option.is-checked {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.filter-pop-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex-shrink: 0;
+}
+
+/* 3줄: 조건 알약 (조건 적용 시에만 렌더링) */
+.header-area-pills {
+  grid-area: pills;
+  min-width: 0;
+  padding: 2px 0 8px;
+}
+
+.active-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  height: 21px;
+  padding: 0 2px 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tone-info-border, var(--border));
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.filter-pill-label {
+  font-weight: 500;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.filter-pill-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-pill-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.filter-pill-clear:hover {
+  background: var(--surface);
 }
 
 .header-area-actions {
@@ -260,7 +468,7 @@ button, input, select, textarea {
 }
 
 .header-area-tabs {
-  grid-area: tabs;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -288,13 +496,6 @@ button, input, select, textarea {
 .header-wide-action,
 .new-task-label-wide {
   display: none;
-}
-
-.brand-title-compact {
-  display: inline-block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* 새 작업 버튼: 좁은 폭에서는 아이콘 전용, 넓은 폭(>= 760px)에서는 라벨 표시 */
@@ -361,8 +562,11 @@ button, input, select, textarea {
 }
 
 .ws-select {
+  width: 100%;
   max-width: 100%;
-  height: 22px;
+  min-width: 0;
+  height: 24px;
+  text-overflow: ellipsis;
   padding: 0 4px;
   border-radius: 5px;
   border: 1px solid var(--border);
@@ -377,6 +581,16 @@ button, input, select, textarea {
 .ws-select:focus {
   border-color: var(--primary);
   color: var(--fg);
+}
+
+.ws-select.is-not-installed,
+.ws-not-installed {
+  color: var(--tone-warn-fg);
+}
+
+.ws-open-btn {
+  max-width: 100%;
+  overflow: hidden;
 }
 
 /* Underline Tab Bar */
@@ -927,132 +1141,7 @@ button, input, select, textarea {
   display: none;
 }
 
-/* List Pane Filters, Cards, and Footer */
-.list-filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 12px 6px;
-  background: var(--bg);
-  flex-shrink: 0;
-}
-
-.filter-chips-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.list-filter-right {
-  display: inline-flex;
-  align-items: center;
-  margin-left: auto;
-  gap: 6px;
-}
-
-.sort-select-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 4px 0 7px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  color: var(--muted);
-}
-
-.sort-select-wrap:hover {
-  color: var(--fg);
-}
-
-.sort-select {
-  height: 20px;
-  padding: 0 2px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.sort-select:focus {
-  outline: none;
-}
-
-.sort-select-wrap:focus-within {
-  border-color: var(--primary);
-}
-
-.sort-select option {
-  background: var(--surface);
-  color: var(--fg);
-}
-
-.view-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  margin-left: auto;
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  gap: 2px;
-}
-
-.view-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.view-mode-btn:hover {
-  color: var(--fg);
-}
-
-.view-mode-btn.active {
-  background: var(--surface);
-  color: var(--primary);
-  box-shadow: var(--shadow-sm);
-}
-
-.filter-chip {
-  height: 23px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-elevated);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.filter-chip:hover {
-  background: var(--surface-hover);
-  color: var(--fg);
-}
-
-.filter-chip.active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-fg);
-}
-
+/* List Pane Cards and Footer */
 .list-scroll,
 .detail-scroll {
   flex: 1;
@@ -2152,13 +2241,25 @@ button, input, select, textarea {
     gap: 6px 4px;
   }
 
-  .brand-title-compact,
   .search-kbd {
     display: none;
   }
 
   .search-input {
     padding-right: 28px;
+  }
+
+  .tab-list {
+    gap: 0;
+  }
+
+  .tab-btn {
+    gap: 3px;
+    padding: 5px 5px 7px;
+  }
+
+  .tab-count {
+    padding: 0 4px;
   }
 
   .header-area-actions {
@@ -2203,7 +2304,8 @@ button, input, select, textarea {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
       "brand ws actions"
-      "tabs tabs search";
+      "nav nav nav"
+      "pills pills pills";
     gap: 8px 6px;
   }
 
@@ -2227,20 +2329,51 @@ button, input, select, textarea {
   }
 
   .ws-select {
+    width: auto;
     font-size: 13px;
-    max-width: 220px;
+    max-width: 280px;
+  }
+
+  .header-area-nav {
+    align-items: flex-end;
   }
 
   .header-area-tabs {
-    align-self: end;
+    align-self: flex-end;
   }
 
-  .header-area-search {
-    justify-self: end;
+  /* 넓은 화면: 검색창을 항상 펼치고 검색 토글·닫기 버튼과 검색어 알약은 숨긴다 */
+  .header-nav-tools {
+    padding-bottom: 6px;
+  }
+
+  .header-area-search,
+  .header-area-nav.is-search-open .header-area-search {
+    display: flex;
+    flex: 0 0 auto;
+    order: 0;
     width: clamp(330px, 38cqi, 510px);
     min-width: 330px;
     max-width: 510px;
-    padding-bottom: 6px;
+  }
+
+  .header-area-nav.is-search-open {
+    padding: 0;
+  }
+
+  .header-area-nav.is-search-open .header-area-tabs {
+    display: block;
+  }
+
+  .header-area-nav.is-search-open .header-nav-tools {
+    flex: 0 0 auto;
+  }
+
+  .search-toggle-btn,
+  .search-close-btn,
+  .filter-pill[data-pill="query"],
+  .header-area-pills.is-only-query {
+    display: none;
   }
 
   .brand-title-wide {
@@ -2251,7 +2384,6 @@ button, input, select, textarea {
     display: inline-flex;
   }
 
-  .brand-title-compact,
   .back-btn {
     display: none;
   }

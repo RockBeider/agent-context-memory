@@ -13,6 +13,7 @@ const vscode = require('vscode');
 const { createMessageRouter } = require('./message-router.cjs');
 const { createAgentSessionLauncher } = require('./agent-session.cjs');
 const { createCommandChannel } = require('./viewer-commands.cjs');
+const { normalizeWorkspaceFolders } = require('./path-guard.cjs');
 
 function createNonce() {
   return crypto.randomBytes(24).toString('base64');
@@ -78,9 +79,12 @@ function createViewerHost(services) {
 
   function getHostContext() {
     const folders = services.getWorkspaceFolders();
+    // 서버 응답(workspaces[].path)과 같은 표기를 쓰도록 실제 경로(realpath)로 정규화한다.
+    // VS Code fsPath는 드라이브 문자가 소문자(d:\)라 그대로 보내면 선택상자 값이 옵션과 어긋난다.
+    const realFolders = normalizeWorkspaceFolders(folders);
     return {
       locale: vscode.env.language || 'en',
-      activeRootDir: folders[0] || '',
+      activeRootDir: realFolders[0] || folders[0] || '',
       readOnly: !vscode.workspace.isTrusted,
     };
   }

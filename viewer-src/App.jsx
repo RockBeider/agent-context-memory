@@ -29,6 +29,7 @@ import {
   flattenVisibleTaskUids,
   fmt,
   fmtBytes,
+  isSameWorkspacePath,
   normalizeRecordSortKey,
   sortRecordsByTime,
 } from './utils.js';
@@ -224,6 +225,8 @@ export function App({ initialConfig }) {
   const [patternScope, setPatternScope] = useState('project');
   const [searchScope, setSearchScope] = useState('project');
   const [query, setQuery] = useState('');
+  // 좁은 화면(사이드바)에서 헤더 2줄을 검색 입력으로 바꿔 보여주는지 여부. 넓은 화면은 검색창이 항상 보인다.
+  const [searchOpen, setSearchOpen] = useState(false);
   const [items, setItems] = useState([]);
   const [projectTasksCache, setProjectTasksCache] = useState([]);
   const [selectedDetail, setSelectedDetail] = useState(null);
@@ -1053,6 +1056,10 @@ export function App({ initialConfig }) {
           handleBackToList();
           return;
         }
+        if (searchOpen) {
+          setSearchOpen(false);
+          return;
+        }
         if (query) {
           setQuery('');
         }
@@ -1061,6 +1068,7 @@ export function App({ initialConfig }) {
 
       if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setSearchOpen(true);
         if (searchInputRef.current) {
           searchInputRef.current.focus();
           searchInputRef.current.select();
@@ -1072,6 +1080,7 @@ export function App({ initialConfig }) {
 
       if (e.key === '/') {
         e.preventDefault();
+        setSearchOpen(true);
         if (searchInputRef.current) {
           searchInputRef.current.focus();
         }
@@ -1107,6 +1116,7 @@ export function App({ initialConfig }) {
     moreOpen,
     mobileDetailOpen,
     query,
+    searchOpen,
     effectiveReadOnly,
     items,
     visibleNavUids,
@@ -1519,7 +1529,7 @@ export function App({ initialConfig }) {
   }
 
   async function handleSwitchWorkspace(nextRootDir) {
-    if (!nextRootDir || nextRootDir === rootDirRef.current) return;
+    if (!nextRootDir || isSameWorkspacePath(nextRootDir, rootDirRef.current)) return;
     syncEpochRef.current += 1;
     lastKnownSigRef.current = '';
     if (autoRefreshCtrlRef.current) {
@@ -1529,7 +1539,9 @@ export function App({ initialConfig }) {
     setRootDir(nextRootDir);
     setSelectedUid(null);
     setMobileDetailOpen(false);
-    setWorkspaces((prev) => prev.map((w) => ({ ...w, active: w.path === nextRootDir })));
+    setWorkspaces((prev) =>
+      prev.map((w) => ({ ...w, active: isSameWorkspacePath(w.path, nextRootDir) }))
+    );
     await refreshAll();
   }
 
@@ -1706,6 +1718,42 @@ export function App({ initialConfig }) {
             ? handleOpenInEditor
             : null
         }
+        searchOpen={searchOpen}
+        onOpenSearch={() => setSearchOpen(true)}
+        onCloseSearch={() => setSearchOpen(false)}
+        statusFilter={statusFilter}
+        sortKey={sortKey}
+        taskViewMode={taskViewMode}
+        patternScope={patternScope}
+        searchScope={searchScope}
+        onSelectFilter={(nextFilter) => {
+          setStatusFilter(nextFilter);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onSelectSortKey={handleSelectSortKey}
+        onSelectTaskViewMode={handleSelectTaskViewMode}
+        onSelectPatternScope={(nextScope) => {
+          setPatternScope(nextScope);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onSelectSearchScope={(nextScope) => {
+          setSearchScope(nextScope);
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
+        onClearPill={(pillId) => {
+          if (pillId === 'status') setStatusFilter('all');
+          else if (pillId === 'patternScope') setPatternScope('project');
+          else if (pillId === 'searchScope') setSearchScope('project');
+          else if (pillId === 'query') {
+            setQuery('');
+            setSearchOpen(false);
+          }
+          setSelectedUid(null);
+          setMobileDetailOpen(false);
+        }}
       />
 
       {(banner.msg || workspaceNotice) && (
@@ -1854,34 +1902,14 @@ export function App({ initialConfig }) {
           sortKey={sortKey}
           displayGroups={displayGroups}
           collapsedGroups={collapsedGroups}
-          patternScope={patternScope}
-          searchScope={searchScope}
-          mode={config.mode}
           query={query}
           copy={copy}
           listScrollRef={listScrollRef}
           onSelect={handleSelectRecord}
-          onSelectFilter={(nextFilter) => {
-            setStatusFilter(nextFilter);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
-          onSelectTaskViewMode={handleSelectTaskViewMode}
-          onSelectSortKey={handleSelectSortKey}
           canCommitAllReady={canCommitReady}
           readyCount={readyTaskCount}
           onRequestCommitAll={() => openCommitModal('all')}
           onToggleGroup={handleToggleGroup}
-          onSelectPatternScope={(nextScope) => {
-            setPatternScope(nextScope);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
-          onSelectSearchScope={(nextScope) => {
-            setSearchScope(nextScope);
-            setSelectedUid(null);
-            setMobileDetailOpen(false);
-          }}
         />
 
         <DetailPane

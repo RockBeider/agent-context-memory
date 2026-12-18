@@ -312,9 +312,11 @@ async function runTests() {
     // Verify single offline bundle integrity, size cap, and single <script> vm.Script execution
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
+    // 상한 이력: 150KB(TSK-YPT0NB 오프라인 번들 도입) → 180KB(TSK-TV79HF) → 220KB(TSK-XJSBSD 부모-서브태스크 계층)
+    // → 240KB(TSK-WMYB7Z B+ 헤더: 필터 팝오버·조건 알약·프로젝트 스위처)
     assert.ok(
-      fs.statSync(bundlePath).size < 220 * 1024,
-      `ui-bundle.cjs must stay under 220KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 240 * 1024,
+      `ui-bundle.cjs must stay under 240KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -1757,6 +1759,40 @@ async function runTests() {
         assert.strictEqual(sameNamed[0].label, 'parent-a/same-app');
         assert.strictEqual(sameNamed[1].label, 'parent-b/same-app');
 
+        // 프로젝트 선택상자 기준: IDE가 연 폴더 → 최근 순, 활성은 위치를 옮기지 않음, 미설치는 IDE/활성일 때만
+        const ordered = listViewerWorkspaces(sameB, [sameA, uninitDir, sqliteDir], {
+          ideRoots: [sqliteDir, uninitDir],
+        });
+        assert.deepStrictEqual(
+          ordered.map((w) => [path.basename(w.path), w.source, w.initialized, w.active]),
+          [
+            [path.basename(sqliteDir), 'ide', true, false],
+            [path.basename(uninitDir), 'ide', false, false],
+            ['same-app', 'recent', true, false],
+            ['same-app', 'recent', true, true],
+          ],
+          'Workspaces must be ordered IDE roots first, then recent; active stays in place (appended when absent)'
+        );
+        const recentUninit = listViewerWorkspaces(sqliteDir, [uninitDir]);
+        assert.strictEqual(recentUninit.length, 1, 'Uninitialized recent/registry folders must be hidden unless active');
+        const activeUninit = listViewerWorkspaces(uninitDir, [sqliteDir]);
+        assert.deepStrictEqual(
+          activeUninit.map((w) => [path.basename(w.path), w.initialized, w.active]),
+          [
+            [path.basename(sqliteDir), true, false],
+            [path.basename(uninitDir), false, true],
+          ],
+          'Active uninitialized folder must stay listed (marked not installed)'
+        );
+        if (process.platform === 'win32' && /^[A-Za-z]:/.test(sqliteDir)) {
+          const lowerDrive = sqliteDir[0].toLowerCase() + sqliteDir.slice(1);
+          const upperDrive = sqliteDir[0].toUpperCase() + sqliteDir.slice(1);
+          const driveList = listViewerWorkspaces(lowerDrive, [upperDrive, lowerDrive]);
+          assert.strictEqual(driveList.length, 1, 'Drive letter case variants must be deduplicated');
+          assert.strictEqual(driveList[0].path[0], sqliteDir[0].toUpperCase(), 'Drive letter must be canonicalized to upper case');
+          assert.strictEqual(driveList[0].active, true, 'Active flag must match regardless of drive letter case');
+        }
+
         const pluginOv = getViewerOverview(geminiPluginDir, { lang: 'en' });
         assert.strictEqual(pluginOv.initialized, false);
         assert.strictEqual(pluginOv.isPluginOrInternalDir, true);
@@ -2434,8 +2470,32 @@ async function runTests() {
           'Popover row and toggle switch CSS classes must be defined'
         );
         assert.ok(
-          cssSrc.includes('"brand ws actions"') && cssSrc.includes('"tabs tabs tabs"'),
-          'Compact header must keep workspace fixed next to brand in row 1'
+          cssSrc.includes('"brand ws actions"') &&
+            cssSrc.includes('"nav nav nav"') &&
+            cssSrc.includes('"pills pills pills"') &&
+            !cssSrc.includes('"search search search"'),
+          'B+ header must use 2 rows (project switcher / tabs+filter+search) plus a conditional pills row'
+        );
+        assert.ok(
+          headerSrc.includes('buildWorkspaceSwitcherModel') &&
+            headerSrc.includes('value={wsModel.value}') &&
+            headerSrc.includes('copy.wsNotInstalled') &&
+            !headerSrc.includes("' *'"),
+          'Project switcher must resolve its value via the switcher model and label uninstalled projects explicitly'
+        );
+        assert.ok(
+          headerSrc.includes('id="filterBtn"') &&
+            headerSrc.includes('id="searchToggleBtn"') &&
+            headerSrc.includes('<ActiveFilterPills'),
+          'Header row 2 must provide funnel filter, search toggle, and active filter pills'
+        );
+        const webviewHostSrc = fs.readFileSync(
+          path.join(ROOT_DIR, 'extensions', 'vscode', 'src', 'webview-host.cjs'),
+          'utf-8'
+        );
+        assert.ok(
+          webviewHostSrc.includes('normalizeWorkspaceFolders(folders)'),
+          'VS Code host context must send a realpath-normalized activeRootDir'
         );
         assert.ok(
           cssSrc.includes('.header-area-search') &&
@@ -2702,11 +2762,18 @@ async function runTests() {
           topHeaderP4Src.includes('id="metaMirrorRow"') && topHeaderP4Src.includes('id="metaGlobalRow"'),
           'TopHeader popover must include mirror and global pattern rows'
         );
+        const { buildFilterOptions } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const filterOpts = buildFilterOptions(UI_COPY.en, 'mcp-app');
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(filterOpts.patternScope.map((o) => o.id))), ['project', 'all', 'global', 'all_projects']);
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(filterOpts.searchScope.map((o) => o.id))), ['project', 'all', 'all_projects']);
         assert.ok(
-          recordListSrc.includes('patternScopeOptions') &&
-            recordListSrc.includes('searchScopeOptions') &&
-            recordListSrc.includes('source-pill'),
-          'RecordList must include pattern/search scope filter chips and source badges'
+          !buildFilterOptions(UI_COPY.en, 'snapshot').searchScope.some((o) => o.id === 'all_projects'),
+          'Snapshot mode must not offer all_projects scope'
+        );
+        assert.ok(recordListSrc.includes('source-pill'), 'RecordList must keep source badges');
+        assert.ok(
+          !recordListSrc.includes('list-filter-bar') && !recordListSrc.includes('SortSelect'),
+          'RecordList must not render the legacy filter chip / sort bars (moved to header filter popover)'
         );
         assert.ok(
           detailPaneP4Src.includes('isExternalSource') &&
@@ -2849,6 +2916,70 @@ async function runTests() {
         const flatGroups = buildTaskDisplayGroups(mockItems, { viewMode: 'flat', statusFilter: 'all', copy: UI_COPY.ko });
         assert.ok(flatGroups.every((g) => g.entries.every((e) => e.type === 'task')));
 
+        // B+ 헤더: 프로젝트 선택상자 경로 비교·표시 모델, 조건 알약, 필터 섹션
+        const {
+          normalizeWorkspacePathKey,
+          isSameWorkspacePath,
+          buildWorkspaceSwitcherModel,
+          getActiveFilterPills,
+          getFilterSections,
+        } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        // vm으로 불러온 모듈의 배열은 realm이 달라 직렬화해 비교한다.
+        const eqPlain = (actual, expected, msg) =>
+          assert.deepStrictEqual(JSON.parse(JSON.stringify(actual)), expected, msg);
+        assert.strictEqual(normalizeWorkspacePathKey('d:\\Work Folder\\acm\\'), 'd:/work folder/acm');
+        assert.ok(isSameWorkspacePath('d:\\Work Folder\\acm', 'D:\\Work Folder\\acm'), 'Drive letter case must be ignored');
+        assert.ok(isSameWorkspacePath('D:/Work Folder/acm/', 'd:\\Work Folder\\acm'), 'Separators/trailing slash must be ignored');
+        assert.ok(!isSameWorkspacePath('/home/u/Proj', '/home/u/proj'), 'POSIX paths stay case-sensitive');
+        assert.ok(!isSameWorkspacePath('', 'D:\\a'));
+
+        const wsFixture = [
+          { path: 'D:\\Work\\alpha', name: 'alpha', label: 'alpha', initialized: true, active: false, source: 'ide' },
+          { path: 'D:\\Work\\beta', name: 'beta', label: 'beta', initialized: false, active: false, source: 'recent' },
+        ];
+        const lowerModel = buildWorkspaceSwitcherModel(wsFixture, 'd:\\Work\\alpha');
+        assert.strictEqual(lowerModel.mode, 'select');
+        assert.strictEqual(lowerModel.value, 'D:\\Work\\alpha', 'Select value must resolve to the matching option path (no blank select)');
+        eqPlain(lowerModel.groups.map((g) => g.id), ['ide', 'recent']);
+        const missingModel = buildWorkspaceSwitcherModel(wsFixture, 'E:\\Other\\gamma');
+        assert.strictEqual(missingModel.value, 'E:\\Other\\gamma', 'Unmatched active path must be added as a fallback option');
+        assert.strictEqual(missingModel.options.length, 3);
+        assert.strictEqual(buildWorkspaceSwitcherModel([wsFixture[0]], 'D:\\Work\\alpha').mode, 'text');
+        assert.strictEqual(buildWorkspaceSwitcherModel([], '').mode, 'none');
+        const flatModel = buildWorkspaceSwitcherModel(
+          wsFixture.map((w) => ({ ...w, source: 'recent' })),
+          'D:\\Work\\beta'
+        );
+        eqPlain(flatModel.groups.map((g) => g.id), ['all'], 'Single source must not use optgroups');
+        assert.strictEqual(flatModel.activeEntry.initialized, false);
+
+        const pillCopy = UI_COPY.ko;
+        const pillsOf = (state) =>
+          getActiveFilterPills({ copy: pillCopy, ...state }).map((p) => [p.id, p.value]);
+        eqPlain(
+          pillsOf({ tab: 'tasks', query: '', statusFilter: 'all', patternScope: 'project', searchScope: 'project' }),
+          [],
+          'Default conditions must not produce pills'
+        );
+        eqPlain(
+          pillsOf({ tab: 'tasks', query: '', statusFilter: 'ready', patternScope: 'all', searchScope: 'all' }),
+          [['status', pillCopy.filterReady]],
+          'Only conditions relevant to the current tab must produce pills'
+        );
+        eqPlain(
+          pillsOf({ tab: 'patterns', query: 'viewer', statusFilter: 'ready', patternScope: 'global', searchScope: 'all_projects' }),
+          [
+            ['searchScope', pillCopy.scopeAllProjects],
+            ['query', 'viewer'],
+          ],
+          'With a query, only search scope and query pills apply'
+        );
+        eqPlain(getFilterSections('tasks', ''), ['status', 'sort', 'viewMode']);
+        eqPlain(getFilterSections('patterns', ''), ['patternScope', 'sort']);
+        eqPlain(getFilterSections('adrs', ''), []);
+        eqPlain(getFilterSections('tasks', 'x'), ['searchScope']);
+        eqPlain(getFilterSections('archive', 'x'), []);
+
         // Card list sort key (updated / created)
         const { sortRecordsByTime, normalizeRecordSortKey, getRecordTimeValue, formatCardDateTime } =
           loadEsmViewerModule('viewer-src/utils.js').exports;
@@ -2902,10 +3033,11 @@ async function runTests() {
         const bundlePathP5 = require.resolve('../scripts/acm/viewer/ui-bundle.cjs');
         delete require.cache[bundlePathP5];
         const p5Bundle = require(bundlePathP5);
-        assert.ok(p5Bundle.BUNDLE_JS.includes('view-mode-toggle'), 'Bundle JS missing view-mode-toggle');
-        assert.ok(p5Bundle.BUNDLE_JS.includes('sort-select'), 'Bundle JS missing sort-select');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('filter-popover'), 'Bundle JS missing filter-popover');
+        assert.ok(p5Bundle.BUNDLE_JS.includes('filter-pop-option'), 'Bundle JS missing filter popover options');
         assert.ok(p5Bundle.BUNDLE_JS.includes('acm-viewer-sort-key'), 'Bundle JS missing sort key preference');
-        assert.ok(p5Bundle.BUNDLE_CSS.includes('sort-select-wrap'), 'Bundle CSS missing sort-select-wrap');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('filter-popover'), 'Bundle CSS missing filter-popover');
+        assert.ok(p5Bundle.BUNDLE_CSS.includes('active-filter-pills'), 'Bundle CSS missing active-filter-pills');
         assert.ok(p5Bundle.BUNDLE_JS.includes('record-time'), 'Bundle JS missing card record-time');
         assert.ok(p5Bundle.BUNDLE_CSS.includes('record-meta-row'), 'Bundle CSS missing record-meta-row');
         assert.ok(p5Bundle.BUNDLE_JS.includes('all-subtasks-done-card'), 'Bundle JS missing all-subtasks-done-card');

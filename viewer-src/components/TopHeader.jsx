@@ -1,18 +1,20 @@
 /**
  * viewer-src/components/TopHeader.jsx
  *
- * 반응형 2/3단 상단 헤더 (CSS Grid 영역 배치):
- * - Wide (>= 760px):
- *   1행: 브랜드(미니 로고 + ACM Local Viewer) | 워크스페이스 | 우측 액션(+ 새 태스크, ...)
- *   2행: 언더라인 4탭 | 전체 검색창
- * - Compact (< 760px, IDE 사이드 패널):
- *   1행: 브랜드(미니 로고 + ACM Memory) | 워크스페이스(고정) | 우측 액션(+ 아이콘, ...)
- *   2행: 전체 검색창
- *   3행: 언더라인 4탭
+ * B+ 혼합 2줄 상단 헤더 (CSS Grid 영역 배치):
+ * - 1줄: 로고 | 프로젝트 스위처(남는 폭 전체) | 우측 액션(편집기 열기, + 새 태스크, ...)
+ *   넓은 화면(>= 760px)에서만 로고 옆에 앱 제목을 함께 표시한다.
+ * - 2줄: 언더라인 4탭 | 깔때기 필터 | 검색
+ *   좁은 화면: 검색 아이콘을 누르면 2줄이 검색 입력으로 바뀌고 탭은 잠시 숨는다(Esc·닫기로 복귀).
+ *   넓은 화면: 검색창을 항상 펼쳐 둔다.
+ * - 3줄(조건 적용 시에만): 상태·범위·검색어 조건 알약.
  * - VS Code 사이드바: 새 작업은 뷰 제목줄 아이콘(acm.newTask)으로 제공하고 웹뷰 버튼은 생략한다.
+ *
+ * 프로젝트 스위처 노출 기준: 후보 2개 이상이면 선택상자, 1개면 프로젝트명 텍스트,
+ * 0개면 경로 입력을 지원하는 호스트에서 프로젝트 열기 버튼(그 외에는 숨김). 스냅샷은 텍스트.
  */
 
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   Search,
   Plus,
@@ -27,9 +29,25 @@ import {
   Moon,
   X,
   ExternalLink,
+  Funnel,
+  ArrowLeft,
 } from 'lucide-preact';
-import { fmt, fmtBytes, formatSyncTime } from '../utils.js';
+import {
+  buildWorkspaceSwitcherModel,
+  fmt,
+  fmtBytes,
+  formatSyncTime,
+  getActiveFilterPills,
+  getFilterSections,
+} from '../utils.js';
 import { getHostFeatures } from '../transport.js';
+import { FilterPopover } from './FilterPopover.jsx';
+import { ActiveFilterPills } from './ActiveFilterPills.jsx';
+
+function workspaceOptionLabel(w, copy) {
+  const base = w.label || w.name || w.path;
+  return w.initialized === false ? `${base} (${copy.wsNotInstalled || 'ACM not installed'})` : base;
+}
 
 function MiniAcmLogo() {
   return (
@@ -80,8 +98,24 @@ export function TopHeader({
   onToggleTheme,
   hostFeatures = null,
   onOpenInEditor = null,
+  searchOpen = false,
+  onOpenSearch,
+  onCloseSearch,
+  statusFilter = 'all',
+  sortKey = 'updated',
+  taskViewMode = 'grouped',
+  patternScope = 'project',
+  searchScope = 'project',
+  onSelectFilter,
+  onSelectSortKey,
+  onSelectTaskViewMode,
+  onSelectPatternScope,
+  onSelectSearchScope,
+  onClearPill,
 }) {
   const moreWrapRef = useRef(null);
+  const filterWrapRef = useRef(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const features = hostFeatures || getHostFeatures(config.mode);
 
   useEffect(() => {
@@ -94,6 +128,45 @@ export function TopHeader({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [moreOpen, onCloseMore]);
+
+  useEffect(() => {
+    if (!filterOpen) return undefined;
+    const handleOutside = (e) => {
+      if (filterWrapRef.current && !filterWrapRef.current.contains(e.target)) {
+        setFilterOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setFilterOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey, true);
+    };
+  }, [filterOpen]);
+
+  // 좁은 화면에서 검색을 열면 입력칸에 포커스한다(닫힌 상태에서는 입력칸이 숨겨져 있어 직접 포커스할 수 없다).
+  useEffect(() => {
+    if (searchOpen && searchInputRef && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [searchOpen, searchInputRef]);
+
+  const filterSections = getFilterSections(tab, query);
+  const allPills = getActiveFilterPills({ tab, query, statusFilter, patternScope, searchScope, copy });
+  const hasFilterCondition = allPills.some((p) => p.id !== 'query');
+  // 검색 입력이 열려 있으면 검색어 알약은 입력칸과 중복되므로 뺀다(넓은 화면은 CSS로 숨김).
+  const pills = searchOpen ? allPills.filter((p) => p.id !== 'query') : allPills;
+  const onlyQueryPill = pills.length > 0 && pills.every((p) => p.id === 'query');
+  const hasQuery = Boolean(String(query || '').trim());
+  const filterLabel = copy.filterTitle || 'Filter';
+  const searchOpenLabel = copy.searchOpen || 'Search';
+  const searchCloseLabel = copy.searchClose || 'Close search';
 
   const counts = (overview && overview.counts) || {
     tasks: {},
@@ -175,11 +248,23 @@ export function TopHeader({
   const activeWsPath = rootDir || (overview && overview.rootDir) || '';
   const hideInternalWsName =
     wsList.length === 0 && Boolean(overview && overview.isPluginOrInternalDir);
+  const wsModel = buildWorkspaceSwitcherModel(
+    config.mode === 'snapshot' ? [] : wsList,
+    activeWsPath
+  );
   const wsName = hideInternalWsName
     ? ''
     : (overview && overview.workspaceName) ||
-      (wsList.find((w) => w.active) && wsList.find((w) => w.active).name) ||
+      (wsModel.activeEntry && wsModel.activeEntry.name) ||
       '';
+  const wsNotInstalled = Boolean(
+    (wsModel.activeEntry && wsModel.activeEntry.initialized === false) ||
+      (overview && overview.initialized === false && !hideInternalWsName && wsName)
+  );
+  const wsGroupLabels = {
+    ide: copy.wsGroupIde || 'Open Folders',
+    recent: copy.wsGroupRecent || 'Recent Projects',
+  };
   const cloudSoonLabel = copy.cloudComingSoonShort || 'Soon';
   const syncTimeText = formatSyncTime(lastSyncedAt || (overview && overview.generatedAt));
   const isKo =
@@ -223,63 +308,56 @@ export function TopHeader({
         <div class="brand-mark" title={`${badgeText} · v${acmVer}`}>
           <MiniAcmLogo />
           <span class="brand-title-wide">{copy.appTitle}</span>
-          <span class="brand-title-compact">{copy.appTitleCompact || 'ACM Memory'}</span>
         </div>
       </div>
 
-      <div class="header-area-ws">
-        {(wsList.length > 1 || wsName) && (
-          <span class="meta-sep" aria-hidden="true">/</span>
-        )}
-        {wsList.length > 1 ? (
+      <div class="header-area-ws" id="workspaceSwitcher" data-ws-mode={wsModel.mode}>
+        {wsModel.mode === 'select' ? (
           <select
-            class="ws-select"
+            class={`ws-select ${wsNotInstalled ? 'is-not-installed' : ''}`}
             aria-label={copy.switchWorkspace || 'Workspace'}
-            title={activeWsPath}
-            value={activeWsPath}
+            title={wsModel.value}
+            value={wsModel.value}
             onChange={(e) => onSwitchWorkspace && onSwitchWorkspace(e.target.value)}
           >
-            {wsList.map((w) => (
-              <option key={w.path} value={w.path}>
-                {w.label || w.name}
-                {w.initialized ? '' : ' *'}
-              </option>
-            ))}
+            {wsModel.groups.map((grp) =>
+              grp.id === 'all' ? (
+                grp.options.map((w) => (
+                  <option key={w.path} value={w.path} title={w.path}>
+                    {workspaceOptionLabel(w, copy)}
+                  </option>
+                ))
+              ) : (
+                <optgroup key={grp.id} label={wsGroupLabels[grp.id]}>
+                  {grp.options.map((w) => (
+                    <option key={w.path} value={w.path} title={w.path}>
+                      {workspaceOptionLabel(w, copy)}
+                    </option>
+                  ))}
+                </optgroup>
+              )
+            )}
           </select>
+        ) : wsName ? (
+          <span class="ws-text" title={activeWsPath || wsName}>
+            {wsName}
+            {wsNotInstalled && (
+              <span class="ws-not-installed"> ({copy.wsNotInstalled || 'ACM not installed'})</span>
+            )}
+          </span>
         ) : (
-          wsName && (
-            <span class="ws-text" title={activeWsPath || wsName}>
-              {wsName}
-            </span>
-          )
-        )}
-      </div>
-
-      <div class="header-area-search">
-        <div class="search-box">
-          <Search size={14} class="search-icon icon" />
-          <input
-            ref={searchInputRef}
-            id="searchInput"
-            class="search-input"
-            type="search"
-            value={query}
-            placeholder={copy.searchPlaceholder}
-            onInput={(e) => onQueryChange(e.target.value)}
-          />
-          {query ? (
+          features.workspacePathInput &&
+          onOpenWorkspaceModal && (
             <button
               type="button"
-              class="search-clear"
-              aria-label={copy.clearSearch || 'Clear'}
-              onClick={onClearQuery}
+              class="btn btn-sm btn-ghost ws-open-btn"
+              onClick={onOpenWorkspaceModal}
             >
-              <X size={13} class="icon" />
+              <FolderOpen size={13} class="icon" />
+              <span>{copy.openWorkspace || 'Open Workspace'}</span>
             </button>
-          ) : (
-            <span class="search-kbd">/</span>
-          )}
-        </div>
+          )
+        )}
       </div>
 
       <div class="header-area-actions" ref={moreWrapRef}>
@@ -508,23 +586,128 @@ export function TopHeader({
         )}
       </div>
 
-      <div class="header-area-tabs">
-        <nav class="tab-list" role="tablist" aria-label={copy.appTitle}>
-          {tabs.map((t) => (
+      <div class={`header-area-nav ${searchOpen ? 'is-search-open' : ''}`}>
+        <div class="header-area-tabs">
+          <nav class="tab-list" role="tablist" aria-label={copy.appTitle}>
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                class={`tab-btn ${tab === t.id ? 'active' : ''}`}
+                onClick={() => onSelectTab(t.id)}
+              >
+                <span>{t.label}</span>
+                <span class="tab-count">{t.count}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div class="header-nav-tools">
+          <div class="filter-wrap" ref={filterWrapRef}>
             <button
-              key={t.id}
               type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              class={`tab-btn ${tab === t.id ? 'active' : ''}`}
-              onClick={() => onSelectTab(t.id)}
+              id="filterBtn"
+              class={`btn btn-sm btn-icon nav-tool-btn ${hasFilterCondition ? 'has-indicator' : ''} ${
+                filterOpen ? 'is-open' : ''
+              }`}
+              aria-label={filterLabel}
+              title={filterLabel}
+              aria-expanded={filterOpen}
+              aria-haspopup="dialog"
+              disabled={filterSections.length === 0}
+              onClick={() => setFilterOpen((v) => !v)}
             >
-              <span>{t.label}</span>
-              <span class="tab-count">{t.count}</span>
+              <Funnel size={13} class="icon" />
             </button>
-          ))}
-        </nav>
+            {filterOpen && filterSections.length > 0 && (
+              <FilterPopover
+                sections={filterSections}
+                copy={copy}
+                mode={config.mode}
+                values={{
+                  status: statusFilter,
+                  patternScope,
+                  searchScope,
+                  sort: sortKey,
+                  viewMode: taskViewMode,
+                }}
+                handlers={{
+                  status: onSelectFilter,
+                  patternScope: onSelectPatternScope,
+                  searchScope: onSelectSearchScope,
+                  sort: onSelectSortKey,
+                  viewMode: onSelectTaskViewMode,
+                }}
+              />
+            )}
+          </div>
+
+          <button
+            type="button"
+            id="searchToggleBtn"
+            class={`btn btn-sm btn-icon nav-tool-btn search-toggle-btn ${hasQuery ? 'has-indicator' : ''}`}
+            aria-label={searchOpenLabel}
+            title={`${searchOpenLabel} (/)`}
+            aria-expanded={searchOpen}
+            onClick={onOpenSearch}
+          >
+            <Search size={13} class="icon" />
+          </button>
+
+          <div class="header-area-search">
+            <button
+              type="button"
+              class="btn btn-sm btn-icon btn-ghost search-close-btn"
+              aria-label={searchCloseLabel}
+              title={searchCloseLabel}
+              onClick={onCloseSearch}
+            >
+              <ArrowLeft size={14} class="icon" />
+            </button>
+            <div class="search-box">
+              <Search size={14} class="search-icon icon" />
+              <input
+                ref={searchInputRef}
+                id="searchInput"
+                class="search-input"
+                type="search"
+                value={query}
+                placeholder={copy.searchPlaceholder}
+                onInput={(e) => onQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && searchOpen) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                    onCloseSearch && onCloseSearch();
+                  }
+                }}
+              />
+              {query ? (
+                <button
+                  type="button"
+                  class="search-clear"
+                  aria-label={copy.clearSearch || 'Clear'}
+                  onClick={onClearQuery}
+                >
+                  <X size={13} class="icon" />
+                </button>
+              ) : (
+                <span class="search-kbd">/</span>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
+
+      {pills.length > 0 && (
+        <div class={`header-area-pills ${onlyQueryPill ? 'is-only-query' : ''}`}>
+          <ActiveFilterPills pills={pills} copy={copy} onClearPill={onClearPill} />
+        </div>
+      )}
     </header>
   );
 }
