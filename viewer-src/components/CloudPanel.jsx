@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ArrowLeft, Cloud, Copy, Download, RefreshCw, Upload } from 'lucide-preact';
 import { CloudSyncConfirm } from './CloudSyncConfirm.jsx';
+import { CloudAccount } from './CloudAccount.jsx';
 
 function formatSyncState(syncState, copy) {
   switch (syncState) {
@@ -67,6 +68,7 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
     } catch (err) {
       if (!active.current) return;
       setPreview(null);
+      setMessage('');
       setError(/timeout|timed out/i.test(err.name + err.message) ? copy.cloudTimeout : err.message);
     } finally {
       locked.current = false;
@@ -139,6 +141,33 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
     });
   }
 
+  function account(action, input) {
+    if (busy || blocked) return;
+    run(async () => {
+      let result = action === 'setup' ? await transport.setupCloud(input) : await transport.logoutCloud(input);
+      if (result.state === 'pending') setMessage(copy.cloudWaiting);
+      while (result.state === 'pending' && active.current) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        if (!active.current) return;
+        result = await transport.cloudAuthStatus(result.jobId);
+      }
+      if (!active.current) return;
+      setMessage('');
+      if (result.state !== 'done') {
+        const reasons = {
+          AUTH_TIMEOUT: copy.cloudTimeout, AUTH_DENIED: copy.cloudDenied,
+          AUTH_REQUIRED: copy.cloudNeedAuth, BUSY: copy.cloudBusy,
+          GDRIVE_CLIENT_MISSING: copy.cloudNoClient, INVALID_PROJECT_ID: copy.cloudBadProject,
+        };
+        throw new Error(reasons[result.reason] || copy.cloudAccountError);
+      }
+      if (result.revoke === 'failed' || result.revoke === 'skipped') setError(copy.cloudRevokeFailed);
+      else setMessage(action === 'setup' ? copy.cloudConnected : result.unlinked ? copy.cloudUnlinked
+        : result.revoke ? copy.cloudRevoked : copy.cloudLoggedOut);
+      await Promise.all([onSynced(), refresh()]);
+    });
+  }
+
   const setup = 'acm cloud setup';
   return (
     <main class="cloud-panel" aria-busy={busy}>
@@ -151,7 +180,7 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
             title={copy.refresh} aria-label={copy.refresh}><RefreshCw size={15}/></button>
         </header>
         {blocked && <div class="status-banner">{blocked}</div>}
-        {busy && !preview && <div role="status">{copy.cloudLoading}</div>}
+        {busy && !preview && !message && <div role="status">{copy.cloudLoading}</div>}
         {message && <div class="status-banner" role="status">{message}</div>}
         {error && <div class="status-banner err" role="alert">{error}</div>}
         {status && (
@@ -176,6 +205,8 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
                   }}><Copy size={14}/>{copy.cloudCopy}</button>
                 </>
               )}
+              {!blocked && <CloudAccount status={status} copy={copy} busy={busy}
+                allowToken={transport.canEnterCloudToken} submit={account}/>}
             </section>
             {configured && (
               <section class="cloud-card">
@@ -187,7 +218,8 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
                   <div><dt>{copy.cloudRemote}</dt><dd>Rev {status.remoteRevision ?? '—'}</dd></div>
                   <div><dt>{copy.cloudLast}</dt><dd>{formatDate(status.lastOnlineSync?.syncedAt)}</dd></div>
                 </dl>
-                {status.remoteError && <span role="alert">{status.remoteError}</span>}
+                {status.remoteError && <span role="alert">{status.remoteError === 'AUTH_REQUIRED'
+                  ? copy.cloudNeedAuth : copy.cloudStateError}</span>}
                 <div class="cloud-actions">
                   <button class="btn btn-primary" disabled={disabled} onClick={() => sync('push')}>
                     <Upload size={14}/>{copy.cloudPush}

@@ -363,7 +363,7 @@ function resolveProviderInstance(rootDir, config, options = {}) {
       providerName,
       projectId,
       provider: session.provider,
-      account: (online.googleDrive && online.googleDrive.account) || session.stored.account || null,
+      account: session.stored.account || (online.googleDrive && online.googleDrive.account) || null,
     };
   }
 
@@ -622,7 +622,9 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
   try {
     remote = await provider.readProject(projectId);
   } catch (err) {
-    remoteError = err.message;
+    remoteError = options.viewer
+      ? (err.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'REMOTE_ERROR')
+      : err.message;
   }
 
   const localRevision = lastOnlineSync && Number.isFinite(lastOnlineSync.revision)
@@ -1192,6 +1194,105 @@ function unlinkCloudSync(rootDir = process.cwd(), options = {}) {
   };
 }
 
+// 뷰어 전용. 인증 전에도 재연결할 대상을 표시하고 원격 오류 본문은 전달하지 않는다.
+async function viewerCloudStatus(root, options = {}) {
+  let status;
+  try {
+    status = await getCloudStatus(root, { ...options, viewer: true });
+  } catch (err) {
+    const online = normalizeOnlineConfig(loadConfig(root).online);
+    status = {
+      ok: true, configured: Boolean(online.provider), provider: online.provider,
+      projectId: online.projectId, syncState: 'error',
+      remoteError: err.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'REMOTE_ERROR',
+    };
+    if (online.provider === 'github-vault') {
+      status.repo = online.githubVault.repo;
+      status.branch = online.githubVault.branch;
+    }
+  }
+  if (status.provider === GOOGLE_DRIVE) {
+    const stored = getProviderCredentials(GOOGLE_DRIVE, options);
+    status.account = stored?.account || null;
+    status.hasCredentials = Boolean(stored?.refreshToken);
+  }
+  return status;
+}
+
+// OAuth는 HTTP/MCP 요청보다 오래 걸릴 수 있다. 작업에는 공개 가능한 결과만 남긴다.
+const viewerAuthJobs = new Map();
+let viewerAccountBusy = false;
+
+function accountFailure(err) {
+  const allowed = ['AUTH_TIMEOUT', 'AUTH_DENIED', 'AUTH_REQUIRED', 'GDRIVE_CLIENT_MISSING',
+    'INVALID_PROJECT_ID'];
+  return { state: 'failed', reason: allowed.includes(err?.code) ? err.code : 'FAILED' };
+}
+
+async function viewerCloudAccount(root, action, input, options = {}) {
+  const invalid = { state: 'failed', reason: 'INVALID' };
+  if (!input || typeof input !== 'object' || input.dryRun !== undefined) return invalid;
+  if (action === 'auth_status') {
+    const job = viewerAuthJobs.get(input.jobId);
+    return job && job.root === root ? job.result : invalid;
+  }
+  const { provider, revoke } = input;
+  if (input.confirm !== true || !['github-vault', GOOGLE_DRIVE, 'local-folder'].includes(provider)) return invalid;
+  if (viewerAccountBusy) return { state: 'failed', reason: 'BUSY' };
+  viewerAccountBusy = true;
+  let background = false;
+  try {
+    if (action === 'logout') {
+      const online = normalizeOnlineConfig(loadConfig(root).online);
+      if (provider !== online.provider || input.projectId !== online.projectId ||
+          (revoke !== undefined && typeof revoke !== 'boolean') ||
+          (revoke && (provider !== GOOGLE_DRIVE || input.confirmRevoke !== true))) return invalid;
+      if (provider === 'local-folder') {
+        unlinkCloudSync(root, options);
+        return { state: 'done', unlinked: true };
+      }
+      if (provider === GOOGLE_DRIVE &&
+          (getProviderCredentials(provider, options)?.account || null) !== (input.account || null)) return invalid;
+      const result = await logoutCloudSync(provider, { ...options, revoke });
+      return { state: 'done', cleared: result.cleared, revoke: result.revoke?.status || null };
+    }
+    if (action !== 'setup') return invalid;
+    const string = value => typeof value === 'string' ? value.trim() : '';
+    const setup = { ...options, provider, projectId: string(input.projectId) };
+    if (provider === GOOGLE_DRIVE) {
+      const jobId = require('node:crypto').randomUUID();
+      const job = { root, result: { state: 'pending', jobId } };
+      viewerAuthJobs.set(jobId, job);
+      background = true;
+      setupCloudSync(root, setup)
+        .then(() => { job.result = { state: 'done' }; },
+          err => { job.result = accountFailure(err); })
+        .finally(() => {
+          viewerAccountBusy = false;
+          setTimeout(() => viewerAuthJobs.delete(jobId), 60000).unref();
+        });
+      return job.result;
+    }
+    if (provider === 'github-vault') {
+      setup.repo = string(input.repo);
+      setup.branch = string(input.branch) || 'main';
+      if (!setup.repo || !isValidBranchName(setup.branch)) return invalid;
+      setup.createRepo = input.createRepo === true;
+      if (input.token && !options.allowToken) return invalid;
+      setup.token = string(input.token);
+    } else {
+      setup.folderPath = string(input.folderPath);
+      if (!path.isAbsolute(setup.folderPath)) return invalid;
+    }
+    await setupCloudSync(root, setup);
+    return { state: 'done' };
+  } catch (err) {
+    return accountFailure(err);
+  } finally {
+    if (!background) viewerAccountBusy = false;
+  }
+}
+
 function hasStoredGoogleRefreshToken(options = {}) {
   const stored = getProviderCredentials(GOOGLE_DRIVE, options);
   return Boolean(stored && typeof stored.refreshToken === 'string' && stored.refreshToken.trim());
@@ -1655,6 +1756,8 @@ function checkViewerPreview(options, direction, root, cfg, connection, remote, s
 module.exports = {
   sanitizeCloudViewerResult,
   cloudViewerPayload,
+  viewerCloudAccount,
+  viewerCloudStatus,
   viewerSyncOptions,
   diffCloudSync,
   listCloudBranches,

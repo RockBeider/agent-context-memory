@@ -1056,13 +1056,15 @@ async function runTests() {
     assert.strictEqual(cloudUnconf.configured, false);
     assert.strictEqual(cloudUnconf.syncState, 'unconfigured');
 
-    const { setupCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
     const vaultFolder = path.join(tempRoot, 'viewer-cloud-vault');
-    await setupCloudSync(repoB, {
-      provider: 'local-folder',
-      folderPath: vaultFolder,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
-    });
+    const accountCall = (action, payload, id) => client.sendRequest('tools/call', {
+      name: 'acm_viewer_data', arguments: { action, payload, rootDir: repoB },
+    }, id).then(response => response.result);
+    const setupFolder = { provider: 'local-folder', folderPath: vaultFolder, confirm: true };
+    assert.ok((await accountCall('cloud_setup', { ...setupFolder, readOnly: true }, 610)).isError);
+    assert.strictEqual((await accountCall('cloud_setup', setupFolder, 611)).structuredContent.state, 'done');
+    assert.ok((await accountCall('cloud_logout', { readOnly: true }, 612)).isError);
+    assert.strictEqual((await accountCall('cloud_auth_status', { jobId: 'unknown' }, 613)).structuredContent.state, 'failed');
 
     const cloudConf = (
       await client.sendRequest(

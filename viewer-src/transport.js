@@ -852,6 +852,10 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Workspace switching is only available in interactive MCP App mode');
     },
 
+    canEnterCloudToken: config.mode === 'http',
+    setupCloud: opts => cloud('setup', opts),
+    cloudAuthStatus: jobId => cloud('auth_status', { jobId }),
+    logoutCloud: opts => cloud('logout', opts),
     loadCloudStatus: () => cloud('status'),
     loadCloudProjects: () => cloud('projects'),
     runCloudPush: (opts = {}) => cloud('push', opts),

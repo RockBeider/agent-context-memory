@@ -59,6 +59,8 @@ const {
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
+  viewerCloudAccount,
+  viewerCloudStatus,
   getCloudStatus,
   listCloudProjects,
   sanitizeCloudViewerResult,
@@ -572,7 +574,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -593,6 +595,9 @@ const TOOLS = [
             'open_workspace',
             'cloud_status',
             'cloud_projects',
+            'cloud_setup',
+            'cloud_auth_status',
+            'cloud_logout',
             'cloud_push',
             'cloud_pull',
           ],
@@ -1282,7 +1287,7 @@ function executeToolCall(name, rawArgs, ctx) {
         : resolveLanguage(viewerReadRoot, ctx.explicitLang || null);
 
     if (action === 'cloud_status' || action === 'cloud_projects') {
-      const load = action === 'cloud_status' ? getCloudStatus : listCloudProjects;
+      const load = action === 'cloud_status' ? viewerCloudStatus : listCloudProjects;
       return load(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
         const data = cloudViewerPayload(res);
         return {
@@ -1291,6 +1296,15 @@ function executeToolCall(name, rawArgs, ctx) {
           structuredContent: data,
         };
       });
+    }
+
+    if (['cloud_setup', 'cloud_auth_status', 'cloud_logout'].includes(action)) {
+      if (payload.readOnly === true) throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir }));
+      }
+      return viewerCloudAccount(effectiveRootDir, action.slice(6), payload, { lang: effectiveLang })
+        .then(data => ({ __mcpStructured: true, text: JSON.stringify(data), structuredContent: data }));
     }
 
     if (action === 'cloud_push') {

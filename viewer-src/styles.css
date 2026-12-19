@@ -2567,6 +2567,19 @@ button, input, select, textarea {
 .cloud-project.current { border-color: var(--primary); }
 .cloud-actions { margin-top: auto; }
 .cloud-actions .btn { flex: 1; }
+.cloud-account { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.cloud-account input:not([type="checkbox"]), .cloud-account select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--surface-elevated);
+}
+.cloud-account .btn { white-space: normal; }
+.cloud-account [role="alert"] { color: var(--danger); }
 .cloud-badge {
   background: var(--tone-info-bg);
   color: var(--tone-info-fg);

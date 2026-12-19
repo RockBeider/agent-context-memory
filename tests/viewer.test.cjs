@@ -1177,6 +1177,11 @@ async function runTests() {
       assert.ok(calls.every(c => c.tool === 'acm_viewer_data' && c.args.rootDir === sqliteDir));
       assert.strictEqual(calls[2].args.payload.prefer, 'local');
       assert.strictEqual(calls[3].args.payload.previewId, 'confirmed');
+      await cloud.setupCloud({ provider: 'google-drive', confirm: true });
+      await cloud.cloudAuthStatus('job');
+      await cloud.logoutCloud({ revoke: true, confirmRevoke: true });
+      assert.deepStrictEqual(calls.slice(4).map(c => c.args.action), ['cloud_setup', 'cloud_auth_status', 'cloud_logout']);
+      assert.strictEqual(cloud.canEnterCloudToken, false);
     }
 
     // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
@@ -1735,6 +1740,11 @@ async function runTests() {
             body,
           });
           const projects = async () => (await requestHttp(cloudSrv.url + '/api/cloud/projects')).json;
+          const folder = { provider: 'local-folder', folderPath: cloudVault, projectId: stRes.json.projectId };
+          assert.strictEqual((await sync('logout', folder)).json.state, 'failed');
+          assert.strictEqual((await sync('logout', { ...folder, confirm: true })).json.unlinked, true);
+          assert.strictEqual((await sync('setup', { ...folder, confirm: true })).json.state, 'done');
+          assert.strictEqual((await sync('auth_status', { jobId: 'unknown' })).json.state, 'failed');
           assert.strictEqual((await sync('pull', { dryRun: true, prefer: 'bad' })).status, 400);
           assert.strictEqual((await sync('push', { dryRun: 'true' })).status, 400);
           const first = await sync('push', { dryRun: true, prefer: 'local' });

@@ -1077,6 +1077,52 @@ async function runGoogleDriveScenarios(tempRoots) {
     if (prevVaultCreds) setProviderCredentials('github-vault', prevVaultCreds);
     else await logoutCloudSync('github-vault');
 
+    const { viewerCloudAccount, viewerCloudStatus } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const viewerOpts = { ...gdOpts, ...revokeClient, clientSecret: 'test-desktop-secret', openBrowser: drive.openBrowser };
+    const login = { provider: 'google-drive', confirm: true };
+    const poll = async pending => {
+      assert.strictEqual(pending.state, 'pending');
+      for (let n = 0; n < 200; n++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const result = await viewerCloudAccount(gdA, 'auth_status', pending);
+        if (result.state !== 'pending') return result;
+      }
+      throw new Error('인증 결과 대기 시간 초과');
+    };
+    const pending = await viewerCloudAccount(gdA, 'setup', login, viewerOpts);
+    assert.deepStrictEqual(Object.keys(pending), ['state', 'jobId']);
+    assert.strictEqual((await viewerCloudAccount(gdB, 'auth_status', pending)).state, 'failed');
+    assert.strictEqual((await viewerCloudAccount(gdA, 'setup', login, viewerOpts)).reason, 'BUSY');
+    assert.deepStrictEqual(await poll(pending), { state: 'done' });
+    const connected = await viewerCloudStatus(gdA, gdOpts);
+    assert.strictEqual(connected.account, 'owner@example.com');
+    const logout = { ...login, account: connected.account, projectId: connected.projectId, revoke: true };
+    assert.strictEqual((await viewerCloudAccount(gdA, 'logout', logout, gdOpts)).state, 'failed');
+    assert.ok(getProviderCredentials('google-drive').refreshToken);
+    const failedLogout = await viewerCloudAccount(gdA, 'logout', { ...logout, confirmRevoke: true },
+      { fetchImpl: async () => { throw new Error('secret-response'); } });
+    assert.deepStrictEqual(failedLogout, { state: 'done', cleared: true, revoke: 'failed' });
+    assert.strictEqual((await viewerCloudStatus(gdA, gdOpts)).remoteError, 'AUTH_REQUIRED');
+    const denied = await viewerCloudAccount(gdA, 'setup', login, {
+      ...viewerOpts, openBrowser: async url => {
+        const params = new URL(url).searchParams;
+        await httpGetStatus(params.get('redirect_uri') + '/?error=secret&state=' + params.get('state'));
+      },
+    });
+    assert.deepStrictEqual(await poll(denied), { state: 'failed', reason: 'AUTH_DENIED' });
+    const timeout = await viewerCloudAccount(gdA, 'setup', login, {
+      ...viewerOpts, openBrowser: async () => {}, authTimeoutMs: 25,
+    });
+    assert.strictEqual((await poll(timeout)).reason, 'AUTH_TIMEOUT');
+    const revokeCount = drive.state.revokeCalls;
+    for (const revoke of [false, true]) {
+      assert.strictEqual((await poll(await viewerCloudAccount(gdA, 'setup', login, viewerOpts))).state, 'done');
+      const result = await viewerCloudAccount(gdA, 'logout', { ...logout, revoke, confirmRevoke: revoke }, gdOpts);
+      assert.deepStrictEqual(result, { state: 'done', cleared: true, revoke: revoke ? 'revoked' : null });
+      assert.strictEqual(drive.state.revokeCalls, revokeCount + Number(revoke));
+      assert.strictEqual(getProviderCredentials('google-drive'), null);
+    }
+
     // [G10b] dry-run도 Client 미설정이면 GDRIVE_CLIENT_MISSING (config 미변경, OAuth 미실행)
     console.log('[G10b] google-drive setup --dry-run requires a configured OAuth client');
     const gdDry = makeTempDir('acm-gd-dry-');
@@ -1398,6 +1444,12 @@ async function main() {
     assert.strictEqual(ghSetupRes.repoCreated, true);
     assert.ok(ghSetupRes.repoUrl.includes('vaultowner/acm-memory-vault'));
     assert.ok(ghSetupRes.notice && ghSetupRes.notice.length > 10);
+    const { viewerCloudAccount } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const ghInput = { provider: 'github-vault', repo: ghSetupRes.repo, token: 'tok_test',
+      projectId: 'shared-gh-proj', confirm: true, apiBaseUrl: 'https://invalid.invalid' };
+    assert.strictEqual((await viewerCloudAccount(ghProjA, 'setup', ghInput)).state, 'failed');
+    assert.deepStrictEqual(await viewerCloudAccount(ghProjA, 'setup', ghInput,
+      { allowToken: true, apiBaseUrl: mockApiBase }), { state: 'done' });
 
     const ghStoreA = createMemoryStore(ghProjA);
     ghStoreA.upsertTask({ title: 'GitHub Vault Task 1', status: 'in_progress' });
