@@ -11,7 +11,7 @@
  */
 
 const crypto = require('crypto');
-const { isValidProjectId } = require('../project-identity.cjs');
+const { isValidProjectId, isProfileId } = require('../project-identity.cjs');
 
 const DEFAULT_API_BASE_URL = 'https://www.googleapis.com/drive/v3';
 const DEFAULT_UPLOAD_BASE_URL = 'https://www.googleapis.com/upload/drive/v3';
@@ -265,12 +265,66 @@ class GoogleDriveProvider {
     }
   }
 
+  _prefix(projectId) {
+    this._assertProjectId(projectId);
+    if (!this.profileId) return `projects/${projectId}/`;
+    if (!isProfileId(this.profileId)) throw driveError('잘못된 프로필 ID', 'INVALID_PROFILE');
+    return `projects/${projectId}/profiles/${this.profileId}/`;
+  }
+
   _headName(projectId) {
-    return `projects/${projectId}/${HEAD_FILE_NAME}`;
+    return this._prefix(projectId) + HEAD_FILE_NAME;
   }
 
   _blobName(projectId, relName, revision) {
-    return `projects/${projectId}/${relName}.rev-${revision}`;
+    return `${this._prefix(projectId)}${relName}.rev-${revision}`;
+  }
+
+  async _projectFiles(projectId) {
+    this._assertProjectId(projectId);
+    return this._listFiles(`appProperties has { key='acmProjectId' and value='${escapeQueryValue(projectId)}' } and 'appDataFolder' in parents and trashed = false`);
+  }
+
+  async listProfiles(projectId) {
+    const prefix = `projects/${projectId}/profiles/`;
+    const files = await this._projectFiles(projectId);
+    const current = await this._readHead(projectId);
+    const profiles = [{ id: 'default', displayName: 'Default', revision: current?.head.revision || 0 }];
+    for (const file of files) {
+      if (!file.name.startsWith(prefix)) continue;
+      const match = /^([^/]+)\/profile\.json$/.exec(file.name.slice(prefix.length));
+      if (!match || !isProfileId(match[1])) continue;
+      const { displayName } = JSON.parse(await this._download(file.id));
+      const head = this._pickCanonicalHead(files.filter(f => f.name === prefix + match[1] + '/head.json'));
+      const revision = head ? this._parseHead(await this._download(head.id), projectId).revision : 0;
+      profiles.push({ id: match[1], displayName, revision });
+    }
+    return profiles;
+  }
+
+  async saveProfile(projectId, displayName, create) {
+    const name = this._prefix(projectId) + 'profile.json';
+    const data = Buffer.from(JSON.stringify({ displayName }));
+    const file = (await this._projectFiles(projectId)).find(f => f.name === name);
+    if (create && !file) {
+      return this._createFile(name, { acmProjectId: projectId, acmKind: 'profile' }, data, 'application/json');
+    }
+    if (!create && file) return this._updateFileContent(file.id, data);
+    throw this._conflict(projectId, '프로필이 변경되었습니다.');
+  }
+
+  _ownsFile(projectId, file) {
+    const prefix = this._prefix(projectId);
+    return file.name.startsWith(prefix) && !file.name.slice(prefix.length).includes('/');
+  }
+
+  async clearProfile(projectId, remove) {
+    const files = (await this._projectFiles(projectId)).filter(f => this._ownsFile(projectId, f));
+    for (const kind of remove && this.profileId ? ['head', 'blob', 'profile'] : ['head', 'blob']) {
+      for (const file of files) {
+        if (file.appProperties.acmKind === kind) await this._deleteFile(file.id);
+      }
+    }
   }
 
   /**
@@ -353,7 +407,7 @@ class GoogleDriveProvider {
     const byProject = new Map();
     for (const f of files) {
       const pid = f && f.appProperties && f.appProperties.acmProjectId;
-      if (!pid || !isValidProjectId(pid) || f.name !== this._headName(pid)) continue;
+      if (!pid || !isValidProjectId(pid) || f.name !== `projects/${pid}/${HEAD_FILE_NAME}`) continue;
       if (!byProject.has(pid)) byProject.set(pid, []);
       byProject.get(pid).push(f);
     }
@@ -424,6 +478,9 @@ class GoogleDriveProvider {
 
   async writeProject(projectId, filesMap, options = {}) {
     this._assertProjectId(projectId);
+    if (this.profileId && !(await this._projectFiles(projectId)).some(f => f.name === this._prefix(projectId) + 'profile.json')) {
+      throw driveError('삭제된 프로필에는 저장할 수 없습니다.', 'PROFILE_NOT_FOUND');
+    }
     const { manifest, expectedRevision = null, expectedRefSha = null, force = false } = options;
     if (!manifest || typeof manifest !== 'object') {
       throw driveError('Manifest is required for writeProject', 'INVALID_MANIFEST');
@@ -562,7 +619,7 @@ class GoogleDriveProvider {
     const files = await this._listFiles(q);
     let cleaned = 0;
     for (const f of files) {
-      if (!f || keepIds.has(f.id)) continue;
+      if (!f || keepIds.has(f.id) || !this._ownsFile(projectId, f)) continue;
       const rev = Number(f.appProperties && f.appProperties.acmRev);
       if (!Number.isFinite(rev) || rev >= minKeepRev) continue;
       try {

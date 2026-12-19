@@ -410,6 +410,7 @@ class SqliteProvider {
   }
 
   _migrateSchema() {
+    this._ensureColumn('sync_log', 'target', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
     // 커밋 SHA의 원격 반영 여부(NULL: 해당 없음·레거시, 'pending': 푸시 대기, 'pushed': 원격 확인).
@@ -1984,6 +1985,7 @@ class SqliteProvider {
   }
 
   recordSyncLog({
+    target = null,
     direction,
     provider = 'git-orphan',
     commitRef = null,
@@ -1998,8 +2000,8 @@ class SqliteProvider {
     const res = this.db
       .prepare(
         `INSERT INTO sync_log (
-          direction, provider, commit_ref, records_pushed, records_pulled, conflicts_resolved, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          direction, provider, commit_ref, records_pushed, records_pulled, conflicts_resolved, created_at, target
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         String(direction || 'both'),
@@ -2008,13 +2010,17 @@ class SqliteProvider {
         Number(recordsPushed) || 0,
         Number(recordsPulled) || 0,
         Number(conflictsResolved) || 0,
-        now
+        now,
+        target
       );
     if (providerName === 'git-orphan') {
       if (commitRef) {
         this._setMeta('last_sync_commit', String(commitRef));
       }
     } else {
+      if (target) {
+        this._setMeta('online:' + target, JSON.stringify({ provider: providerName, ref: commitRef, syncedAt: now, revision }));
+      }
       this._setMeta('last_online_sync_provider', providerName);
       this._setMeta('last_online_sync_at', now);
       if (commitRef) {
@@ -2040,13 +2046,16 @@ class SqliteProvider {
     };
   }
 
-  getSyncHistory(limit = 10) {
+  getSyncHistory(limit = 10, target = null) {
     this.open();
     const lim = Math.max(1, Math.min(100, Number(limit) || 10));
-    const rows = this.db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT ?').all(lim);
+    const rows = target
+      ? this.db.prepare('SELECT * FROM sync_log WHERE target = ? ORDER BY id DESC LIMIT ?').all(target, lim)
+      : this.db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT ?').all(lim);
     return rows.map((r) => ({
       id: r.id,
       direction: r.direction,
+      ...(r.target ? { target: r.target } : {}),
       provider: r.provider,
       commitRef: r.commit_ref || null,
       recordsPushed: r.records_pushed,
@@ -2061,8 +2070,15 @@ class SqliteProvider {
     return this._getMeta('last_sync_commit', '');
   }
 
-  getLastOnlineSync() {
+  clearOnlineSync(target) {
     this.open();
+    this._setMeta('online:' + target, 'null');
+    this.db.prepare('DELETE FROM sync_log WHERE target = ?').run(target);
+  }
+
+  getLastOnlineSync(target = null) {
+    this.open();
+    if (target) return JSON.parse(this._getMeta('online:' + target, 'null'));
     const provider = this._getMeta('last_online_sync_provider', '');
     const ref = this._getMeta('last_online_sync_ref', '');
     const syncedAt = this._getMeta('last_online_sync_at', '');

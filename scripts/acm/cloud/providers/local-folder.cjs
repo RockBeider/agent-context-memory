@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createZipBuffer, writeZipArchive } = require('../../backup-archive.cjs');
-const { isValidProjectId } = require('../project-identity.cjs');
+const { isValidProjectId, isProfileId } = require('../project-identity.cjs');
 
 function writeBufferAtomic(destPath, buffer) {
   const resolvedDest = path.resolve(destPath);
@@ -47,7 +47,59 @@ class LocalFolderProvider {
       err.code = 'INVALID_PROJECT_ID';
       throw err;
     }
-    return path.join(this.projectsDir, projectId);
+    const dir = path.join(this.projectsDir, projectId);
+    if (this.profileId && !isProfileId(this.profileId)) throw new Error('잘못된 프로필 ID');
+    const base = path.join(dir, 'profiles');
+    const target = this.profileId ? path.join(base, this.profileId) : dir;
+    for (const p of [this.projectsDir, dir, base, target]) {
+      if (fs.existsSync(p) && fs.lstatSync(p).isSymbolicLink()) throw new Error('프로필 경로에 링크가 있습니다.');
+    }
+    return target;
+  }
+
+  async listProfiles(projectId) {
+    const project = this._getProjectDir(projectId);
+    const base = path.join(project, 'profiles');
+    function revision(dir) {
+      const manifest = path.join(dir, 'manifest.json');
+      return fs.existsSync(manifest) ? Number(JSON.parse(fs.readFileSync(manifest, 'utf8')).revision) || 0 : 0;
+    }
+    const profiles = [{ id: 'default', displayName: 'Default', revision: revision(project) }];
+    if (!fs.existsSync(base)) return profiles;
+    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !isProfileId(entry.name)) continue;
+      const dir = path.join(base, entry.name);
+      const meta = path.join(dir, 'profile.json');
+      if (!fs.existsSync(meta)) continue;
+      profiles.push({
+        id: entry.name,
+        displayName: JSON.parse(fs.readFileSync(meta, 'utf8')).displayName,
+        revision: revision(dir),
+      });
+    }
+    return profiles;
+  }
+
+  async saveProfile(projectId, displayName, create) {
+    const dir = this._getProjectDir(projectId);
+    if (create) {
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      fs.mkdirSync(dir);
+    }
+    const meta = path.join(dir, 'profile.json');
+    if (!create && !fs.existsSync(meta)) throw new Error('프로필이 삭제되었습니다.');
+    writeBufferAtomic(meta, JSON.stringify({ displayName }));
+  }
+
+  async clearProfile(projectId, remove) {
+    const dir = this._getProjectDir(projectId);
+    for (const name of ['manifest.json', 'config-shared.json', 'memory-snapshot.json', 'custom-config.zip', 'history']) {
+      fs.rmSync(path.join(dir, name), { recursive: name === 'history', force: true });
+    }
+    if (remove && this.profileId) {
+      fs.unlinkSync(path.join(dir, 'profile.json'));
+      if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+    }
   }
 
   async testConnection() {
@@ -180,6 +232,9 @@ class LocalFolderProvider {
     const projectDir = this._getProjectDir(projectId);
     const { manifest, expectedRevision = null, force = false } = options;
     await this.testConnection();
+    if (this.profileId && !fs.existsSync(path.join(projectDir, 'profile.json'))) {
+      throw Object.assign(new Error('삭제된 프로필에는 저장할 수 없습니다.'), { code: 'PROFILE_NOT_FOUND' });
+    }
     fs.mkdirSync(projectDir, { recursive: true });
 
     const manifestPath = path.join(projectDir, 'manifest.json');

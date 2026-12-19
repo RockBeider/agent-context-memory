@@ -677,6 +677,89 @@ function createMockGoogleDrive() {
   return { state, fetchImpl, openBrowser, bumpHead, listByKind };
 }
 
+async function checkProfiles(root, opts = {}) {
+  const cloud = require('../scripts/acm/cloud/cloud-sync.cjs');
+  const list = () => cloud.listCloudProfiles(root, opts);
+  const status = () => cloud.getCloudStatus(root, opts);
+  const initial = await status();
+  const foreign = initial.provider === 'github-vault' ? null : {
+    ...opts, projectId: 'separate-project', folderPath: initial.folderPath,
+  };
+  if (foreign) await cloud.pushCloudSync(root, foreign);
+  assert.strictEqual((await list()).currentId, 'default');
+  const primary = { ...opts, profileId: 'default' };
+  await assert.rejects(cloud.deleteCloudProfile(root, primary), { code: 'PROFILE_PROTECTED' });
+  await assert.rejects(cloud.createCloudProfile(root, primary), { code: 'PROFILE_AUTO_ID' });
+  const empty = await cloud.createCloudProfile(root, { ...opts, displayName: '빈 프로필' });
+  const other = { ...opts, profileId: empty.profile.id };
+  assert.match(other.profileId, /^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{5}$/);
+  assert.ok((await cloud.switchCloudProfile(root, other)).localKept);
+  assert.strictEqual((await status()).localRevision, 0);
+  assert.strictEqual((await cloud.pushCloudSync(root, opts)).revision, 1);
+  assert.strictEqual((await status()).localRevision, 1);
+  await assert.rejects(cloud.deleteCloudProfile(root, other), { code: 'PROFILE_PROTECTED' });
+  const clone = await cloud.cloneCloudProfile(root, { ...other, displayName: '복제본' });
+  const copy = { ...opts, profileId: clone.profile.id };
+  const local = createMemoryStore(root);
+  const added = local.upsertTask({ title: '복제 후 원본에서만 추가', status: 'in_progress' });
+  local.close();
+  function hasAddedTask() {
+    const memory = createMemoryStore(root);
+    try { return memory.listTasks({ includeDone: true }).some(t => t.title === added.title); }
+    finally { memory.close(); }
+  }
+  await cloud.renameCloudProfile(root, { ...copy, displayName: '개인용' });
+  assert.strictEqual((await list()).profiles.find(p => p.id === copy.profileId).displayName, '개인용');
+  assert.strictEqual((await cloud.pushCloudSync(root, { ...opts, maxHistory: 1 })).revision, 2);
+  assert.strictEqual((await list()).profiles.find(p => p.id === copy.profileId).revision, 1);
+  // 데이터 적용이 끝나고 선택 정보를 기록하는 시점에 한 번만 실패시킨다.
+  const write = fs.writeFileSync;
+  fs.writeFileSync = function (file, data, ...rest) {
+    if (file === path.join(root, '.agents/acm/config.json')) {
+      const { online } = JSON.parse(data);
+      if (online.profileId === copy.profileId || (clone.profile.branch && online.githubVault.branch === clone.profile.branch)) {
+        fs.writeFileSync = write;
+        throw new Error('전환 저장 실패 주입');
+      }
+    }
+    return write(file, data, ...rest);
+  };
+  try {
+    await assert.rejects(cloud.switchCloudProfile(root, copy), e =>
+      e.message === '전환 저장 실패 주입' && fs.existsSync(path.join(root, e.backupPath)));
+  } finally { fs.writeFileSync = write; }
+  assert.strictEqual((await list()).currentId, other.profileId);
+  assert.strictEqual((await status()).localRevision, 2);
+  assert.ok(hasAddedTask());
+  const switched = await cloud.switchCloudProfile(root, copy);
+  assert.ok(!hasAddedTask());
+  const history = createMemoryStore(root);
+  try {
+    if (history.getSyncHistory) {
+      const [copied, original] = history.getSyncHistory(2);
+      assert.ok(copied.target && original.target && copied.target !== original.target);
+      const logs = history.getSyncHistory(10, original.target);
+      assert.deepStrictEqual(logs.map(row => row.direction), ['push', 'push']);
+    }
+  } finally { history.close(); }
+  assert.ok(switched.replaced && fs.existsSync(path.join(root, switched.backupPath)));
+  assert.strictEqual((await status()).localRevision, 1);
+  await cloud.resetCloudProfile(root, other);
+  assert.strictEqual((await list()).profiles.find(p => p.id === other.profileId).revision, 0);
+  assert.strictEqual((await status()).remoteRevision, 1);
+  await cloud.switchCloudProfile(root, other);
+  assert.strictEqual((await status()).localRevision, 0);
+  await cloud.switchCloudProfile(root, primary);
+  assert.strictEqual((await status()).remoteRevision, initial.remoteRevision);
+  await cloud.deleteCloudProfile(root, copy);
+  await cloud.deleteCloudProfile(root, other);
+  await assert.rejects(cloud.switchCloudProfile(root, other), { code: 'PROFILE_NOT_FOUND' });
+  if (foreign) {
+    await assert.rejects(cloud.pushCloudSync(root, other), { code: 'PROFILE_NOT_FOUND' });
+    assert.strictEqual((await cloud.getCloudStatus(root, foreign)).remoteRevision, 1);
+  }
+}
+
 async function runGoogleDriveScenarios(tempRoots) {
   const {
     resolveGoogleClient,
@@ -1003,6 +1086,7 @@ async function runGoogleDriveScenarios(tempRoots) {
     const bigMeta = await directProvider._createFile('projects/big/x.rev-1', { acmProjectId: 'big', acmKind: 'blob', acmRev: '1' }, bigPayload);
     assert.ok(Buffer.compare(await directProvider._download(bigMeta.id), bigPayload) === 0);
 
+    await checkProfiles(gdA, gdOpts);
     // [G9] invalid_grant -> AUTH_REQUIRED
     console.log('[G9] google-drive invalid_grant maps to AUTH_REQUIRED');
     drive.state.invalidGrant = true;
@@ -1351,6 +1435,7 @@ async function main() {
     const historyDir = path.join(cloudFolder, 'projects', projIdMulti, 'history');
     assert.ok(fs.existsSync(path.join(historyDir, 'rev-1.zip')), 'history/rev-1.zip must be archived');
     assert.ok(fs.existsSync(path.join(historyDir, 'rev-2.zip')), 'history/rev-2.zip must be archived');
+    await checkProfiles(pcB);
 
     // Verify SHA-256 tamper detection on pull
     const snapshotRemotePath = path.join(cloudFolder, 'projects', projIdMulti, 'memory-snapshot.json');
@@ -1536,6 +1621,18 @@ async function main() {
     assert.strictEqual(brWork.from, 'main');
     assert.ok(PROFILE_RE.test(brWork.branch), 'created profile name is issued automatically');
     const WORK = brWork.branch;
+    const profilesApi = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const legacy = (await profilesApi.listCloudProfiles(ghProjB, ghOpts)).profiles.find(p => p.branch === WORK);
+    assert.strictEqual(legacy.revision, 2);
+    const mixed = await createCloudBranch(ghProjB, ghOpts);
+    const foreign = { ...ghOpts, branch: mixed.branch, projectId: 'other-project' };
+    await pushCloudSync(ghProjB, foreign);
+    const mixedOptions = { ...ghOpts, profileId: mixed.branch.slice(PID.length + 2) };
+    await assert.rejects(profilesApi.deleteCloudProfile(ghProjB, mixedOptions), { code: 'PROFILE_SHARED_BRANCH' });
+    await profilesApi.resetCloudProfile(ghProjB, mixedOptions);
+    assert.strictEqual((await getCloudStatus(ghProjB, foreign)).remoteRevision, 1);
+    vaultRefs().delete(mixed.branch);
+    await checkProfiles(ghProjB, ghOpts);
     assert.ok(vaultRefs().has(WORK));
     await assert.rejects(
       () => createCloudBranch(ghProjB, { ...ghOpts, branch: 'work' }),
@@ -1886,6 +1983,7 @@ async function main() {
     sqlStore2.close();
     await pushCloudSync(sqlProj);
     await pullCloudSync(mdProj);
+    await checkProfiles(mdProj);
 
     assert.strictEqual(loadConfig(mdProj).storage.provider, 'markdown', 'Markdown machine must keep storage.provider=markdown');
     const mdStore2 = createMemoryStore(mdProj);

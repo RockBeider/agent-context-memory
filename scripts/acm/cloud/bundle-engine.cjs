@@ -588,7 +588,7 @@ function readCustomConfigEntries(zipBuffer) {
 /**
  * pull 덮어쓰기/병합 적용 전 .acm-backup-cloud-*.zip 안전 백업을 생성한다.
  */
-function createPrePullBackup(rootDir, store = null) {
+function createPrePullBackup(rootDir, store = null, recovery = null) {
   const resolvedRoot = path.resolve(rootDir || process.cwd());
   if (store && typeof store.checkpointWal === 'function') {
     try {
@@ -596,21 +596,54 @@ function createPrePullBackup(rootDir, store = null) {
     } catch (_) {}
   }
 
+  const extra = recovery ? [...PRESET_ROOT_RULE_FILES, ...recovery.customPaths] : [];
+  for (const rel of extra) {
+    const file = path.resolve(resolvedRoot, rel);
+    if (!isPathInsideBase(resolvedRoot, file) || (fs.existsSync(file) && !fs.lstatSync(file).isFile())) {
+      throw new Error(`프로필 전환 대상이 일반 파일이 아닙니다. ${rel}`);
+    }
+  }
   const targets = [
+    ...extra,
     '.agents/acm',
     '.agents/rules',
     '.agents/agents',
     '.agents/skills',
     '.agents/workflows',
-  ].filter((rel) => fs.existsSync(path.join(resolvedRoot, rel)));
+  ].filter((rel) => recovery || fs.existsSync(path.join(resolvedRoot, rel)));
 
   if (targets.length === 0) {
     return null;
   }
 
-  const entries = collectEntriesFromTargets(resolvedRoot, targets, {
+  const collect = () => collectEntriesFromTargets(resolvedRoot, targets, {
     excludePrefixes: ['.agents/acm/runtime'],
   });
+  const entries = collect();
+  if (recovery) {
+    const original = new Map(entries.filter(e => !e.isDirectory).map(e => [path.resolve(resolvedRoot, e.name), e.data]));
+    const db = store?.dbPath;
+    if (db && !original.has(db) && fs.existsSync(db)) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        if (!fs.existsSync(db + suffix)) continue;
+        const data = fs.readFileSync(db + suffix);
+        original.set(db + suffix, data);
+        entries.push({ name: 'external/memory.db' + suffix, data });
+      }
+    }
+    recovery.restore = () => {
+      const current = collect().filter(e => !e.isDirectory).map(e => path.resolve(resolvedRoot, e.name));
+      if (db) current.push(db + '-wal', db + '-shm');
+      for (const file of current) {
+        if (!original.has(file)) fs.rmSync(file, { force: true });
+      }
+      for (const [file, data] of original) {
+        if (fs.existsSync(file) && fs.readFileSync(file).equals(data)) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, data);
+      }
+    };
+  }
   if (entries.length === 0) {
     return null;
   }

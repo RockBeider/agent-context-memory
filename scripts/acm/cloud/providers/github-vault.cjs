@@ -287,6 +287,7 @@ class GitHubVaultProvider {
       'GET',
       `/repos/${owner}/${repo}/git/trees/${baseTreeSha}?recursive=1`
     );
+    if (treeData.truncated) throw new Error('Vault 트리 전체를 조회할 수 없습니다.');
     return {
       commitSha,
       baseTreeSha,
@@ -421,6 +422,7 @@ class GitHubVaultProvider {
     const repoMeta = await this.verifyPrivateRepo();
     let headRef = await this.getBranchRef();
     if (!headRef) {
+      if (options.requireExistingBranch) throw branchError('PROFILE_NOT_FOUND', '프로필이 삭제되었습니다.', this.branch);
       headRef = await this._bootstrapBranchIfEmpty(repoMeta);
     }
     if (!headRef || !headRef.sha) {
@@ -461,7 +463,7 @@ class GitHubVaultProvider {
     const hadCustomZip = treeRes.tree.some(
       (item) => item && item.type === 'blob' && item.path === customZipPath
     );
-    if (hadCustomZip && !filesMap['custom-config.zip']) {
+    if (hadCustomZip && !options.metadataOnly && !filesMap['custom-config.zip']) {
       treeEntries.push({
         path: customZipPath,
         mode: '100644',
@@ -654,10 +656,23 @@ class GitHubVaultProvider {
     return { branch, from: source, empty: Boolean(empty), sha, created: true, wouldCreate: false };
   }
 
-  /**
-   * 브랜치를 삭제한다. 저장소 기본 브랜치는 삭제할 수 없다.
-   */
-  async deleteBranch(name, { dryRun = false } = {}) {
+  async readProfileName(projectId, sha) {
+    const { tree } = await this._getTreeRecursive(sha);
+    const file = tree.find(item => item.path === `projects/${projectId}/profile.json`);
+    return file ? JSON.parse(await this._readBlobBuffer(file.sha)).displayName : null;
+  }
+
+  async saveProfile(projectId, displayName) {
+    const ref = await this.getBranchRef();
+    if (!ref) throw branchError('BRANCH_NOT_FOUND', '프로필 브랜치가 없습니다.', this.branch);
+    return this.writeProject(projectId, { 'profile.json': JSON.stringify({ displayName }) }, {
+      metadataOnly: true, expectedRefSha: ref.sha, manifest: { revision: 0 },
+      message: `acm-cloud: ${projectId} 프로필 표시 이름 저장`,
+    });
+  }
+
+  // 공통 프로필 삭제는 기본 브랜치뿐 아니라 다른 프로젝트와 공유하는 브랜치도 보호한다.
+  async deleteBranch(name, { dryRun = false, onlyProject = null } = {}) {
     const branch = assertValidBranchName(name);
     const { owner, repo, fullName } = await this.resolveRepoTarget();
     const repoMeta = await this.verifyPrivateRepo();
@@ -671,6 +686,13 @@ class GitHubVaultProvider {
     const ref = await this.getBranchRef(branch);
     if (!ref) {
       throw branchError('BRANCH_NOT_FOUND', `Vault branch "${branch}" does not exist in "${fullName}"`, branch, fullName);
+    }
+    if (onlyProject) {
+      const { tree } = await this._getTreeRecursive(ref.sha);
+      if (tree.some(item => item.type !== 'tree' && item.path !== VAULT_INIT_FILE &&
+          !item.path.startsWith(`projects/${onlyProject}/`))) {
+        throw branchError('PROFILE_SHARED_BRANCH', '다른 데이터가 있는 브랜치는 삭제할 수 없습니다.', branch);
+      }
     }
     if (!dryRun) {
       await this.request('DELETE', `/repos/${owner}/${repo}/git/refs/heads/${encodeURIComponent(branch)}`);
@@ -720,7 +742,7 @@ class GitHubVaultProvider {
       throw err;
     }
     const prefix = `projects/${projectId}/`;
-    const slotBlobs = blobs.filter((item) => item.path.startsWith(prefix));
+    const slotBlobs = blobs.filter((item) => item.path.startsWith(prefix) && item.path !== prefix + 'profile.json');
     if (slotBlobs.length === 0 || dryRun) {
       return {
         branch,
