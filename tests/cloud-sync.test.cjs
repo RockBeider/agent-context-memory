@@ -2130,20 +2130,56 @@ async function main() {
       assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default' })).reason, 'INVALID', 'switch needs revision');
       assert.strictEqual((await view({ ...live, op: 'create', profileId: 'ABCDEF' })).reason, 'INVALID');
       assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id })).reason, 'INVALID');
-      assert.strictEqual((await view({ ...live, projectId: 123, op: 'reset', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, projectId: 123, op: 'reset', profileId: work.id, revision: 0 })).reason, 'INVALID');
+      // reset·delete도 확인 당시 리비전이 필수다(없거나 0 이상의 정수가 아니면 거부).
+      for (const op of ['reset', 'delete']) {
+        for (const revision of [undefined, -1, 1.5, '0', null]) {
+          const input = { ...live, op, profileId: work.id };
+          if (revision !== undefined) input.revision = revision;
+          assert.strictEqual((await view(input)).reason, 'INVALID', `${op} must require revision (${revision})`);
+        }
+      }
+      assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id, displayName: 'X', revision: 0 })).reason,
+        'INVALID', 'rename takes no revision');
       assert.strictEqual((await view({ ...live, currentId: 'default', op: 'switch', profileId: 'default', revision: 2 })).reason, 'PROFILE_STALE');
       assert.strictEqual((await view({ ...live, projectId: 'other-proj', op: 'switch', profileId: 'default', revision: 2 })).reason, 'PROFILE_STALE');
       assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default', revision: 99 })).reason, 'PROFILE_STALE');
-      assert.strictEqual((await view({ ...live, op: 'delete', profileId: 'ZZZZZZ' })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: 'ZZZZZZ', revision: 0 })).reason, 'PROFILE_STALE');
       assert.strictEqual(cliJson('profile', 'list').currentId, work.id, 'rejected viewer requests must not change anything');
       const viewCreated = await view({ ...live, op: 'create', displayName: 'Viewer' });
       assert.strictEqual(viewCreated.ok, true);
       assert.strictEqual(viewCreated.profile.displayName, 'Viewer');
-      assert.strictEqual((await view({ ...live, op: 'delete', profileId: work.id })).reason, 'PROFILE_PROTECTED');
+      const revOf = (id) => cliJson('profile', 'list').profiles.find((p) => p.id === id)?.revision;
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: work.id, revision: revOf(work.id) })).reason, 'PROFILE_PROTECTED');
+
+      // 회귀: 확인 창을 연 뒤(Rev 1) 다른 PC가 대상을 Rev 2로 갱신하면 초기화·삭제하지 않고 최신 데이터를 보존한다.
+      const snap = await view({ ...live, op: 'clone', profileId: 'default', displayName: 'Snap' });
+      assert.ok(snap.ok, JSON.stringify(snap));
+      assert.strictEqual(snap.profile.revision, 1);
+      const snapDir = path.join(cliVault, 'projects', PID_CLI, 'profiles', snap.profile.id);
+      const snapManifest = path.join(snapDir, 'manifest.json');
+      const shownRevision = revOf(snap.profile.id);
+      assert.strictEqual(shownRevision, 1);
+      fs.writeFileSync(snapManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(snapManifest, 'utf8')), revision: 2 }));
+      for (const op of ['reset', 'delete']) {
+        const stale = await view({ ...live, op, profileId: snap.profile.id, revision: shownRevision });
+        assert.strictEqual(stale.reason, 'PROFILE_STALE', `${op} must reject a changed target: ${JSON.stringify(stale)}`);
+      }
+      assert.strictEqual(revOf(snap.profile.id), 2, 'stale reset/delete must keep the newer revision');
+      assert.ok(fs.existsSync(snapManifest) && fs.existsSync(path.join(snapDir, 'profile.json')));
+      // 정상: 최신 리비전으로 확인하면 초기화(Rev 0)와 삭제가 적용된다.
+      const resetDone = await view({ ...live, op: 'reset', profileId: snap.profile.id, revision: 2 });
+      assert.ok(resetDone.ok && resetDone.deleted === false, JSON.stringify(resetDone));
+      assert.strictEqual(revOf(snap.profile.id), 0);
+      assert.ok(!fs.existsSync(snapManifest) && fs.existsSync(path.join(snapDir, 'profile.json')));
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: snap.profile.id, revision: 1 })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: snap.profile.id, revision: 0 })).deleted, true);
+      assert.ok(!fs.existsSync(snapDir));
+
       const viewSwitch = await view({ ...live, op: 'switch', profileId: 'default', revision: 2 });
       assert.ok(viewSwitch.ok && viewSwitch.switched && viewSwitch.replaced);
       const back = { ...live, currentId: 'default' };
-      assert.strictEqual((await view({ ...back, op: 'delete', profileId: viewCreated.profile.id })).deleted, true);
+      assert.strictEqual((await view({ ...back, op: 'delete', profileId: viewCreated.profile.id, revision: 0 })).deleted, true);
       assert.strictEqual(cliJson('profile', 'delete', work.id, '--yes').deleted, true);
       assert.deepStrictEqual(cliJson('profile', 'list').profiles.map((p) => p.id), ['default']);
       assert.strictEqual(cliJson('status').remoteRevision, 2);

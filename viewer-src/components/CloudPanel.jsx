@@ -152,9 +152,8 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
 
   function confirmProfile() {
     const { op, profile } = profileRequest;
-    const input = { op, profileId: profile.id };
-    if (op === 'switch') input.revision = profile.revision;
-    profileAction(input, profile);
+    // 전환·초기화·삭제 모두 확인 창이 보여 준 리비전을 보내, 그사이 대상이 바뀌었으면 서버가 거부하게 한다.
+    profileAction({ op, profileId: profile.id, revision: profile.revision }, profile);
   }
 
   const currentProfile = profiles?.profiles.find(p => p.current) || null;

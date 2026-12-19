@@ -1157,9 +1157,34 @@ async function runTests() {
     const toolRename = parseToolPayload({ result: await cloudTool(
       { action: 'profile_rename', profileId: viewerMade.profile.id, displayName: 'Lab 2' }, 645) });
     assert.strictEqual(toolRename.profile.displayName, 'Lab 2');
+    // 뷰어 브리지의 reset·delete는 확인 당시 리비전이 필수다.
+    const backLive = { ...live, currentId: 'default' };
+    for (const [op, id] of [['reset', 650], ['delete', 651]]) {
+      const noRev = await cloudCall('cloud_profile', { ...backLive, op, profileId: viewerMade.profile.id }, id);
+      assert.strictEqual(noRev.structuredContent.reason, 'INVALID', `cloud_profile ${op} must require revision`);
+    }
+    // 회귀: 문자열이 아닌 액션(String() 변환 시 목록 값과 같아지는 배열 포함)은 기본 삭제로 흘러가지 않고 거부된다.
+    const profileExists = async (id) => parseToolPayload({ result: await cloudTool({ action: 'profile_list' }, id) })
+      .profiles.some((p) => p.id === viewerMade.profile.id);
+    const badActions = [['profile_rename'], ['profile_list'], ['branch_list'], 123, {}, null, '', 'PROFILE_DELETE'];
+    for (const [index, badAction] of badActions.entries()) {
+      const bad = await cloudTool({ action: badAction, profileId: viewerMade.profile.id, displayName: 'Hijack',
+        branch: 'cli-mcp-proj--ABCDEF' }, 660 + index);
+      assert.ok(bad.isError && /Invalid cloud action/.test(bad.content[0].text),
+        `action ${JSON.stringify(badAction)} must be rejected: ${JSON.stringify(bad)}`);
+    }
+    assert.ok(await profileExists(670), 'invalid actions must not delete the profile');
+    // 명시적인 profile_delete도 confirm이 없으면 거부하고, dryRun은 변경하지 않는다.
+    const deleteNoConfirm = await cloudTool({ action: 'profile_delete', profileId: viewerMade.profile.id }, 671);
+    assert.ok(deleteNoConfirm.isError && /confirm: true/.test(deleteNoConfirm.content[0].text));
+    const deleteDry = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_delete', profileId: viewerMade.profile.id, dryRun: true }, 672) });
+    assert.strictEqual(deleteDry.deleted, false);
+    assert.ok(await profileExists(673), 'unconfirmed or dry-run delete must keep the profile');
     const toolDelete = parseToolPayload({ result: await cloudTool(
       { action: 'profile_delete', profileId: viewerMade.profile.id, confirm: true }, 646) });
     assert.strictEqual(toolDelete.deleted, true);
+    assert.ok(!(await profileExists(674)));
 
     // 3-11d. Phase 3: Global pattern store (scope:'global'), auto fallback get, and daemonless searchScope
     const globalPatSave = parseToolPayload(

@@ -2006,6 +2006,7 @@ let viewerProfileBusy = false;
 
 /**
  * 뷰어의 프로필 변경 요청. 사용자가 본 프로젝트·현재 프로필·대상 리비전이 그대로일 때만 적용한다.
+ * switch·reset·delete는 revision(확인 당시 대상 리비전)이 필수다.
  */
 async function viewerCloudProfile(root, input, options = {}) {
   const invalid = { ok: false, reason: 'INVALID' };
@@ -2014,11 +2015,13 @@ async function viewerCloudProfile(root, input, options = {}) {
   const { op, projectId, currentId, profileId, displayName, revision } = input;
   const text = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
   const targeted = op !== 'create';
+  // 확인 창을 거치는 전환·초기화·삭제는 확인 당시 대상 리비전이 필수다. 그사이 바뀌면 PROFILE_STALE로 거부한다.
+  const confirmed = op === 'switch' || op === 'reset' || op === 'delete';
   if (!text(projectId) || !(currentId === null || text(currentId)) ||
       (targeted ? !text(profileId) : profileId !== undefined) ||
       (displayName !== undefined && typeof displayName !== 'string') ||
       (op === 'rename' && displayName === undefined) ||
-      (op === 'switch' ? !Number.isInteger(revision) : revision !== undefined)) return invalid;
+      (confirmed ? !(Number.isInteger(revision) && revision >= 0) : revision !== undefined)) return invalid;
   if (viewerProfileBusy) return { ok: false, reason: 'BUSY' };
   viewerProfileBusy = true;
   const base = { lang: options.lang, expect: { projectId, currentId, profileId, revision } };

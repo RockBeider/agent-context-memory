@@ -836,7 +836,11 @@ function runCloudBranchTool(action, args, rootDir, lang) {
   if (action === 'branch_reset') {
     return resetCloudBranch(rootDir, { ...base, branch: args.branch, all: Boolean(args.resetAll) });
   }
-  return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+  // 삭제는 명시적인 branch_delete에만 허용한다. 알 수 없는 액션이 기본 삭제로 흘러가지 않게 한다.
+  if (action === 'branch_delete') {
+    return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+  }
+  throw new Error(`Invalid cloud action: "${action}".`);
 }
 
 /**
@@ -869,7 +873,9 @@ async function runCloudProfileTool(action, args, rootDir, lang) {
     const id = profileId === undefined ? (await listCloudProfiles(rootDir, { lang })).currentId : profileId;
     return resetCloudProfile(rootDir, { ...base, profileId: id });
   }
-  return deleteCloudProfile(rootDir, { ...base, profileId });
+  // 삭제는 명시적인 profile_delete에만 허용한다(위 확인·dryRun 규칙 적용 후).
+  if (action === 'profile_delete') return deleteCloudProfile(rootDir, { ...base, profileId });
+  throw new Error(`Invalid cloud action: "${action}".`);
 }
 
 function pickDefined(obj, keys) {
@@ -1211,7 +1217,7 @@ function executeToolCall(name, rawArgs, ctx) {
   }
 
   if (name === 'acm_cloud_sync') {
-    const action = args.action || 'status';
+    const action = args.action === undefined ? 'status' : args.action;
     const CLOUD_ACTIONS = [
       'status',
       'list',
@@ -1231,13 +1237,14 @@ function executeToolCall(name, rawArgs, ctx) {
       'profile_reset',
       'profile_delete',
     ];
-    if (!CLOUD_ACTIONS.includes(String(action))) {
-      throw new Error(`Invalid cloud action: "${action}". Expected ${CLOUD_ACTIONS.join(', ')}.`);
+    // 문자열이 아닌 값(배열 등)이 String() 변환으로 검증을 통과해 다른 분기로 흘러가지 않게 한다.
+    if (typeof action !== 'string' || !CLOUD_ACTIONS.includes(action)) {
+      throw new Error(`Invalid cloud action: ${JSON.stringify(action) ?? String(action)}. Expected ${CLOUD_ACTIONS.join(', ')}.`);
     }
-    if (String(action).startsWith('branch_')) {
+    if (action.startsWith('branch_')) {
       return runCloudBranchTool(action, args, effectiveRootDir, effectiveLang);
     }
-    if (String(action).startsWith('profile_')) {
+    if (action.startsWith('profile_')) {
       return runCloudProfileTool(action, args, effectiveRootDir, effectiveLang);
     }
     if (action === 'status') {

@@ -780,6 +780,12 @@ async function runTests() {
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
     const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
     assert.ok(topHeaderSrc.includes('onClick={openCloud}') && appSrc.includes('<CloudPanel'));
+    const cloudPanelSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'CloudPanel.jsx'), 'utf-8');
+    assert.ok(
+      cloudPanelSrc.includes('profileAction({ op, profileId: profile.id, revision: profile.revision }, profile)') &&
+        !cloudPanelSrc.includes("if (op === 'switch') input.revision"),
+      'Profile confirm (switch/reset/delete) must send the revision shown in the dialog'
+    );
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
     assert.ok(
       detailPaneSrc.includes('Boolean(canOpenWorkspaceFile) && Boolean(rootDir)') &&
@@ -1818,7 +1824,16 @@ async function runTests() {
           assert.strictEqual(madeProfile.json.ok, true, JSON.stringify(madeProfile.json));
           const listed = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles;
           assert.ok(listed.some((p) => p.id === madeProfile.json.profile.id && p.displayName === 'HTTP'));
-          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeProfile.json.profile.id });
+          // reset·delete는 확인 당시 리비전이 필수이고, 리비전이 바뀌었으면 PROFILE_STALE로 거부해 대상을 보존한다.
+          const madeId = madeProfile.json.profile.id;
+          for (const op of ['reset', 'delete']) {
+            assert.strictEqual((await sync('profile', { ...liveProfile, op, profileId: madeId })).json.reason, 'INVALID');
+            assert.strictEqual((await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 1 })).json.reason,
+              'PROFILE_STALE');
+          }
+          assert.ok((await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.some((p) => p.id === madeId),
+            'rejected reset/delete must keep the profile');
+          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeId, revision: 0 });
           assert.strictEqual(removed.json.deleted, true);
         } finally {
           await cloudSrv.close();
