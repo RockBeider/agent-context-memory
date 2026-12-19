@@ -1715,6 +1715,21 @@ async function main() {
     assert.strictEqual(swPersonal2.replaced, true);
     assert.ok(localTitles(ghProjB).includes('Personal Only Task'));
 
+    // profile API and branch commands share online.githubVault.branch, so either sees the other's switch
+    const sharedProfiles = await profilesApi.listCloudProfiles(ghProjB, ghOpts);
+    const personalProfile = sharedProfiles.profiles.find((p) => p.branch === PERSONAL);
+    assert.strictEqual(sharedProfiles.currentId, personalProfile.id, 'branch switch is visible as the current profile');
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).profileId, personalProfile.id);
+    const profileToMain = await profilesApi.switchCloudProfile(ghProjB, { ...ghOpts, profileId: 'default' });
+    assert.ok(profileToMain.switched && profileToMain.replaced);
+    const afterProfileSwitch = await listCloudBranches(ghProjB, ghOpts);
+    assert.strictEqual(afterProfileSwitch.currentBranch, 'main', 'profile switch is visible to branch list');
+    assert.strictEqual(branchByName(afterProfileSwitch, 'main').current, true);
+    assert.deepStrictEqual(localTitles(ghProjB), mainTitles);
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).profileId, null);
+    await switchCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL, noBackup: true });
+    assert.strictEqual((await profilesApi.listCloudProfiles(ghProjB, ghOpts)).currentId, personalProfile.id);
+
     // missing named branch is rejected (even with create); create issues a fresh profile instead
     await assert.rejects(
       () => switchCloudBranch(ghProjB, { ...ghOpts, branch: PID + '--ZZZZZZ' }),
@@ -2064,6 +2079,75 @@ async function main() {
     const mcpByList = mcpResponses.find((r) => r.id === 4);
     assert.ok(mcpByList.result.isError, 'branch_list must reject non-github-vault providers');
     assert.ok(/github-vault/.test(mcpByList.result.content[0].text));
+
+    // 7a. `acm cloud profile` CLI and the viewer profile bridge on local-folder
+    console.log('[7a] Testing `acm cloud profile` CLI and viewerCloudProfile');
+    {
+      const profileApi = require('../scripts/acm/cloud/cloud-sync.cjs');
+      const cli = (...args) =>
+        spawnSync(process.execPath, [BIN_PATH, 'cloud', ...args], { cwd: cliDir, encoding: 'utf-8', shell: false });
+      const cliJson = (...args) => {
+        const res = cli(...args, '--json');
+        assert.strictEqual(res.status, 0, `acm cloud ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+        return JSON.parse(res.stdout);
+      };
+      const cliFail = (code, ...args) => {
+        const res = cli(...args, '--json');
+        assert.notStrictEqual(res.status, 0, `acm cloud ${args.join(' ')} must fail`);
+        assert.strictEqual(JSON.parse(res.stdout).code, code);
+      };
+      const PID_CLI = 'cli-mcp-proj';
+      assert.strictEqual(cliJson('profile', 'list').currentId, 'default');
+      const work = cliJson('profile', 'create', '--name=Work').profile;
+      assert.match(work.id, /^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{5}$/);
+      assert.strictEqual(cliJson('profile', 'rename', work.id, '--name=Office').profile.displayName, 'Office');
+      cliFail('PROFILE_AUTO_ID', 'profile', 'create', 'ABCDEF');
+      cliFail('PROFILE_ID_REQUIRED', 'profile', 'clone');
+      cliFail('CONFIRMATION_REQUIRED', 'profile', 'switch', work.id);
+      assert.strictEqual(cliJson('profile', 'switch', work.id, '--dry-run').switched, false);
+      assert.strictEqual(cliJson('profile', 'list').currentId, 'default', 'dry-run must not switch');
+      const switched = cliJson('profile', 'switch', work.id, '--yes');
+      assert.ok(switched.switched && switched.localKept && switched.backupPath);
+      assert.strictEqual(cliJson('status').profileId, work.id);
+      cliFail('PROFILE_PROTECTED', 'profile', 'delete', work.id, '--yes');
+      const protectedText = cli('profile', 'delete', work.id, '--yes', '--lang=en');
+      assert.ok(/default and current profiles cannot be deleted/.test(protectedText.stderr), protectedText.stderr);
+      const listText = cli('profile', 'list', '--lang=en').stdout;
+      assert.ok(listText.includes(`* ${work.id} | Office (current)`), listText);
+      const unknown = cli('profile', 'bogus', '--lang=en');
+      assert.ok(/Unknown profile action/.test(unknown.stderr));
+      // 기존 branch 명령은 그대로 github-vault 전용이며 profile 명령을 안내한다.
+      const branchRes = cli('branch', 'list', '--json', '--lang=en');
+      const branchJson = JSON.parse(branchRes.stdout);
+      assert.strictEqual(branchJson.code, 'BRANCH_UNSUPPORTED_PROVIDER');
+      assert.ok(branchJson.error.includes('acm cloud profile'));
+
+      // viewer bridge: strict input, stale guard, then the same profile API
+      const view = (input) => profileApi.viewerCloudProfile(cliDir, input, { lang: 'en' });
+      const live = { confirm: true, projectId: PID_CLI, currentId: work.id };
+      assert.strictEqual((await view({ ...live, confirm: undefined, op: 'reset', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'drop', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default' })).reason, 'INVALID', 'switch needs revision');
+      assert.strictEqual((await view({ ...live, op: 'create', profileId: 'ABCDEF' })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, projectId: 123, op: 'reset', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, currentId: 'default', op: 'switch', profileId: 'default', revision: 2 })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, projectId: 'other-proj', op: 'switch', profileId: 'default', revision: 2 })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default', revision: 99 })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: 'ZZZZZZ' })).reason, 'PROFILE_STALE');
+      assert.strictEqual(cliJson('profile', 'list').currentId, work.id, 'rejected viewer requests must not change anything');
+      const viewCreated = await view({ ...live, op: 'create', displayName: 'Viewer' });
+      assert.strictEqual(viewCreated.ok, true);
+      assert.strictEqual(viewCreated.profile.displayName, 'Viewer');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: work.id })).reason, 'PROFILE_PROTECTED');
+      const viewSwitch = await view({ ...live, op: 'switch', profileId: 'default', revision: 2 });
+      assert.ok(viewSwitch.ok && viewSwitch.switched && viewSwitch.replaced);
+      const back = { ...live, currentId: 'default' };
+      assert.strictEqual((await view({ ...back, op: 'delete', profileId: viewCreated.profile.id })).deleted, true);
+      assert.strictEqual(cliJson('profile', 'delete', work.id, '--yes').deleted, true);
+      assert.deepStrictEqual(cliJson('profile', 'list').profiles.map((p) => p.id), ['default']);
+      assert.strictEqual(cliJson('status').remoteRevision, 2);
+    }
 
     const unlinkRes = unlinkCloudSync(cliDir);
     assert.strictEqual(unlinkRes.ok, true);

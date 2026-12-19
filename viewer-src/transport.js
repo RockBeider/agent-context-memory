@@ -858,6 +858,8 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     logoutCloud: opts => cloud('logout', opts),
     loadCloudStatus: () => cloud('status'),
     loadCloudProjects: () => cloud('projects'),
+    loadCloudProfiles: () => cloud('profiles'),
+    runCloudProfile: (payload) => cloud('profile', payload),
     runCloudPush: (opts = {}) => cloud('push', opts),
     runCloudPull: (opts = {}) => cloud('pull', opts),
   };

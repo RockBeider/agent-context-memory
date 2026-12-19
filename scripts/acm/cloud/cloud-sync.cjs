@@ -669,6 +669,9 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     autoScrub: online.autoScrub,
     repo: providerName === 'github-vault' ? online.githubVault.repo : null,
     branch: providerName === 'github-vault' ? provider.branch : null,
+    profileId: providerName === 'github-vault'
+      ? (isProjectProfileBranch(provider.branch, projectId) ? provider.branch.slice(profileBranchPrefix(projectId).length) : null)
+      : provider.profileId || 'default',
     folderPath: folderPath || null,
     account: providerName === GOOGLE_DRIVE ? account || null : null,
     localRevision,
@@ -1824,6 +1827,18 @@ async function profileContext(rootDir, options) {
       profiles.push({ ...p, current: p.id === active, isDefault: p.id === 'default' });
     }
   }
+  // 뷰어 확인 이후 다른 PC·창에서 대상이 바뀌었으면 적용하지 않는다(목록을 읽은 직후 비교).
+  const expect = options.expect;
+  if (expect) {
+    const currentId = profiles.find(p => p.current)?.id || null;
+    const target = expect.profileId === undefined ? null : profiles.find(p => p.id === expect.profileId);
+    if (expect.projectId !== projectId || expect.currentId !== currentId ||
+        (expect.profileId !== undefined && !target) ||
+        (expect.revision !== undefined && target && target.revision !== expect.revision)) {
+      throw Object.assign(profileError('PROFILE_STALE', '프로필 상태가 변경되었습니다. 목록을 새로 고치세요.'),
+        { statusCode: 409 });
+    }
+  }
   function resolve(profile) {
     return resolveProviderInstance(root, cfg, { ...transport, branch: profile.branch, profileId: profile.id });
   }
@@ -1982,7 +1997,52 @@ async function switchCloudProfile(rootDir = process.cwd(), options = {}) {
   }
 }
 
+const VIEWER_PROFILE_OPS = new Set(['create', 'clone', 'rename', 'switch', 'reset', 'delete']);
+// 뷰어 브리지는 오류 코드만 언어 중립적으로 돌려주고 문구는 뷰어가 고른다.
+const VIEWER_PROFILE_REASONS = new Set(['PROFILE_STALE', 'PROFILE_NOT_FOUND', 'PROFILE_PROTECTED',
+  'INVALID_PROFILE_NAME', 'PROFILE_ID_FAILED', 'PROFILE_SHARED_BRANCH', 'PROFILE_BACKUP_FAILED',
+  'PROFILE_RECOVERY_FAILED', 'PROFILE_READ_FAILED', 'AUTH_REQUIRED', 'CONFLICT']);
+let viewerProfileBusy = false;
+
+/**
+ * 뷰어의 프로필 변경 요청. 사용자가 본 프로젝트·현재 프로필·대상 리비전이 그대로일 때만 적용한다.
+ */
+async function viewerCloudProfile(root, input, options = {}) {
+  const invalid = { ok: false, reason: 'INVALID' };
+  if (!input || typeof input !== 'object' || Array.isArray(input) || input.confirm !== true ||
+      !VIEWER_PROFILE_OPS.has(input.op)) return invalid;
+  const { op, projectId, currentId, profileId, displayName, revision } = input;
+  const text = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
+  const targeted = op !== 'create';
+  if (!text(projectId) || !(currentId === null || text(currentId)) ||
+      (targeted ? !text(profileId) : profileId !== undefined) ||
+      (displayName !== undefined && typeof displayName !== 'string') ||
+      (op === 'rename' && displayName === undefined) ||
+      (op === 'switch' ? !Number.isInteger(revision) : revision !== undefined)) return invalid;
+  if (viewerProfileBusy) return { ok: false, reason: 'BUSY' };
+  viewerProfileBusy = true;
+  const base = { lang: options.lang, expect: { projectId, currentId, profileId, revision } };
+  try {
+    let result;
+    if (op === 'create') result = await createCloudProfile(root, { ...base, displayName });
+    else if (op === 'clone') result = await cloneCloudProfile(root, { ...base, profileId, displayName });
+    else if (op === 'rename') result = await renameCloudProfile(root, { ...base, profileId, displayName });
+    else if (op === 'switch') result = await switchCloudProfile(root, { ...base, profileId });
+    else if (op === 'reset') result = await clearCloudProfile(root, { ...base, profileId }, false);
+    else result = await clearCloudProfile(root, { ...base, profileId }, true);
+    return sanitizeCloudViewerResult({ ...result, op });
+  } catch (err) {
+    if (VIEWER_PROFILE_REASONS.has(err?.code)) {
+      return { ok: false, reason: err.code, backupPath: err.backupPath || null };
+    }
+    throw err;
+  } finally {
+    viewerProfileBusy = false;
+  }
+}
+
 module.exports = {
+  viewerCloudProfile,
   listCloudProfiles,
   createCloudProfile,
   cloneCloudProfile,

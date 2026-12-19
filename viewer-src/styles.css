@@ -2611,3 +2611,7 @@ button, input, select, textarea {
 .cloud-conflicts li { padding: 8px 0; border-bottom: 1px solid var(--border); }
 .cloud-conflicts small { display: block; }
 .cloud-dialog .modal-foot { flex-wrap: wrap; }
+.cloud-profiles { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.cloud-profile-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cloud-profiles .cloud-actions .btn-ghost { flex: 0 0 auto; }
+.cloud-warn { color: var(--danger); }

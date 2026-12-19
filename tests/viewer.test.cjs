@@ -314,9 +314,10 @@ async function runTests() {
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
     // 상한 이력: 150KB(TSK-YPT0NB 오프라인 번들 도입) → 180KB(TSK-TV79HF) → 220KB(TSK-XJSBSD 부모-서브태스크 계층)
     // → 240KB(TSK-WMYB7Z B+ 헤더: 필터 팝오버·조건 알약·프로젝트 스위처)
+    // → 260KB(TSK-DM9P8E Cloud 패널 프로필 카드·전환 확인)
     assert.ok(
-      fs.statSync(bundlePath).size < 240 * 1024,
-      `ui-bundle.cjs must stay under 240KB (actual: ${fs.statSync(bundlePath).size} bytes)`
+      fs.statSync(bundlePath).size < 260 * 1024,
+      `ui-bundle.cjs must stay under 260KB (actual: ${fs.statSync(bundlePath).size} bytes)`
     );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
@@ -704,6 +705,11 @@ async function runTests() {
       'cloudShort',
       'cloudProjects',
       'cloudPrefer',
+      'cloudProfiles',
+      'cloudProfileVsPull',
+      'cloudProfileUnpushed',
+      'cloudProfileStale',
+      'cloudOtherProjects',
       'newShort',
       'targetsCount',
       'targetCountSingle',
@@ -752,6 +758,8 @@ async function runTests() {
     );
     assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
     assert.ok(bundleMod.BUNDLE_JS.includes('cloud-panel') && !bundleMod.BUNDLE_JS.includes('cloudComingSoon'));
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloud-profiles') && bundleMod.BUNDLE_JS.includes('cloudProfileVsPull'),
+      'Bundle missing Cloud profile card');
     assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
@@ -1160,6 +1168,7 @@ async function runTests() {
     await assert.rejects(() => dynTransport.dispatchTask('Run TSK-1'), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudProfile({ op: 'create', confirm: true }), /Read-only mode/i);
     dynBridge.destroy();
 
     for (const mode of ['vscode', 'mcp-app']) {
@@ -1182,6 +1191,11 @@ async function runTests() {
       await cloud.cloudAuthStatus('job');
       await cloud.logoutCloud({ revoke: true, confirmRevoke: true });
       assert.deepStrictEqual(calls.slice(4).map(c => c.args.action), ['cloud_setup', 'cloud_auth_status', 'cloud_logout']);
+      await cloud.loadCloudProfiles();
+      await cloud.runCloudProfile({ op: 'switch', profileId: 'default', confirm: true });
+      assert.deepStrictEqual(calls.slice(7).map(c => [c.args.action, c.opts.timeoutMs]),
+        [['cloud_profiles', 30000], ['cloud_profile', 120000]]);
+      assert.strictEqual(calls[8].args.payload.op, 'switch');
       assert.strictEqual(cloud.canEnterCloudToken, false);
     }
 
@@ -1787,6 +1801,25 @@ async function runTests() {
           const applied = await sync('pull', { previewId: fresh.json.previewId, prefer: 'newer' });
           assert.strictEqual(applied.status, 200, JSON.stringify(applied.json));
           assert.strictEqual(applied.json.strategy, 'merge');
+
+          // Common profiles over HTTP: GET list, POST changes behind the same token guard
+          const profilesRes = await requestHttp(cloudSrv.url + '/api/cloud/profiles');
+          assert.strictEqual(profilesRes.status, 200);
+          assert.strictEqual(profilesRes.json.currentId, 'default');
+          const liveProfile = { confirm: true, projectId: profilesRes.json.projectId, currentId: 'default' };
+          const noTokProfile = await requestHttp(cloudSrv.url + '/api/cloud/profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { ...liveProfile, op: 'create' },
+          });
+          assert.strictEqual(noTokProfile.status, 403);
+          assert.strictEqual((await sync('profile', { op: 'create' })).json.reason, 'INVALID');
+          const madeProfile = await sync('profile', { ...liveProfile, op: 'create', displayName: 'HTTP' });
+          assert.strictEqual(madeProfile.json.ok, true, JSON.stringify(madeProfile.json));
+          const listed = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles;
+          assert.ok(listed.some((p) => p.id === madeProfile.json.profile.id && p.displayName === 'HTTP'));
+          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeProfile.json.profile.id });
+          assert.strictEqual(removed.json.deleted, true);
         } finally {
           await cloudSrv.close();
         }
@@ -1799,6 +1832,12 @@ async function runTests() {
             body: { dryRun: true },
           });
           assert.strictEqual(roPush.status, 403);
+          const roProfile = await requestHttp(`${roCloudSrv.url}/api/cloud/profile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roCloudSrv.sessionToken },
+            body: { op: 'create', confirm: true },
+          });
+          assert.strictEqual(roProfile.status, 403);
         } finally {
           await roCloudSrv.close();
         }

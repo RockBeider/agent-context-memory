@@ -2,7 +2,7 @@
 /**
  * scripts/acm/cloud-cli.cjs
  *
- * 멀티 작업환경(회사/집) 온라인 동기화 CLI (acm cloud <setup|status|list|push|pull|unlink|logout|branch>).
+ * 멀티 작업환경(회사/집) 온라인 동기화 CLI (acm cloud <setup|status|list|push|pull|unlink|logout|branch|profile>).
  * Provider: github-vault, local-folder, google-drive(appDataFolder + 브라우저 OAuth PKCE).
  */
 
@@ -30,6 +30,13 @@ const {
   switchCloudBranch,
   resetCloudBranch,
   deleteCloudBranch,
+  listCloudProfiles,
+  createCloudProfile,
+  cloneCloudProfile,
+  renameCloudProfile,
+  switchCloudProfile,
+  resetCloudProfile,
+  deleteCloudProfile,
 } = require('./cloud/cloud-sync.cjs');
 
 const VALUE_FLAGS = new Set([
@@ -47,6 +54,7 @@ const VALUE_FLAGS = new Set([
   'from',
   'prefer',
   'direction',
+  'name',
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -178,8 +186,26 @@ async function promptConfirm(clack, message, initialValue = true) {
   return ans === 'y' || ans === 'yes';
 }
 
+// 공통 프로필 API의 오류 코드를 CLI 언어 문구로 바꾼다(코어 메시지는 그대로 둔다).
+const PROFILE_ERROR_KEYS = {
+  PROFILE_NOT_FOUND: 'cloud.profileErrNotFound',
+  PROFILE_PROTECTED: 'cloud.profileErrProtected',
+  PROFILE_AUTO_ID: 'cloud.profileErrAutoId',
+  INVALID_PROFILE: 'cloud.profileErrInvalidId',
+  INVALID_PROFILE_NAME: 'cloud.profileErrInvalidName',
+  PROFILE_ID_FAILED: 'cloud.profileErrIdFailed',
+  PROFILE_STALE: 'cloud.profileErrStale',
+  PROFILE_SHARED_BRANCH: 'cloud.profileErrSharedBranch',
+  PROFILE_READ_FAILED: 'cloud.profileErrReadFailed',
+  PROFILE_BACKUP_FAILED: 'cloud.profileErrBackupFailed',
+  PROFILE_RECOVERY_FAILED: 'cloud.profileErrRecoveryFailed',
+};
+
 function formatCloudError(err, tr) {
   if (!err) return 'Unknown error';
+  if (PROFILE_ERROR_KEYS[err.code]) {
+    return tr(PROFILE_ERROR_KEYS[err.code], { backup: err.backupPath || '-' });
+  }
   if (err.code === 'REPO_PUBLIC_FORBIDDEN') {
     return tr('cloud.githubRepoPublicError', { repo: err.repo || '' });
   }
@@ -721,12 +747,12 @@ function formatBranchSlot(slot, tr) {
  * 데이터를 바꾸는 브랜치 작업 확인. --yes 또는 --dry-run이면 통과, 대화형이면 프롬프트,
  * 비대화형(--non-interactive / --json / 비TTY)이면 CONFIRMATION_REQUIRED로 중단한다.
  */
-async function confirmBranchAction(flags, tr, message) {
+async function confirmBranchAction(flags, tr, message, requiredKey = 'cloud.branchConfirmRequired') {
   if (flags.yes || flags['dry-run']) return true;
   const interactive =
     !flags.json && isInteractiveTerminal({ nonInteractive: Boolean(flags['non-interactive']) });
   if (!interactive) {
-    const err = new Error(tr('cloud.branchConfirmRequired'));
+    const err = new Error(tr(requiredKey));
     err.code = 'CONFIRMATION_REQUIRED';
     throw err;
   }
@@ -988,6 +1014,177 @@ async function runBranchCommand(rootDir, positionals, flags, tr, lang) {
   }
 }
 
+function profileLine(p) {
+  const marks = [p.current ? 'current' : null, p.isDefault ? 'default' : null].filter(Boolean);
+  const markText = marks.length ? ` (${marks.join(', ')})` : '';
+  const branchText = p.branch ? ` | ${p.branch}` : '';
+  return `  ${p.current ? '*' : '-'} ${p.id} | ${p.displayName}${markText} | rev ${p.revision}${branchText}`;
+}
+
+/**
+ * ID를 생략한 switch/delete에서 대화형 터미널이면 현재 프로젝트 프로필 목록에서 고르게 한다.
+ * 반환: 프로필 ID | null(취소) | undefined(비대화형: 호출부가 PROFILE_ID_REQUIRED로 처리)
+ */
+async function pickProfileInteractively(rootDir, flags, tr, lang, exclude) {
+  const interactive =
+    !flags.json && isInteractiveTerminal({ nonInteractive: Boolean(flags['non-interactive']) });
+  if (!interactive) return undefined;
+  const res = await listCloudProfiles(rootDir, { lang, apiBaseUrl: flags['api-base-url'] });
+  const choices = res.profiles
+    .filter((p) => !exclude(p))
+    .map((p) => ({
+      value: p.id,
+      label: `${p.displayName} (${p.id})`,
+      hint: [p.isDefault ? 'default' : null, `rev ${p.revision}`].filter(Boolean).join(' | '),
+    }));
+  if (choices.length === 0) {
+    const err = new Error(tr('cloud.profilePickNone'));
+    err.code = 'PROFILE_PICK_NONE';
+    throw err;
+  }
+  choices.push({ value: '__cancel__', label: tr('cloud.diffBulkCancel') });
+  const clack = await loadClack();
+  const picked = await promptSelect(clack, tr('cloud.profilePickPrompt'), choices);
+  if (!picked || picked === '__cancel__') return null;
+  return picked;
+}
+
+/**
+ * acm cloud profile: 세 Provider 공통 프로필 관리. github-vault에서는 branch 명령과
+ * 같은 설정(online.githubVault.branch)을 공유하므로 두 명령을 섞어 써도 상태가 일치한다.
+ */
+async function runProfileCommand(rootDir, positionals, flags, tr, lang) {
+  const action = positionals[1] ? String(positionals[1]).toLowerCase() : 'list';
+  let id = positionals[2] !== undefined ? String(positionals[2]) : undefined;
+  const base = { lang, apiBaseUrl: flags['api-base-url'], dryRun: Boolean(flags['dry-run']) };
+  const name = typeof flags.name === 'string' ? flags.name : undefined;
+  const cancelled = () => emitResult(flags, { ok: false, cancelled: true }, [tr('cloud.profileCancelled')]);
+  const confirm = (key) => confirmBranchAction(flags, tr, tr(key, { id }), 'cloud.profileConfirmRequired');
+  const requireId = () => {
+    if (id) return;
+    const err = new Error(tr('cloud.profileIdRequired'));
+    err.code = 'PROFILE_ID_REQUIRED';
+    throw err;
+  };
+  const done = (key, vars) => (base.dryRun ? `[Dry-Run] ${tr(key, vars)}` : tr(key, vars));
+
+  switch (action) {
+    case 'list':
+    case 'ls': {
+      const result = await listCloudProfiles(rootDir, base);
+      emitResult(flags, result, [
+        tr('cloud.profileListHeader', {
+          provider: result.provider,
+          projectId: result.projectId,
+          count: result.profiles.length,
+        }),
+        ...result.profiles.map(profileLine),
+      ]);
+      return;
+    }
+
+    case 'create':
+    case 'new':
+    case 'clone':
+    case 'copy': {
+      const cloning = action === 'clone' || action === 'copy';
+      if (cloning) requireId();
+      else if (id !== undefined) {
+        const err = new Error(tr('cloud.profileErrAutoId'));
+        err.code = 'PROFILE_AUTO_ID';
+        throw err;
+      }
+      const from = cloning ? id : typeof flags.from === 'string' ? flags.from : undefined;
+      const result = from === undefined
+        ? await createCloudProfile(rootDir, { ...base, displayName: name })
+        : await cloneCloudProfile(rootDir, { ...base, from, displayName: name });
+      emitResult(flags, result, [
+        done(from === undefined ? 'cloud.profileCreated' : 'cloud.profileCloned', {
+          id: result.profile.id,
+          name: result.profile.displayName,
+          from: from || '',
+        }),
+        result.dryRun ? '' : tr('cloud.profileSwitchHint', { id: result.profile.id }),
+      ]);
+      return;
+    }
+
+    case 'rename': {
+      requireId();
+      if (name === undefined) {
+        const err = new Error(tr('cloud.profileNameRequired'));
+        err.code = 'INVALID_PROFILE_NAME';
+        throw err;
+      }
+      const result = await renameCloudProfile(rootDir, { ...base, profileId: id, displayName: name });
+      emitResult(flags, result, [done('cloud.profileRenamed', { id, name: result.profile.displayName })]);
+      return;
+    }
+
+    case 'switch':
+    case 'use':
+    case 'checkout': {
+      if (!id) {
+        const picked = await pickProfileInteractively(rootDir, flags, tr, lang, (p) => p.current);
+        if (picked === null) return cancelled();
+        id = picked;
+        requireId();
+      }
+      const ok = await confirm('cloud.profileConfirmSwitch');
+      if (!ok) return cancelled();
+      const result = await switchCloudProfile(rootDir, {
+        ...base,
+        profileId: id,
+        skipCustomConfig: Boolean(flags['skip-custom-config']),
+      });
+      let line;
+      if (result.dryRun) line = tr('cloud.profileSwitchDryRun', { id });
+      else if (!result.switched) line = tr('cloud.profileAlreadyCurrent', { id });
+      else if (result.replaced) line = tr('cloud.profileSwitchedReplaced', { id, backup: result.backupPath || '-' });
+      else line = tr('cloud.profileSwitchedKept', { id, backup: result.backupPath || '-' });
+      const lines = [line];
+      if (result.mirrorError) lines.push(`  mirror: ${result.mirrorError}`);
+      emitResult(flags, result, lines);
+      return;
+    }
+
+    case 'reset':
+    case 'clear': {
+      if (!id) {
+        id = (await listCloudProfiles(rootDir, base)).currentId || undefined;
+        requireId();
+      }
+      const ok = await confirm('cloud.profileConfirmReset');
+      if (!ok) return cancelled();
+      const result = await resetCloudProfile(rootDir, { ...base, profileId: id });
+      emitResult(flags, result, [done('cloud.profileReset', { id })]);
+      return;
+    }
+
+    case 'delete':
+    case 'remove':
+    case 'rm': {
+      if (!id) {
+        const picked = await pickProfileInteractively(rootDir, flags, tr, lang, (p) => p.current || p.isDefault);
+        if (picked === null) return cancelled();
+        id = picked;
+        requireId();
+      }
+      const ok = await confirm('cloud.profileConfirmDelete');
+      if (!ok) return cancelled();
+      const result = await deleteCloudProfile(rootDir, { ...base, profileId: id });
+      emitResult(flags, result, [done('cloud.profileDeleted', { id })]);
+      return;
+    }
+
+    default: {
+      const err = new Error(tr('cloud.profileUnknownAction', { action }));
+      err.code = 'UNKNOWN_PROFILE_ACTION';
+      throw err;
+    }
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const { lang: parsedLang } = parseLangFlag(argv);
@@ -1084,6 +1281,7 @@ async function main() {
           `  remoteRevision      : ${result.remoteRevision}`,
         ];
         if (result.repo) lines.push(`  repo                : ${result.repo} (${result.branch})`);
+        if (result.profileId) lines.push(`  profile             : ${result.profileId}`);
         if (result.folderPath) lines.push(`  folderPath          : ${result.folderPath}`);
         if (result.account) lines.push(`  account             : ${result.account}`);
         if (result.remoteError) lines.push(`  remoteError         : ${result.remoteError}`);
@@ -1242,6 +1440,12 @@ async function main() {
       case 'branch':
       case 'branches': {
         await runBranchCommand(rootDir, positionals, flags, tr, effectiveLang);
+        break;
+      }
+
+      case 'profile':
+      case 'profiles': {
+        await runProfileCommand(rootDir, positionals, flags, tr, effectiveLang);
         break;
       }
 

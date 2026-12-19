@@ -26,11 +26,12 @@ const READ_ACTIONS = new Set([
   'workspaces',
   'cloud_status',
   'cloud_projects',
+  'cloud_profiles',
   'task_commit_preview',
 ]);
 const WRITE_ACTIONS = new Set([
   'task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit',
-  'cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout',
+  'cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_profile',
 ]);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
 const MAX_EXTERNAL_URL_LENGTH = 2048;

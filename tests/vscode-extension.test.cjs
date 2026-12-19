@@ -292,15 +292,16 @@ async function testMessageRouter(tmpBase) {
   assert.ok(isInside(ws, calls[calls.length - 1].args.rootDir), 'rootDir must default to workspace');
 
   const before = calls.length;
-  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull']) {
+  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull', 'cloud_profile']) {
     const res = await viewer({ action, payload: {} });
     assert.strictEqual(res.error && res.error.code, RPC_SERVER_ERROR, `${action} must be blocked when untrusted`);
   }
-  for (const action of ['cloud_setup', 'cloud_auth_status', 'cloud_logout']) {
+  for (const action of ['cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_profile']) {
     assert.strictEqual((await viewer({ action, payload: { dryRun: true } })).error.code, RPC_SERVER_ERROR);
   }
   assert.strictEqual(calls.length, before, 'Blocked writes must not reach the backend');
   assert.ok((await viewer({ action: 'cloud_projects' })).result);
+  assert.ok((await viewer({ action: 'cloud_profiles' })).result, 'Profile list is a read action');
   for (const action of ['cloud_push', 'cloud_pull']) {
     assert.ok((await viewer({ action, payload: { dryRun: true } })).result);
     assert.strictEqual((await viewer({ action, payload: { dryRun: 'true' } })).error.code, RPC_SERVER_ERROR);
@@ -315,7 +316,7 @@ async function testMessageRouter(tmpBase) {
   assert.strictEqual(wsRes.result.structuredContent.activeRootDir, ws);
 
   trusted = true;
-  for (const action of ['cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout']) {
+  for (const action of ['cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_profile']) {
     assert.ok((await viewer({ action, payload: { dryRun: false } })).result);
   }
   assert.ok((await viewer({ action: 'task_upsert', payload: { title: 'x' } })).result, 'Writes allowed when trusted');

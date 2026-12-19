@@ -359,6 +359,14 @@ async function runTests() {
     assert.ok(entryTypes.includes('aux_pane') && entryTypes.includes('global'), 'acm_viewer missing aux_pane/global entrypoints');
     const viewerDataMeta = listRpc.result.tools.find((t) => t.name === 'acm_viewer_data')._meta;
     assert.deepStrictEqual(viewerDataMeta.ui.visibility, ['app']);
+    const toolByName = (name) => listRpc.result.tools.find((t) => t.name === name);
+    const cloudEnum = toolByName('acm_cloud_sync').inputSchema.properties.action.enum;
+    for (const action of ['branch_switch', 'profile_list', 'profile_create', 'profile_clone', 'profile_rename',
+      'profile_switch', 'profile_reset', 'profile_delete']) {
+      assert.ok(cloudEnum.includes(action), `acm_cloud_sync must expose ${action}`);
+    }
+    const viewerEnum = toolByName('acm_viewer_data').inputSchema.properties.action.enum;
+    assert.ok(viewerEnum.includes('cloud_profiles') && viewerEnum.includes('cloud_profile'));
 
     // 3-3. acm_status
     const statusPayload = parseToolPayload(
@@ -1115,6 +1123,43 @@ async function runTests() {
       65
     );
     assert.strictEqual(cloudRoPush.result.isError, true, 'cloud_push must block readOnly=true');
+
+    // 3-11c-2. Common profiles: viewer bridge (cloud_profiles / cloud_profile) and acm_cloud_sync profile_*
+    const viewerProfiles = (await cloudCall('cloud_profiles', undefined, 630)).structuredContent;
+    assert.strictEqual(viewerProfiles.currentId, 'default');
+    assert.strictEqual(viewerProfiles.projectId, cloudConf.projectId);
+    const live = { confirm: true, projectId: viewerProfiles.projectId, currentId: 'default' };
+    assert.ok((await cloudCall('cloud_profile', { ...live, op: 'create', readOnly: true }, 631)).isError,
+      'cloud_profile must block readOnly=true');
+    assert.strictEqual((await cloudCall('cloud_profile', { op: 'create' }, 632)).structuredContent.reason, 'INVALID');
+    const viewerMade = (await cloudCall('cloud_profile', { ...live, op: 'create', displayName: 'Lab' }, 633)).structuredContent;
+    assert.strictEqual(viewerMade.ok, true);
+    assert.strictEqual(viewerMade.profile.displayName, 'Lab');
+    const staleSwitch = await cloudCall('cloud_profile',
+      { ...live, currentId: viewerMade.profile.id, op: 'switch', profileId: viewerMade.profile.id, revision: 0 }, 634);
+    assert.strictEqual(staleSwitch.structuredContent.reason, 'PROFILE_STALE');
+
+    const cloudTool = (args, id) => client.sendRequest('tools/call', {
+      name: 'acm_cloud_sync', arguments: { ...args, rootDir: repoB },
+    }, id).then((response) => response.result);
+    const toolList = parseToolPayload({ result: await cloudTool({ action: 'profile_list' }, 640) });
+    assert.ok(toolList.profiles.some((p) => p.id === viewerMade.profile.id));
+    const autoIdRes = await cloudTool({ action: 'profile_create', profileId: 'ABCDEF' }, 641);
+    assert.ok(autoIdRes.isError && /omit profileId/.test(autoIdRes.content[0].text));
+    const noConfirm = await cloudTool({ action: 'profile_switch', profileId: viewerMade.profile.id }, 642);
+    assert.ok(noConfirm.isError && /confirm: true/.test(noConfirm.content[0].text));
+    const toolSwitch = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_switch', profileId: viewerMade.profile.id, confirm: true }, 643) });
+    assert.strictEqual(toolSwitch.switched, true);
+    const toolBack = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_switch', profileId: 'default', confirm: true }, 644) });
+    assert.strictEqual(toolBack.replaced, true);
+    const toolRename = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_rename', profileId: viewerMade.profile.id, displayName: 'Lab 2' }, 645) });
+    assert.strictEqual(toolRename.profile.displayName, 'Lab 2');
+    const toolDelete = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_delete', profileId: viewerMade.profile.id, confirm: true }, 646) });
+    assert.strictEqual(toolDelete.deleted, true);
 
     // 3-11d. Phase 3: Global pattern store (scope:'global'), auto fallback get, and daemonless searchScope
     const globalPatSave = parseToolPayload(

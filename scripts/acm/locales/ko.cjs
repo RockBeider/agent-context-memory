@@ -1226,6 +1226,8 @@ ACM Stdio MCP 서버
   unlink              현재 프로젝트의 온라인 동기화 연결 해제
   logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json, 특정 Provider는 --provider=<이름>)
   branch <동작>       (github-vault) 금고 브랜치를 프로필처럼 관리: list | create | switch | reset | delete
+  profile <동작>      (모든 Provider) 이 프로젝트의 클라우드 프로필 관리: list | create | clone | rename |
+                      switch | reset | delete
 
 setup 옵션:
   --provider=<이름>         Provider 지정: github-vault, google-drive 또는 local-folder
@@ -1283,6 +1285,23 @@ branch (github-vault 프로필) 사용법:
       --all                               브랜치 전체를 빈 초기 커밋으로 강제 재설정
                                           (모든 프로젝트와 해당 브랜치 이력 제거)
   acm cloud branch delete [이름]          브랜치 삭제 (현재 사용 중이거나 저장소 기본 브랜치는 불가)
+  -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
+  --dry-run                               원격/로컬 변경 없이 미리보기
+
+profile 사용법 (github-vault, google-drive, local-folder):
+  프로필은 같은 Provider에 이 프로젝트의 메모리를 따로 보관합니다. ID는 6자 코드로 자동 발급되며
+  "default"는 원래 저장 위치입니다. push / pull은 항상 현재 프로필을 대상으로 합니다.
+  acm cloud profile [list]                이 프로젝트의 프로필 조회 (ID, 이름, 리비전, 현재·기본 표시)
+  acm cloud profile create [--name=<이름>]  빈 프로필 생성
+      --from=<ID>                         다른 프로필을 복제해 생성 (clone과 동일)
+  acm cloud profile clone <ID> [--name=]  <ID> 프로필을 복제해 새 프로필 생성
+  acm cloud profile rename <ID> --name=<이름>  표시 이름 변경 (default 불가)
+  acm cloud profile switch [ID]           백업 후 로컬 메모리를 해당 프로필 데이터로 교체
+                                          (프로필이 비어 있으면 로컬 유지). 병합 Pull과 달리 합치지
+                                          않으므로, 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다.
+      --skip-custom-config                프로필의 커스텀 설정 파일을 적용하지 않음
+  acm cloud profile reset [ID]            프로필의 원격 데이터 비우기 (기본: 현재 프로필, 로컬은 유지)
+  acm cloud profile delete [ID]           프로필 삭제 (기본·현재 프로필은 불가)
   -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
   --dry-run                               원격/로컬 변경 없이 미리보기
 `,
@@ -1359,7 +1378,7 @@ branch (github-vault 프로필) 사용법:
     gdriveClientMissing:
       '[오류] Google OAuth 클라이언트 ID가 설정되지 않았습니다. ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET 환경변수를 설정하거나 --client-id / --client-secret을 지정하십시오.',
     gdriveAuthTimeout: '[오류] Google 인증 대기 시간(5분)이 초과되었습니다. setup을 다시 실행해 브라우저에서 로그인을 완료하십시오.',
-    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}).',
+    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}). 모든 Provider의 프로필은 `acm cloud profile`로 관리하십시오.',
     branchNameRequired: '[오류] 대상 브랜치를 지정하십시오. `acm cloud branch list`로 이름을 확인하거나, 대화형 터미널에서 이름 없이 실행해 목록에서 고르십시오.',
     branchNameAutoOnly: '[오류] 프로필 브랜치 이름은 자동으로 발급되므로 직접 지정할 수 없습니다: "{{branch}}". 이름 없이 `acm cloud branch create`(또는 `switch --create`)를 실행하십시오.',
     branchNameIssueFailed: '[오류] 프로젝트 "{{projectId}}"의 새 프로필 이름을 발급하지 못했습니다(이름 충돌 반복). 잠시 후 다시 시도하십시오.',
@@ -1399,6 +1418,38 @@ branch (github-vault 프로필) 사용법:
     branchConfirmRequired: '[오류] 데이터를 변경하는 브랜치 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
     branchCancelled: '[Cloud] 브랜치 작업을 취소했습니다.',
     branchUnknownAction: '[오류] 알 수 없는 branch 동작입니다: "{{action}}". list, create, switch, reset, delete 중 하나를 지정하십시오.',
+    profileListHeader: '[Cloud] {{provider}} 프로젝트 {{projectId}}의 프로필 ({{count}}개):',
+    profileCreated: '[Cloud] 빈 프로필 {{id}}("{{name}}")를 만들었습니다.',
+    profileCloned: '[Cloud] {{from}}을 복제해 프로필 {{id}}("{{name}}")를 만들었습니다.',
+    profileSwitchHint: '  `acm cloud profile switch {{id}}`로 전환할 수 있습니다.',
+    profileRenamed: '[Cloud] 프로필 {{id}}의 이름을 "{{name}}"(으)로 바꿨습니다.',
+    profileSwitchDryRun: '[Dry-Run] 프로필 {{id}}로 전환할 예정입니다 (백업 후 로컬 메모리를 해당 데이터로 교체).',
+    profileAlreadyCurrent: '[Cloud] 이미 프로필 {{id}}를 사용 중입니다.',
+    profileSwitchedReplaced: '[Cloud] 프로필 {{id}}로 전환했습니다. 로컬 메모리를 해당 데이터로 교체했습니다 (백업={{backup}}).',
+    profileSwitchedKept: '[Cloud] 프로필 {{id}}로 전환했습니다. 아직 데이터가 없어 로컬 메모리를 유지했습니다 (백업={{backup}}). `acm cloud push`로 업로드하십시오.',
+    profileReset: '[Cloud] 프로필 {{id}}의 원격 데이터를 비웠습니다. 로컬 메모리는 변경되지 않았습니다.',
+    profileDeleted: '[Cloud] 프로필 {{id}}를 삭제했습니다.',
+    profileConfirmSwitch: '프로필 "{{id}}"로 전환할까요? 백업을 만든 뒤 로컬 메모리를 그 프로필 데이터로 교체합니다. 병합 Pull과 달리 합치지 않으므로, 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다.',
+    profileConfirmReset: '프로필 "{{id}}"의 원격 데이터를 비울까요? 해당 리비전이 삭제되며 로컬 메모리는 변경되지 않습니다.',
+    profileConfirmDelete: '프로필 "{{id}}"와 원격 데이터를 삭제할까요?',
+    profileConfirmRequired: '[오류] 데이터를 변경하는 프로필 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
+    profileCancelled: '[Cloud] 프로필 작업을 취소했습니다.',
+    profileIdRequired: '[오류] 프로필 ID를 지정하십시오. `acm cloud profile list`로 확인하거나, 대화형 터미널에서 ID 없이 실행해 목록에서 고르십시오.',
+    profileNameRequired: '[오류] 새 표시 이름을 --name=<이름>으로 지정하십시오.',
+    profilePickPrompt: '프로필을 고르십시오',
+    profilePickNone: '[Cloud] 고를 수 있는 프로필이 없습니다.',
+    profileUnknownAction: '[오류] 알 수 없는 profile 동작입니다: "{{action}}". list, create, clone, rename, switch, reset, delete 중 하나를 지정하십시오.',
+    profileErrNotFound: '[오류] 이 프로젝트에 해당 프로필이 없습니다. `acm cloud profile list`로 ID를 확인하십시오.',
+    profileErrProtected: '[오류] 기본·현재 프로필은 삭제할 수 없고, 기본 프로필은 이름을 바꿀 수 없습니다.',
+    profileErrAutoId: '[오류] 프로필 ID는 자동으로 발급됩니다. 표시 이름은 --name=<이름>으로 지정하십시오.',
+    profileErrInvalidId: '[오류] 잘못된 프로필 ID입니다.',
+    profileErrInvalidName: '[오류] 표시 이름은 제어 문자 없이 1~100자로 입력하십시오.',
+    profileErrIdFailed: '[오류] 새 프로필 ID를 발급하지 못했습니다. 다시 시도하십시오.',
+    profileErrStale: '[오류] 그사이 프로필 상태가 바뀌었습니다. 목록을 새로 고친 뒤 다시 시도하십시오.',
+    profileErrSharedBranch: '[오류] 다른 데이터가 있는 브랜치라 삭제할 수 없습니다. 대신 reset을 사용하십시오.',
+    profileErrReadFailed: '[오류] 원격에서 프로필 목록을 읽지 못했습니다.',
+    profileErrBackupFailed: '[오류] 전환 전 백업을 만들지 못했습니다. 아무것도 변경하지 않았습니다.',
+    profileErrRecoveryFailed: '[오류] 전환에 실패했고 로컬 파일을 복구하지 못했습니다. 백업에서 복원하십시오: {{backup}}',
     invalidDirection: '[오류] 잘못된 비교 방향입니다: "{{direction}}". push 또는 pull을 지정하십시오.',
     diffHeader: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}}, 갱신 {{remoteUpdatedAt}}, PC {{remoteMachine}})',
     diffHeaderShort: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}})',

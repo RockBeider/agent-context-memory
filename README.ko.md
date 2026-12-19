@@ -697,6 +697,11 @@ npx agent-context-memory cloud diff --direction=pull
 npx agent-context-memory cloud branch list
 npx agent-context-memory cloud branch create --empty --switch   # 이름 자동 발급: <projectId>--<코드>
 npx agent-context-memory cloud branch switch main
+
+# (모든 Provider) 이 프로젝트 메모리를 프로필별로 따로 보관
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="실험용"
+npx agent-context-memory cloud profile switch K7M29A
 ```
 
 <br/>
@@ -760,6 +765,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **레코드 단위 LWW & SHA-256 무결성 검증**: 체크섬으로 스냅샷 무결성을 검증한 뒤 최신 수정 시각 기준(LWW, `--strategy=merge` 기본)으로 병합하며, 원격과 정확히 일치시킬 때는 `--strategy=replace`를 지원합니다.
 - **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
 - **github-vault 브랜치 프로필**: `acm cloud branch`로 금고 저장소의 브랜치를 프로필처럼 관리합니다. 프로필 이름은 직접 입력하지 않고 `create` 시 고유한 `<projectId>--<6자 코드>`(예: `my-app-1a2b3c4d--K7M29A`)로 자동 발급되며, `list`는 기본·현재 브랜치와 이 프로젝트의 프로필만 보여주고(`--all`로 전체), `switch`/`delete`에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다. 생성(`create`, 현재 브랜치 복제 또는 `--empty`)·전환(`switch`, 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로 교체하고 슬롯이 없으면 로컬 유지)·리셋(`reset`, 현재 프로젝트 슬롯만 삭제하거나 `--all`로 브랜치 전체를 빈 초기 커밋으로 재설정)·삭제(`delete`, 현재 사용 중이거나 기본 브랜치는 불가)할 수 있습니다. 데이터를 바꾸는 작업은 확인을 거치며 비대화형에서는 `--yes`가 필요합니다.
+- **모든 Provider 공통 클라우드 프로필**: `acm cloud profile`로 github-vault, google-drive, local-folder 어디서든 이 프로젝트의 메모리를 프로필별로 따로 보관합니다. ID는 6자 코드로 자동 발급되며 `default`는 원래 저장 위치입니다. 동작은 `list`, `create`(빈 프로필, `--from=<ID>`로 복제), `clone`, `rename --name=`, `switch`, `reset`(프로필의 원격 데이터 비우기), `delete`(기본·현재 프로필 불가)입니다. `push`/`pull`은 항상 현재 프로필을 대상으로 합니다. 전환은 병합 Pull이 **아닙니다**. 로컬 파일을 백업한 뒤 로컬 메모리를 대상 프로필 데이터로 교체하고(프로필이 비어 있으면 그대로 유지), 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다. github-vault의 프로필은 `acm cloud branch`가 다루는 브랜치와 같으므로 두 명령이 서로의 전환 결과를 그대로 봅니다. 모든 뷰어(브라우저, VS Code 사이드바·에디터 탭, MCP App)의 Cloud Sync 화면은 현재 프로젝트의 프로필 카드를 다른 원격 프로젝트와 구분해 보여 주고, 전환·초기화·삭제 전에 예상 결과를 확인받습니다.
 
 </details>
 
@@ -896,7 +902,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | `acm_compact` | `dryRun` (기본 `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | 오래된 완료 태스크 아카이브, `sync_log` 정리 및 FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | IDE 사이드 패널/사이드바에 MCP App UI(`ui://acm/viewer.html`) 표시 (비-UI 클라이언트 텍스트 폴백) |
 | `acm_viewer_data` | `action` (필수), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | `acm_viewer` UI 내부의 실시간 조회·미러/전역 현황·통합 검색·태스크 조작·클라우드·정리를 처리하는 앱 전용 브리지 (`visibility: ['app']`) |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 차이 비교(`diff`), 푸시, 풀 실행(`prefer`/항목별 `choices` 선택 반영), github-vault 브랜치 프로필 관리(`branch_list`/`branch_create`/`branch_switch`/`branch_reset`/`branch_delete`, 프로필 이름은 `<projectId>--<코드>`로 자동 발급되어 `branch_create`는 이름을 받지 않음, 데이터 변경 시 `confirm: true` 필요) (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `profileId`, `displayName`, `fromProfile`, `confirm`, `noBackup`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 차이 비교(`diff`), 푸시, 풀 실행(`prefer`/항목별 `choices` 선택 반영), github-vault 브랜치 프로필 관리(`branch_list`/`branch_create`/`branch_switch`/`branch_reset`/`branch_delete`, 프로필 이름은 `<projectId>--<코드>`로 자동 발급되어 `branch_create`는 이름을 받지 않음), 모든 Provider 공통 프로필 관리(`profile_list`/`profile_create`/`profile_clone`/`profile_rename`/`profile_switch`/`profile_reset`/`profile_delete`, ID 자동 발급). 데이터를 바꾸는 브랜치·프로필 작업은 `confirm: true` 필요 (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -1107,7 +1113,7 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 </details>
 
 <details>
-<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>profile</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1147,6 +1153,16 @@ npx agent-context-memory cloud branch reset            # 현재 브랜치에서 
 npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
 npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 
+# (모든 Provider) 공통 프로필: 조회, 생성, 복제, 이름 변경, 전환, 초기화, 삭제
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="실험용"
+npx agent-context-memory cloud profile clone default --name="백업 사본"
+npx agent-context-memory cloud profile rename K7M29A --name="고객사 A"
+npx agent-context-memory cloud profile switch K7M29A --yes   # 백업 후 로컬 메모리 교체
+npx agent-context-memory cloud profile switch                # 대화형: 목록에서 선택
+npx agent-context-memory cloud profile reset K7M29A --yes    # 해당 프로필의 원격 데이터 비우기
+npx agent-context-memory cloud profile delete K7M29A --yes
+
 # 현재 프로젝트 클라우드 연결 해제 또는 저장된 ~/.acm/credentials.json 토큰 삭제
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
@@ -1173,6 +1189,8 @@ npx agent-context-memory cloud logout --provider=google-drive --revoke   # Googl
 | `--direction=<push\|pull>` | `diff` | 권장 쪽을 정하는 비교 방향 (기본: `push`) |
 | `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | 복제 원본 브랜치 / 빈 브랜치로 생성 / 생성 후 전환 / 새 프로필 발급·생성 후 전환 |
 | `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | 전체 브랜치 표시(list)·브랜치 전체 리셋(reset) / 확인 프롬프트 생략 (비대화형에서 필수) |
+| `--name=<표시 이름>`, `--from=<프로필 ID>` | `profile create`, `profile clone`, `profile rename` | 표시 이름(1~100자) / 생성 시 다른 프로필 복제 |
+| `-y`/`--yes`, `--skip-custom-config` | `profile switch`, `profile reset`, `profile delete` | 확인 프롬프트 생략 (비대화형에서 필수) / 전환 시 프로필의 커스텀 설정 파일 미적용 |
 | `--dry-run`, `--non-interactive`, `--json` | 전체 | 실제 쓰기 없이 미리보기 / 프롬프트 생략 / JSON 형식 출력 |
 
 </details>

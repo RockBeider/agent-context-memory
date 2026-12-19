@@ -697,6 +697,11 @@ npx agent-context-memory cloud diff --direction=pull
 npx agent-context-memory cloud branch list
 npx agent-context-memory cloud branch create --empty --switch   # name issued: <projectId>--<code>
 npx agent-context-memory cloud branch switch main
+
+# (any provider) Keep separate copies of this project's memory as profiles
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="Experiment"
+npx agent-context-memory cloud profile switch K7M29A
 ```
 
 <br/>
@@ -760,6 +765,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
 - **Diff & Choose Before Push/Pull**: In an interactive terminal, `acm cloud push`/`pull` (merge) first show how local and remote differ (changed fields and edit times per record, shared config keys, line-level changes in custom config files) and let you pick `all local / all remote / item by item / newer wins`. The recommended side is local for push and remote for pull; records that exist on only one side are always merged automatically. Choosing the older side bumps that record's edit time so the choice survives later merges on other PCs. Non-interactive runs (`--json`, `--non-interactive`, MCP) keep the previous behavior (records: newer wins; config/files: by direction) and accept `--prefer=local|remote|newer`.
 - **github-vault Branch Profiles**: `acm cloud branch` manages vault branches like profiles. Profile names are never typed: `create` issues a unique `<projectId>--<6-char code>` name (e.g. `my-app-1a2b3c4d--K7M29A`), `list` shows the default/current branches and this project's profiles (`--all` for every branch), and `switch`/`delete` without a name let you pick from a list in an interactive terminal. Actions: `create` (copy the current branch or `--empty`), `switch` (back up, then replace local memory with the branch slot; local data is kept when the slot does not exist yet), `reset` (remove only this project's slot, or `--all` to force the whole branch back to an empty initial commit), and `delete` (not the current or default branch). Data-changing actions ask for confirmation and need `--yes` when non-interactive.
+- **Cloud Profiles on Every Provider**: `acm cloud profile` keeps separate copies of this project's memory on github-vault, google-drive, and local-folder alike. IDs are issued automatically (6-char code) and `default` is the original slot. Actions: `list`, `create` (empty, or `--from=<id>` to copy), `clone`, `rename --name=`, `switch`, `reset` (empty the profile's remote data), and `delete` (not the default or current profile). `push`/`pull` always target the current profile. Switching is **not** a merge pull: ACM backs up local files, then replaces local memory with the target profile (kept as is when the profile is empty), so local changes you have not pushed to the current profile remain only in the backup. On github-vault, profiles are the same branches that `acm cloud branch` manages, so both commands see each other's switches. The Cloud Sync screen of every viewer (browser, VS Code sidebar and editor tab, MCP App) shows a profile card for the current project, apart from other remote projects, and confirms switch/reset/delete with the expected effect before applying it.
 
 </details>
 
@@ -896,7 +902,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, and manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name; data-changing actions need `confirm: true`) (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `profileId`, `displayName`, `fromProfile`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name), and manage common profiles on every provider (`profile_list` / `profile_create` / `profile_clone` / `profile_rename` / `profile_switch` / `profile_reset` / `profile_delete`; IDs are issued automatically). Data-changing branch and profile actions need `confirm: true` (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -1107,7 +1113,7 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 </details>
 
 <details>
-<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>profile</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1147,6 +1153,16 @@ npx agent-context-memory cloud branch reset            # remove only this projec
 npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
 npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 
+# (any provider) Common profiles: list, create, clone, rename, switch, reset, delete
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="Experiment"
+npx agent-context-memory cloud profile clone default --name="Backup copy"
+npx agent-context-memory cloud profile rename K7M29A --name="Client A"
+npx agent-context-memory cloud profile switch K7M29A --yes   # back up, then replace local memory
+npx agent-context-memory cloud profile switch                # interactive: pick from the list
+npx agent-context-memory cloud profile reset K7M29A --yes    # empty that profile's remote data
+npx agent-context-memory cloud profile delete K7M29A --yes
+
 # Disconnect current project or clear saved ~/.acm/credentials.json tokens
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
@@ -1173,6 +1189,8 @@ npx agent-context-memory cloud logout --provider=google-drive --revoke   # also 
 | `--direction=<push\|pull>` | `diff` | Comparison direction that sets the recommended side (default: `push`) |
 | `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | Source branch to copy / start empty / switch after creating / issue and create a new profile, then switch |
 | `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | Show every branch (list) or reset the whole branch (reset) / skip the confirmation prompt (required when non-interactive) |
+| `--name=<display name>`, `--from=<profile id>` | `profile create`, `profile clone`, `profile rename` | Display name (1-100 chars) / copy another profile when creating |
+| `-y`/`--yes`, `--skip-custom-config` | `profile switch`, `profile reset`, `profile delete` | Skip the confirmation prompt (required when non-interactive) / do not apply the profile's custom config files on switch |
 | `--dry-run`, `--non-interactive`, `--json` | All | Preview actions / skip prompts / machine-readable JSON output |
 
 </details>

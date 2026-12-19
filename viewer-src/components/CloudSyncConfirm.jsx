@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'preact/hooks';
 
-export function CloudSyncConfirm({ copy, preview, busy, onPrefer, onCancel, onConfirm }) {
+export function CloudSyncConfirm({ copy, preview, busy, profile, onPrefer, onCancel, onConfirm }) {
   const dialog = useRef(null);
   useEffect(() => {
     const el = dialog.current;
@@ -32,7 +32,7 @@ export function CloudSyncConfirm({ copy, preview, busy, onPrefer, onCancel, onCo
       <div class="modal-card">
         <div class="modal-head"><h3 id="cloud-confirm-title">{action} · {copy.cloudPreview}</h3></div>
         <div class="modal-body">
-          <strong>{result.provider} · {result.projectId}</strong>
+          <strong>{result.provider} · {result.projectId}{profile ? ' · ' + profile.displayName : ''}</strong>
           {summary && !summary.hasDifferences && <span>{copy.cloudSame}</span>}
           <dl class="cloud-facts">
             {rows.filter(([, n]) => n != null).map(([label, n]) =>

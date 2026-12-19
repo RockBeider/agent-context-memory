@@ -1226,6 +1226,8 @@ Subcommands:
   unlink              Disconnect online sync from the current project
   logout              Remove locally saved online credentials (~/.acm/credentials.json, --provider=<name> for one)
   branch <action>     (github-vault) Manage vault branches as profiles: list | create | switch | reset | delete
+  profile <action>    (all providers) Manage this project's cloud profiles: list | create | clone | rename |
+                      switch | reset | delete
 
 Setup Options:
   --provider=<name>         Provider: github-vault, google-drive, or local-folder
@@ -1285,6 +1287,25 @@ Branch (github-vault profile) Usage:
       --all                               Force-reset the whole branch to an empty initial commit
                                           (removes every project and the branch history)
   acm cloud branch delete [name]          Delete a branch (not the current or the repository default branch)
+  -y, --yes                               Skip the confirmation prompt (required with --non-interactive / --json)
+  --dry-run                               Preview without remote/local writes
+
+Profile Usage (github-vault, google-drive, local-folder):
+  Profiles keep separate copies of this project's memory on the same provider. IDs are issued
+  automatically (6-char code); "default" is the original slot. push / pull always use the current profile.
+  acm cloud profile [list]                List this project's profiles (id, name, rev, current/default)
+  acm cloud profile create [--name=<n>]   Create an empty profile
+      --from=<id>                         Copy another profile instead (same as clone)
+  acm cloud profile clone <id> [--name=]  Create a profile from a copy of <id>
+  acm cloud profile rename <id> --name=<n>  Change the display name (not for default)
+  acm cloud profile switch [id]           Back up, then REPLACE local memory with the profile's data
+                                          (kept when the profile is empty). Unlike merge pull, nothing is
+                                          merged: local changes not pushed to the current profile stay
+                                          only in the backup.
+      --skip-custom-config                Do not apply the profile's custom config files
+  acm cloud profile reset [id]            Empty the profile's remote data (default: current profile;
+                                          local memory is not changed)
+  acm cloud profile delete [id]           Delete a profile (not the default or current profile)
   -y, --yes                               Skip the confirmation prompt (required with --non-interactive / --json)
   --dry-run                               Preview without remote/local writes
 `,
@@ -1361,7 +1382,7 @@ Branch (github-vault profile) Usage:
     gdriveClientMissing:
       '[Error] Google OAuth client ID is not configured. Set ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET or pass --client-id / --client-secret.',
     gdriveAuthTimeout: '[Error] Google authorization timed out (5 minutes). Re-run setup and complete sign-in in the browser.',
-    branchUnsupported: '[Error] Branch profiles are available only for github-vault (current provider: {{provider}}).',
+    branchUnsupported: '[Error] Branch profiles are available only for github-vault (current provider: {{provider}}). Use `acm cloud profile` to manage profiles on any provider.',
     branchNameRequired: '[Error] Specify the target branch. Check names with `acm cloud branch list`, or run without a name in an interactive terminal to pick from the list.',
     branchNameAutoOnly: '[Error] Profile branch names are issued automatically and cannot be specified: "{{branch}}". Run `acm cloud branch create` (or `switch --create`) without a name.',
     branchNameIssueFailed: '[Error] Could not issue a new profile name for project "{{projectId}}" (repeated name collisions). Try again shortly.',
@@ -1401,6 +1422,38 @@ Branch (github-vault profile) Usage:
     branchConfirmRequired: '[Error] This branch operation changes data. Re-run with --yes (-y) to confirm, or --dry-run to preview.',
     branchCancelled: '[Cloud] Branch operation cancelled.',
     branchUnknownAction: '[Error] Unknown branch action: "{{action}}". Use list, create, switch, reset, or delete.',
+    profileListHeader: '[Cloud] {{provider}} profiles for project {{projectId}} ({{count}}):',
+    profileCreated: '[Cloud] Created empty profile {{id}} ("{{name}}").',
+    profileCloned: '[Cloud] Created profile {{id}} ("{{name}}") as a copy of {{from}}.',
+    profileSwitchHint: '  Switch with `acm cloud profile switch {{id}}`.',
+    profileRenamed: '[Cloud] Renamed profile {{id}} to "{{name}}".',
+    profileSwitchDryRun: '[Dry-Run] Would switch to profile {{id}} (backup first, then replace local memory with its data).',
+    profileAlreadyCurrent: '[Cloud] Profile {{id}} is already current.',
+    profileSwitchedReplaced: '[Cloud] Switched to profile {{id}}. Local memory was replaced with its data (backup={{backup}}).',
+    profileSwitchedKept: '[Cloud] Switched to profile {{id}}. It has no data yet, so local memory was kept (backup={{backup}}). Run `acm cloud push` to upload.',
+    profileReset: '[Cloud] Emptied the remote data of profile {{id}}. Local memory was not changed.',
+    profileDeleted: '[Cloud] Deleted profile {{id}}.',
+    profileConfirmSwitch: 'Switch to profile "{{id}}"? A backup is created, then local memory is REPLACED with that profile\'s data. Unlike merge pull nothing is merged: local changes you have not pushed to the current profile stay only in the backup.',
+    profileConfirmReset: 'Empty the remote data of profile "{{id}}"? Its revisions are removed. Local memory is not changed.',
+    profileConfirmDelete: 'Delete profile "{{id}}" and its remote data?',
+    profileConfirmRequired: '[Error] This profile operation changes data. Re-run with --yes (-y) to confirm, or --dry-run to preview.',
+    profileCancelled: '[Cloud] Profile operation cancelled.',
+    profileIdRequired: '[Error] Specify a profile ID. Check IDs with `acm cloud profile list`, or run without an ID in an interactive terminal to pick one.',
+    profileNameRequired: '[Error] Specify the new display name with --name=<name>.',
+    profilePickPrompt: 'Pick a profile',
+    profilePickNone: '[Cloud] There is no profile to pick.',
+    profileUnknownAction: '[Error] Unknown profile action: "{{action}}". Use list, create, clone, rename, switch, reset, or delete.',
+    profileErrNotFound: '[Error] This project has no such profile. Check IDs with `acm cloud profile list`.',
+    profileErrProtected: '[Error] The default and current profiles cannot be deleted, and the default profile cannot be renamed.',
+    profileErrAutoId: '[Error] Profile IDs are issued automatically. Use --name=<name> for a display name.',
+    profileErrInvalidId: '[Error] Invalid profile ID.',
+    profileErrInvalidName: '[Error] Use a display name of 1-100 characters without control characters.',
+    profileErrIdFailed: '[Error] Could not issue a new profile ID. Try again.',
+    profileErrStale: '[Error] The profiles changed in the meantime. Refresh the list and try again.',
+    profileErrSharedBranch: '[Error] This branch holds other data, so it cannot be deleted. Reset it instead.',
+    profileErrReadFailed: '[Error] Could not read the profile list from the remote.',
+    profileErrBackupFailed: '[Error] Could not create the backup before switching. Nothing was changed.',
+    profileErrRecoveryFailed: '[Error] Switching failed and local files could not be restored. Restore from the backup: {{backup}}',
     invalidDirection: '[Error] Invalid diff direction: "{{direction}}". Use push or pull.',
     diffHeader: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}}, updated {{remoteUpdatedAt}}, machine {{remoteMachine}})',
     diffHeaderShort: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}})',

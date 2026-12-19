@@ -11,6 +11,8 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 - 브라우저, VS Code 사이드바·에디터 탭, MCP App의 Cloud Sync 화면에서 연결 상태와 원격 프로젝트를 확인할 수 있습니다. Push 또는 병합 Pull 전에 변경 내용을 미리 보고 충돌 처리 방식을 선택한 뒤 실행합니다.
 
+- **모든 Provider 공통 클라우드 프로필(`acm cloud profile`)**: github-vault, google-drive, local-folder에서 이 프로젝트의 메모리를 프로필별로 따로 보관합니다. 프로필 조회, 생성(빈 프로필 또는 `--from` 복제), 복제, 이름 변경, 전환, 초기화, 삭제를 지원하며 ID는 자동 발급되고 `push`/`pull`은 항상 현재 프로필을 대상으로 합니다. 전환은 로컬 파일을 백업한 뒤 로컬 메모리를 대상 프로필로 교체합니다. 병합 Pull과 달리 합치지 않으므로 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다. 전환·초기화·삭제는 확인을 거치며 비대화형에서는 `--yes`가 필요합니다. MCP `acm_cloud_sync`에 `profile_*` 액션을 추가했습니다(전환·초기화·삭제는 `confirm: true` 필요). 모든 뷰어의 Cloud Sync 화면에 현재 프로젝트의 프로필 카드를 다른 원격 프로젝트와 구분해 추가했으며, 확인한 뒤 프로필 상태가 바뀌었으면 적용하지 않습니다. github-vault에서는 기존 `acm cloud branch`와 상태를 공유하며 branch 명령은 그대로 동작합니다.
+
 - **`acm cloud logout --provider=google-drive --revoke`**: Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다. `--revoke` 없이 실행하면 지금처럼 이 PC의 토큰만 삭제하고, 접근 권한을 철회하는 방법을 안내합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, [myaccount.google.com/permissions](https://myaccount.google.com/permissions)를 안내하는 경고를 표시합니다. 다른 Provider에 `--revoke`를 쓰면 아무것도 삭제하지 않고 오류로 중단합니다.
 
 ### 변경

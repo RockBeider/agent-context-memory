@@ -27,7 +27,7 @@ const {
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
-const { viewerCloudAccount, viewerCloudStatus, listCloudProjects, cloudViewerPayload, viewerSyncOptions, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
+const { viewerCloudAccount, viewerCloudStatus, viewerCloudProfile, listCloudProjects, listCloudProfiles, cloudViewerPayload, viewerSyncOptions, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
 const DEFAULT_PORT = 43821;
@@ -224,8 +224,9 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         return;
       }
 
-      if (req.method === 'GET' && ['/api/cloud/status', '/api/cloud/projects'].includes(pathname)) {
-        const load = pathname.endsWith('/projects') ? listCloudProjects : viewerCloudStatus;
+      if (req.method === 'GET' && ['/api/cloud/status', '/api/cloud/projects', '/api/cloud/profiles'].includes(pathname)) {
+        const load = pathname.endsWith('/projects') ? listCloudProjects
+          : pathname.endsWith('/profiles') ? listCloudProfiles : viewerCloudStatus;
         const statusRes = await load(resolvedRoot, { lang: effLang });
         sendJson(res, 200, cloudViewerPayload(statusRes));
         return;
@@ -311,7 +312,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           pathname === '/api/compact' ||
           ['/api/cloud/setup', '/api/cloud/logout', '/api/cloud/auth_status'].includes(pathname) ||
           pathname === '/api/cloud/push' ||
-          pathname === '/api/cloud/pull')
+          pathname === '/api/cloud/pull' ||
+          pathname === '/api/cloud/profile')
       ) {
         if (readOnly) {
           sendJson(res, 403, { ok: false, error: tr('viewer.readOnlyBlocked') });
@@ -365,6 +367,10 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           const action = pathname.slice('/api/cloud/'.length);
           const result = await viewerCloudAccount(resolvedRoot, action, body, { lang: effLang, allowToken: true });
           sendJson(res, 200, result);
+          return;
+        }
+        if (pathname === '/api/cloud/profile') {
+          sendJson(res, 200, await viewerCloudProfile(resolvedRoot, body, { lang: effLang }));
           return;
         }
         if (pathname === '/api/cloud/push') {

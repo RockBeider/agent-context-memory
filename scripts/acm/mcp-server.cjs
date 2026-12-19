@@ -74,6 +74,14 @@ const {
   switchCloudBranch,
   resetCloudBranch,
   deleteCloudBranch,
+  listCloudProfiles,
+  createCloudProfile,
+  cloneCloudProfile,
+  renameCloudProfile,
+  switchCloudProfile,
+  resetCloudProfile,
+  deleteCloudProfile,
+  viewerCloudProfile,
 } = require('./cloud/cloud-sync.cjs');
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -574,7 +582,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_profiles, cloud_profile, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -595,6 +603,8 @@ const TOOLS = [
             'open_workspace',
             'cloud_status',
             'cloud_projects',
+            'cloud_profiles',
+            'cloud_profile',
             'cloud_setup',
             'cloud_auth_status',
             'cloud_logout',
@@ -637,7 +647,7 @@ const TOOLS = [
         },
         payload: {
           type: 'object',
-          description: 'Payload object for task_upsert or compact actions.',
+          description: 'Payload object for task_upsert, compact, and cloud write actions.',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -653,7 +663,7 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records by latest edit, config/files push=local, pull=remote). github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records by latest edit, config/files push=local, pull=remote). github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. Every provider supports profiles of this project (profile_list, profile_create, profile_clone, profile_rename, profile_switch, profile_reset, profile_delete): profile IDs are issued automatically (6-char code, "default" is the original slot; never pass profileId to profile_create), push/pull always target the current profile, and profile_switch backs up then REPLACES local memory with the target profile (unlike merge pull, nothing is merged, so unpushed local changes stay only in the backup); profile_switch/profile_reset/profile_delete require confirm: true (or dryRun) after explicit user approval. github-vault profiles share state with branch_* actions. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -670,8 +680,15 @@ const TOOLS = [
             'branch_switch',
             'branch_reset',
             'branch_delete',
+            'profile_list',
+            'profile_create',
+            'profile_clone',
+            'profile_rename',
+            'profile_switch',
+            'profile_reset',
+            'profile_delete',
           ],
-          description: 'Cloud sync operation (default: status). branch_* actions are github-vault only.',
+          description: 'Cloud sync operation (default: status). branch_* actions are github-vault only; profile_* actions work on every provider.',
         },
         direction: {
           type: 'string',
@@ -716,6 +733,19 @@ const TOOLS = [
           type: 'boolean',
           description: 'branch_create: switch to the new branch right after creating it (requires confirm).',
         },
+        profileId: {
+          type: 'string',
+          description:
+            'Target profile ID from profile_list for profile_clone (source), profile_rename, profile_switch, profile_delete (required) and profile_reset (default: current profile). Must be omitted for profile_create.',
+        },
+        displayName: {
+          type: 'string',
+          description: 'profile_create / profile_clone / profile_rename: display name (1-100 chars, no control characters).',
+        },
+        fromProfile: {
+          type: 'string',
+          description: 'profile_create: copy from this profile ID instead of starting empty (same as profile_clone).',
+        },
         resetAll: {
           type: 'boolean',
           description:
@@ -724,7 +754,7 @@ const TOOLS = [
         confirm: {
           type: 'boolean',
           description:
-            'Required true for branch_switch, branch_reset, branch_delete, and branch_create with switchAfterCreate (unless dryRun). Set only after explicit user approval.',
+            'Required true for branch_switch, branch_reset, branch_delete, branch_create with switchAfterCreate, profile_switch, profile_reset, and profile_delete (unless dryRun). Set only after explicit user approval.',
         },
         noBackup: {
           type: 'boolean',
@@ -807,6 +837,39 @@ function runCloudBranchTool(action, args, rootDir, lang) {
     return resetCloudBranch(rootDir, { ...base, branch: args.branch, all: Boolean(args.resetAll) });
   }
   return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+}
+
+/**
+ * acm_cloud_sync profile_* 액션 처리. 전환·초기화·삭제는 confirm: true(또는 dryRun)를 요구한다.
+ */
+async function runCloudProfileTool(action, args, rootDir, lang) {
+  const dryRun = Boolean(args.dryRun);
+  if (['profile_switch', 'profile_reset', 'profile_delete'].includes(action) && !dryRun && args.confirm !== true) {
+    const err = new Error(
+      `acm_cloud_sync ${action} changes remote or local data. Ask the user for explicit approval, then retry with confirm: true (or use dryRun: true to preview).`
+    );
+    err.code = 'CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  const base = { lang, dryRun };
+  const profileId = args.profileId;
+  if (action === 'profile_list') return listCloudProfiles(rootDir, { lang });
+  if (action === 'profile_create') {
+    if (profileId !== undefined) {
+      throw Object.assign(new Error('profile_create issues the profile ID automatically; omit profileId.'), { code: 'PROFILE_AUTO_ID' });
+    }
+    return args.fromProfile !== undefined
+      ? cloneCloudProfile(rootDir, { ...base, from: args.fromProfile, displayName: args.displayName })
+      : createCloudProfile(rootDir, { ...base, displayName: args.displayName });
+  }
+  if (action === 'profile_clone') return cloneCloudProfile(rootDir, { ...base, from: profileId, displayName: args.displayName });
+  if (action === 'profile_rename') return renameCloudProfile(rootDir, { ...base, profileId, displayName: args.displayName });
+  if (action === 'profile_switch') return switchCloudProfile(rootDir, { ...base, profileId });
+  if (action === 'profile_reset') {
+    const id = profileId === undefined ? (await listCloudProfiles(rootDir, { lang })).currentId : profileId;
+    return resetCloudProfile(rootDir, { ...base, profileId: id });
+  }
+  return deleteCloudProfile(rootDir, { ...base, profileId });
 }
 
 function pickDefined(obj, keys) {
@@ -1160,12 +1223,22 @@ function executeToolCall(name, rawArgs, ctx) {
       'branch_switch',
       'branch_reset',
       'branch_delete',
+      'profile_list',
+      'profile_create',
+      'profile_clone',
+      'profile_rename',
+      'profile_switch',
+      'profile_reset',
+      'profile_delete',
     ];
     if (!CLOUD_ACTIONS.includes(String(action))) {
       throw new Error(`Invalid cloud action: "${action}". Expected ${CLOUD_ACTIONS.join(', ')}.`);
     }
     if (String(action).startsWith('branch_')) {
       return runCloudBranchTool(action, args, effectiveRootDir, effectiveLang);
+    }
+    if (String(action).startsWith('profile_')) {
+      return runCloudProfileTool(action, args, effectiveRootDir, effectiveLang);
     }
     if (action === 'status') {
       return getCloudStatus(effectiveRootDir, { lang: effectiveLang });
@@ -1286,8 +1359,9 @@ function executeToolCall(name, rawArgs, ctx) {
         ? effectiveLang
         : resolveLanguage(viewerReadRoot, ctx.explicitLang || null);
 
-    if (action === 'cloud_status' || action === 'cloud_projects') {
-      const load = action === 'cloud_status' ? viewerCloudStatus : listCloudProjects;
+    if (action === 'cloud_status' || action === 'cloud_projects' || action === 'cloud_profiles') {
+      const load = action === 'cloud_status' ? viewerCloudStatus
+        : action === 'cloud_profiles' ? listCloudProfiles : listCloudProjects;
       return load(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
         const data = cloudViewerPayload(res);
         return {
@@ -1304,6 +1378,15 @@ function executeToolCall(name, rawArgs, ctx) {
         throw new Error(effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir }));
       }
       return viewerCloudAccount(effectiveRootDir, action.slice(6), payload, { lang: effectiveLang })
+        .then(data => ({ __mcpStructured: true, text: JSON.stringify(data), structuredContent: data }));
+    }
+
+    if (action === 'cloud_profile') {
+      if (payload.readOnly === true) throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir }));
+      }
+      return viewerCloudProfile(effectiveRootDir, payload, { lang: effectiveLang })
         .then(data => ({ __mcpStructured: true, text: JSON.stringify(data), structuredContent: data }));
     }
 
