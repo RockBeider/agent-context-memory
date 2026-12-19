@@ -673,6 +673,10 @@ async function runTests() {
             assert.match(body, /네이티브|native planning/);
             assert.match(body, /Markdown 대화|structured Markdown in chat/);
             assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
+            assert.match(body, /파일·함수별 변경 순서.*기대 결과|file\/function changes in order.*expected results/);
+            const brief = composeGovernanceRule(profile, { legacyBriefPlan: true });
+            assert.ok(brief !== body && validBodies.has(brief), tag);
+            assert.ok(Buffer.byteLength(body) <= Buffer.byteLength(brief), tag);
             const previous = composeGovernanceRule(profile, { legacyReporting: true });
             assert.ok(previous.includes('walkthrough.md') && validBodies.has(previous), `previous execution gate must stay valid: ${tag}`);
             assert.ok(

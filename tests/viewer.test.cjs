@@ -853,6 +853,7 @@ async function runTests() {
     assert.ok(enInProgPrompt.includes('Resume in-progress ACM task TSK-RUN222'));
     assert.ok(enInProgPrompt.includes('keep its status as in_progress'));
     for (const prompt of [koTodoPrompt, koPausedPrompt, koInProgPrompt, enTodoPrompt, enPausedPrompt, enInProgPrompt]) {
+      assert.match(prompt, /파일별 변경 순서.*기대 결과|ordered file changes.*expected results/);
       assert.match(prompt, /네이티브|native tools/);
       assert.match(prompt, /구조화된 Markdown|structured Markdown/);
       assert.match(prompt, /아직 승인되지 않았다면|unless already approved/);

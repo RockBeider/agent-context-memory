@@ -587,8 +587,8 @@ export function buildTaskRunPrompt(task, lang = 'en') {
       isInProgress
         ? '먼저 태스크 상세와 현재 진행 내역을 확인하고 in_progress 상태를 유지하며 구현·검증을 이어가줘.'
         : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘.',
-      'Tier 2 작업(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)의 계획이 아직 승인되지 않았다면 코드 수정 전에 구현 계획을 제시하고 승인을 받아줘.',
-      '계획과 결과는 에이전트의 네이티브 기능이나 아티팩트로 보여주고, 사용할 수 없으면 대화에서 구조화된 Markdown으로 보고해줘. 사용자 요청이나 명시적 프로젝트 규칙이 있을 때만 저장소에 보고용 파일을 만들어줘.'
+      'Tier 2 작업(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)의 계획이 아직 승인되지 않았다면 코드 수정 전에 구현 계획(문제, 파일별 변경 순서, 검증·기대 결과)을 승인받아줘.',
+      '계획·결과는 네이티브 기능 우선, 부족하면 구조화된 Markdown 대화로 보완해줘. 저장소에 계획·보고 파일은 사용자 요청이나 명시적 프로젝트 규칙이 있을 때만 만들어줘.'
     );
     return lines.join('\n');
   }
@@ -609,8 +609,8 @@ export function buildTaskRunPrompt(task, lang = 'en') {
     isInProgress
       ? 'Inspect the task details and current state first and keep its status as in_progress while continuing implementation and verification.'
       : 'Inspect the task details first and transition its status to in_progress when starting.',
-    'For Tier 2 work (e.g. new features, shared interface changes, or structural changes across four or more files), present an implementation plan and obtain approval before editing code unless already approved.',
-    'Prefer native tools or artifacts for plans and results. If unavailable, use structured Markdown in chat. Create plan or report files in the repository only on user request or when explicitly required by project rules.'
+    'For Tier 2 (new features, shared interface changes, structural changes to 4+ files, etc.), get plan approval (issue, ordered file changes, tests and expected results) before edits unless already approved.',
+    'Prefer native tools or artifacts for plans and results. Fill gaps with structured Markdown in chat. Save plans or reports in the repo only on user request or explicit project rule.'
   );
   return lines.join('\n');
 }
