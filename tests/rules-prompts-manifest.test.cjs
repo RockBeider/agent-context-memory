@@ -670,6 +670,11 @@ async function runTests() {
             assert.ok(Buffer.byteLength(body, 'utf-8') <= 3800, `marker block exceeds 3800 bytes: ${tag}`);
             assert.ok(!body.includes(govEndMarker), `marker block must not embed the end marker: ${tag}`);
             assert.ok(validBodies.has(body), `current marker block must be valid: ${tag}`);
+            assert.match(body, /네이티브|native planning/);
+            assert.match(body, /Markdown 대화|structured Markdown in chat/);
+            assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
+            const previous = composeGovernanceRule(profile, { legacyReporting: true });
+            assert.ok(previous.includes('walkthrough.md') && validBodies.has(previous), `previous execution gate must stay valid: ${tag}`);
             assert.ok(
               validBodies.has(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true })),
               `pre-knowledge-rule compact block must stay valid: ${tag}`

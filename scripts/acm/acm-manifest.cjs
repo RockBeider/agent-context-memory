@@ -357,6 +357,7 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
   // en: lower body after the marker block
+  '287b01e521d13879119221e53435246bfb9a04653f5f88b84d511d833e0013f8', // 4538cf2 (before native reporting)
   'f977e384102c5c7ad2267b1b303d122cd8511164a3693c2e4d9c801a72186da1', // 2026-12-18 (30d801b)
   '94cb6bd4ad7adf0608cb138ddf9c64684018bef99d75fc3b8337074f88ff9e92', // 2026-12-15 (bd0108b)
   'ac2dd76beecf09bb5a2a7abe04dc59fb5bcca8ddb03cd9742b20bada15eae431', // 2026-12-11 (716bdef)
@@ -372,6 +373,7 @@ const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
   'b055a4d84d9316809649e4a324cffc033415f8877893a38d190790b2762ce97e', // 2026-11-26 (d4b7f29)
   'f05c2c7aeb0ab1610bc95fa2437f163ecb059e100cad72b5d2ad6a918141fb4f', // 2026-11-25 (d66abe0)
   // ko: lower body after the marker block
+  '52da3be8ab6626e832d347e34c2ce592873dea599526b8f875f8b135dc0c977f', // 4538cf2 (before native reporting)
   '0371c55bc99fecd3239f7ba407d19accbc440f6f13a09fdf8d4242fdaf041494', // 2026-12-18 (30d801b)
   '57a9d08de4751708af890dfd7c508dc175ef36da0977e3c1dd2625428013c580', // 2026-12-15 (bd0108b)
   '15a110ef87ef339677e0c172beeabf29d746232727c0dfb54db305091bcb6a34', // 2026-12-11 (716bdef)

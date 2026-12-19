@@ -390,7 +390,9 @@ function buildCompactEnglishLines(profile, options = {}) {
     '# Context Memory & Execution Guardrails (STRICT)',
     '1. [IDs] Issue every `TSK-`/`P-`/`LOG-` ID via `acm` CLI or MCP tools; never invent IDs or treat format samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) as real records.',
     '2. [Task Lifecycle & Ready Gate] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. Finishing implementation or verification does NOT authorize `ready`: report results with draft 3 elements, keep the task `in_progress`, and ask the user every time; switch to `ready` ONLY after explicit confirmation (an explicit commit instruction counts). Every commit needs `ready` with `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed paths). Delete only `todo`/`paused`/`done` tasks after user re-confirmation that only the ACM record is removed (code and commits are NOT reverted). `/task`, `/태스크` skip exploration/plans only for task-record edits.',
-    '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.',
+    !withKnowledge || options?.legacyReporting
+      ? '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.'
+      : '3. [Execution Gate] Run each `TSK` under its initial plan approval. Prefer native planning and reporting tools or artifacts. Otherwise use structured Markdown in chat. Create plan or report files in the repo only if requested by the user or required by explicit project rules. For multiple `TSK`s, create a parent, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -448,7 +450,9 @@ function buildCompactKoreanLines(profile, options = {}) {
     '# Context Memory & Execution Guardrails (STRICT)',
     '1. [ID 발급] 모든 `TSK-`/`P-`/`LOG-` ID는 `acm` CLI 또는 MCP 도구로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.',
     '2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.',
-    '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.',
+    !withKnowledge || options?.legacyReporting
+      ? '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.'
+      : '3. [실행 게이트] `TSK`별 계획 승인 1회로 일괄 수행. 계획·결과는 네이티브 기능 우선, 불가 시 구조화된 Markdown 대화로 보고. 저장소 내 보고 파일은 사용자 요청·명시적 프로젝트 규칙에 한한다. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인 필수. 프로젝트 규칙은 `# Project Execution Rules` 하위에만 둔다.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -540,6 +544,7 @@ function getAllValidGovernanceBodies() {
             const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
             // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
             bodies.add(composeGovernanceRule(profile));
+            bodies.add(composeGovernanceRule(profile, { legacyReporting: true }));
             bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
             // Pre-v0.9 long marker block and its historical wording variants.
             for (const legacyIdeRuleRef of [false, true]) {

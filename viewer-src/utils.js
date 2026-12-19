@@ -585,8 +585,10 @@ export function buildTaskRunPrompt(task, lang = 'en') {
     lines.push(
       '',
       isInProgress
-        ? '먼저 태스크 상세와 현재 진행 내역을 확인한 뒤 in_progress 상태를 유지하며 이어서 구현·검증을 완료해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하고 아직 계획 승인이 없다면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
-        : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
+        ? '먼저 태스크 상세와 현재 진행 내역을 확인하고 in_progress 상태를 유지하며 구현·검증을 이어가줘.'
+        : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘.',
+      'Tier 2 작업(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)의 계획이 아직 승인되지 않았다면 코드 수정 전에 구현 계획을 제시하고 승인을 받아줘.',
+      '계획과 결과는 에이전트의 네이티브 기능이나 아티팩트로 보여주고, 사용할 수 없으면 대화에서 구조화된 Markdown으로 보고해줘. 사용자 요청이나 명시적 프로젝트 규칙이 있을 때만 저장소에 보고용 파일을 만들어줘.'
     );
     return lines.join('\n');
   }
@@ -605,8 +607,10 @@ export function buildTaskRunPrompt(task, lang = 'en') {
   lines.push(
     '',
     isInProgress
-      ? 'Inspect the task details and current state first, keep its status as in_progress while continuing implementation and verification, and present an implementation plan before editing code if the work involves unapproved new features, shared interface changes, or multi-file structural refactoring.'
-      : 'Inspect the task details first, transition its status to in_progress when starting, and present an implementation plan before editing code if the work involves new features, shared interface changes, or multi-file structural refactoring.'
+      ? 'Inspect the task details and current state first and keep its status as in_progress while continuing implementation and verification.'
+      : 'Inspect the task details first and transition its status to in_progress when starting.',
+    'For Tier 2 work (e.g. new features, shared interface changes, or structural changes across four or more files), present an implementation plan and obtain approval before editing code unless already approved.',
+    'Prefer native tools or artifacts for plans and results. If unavailable, use structured Markdown in chat. Create plan or report files in the repository only on user request or when explicitly required by project rules.'
   );
   return lines.join('\n');
 }
