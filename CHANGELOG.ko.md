@@ -9,6 +9,8 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ### 추가
 
+- 브라우저, VS Code 사이드바·에디터 탭, MCP App의 Cloud Sync 화면에서 연결 상태와 원격 프로젝트를 확인할 수 있습니다. Push 또는 병합 Pull 전에 변경 내용을 미리 보고 충돌 처리 방식을 선택한 뒤 실행합니다.
+
 - **`acm cloud logout --provider=google-drive --revoke`**: Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다. `--revoke` 없이 실행하면 지금처럼 이 PC의 토큰만 삭제하고, 접근 권한을 철회하는 방법을 안내합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, [myaccount.google.com/permissions](https://myaccount.google.com/permissions)를 안내하는 경고를 표시합니다. 다른 Provider에 `--revoke`를 쓰면 아무것도 삭제하지 않고 오류로 중단합니다.
 
 ### 변경

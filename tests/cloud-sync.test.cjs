@@ -870,6 +870,18 @@ async function runGoogleDriveScenarios(tempRoots) {
     assert.strictEqual(gStatus.syncState, 'in-sync');
     assert.strictEqual(gStatus.account, 'owner@example.com');
     // 뷰어 전달용 sanitize: google-drive 상태의 provider/account는 유지하고 자격 증명 키는 제거한다.
+    const { cloudViewerPayload } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const safe = cloudViewerPayload({
+      refresh_token: 'secret', remoteManifest: { config: 'secret' },
+      diff: {
+        summary: { recordConflicts: 24 },
+        records: { conflicts: Array(24).fill({ title: 'visible', fields: ['secret'] }) },
+        files: { changed: [{ hunk: 'secret' }] }, config: ['secret'],
+      },
+    });
+    assert.strictEqual(safe.diff.conflicts.length, 20);
+    assert.strictEqual(safe.diff.conflicts[0].title, 'visible');
+    assert.ok(!JSON.stringify(safe).includes('secret'));
     const gViewerStatus = sanitizeCloudViewerResult({
       ...gStatus,
       refreshToken: 'rt-leak',

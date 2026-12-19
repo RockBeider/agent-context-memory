@@ -61,6 +61,9 @@ const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
   getCloudStatus,
   listCloudProjects,
+  sanitizeCloudViewerResult,
+  cloudViewerPayload,
+  viewerSyncOptions,
   pushCloudSync,
   pullCloudSync,
   diffCloudSync,
@@ -569,7 +572,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -589,6 +592,7 @@ const TOOLS = [
             'workspaces',
             'open_workspace',
             'cloud_status',
+            'cloud_projects',
             'cloud_push',
             'cloud_pull',
           ],
@@ -1029,30 +1033,6 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
   );
 }
 
-// 뷰어로 전달되는 Cloud 결과에서 제외할 자격 증명 키(소문자, 구분자 제거 기준).
-// github-vault(token/PAT)와 google-drive(OAuth access/refresh token, Client Secret)를 모두 포함한다.
-const CLOUD_VIEWER_SECRET_KEYS = new Set([
-  'token',
-  'authorization',
-  'pat',
-  'accesstoken',
-  'refreshtoken',
-  'idtoken',
-  'clientsecret',
-  'codeverifier',
-]);
-
-function sanitizeCloudViewerResult(res) {
-  if (!res || typeof res !== 'object') return res;
-  const out = Array.isArray(res) ? [] : {};
-  for (const [k, v] of Object.entries(res)) {
-    const normalized = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (CLOUD_VIEWER_SECRET_KEYS.has(normalized)) continue;
-    out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
-  }
-  return out;
-}
-
 function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
   if (rawRootDir === undefined || rawRootDir === null) {
     return defaultRootDir;
@@ -1301,9 +1281,10 @@ function executeToolCall(name, rawArgs, ctx) {
         ? effectiveLang
         : resolveLanguage(viewerReadRoot, ctx.explicitLang || null);
 
-    if (action === 'cloud_status') {
-      return getCloudStatus(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+    if (action === 'cloud_status' || action === 'cloud_projects') {
+      const load = action === 'cloud_status' ? getCloudStatus : listCloudProjects;
+      return load(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),
@@ -1322,7 +1303,7 @@ function executeToolCall(name, rawArgs, ctx) {
         );
       }
       return pushCloudSync(effectiveRootDir, {
-        dryRun: Boolean(payload.dryRun),
+        ...viewerSyncOptions(payload),
         force: Boolean(payload.force),
         includeCustomConfig:
           payload.includeCustomConfig !== undefined
@@ -1330,7 +1311,7 @@ function executeToolCall(name, rawArgs, ctx) {
             : undefined,
         lang: effectiveLang,
       }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),
@@ -1351,11 +1332,11 @@ function executeToolCall(name, rawArgs, ctx) {
       const strategy = payload.strategy === 'replace' ? 'replace' : 'merge';
       return pullCloudSync(effectiveRootDir, {
         strategy,
-        dryRun: Boolean(payload.dryRun),
+        ...viewerSyncOptions(payload),
         applyRootRules: false,
         lang: effectiveLang,
       }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),

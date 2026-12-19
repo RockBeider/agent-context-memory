@@ -9,6 +9,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Added
 
+- Cloud Sync in the browser, VS Code sidebar and editor, and MCP App shows connection status and remote projects. Preview Push or merge Pull, select a conflict policy, and confirm before syncing.
+
 - **`acm cloud logout --provider=google-drive --revoke`**: also revokes ACM's access in your Google account. Google revokes the whole grant, so every PC that uses the same Google account must run `acm cloud setup --provider=google-drive` again. Without `--revoke`, logout still removes only this machine's token and now tells you how to revoke access. If the revoke request fails (for example, while offline), the local token is still removed and a warning points to [myaccount.google.com/permissions](https://myaccount.google.com/permissions). `--revoke` with any other provider fails without removing anything.
 
 ### Changed

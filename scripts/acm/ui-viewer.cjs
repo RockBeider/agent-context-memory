@@ -13,6 +13,7 @@ const { URL } = require('url');
 const { spawn } = require('child_process');
 const {
   ALLOWED_VIEWER_TABS,
+  isAcmWorkspace,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -26,7 +27,7 @@ const {
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
-const { getCloudStatus, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
+const { getCloudStatus, listCloudProjects, cloudViewerPayload, viewerSyncOptions, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
 const DEFAULT_PORT = 43821;
@@ -77,17 +78,6 @@ function parseUiArgs(argv = []) {
   }
 
   return opts;
-}
-
-function sanitizeCloudPayload(res) {
-  if (!res || typeof res !== 'object') return res;
-  const out = Array.isArray(res) ? [] : {};
-  for (const [k, v] of Object.entries(res)) {
-    const lower = String(k).toLowerCase();
-    if (lower === 'token' || lower === 'authorization' || lower === 'pat') continue;
-    out[k] = v && typeof v === 'object' ? sanitizeCloudPayload(v) : v;
-  }
-  return out;
 }
 
 function sendJson(res, statusCode, payload) {
@@ -234,9 +224,10 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/cloud/status') {
-        const statusRes = await getCloudStatus(resolvedRoot, { lang: effLang });
-        sendJson(res, 200, sanitizeCloudPayload(statusRes));
+      if (req.method === 'GET' && ['/api/cloud/status', '/api/cloud/projects'].includes(pathname)) {
+        const load = pathname.endsWith('/projects') ? listCloudProjects : getCloudStatus;
+        const statusRes = await load(resolvedRoot, { lang: effLang });
+        sendJson(res, 200, cloudViewerPayload(statusRes));
         return;
       }
 
@@ -365,26 +356,30 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           sendJson(res, 200, out);
           return;
         }
+        if (pathname.startsWith('/api/cloud/') && !isAcmWorkspace(resolvedRoot)) {
+          sendJson(res, 403, { ok: false, error: tr('viewer.uninitializedWorkspaceBlocked', { rootDir: resolvedRoot }) });
+          return;
+        }
         if (pathname === '/api/cloud/push') {
           const out = await pushCloudSync(resolvedRoot, {
-            dryRun: Boolean(body.dryRun),
+            ...viewerSyncOptions(body),
             force: Boolean(body.force),
             includeCustomConfig:
               body.includeCustomConfig !== undefined ? Boolean(body.includeCustomConfig) : undefined,
             lang: effLang,
           });
-          sendJson(res, 200, sanitizeCloudPayload(out));
+          sendJson(res, 200, cloudViewerPayload(out));
           return;
         }
         if (pathname === '/api/cloud/pull') {
           const strategy = body.strategy === 'replace' ? 'replace' : 'merge';
           const out = await pullCloudSync(resolvedRoot, {
             strategy,
-            dryRun: Boolean(body.dryRun),
+            ...viewerSyncOptions(body),
             applyRootRules: false,
             lang: effLang,
           });
-          sendJson(res, 200, sanitizeCloudPayload(out));
+          sendJson(res, 200, cloudViewerPayload(out));
           return;
         }
         const out = runViewerCompact(resolvedRoot, body, { lang: effLang });

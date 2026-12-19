@@ -292,11 +292,16 @@ async function testMessageRouter(tmpBase) {
   assert.ok(isInside(ws, calls[calls.length - 1].args.rootDir), 'rootDir must default to workspace');
 
   const before = calls.length;
-  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact']) {
+  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact', 'cloud_push', 'cloud_pull']) {
     const res = await viewer({ action, payload: {} });
     assert.strictEqual(res.error && res.error.code, RPC_SERVER_ERROR, `${action} must be blocked when untrusted`);
   }
   assert.strictEqual(calls.length, before, 'Blocked writes must not reach the backend');
+  assert.ok((await viewer({ action: 'cloud_projects' })).result);
+  for (const action of ['cloud_push', 'cloud_pull']) {
+    assert.ok((await viewer({ action, payload: { dryRun: true } })).result);
+    assert.strictEqual((await viewer({ action, payload: { dryRun: 'true' } })).error.code, RPC_SERVER_ERROR);
+  }
   assert.ok((await viewer({ action: 'compact', payload: { dryRun: true } })).result, 'compact dryRun is read-only');
 
   assert.strictEqual((await viewer({ action: 'overview', rootDir: outside })).error.code, RPC_INVALID_PARAMS);
@@ -307,6 +312,9 @@ async function testMessageRouter(tmpBase) {
   assert.strictEqual(wsRes.result.structuredContent.activeRootDir, ws);
 
   trusted = true;
+  for (const action of ['cloud_push', 'cloud_pull']) {
+    assert.ok((await viewer({ action, payload: { dryRun: false } })).result);
+  }
   assert.ok((await viewer({ action: 'task_upsert', payload: { title: 'x' } })).result, 'Writes allowed when trusted');
 
   assert.deepStrictEqual((await rpc('acm/openFile', { relPath: '../x' })).result, { ok: false, reason: 'traversal' });

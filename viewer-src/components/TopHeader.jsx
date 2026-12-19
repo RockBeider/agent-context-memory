@@ -87,6 +87,7 @@ export function TopHeader({
   onClearQuery,
   onSwitchWorkspace,
   onOpenNewTask,
+  onOpenCloud,
   onOpenWorkspaceModal,
   onToggleMore,
   onCloseMore,
@@ -265,7 +266,10 @@ export function TopHeader({
     ide: copy.wsGroupIde || 'Open Folders',
     recent: copy.wsGroupRecent || 'Recent Projects',
   };
-  const cloudSoonLabel = copy.cloudComingSoonShort || 'Soon';
+  function openCloud() {
+    onCloseMore();
+    onOpenCloud();
+  }
   const syncTimeText = formatSyncTime(lastSyncedAt || (overview && overview.generatedAt));
   const isKo =
     copy.refresh === '새로고침' ||
@@ -437,10 +441,12 @@ export function TopHeader({
                   {globalText}
                 </span>
               </div>
-              <div class="popover-meta-row">
-                <span>{copy.cloudProvider || 'Cloud'}</span>
-                <span class="popover-meta-val">{cloudSoonLabel}</span>
-              </div>
+              {config.mode !== 'snapshot' && (
+                <button type="button" class="popover-meta-row cloud-meta" onClick={openCloud}>
+                  <span>{copy.cloudShort}</span>
+                  <span class="popover-meta-val">{overview?.online?.provider || copy.cloudUnset}</span>
+                </button>
+              )}
               <div class="popover-meta-row">
                 <span>{copy.retentionTitle || 'Retention'}</span>
                 <span class="popover-meta-val">{retentionText}</span>
@@ -460,14 +466,11 @@ export function TopHeader({
             {config.mode !== 'snapshot' && (
               <button
                 type="button"
-                class="menu-item menu-item-disabled"
-                disabled
-                aria-disabled="true"
-                title={copy.cloudComingSoon}
+                class="menu-item"
+                onClick={openCloud}
               >
                 <Cloud size={14} class="icon" />
                 <span class="menu-item-label">{copy.cloudSync || 'Cloud Sync'}</span>
-                <span class="soon-badge">{cloudSoonLabel}</span>
               </button>
             )}
 

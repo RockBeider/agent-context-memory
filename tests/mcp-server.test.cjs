@@ -1085,6 +1085,15 @@ async function runTests() {
     ).result.structuredContent;
     assert.strictEqual(cloudPushDry.ok, true);
     assert.strictEqual(cloudPushDry.dryRun, true);
+    assert.ok(cloudPushDry.previewId);
+    const cloudCall = (action, payload, id) => client.sendRequest('tools/call', {
+      name: 'acm_viewer_data', arguments: { action, payload, rootDir: repoB },
+    }, id).then((response) => response.result);
+    assert.strictEqual((await cloudCall('cloud_projects', {}, 621)).structuredContent.count, 0);
+    assert.ok((await cloudCall('cloud_push', { prefer: 'invalid', dryRun: true }, 622)).isError);
+    const confirmed = await cloudCall('cloud_push', { previewId: cloudPushDry.previewId }, 623);
+    assert.ok(confirmed.structuredContent?.ok, JSON.stringify(confirmed));
+    assert.strictEqual((await cloudCall('cloud_projects', {}, 624)).structuredContent.count, 1);
 
     const cloudPullDry = (
       await client.sendRequest(
@@ -1095,6 +1104,8 @@ async function runTests() {
     ).result.structuredContent;
     assert.strictEqual(cloudPullDry.ok, true);
     assert.strictEqual(cloudPullDry.dryRun, true);
+    assert.ok(cloudPullDry.diff.summary);
+    assert.deepStrictEqual(Object.keys(cloudPullDry.diff).sort(), ['conflicts', 'summary']);
 
     const cloudRoPush = await client.sendRequest(
       'tools/call',

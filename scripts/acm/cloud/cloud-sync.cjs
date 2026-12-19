@@ -684,10 +684,8 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
 
-  const { providerName, projectId, provider } = resolveProviderInstance(resolvedRoot, cfg, {
-    ...options,
-    lang,
-  });
+  const connection = resolveProviderInstance(resolvedRoot, cfg, { ...options, lang });
+  const { providerName, projectId, provider } = connection;
   const online = normalizeOnlineConfig(cfg.online);
   const includeCustomConfig =
     options.includeCustomConfig !== undefined
@@ -716,6 +714,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
 
       const mdState = store.providerName !== 'sqlite' ? loadMarkdownSyncState(resolvedRoot) : null;
       const localSnap = store.exportSnapshot({ includeDeleted: true });
+      const preview = checkViewerPreview(options, 'push', resolvedRoot, cfg, connection, remote, localSnap, includeCustomConfig);
       let outboundSnap = localSnap;
       let pulledCount = 0;
       let conflictsResolved = 0;
@@ -796,6 +795,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         return {
           ok: true,
           dryRun: true,
+          ...preview,
           provider: providerName,
           projectId,
           revision: nextRevision,
@@ -903,10 +903,8 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
     throw err;
   }
 
-  const { providerName, projectId, provider } = resolveProviderInstance(resolvedRoot, cfg, {
-    ...options,
-    lang,
-  });
+  const connection = resolveProviderInstance(resolvedRoot, cfg, { ...options, lang });
+  const { providerName, projectId, provider } = connection;
 
   const remote = await provider.readProject(projectId);
   if (!remote) {
@@ -943,6 +941,7 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
     let conflictsResolved = 0;
 
     const hasCustomZip = Boolean(remote.filesMap['custom-config.zip']) && options.skipCustomConfig !== true;
+    const preview = checkViewerPreview(options, 'pull', resolvedRoot, cfg, connection, remote, localSnap, hasCustomZip);
     const online = normalizeOnlineConfig(cfg.online);
     const { diff } = buildCloudDiff({
       resolvedRoot,
@@ -986,6 +985,7 @@ async function pullCloudSync(rootDir = process.cwd(), options = {}) {
       return {
         ok: true,
         dryRun: true,
+        ...preview,
         empty: false,
         provider: providerName,
         projectId,
@@ -1578,7 +1578,84 @@ async function deleteCloudBranch(rootDir = process.cwd(), options = {}) {
   };
 }
 
+// 뷰어로 전달되는 Cloud 결과에서 제외할 자격 증명 키(소문자, 구분자 제거 기준).
+// github-vault(token/PAT)와 google-drive(OAuth access/refresh token, Client Secret)를 모두 포함한다.
+const CLOUD_VIEWER_SECRET_KEYS = new Set([
+  'token',
+  'authorization',
+  'pat',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'clientsecret',
+  'codeverifier',
+]);
+
+function sanitizeCloudViewerResult(res) {
+  if (!res || typeof res !== 'object') return res;
+  const out = Array.isArray(res) ? [] : {};
+  for (const [k, v] of Object.entries(res)) {
+    const normalized = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (CLOUD_VIEWER_SECRET_KEYS.has(normalized)) continue;
+    out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
+  }
+  return out;
+}
+
+function viewerTarget({ folderPath, repo, branch, account }) {
+  return folderPath || (repo ? repo + '@' + (branch || 'main') : account || null);
+}
+
+// Only the viewer bridge receives summaries. CLI and acm_cloud_sync retain full diffs.
+function cloudViewerPayload(result) {
+  const { diff, customConfigReport, choices, remoteManifest, ref, rulesSync, online, ...data } = result;
+  if (data.configured) data.target = viewerTarget(data);
+  if (diff && diff.summary) {
+    data.diff = {
+      summary: diff.summary,
+      conflicts: diff.records.conflicts.slice(0, 20).map(({ kind, code, title, newer }) =>
+        ({ kind, code, title, newer })),
+    };
+  } else if (diff) data.diff = diff;
+  return sanitizeCloudViewerResult(data);
+}
+
+function viewerSyncOptions(body) {
+  const { prefer = 'newer', dryRun = false, previewId } = body;
+  if (!['newer', 'local', 'remote'].includes(prefer)) throw new Error('Invalid prefer');
+  if (typeof dryRun !== 'boolean') throw new Error('Invalid dryRun');
+  return { prefer, dryRun, previewId, viewer: true };
+}
+
+// Bind confirmation to the exact inputs read by the sync engine, before any local merge.
+function checkViewerPreview(options, direction, root, cfg, connection, remote, snapshot, custom) {
+  if (!options.viewer) return {};
+  const { projectId, provider, folderPath, account } = connection;
+  const target = viewerTarget({ folderPath, account, repo: provider.repo, branch: provider.branch });
+  const { exportedAt, ...records } = snapshot;
+  const hash = require('node:crypto').createHash('sha256');
+  hash.update(JSON.stringify([direction, root, cfg, projectId, target, remote?.manifest, records,
+    options.prefer, options.strategy, options.force, custom]));
+  if (custom) {
+    const entries = collectLocalCustomEntries(root, cfg, normalizeOnlineConfig(cfg.online).autoScrub !== false);
+    for (const [name, bytes] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
+      hash.update(JSON.stringify([name, bytes.length])).update(bytes);
+    }
+  }
+  const previewId = hash.digest('hex');
+  if (!options.dryRun && options.previewId !== undefined && options.previewId !== previewId) {
+    const err = new Error(options.lang === 'ko' ? '동기화 대상이나 데이터가 변경되었습니다. 다시 미리 보세요.' :
+      'Sync target or data changed. Preview again.');
+    err.statusCode = 409;
+    throw err;
+  }
+  return { previewId, target };
+}
+
 module.exports = {
+  sanitizeCloudViewerResult,
+  cloudViewerPayload,
+  viewerSyncOptions,
   diffCloudSync,
   listCloudBranches,
   createCloudBranch,

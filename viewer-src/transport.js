@@ -116,15 +116,16 @@ function unwrapToolResult(res) {
   return text ? JSON.parse(text) : {};
 }
 
-export async function apiGet(url) {
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+export async function apiGet(url, signal) {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-export async function apiPost(url, body, sessionToken) {
+export async function apiPost(url, body, sessionToken, signal) {
   const res = await fetch(url, {
+    signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -547,6 +548,20 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
   const features = getHostFeatures(config && config.mode);
   const hostBridge = features.bridge && mcpBridge ? mcpBridge : null;
 
+  async function cloud(action, payload) {
+    if (payload && isReadOnly()) throw new Error('Read-only mode');
+    const timeoutMs = payload ? 120000 : 30000;
+    if (config.mode === 'http') {
+      const url = '/api/cloud/' + action;
+      const signal = AbortSignal.timeout(timeoutMs);
+      return payload ? apiPost(url, payload, getSessionToken(), signal) : apiGet(url, signal);
+    }
+    if (!hostBridge) throw new Error('Cloud unavailable');
+    return hostBridge.callServerTool('acm_viewer_data', {
+      action: 'cloud_' + action, payload, rootDir: getRootDir() || undefined,
+    }, { timeoutMs });
+  }
+
   return {
     async loadOverview() {
       if (config.mode === 'snapshot') return config.snapshot ? config.snapshot.overview : null;
@@ -837,50 +852,9 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Workspace switching is only available in interactive MCP App mode');
     },
 
-    async loadCloudStatus() {
-      if (config.mode === 'snapshot') {
-        return { ok: true, configured: false, syncState: 'unconfigured' };
-      }
-      if (config.mode === 'http') {
-        return apiGet('/api/cloud/status');
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_status',
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      return { ok: true, configured: false, syncState: 'unconfigured' };
-    },
-
-    async runCloudPush(opts = {}) {
-      if (isReadOnly()) throw new Error('Read-only mode');
-      if (config.mode === 'http') {
-        return apiPost('/api/cloud/push', opts, getSessionToken());
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_push',
-          payload: opts,
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      throw new Error('Read-only mode');
-    },
-
-    async runCloudPull(opts = {}) {
-      if (isReadOnly()) throw new Error('Read-only mode');
-      if (config.mode === 'http') {
-        return apiPost('/api/cloud/pull', opts, getSessionToken());
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_pull',
-          payload: opts,
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      throw new Error('Read-only mode');
-    },
+    loadCloudStatus: () => cloud('status'),
+    loadCloudProjects: () => cloud('projects'),
+    runCloudPush: (opts = {}) => cloud('push', opts),
+    runCloudPull: (opts = {}) => cloud('pull', opts),
   };
 }

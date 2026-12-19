@@ -9,6 +9,7 @@ import { AlertTriangle, X } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
 import { RecordList } from './components/RecordList.jsx';
 import { DetailPane } from './components/DetailPane.jsx';
+import { CloudPanel } from './components/CloudPanel.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
@@ -255,6 +256,7 @@ export function App({ initialConfig }) {
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
   const [bannerHovered, setBannerHovered] = useState(false);
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
+  const [cloudOpen, setCloudOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   const [taskModal, setTaskModal] = useState({
@@ -345,7 +347,7 @@ export function App({ initialConfig }) {
   selectedUidRef.current = selectedUid;
 
   const hasBlockingModal = Boolean(
-    taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
+    cloudOpen || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
   );
   const isMutating = Boolean(statusUpdating || dispatching);
 
@@ -1063,6 +1065,7 @@ export function App({ initialConfig }) {
   // 키보드 단축키 (/, Ctrl/Cmd+K, j/k, ArrowUp/Down, Enter, n, Esc)
   useEffect(() => {
     function onKeyDown(e) {
+      if (cloudOpen) return;
       const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
       const isEditable =
         tag === 'INPUT' ||
@@ -1150,6 +1153,7 @@ export function App({ initialConfig }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    cloudOpen,
     taskModal.open,
     compactModal.open,
     confirmModal.open,
@@ -1708,7 +1712,23 @@ export function App({ initialConfig }) {
 
   return (
     <div class={`viewer-shell mode-${config.mode}`}>
+      {cloudOpen && (
+        <CloudPanel
+          key={rootDir}
+          copy={copy}
+          transport={transport}
+          onBack={() => setCloudOpen(false)}
+          onSynced={refreshAll}
+          copyText={config.mode === 'vscode' && hostBridge?.copyText
+            ? async (text) => (await hostBridge.copyText(text)).ok : copyText}
+          unavailable={isUninitializedWorkspace}
+          blocked={isUninitializedWorkspace ? (workspaceNotice || copy.uninitializedBanner) : config.readOnly
+            ? (config.mode === 'vscode' ? copy.cloudUntrusted : copy.readOnlyBadge) : ''}
+        />
+      )}
+      <div class="viewer-content" hidden={cloudOpen}>
       <TopHeader
+        onOpenCloud={() => setCloudOpen(true)}
         config={effectiveConfig}
         copy={copy}
         overview={overview}
@@ -2022,6 +2042,7 @@ export function App({ initialConfig }) {
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
+      </div>
 
       {config.mode === 'mcp-app' && (
         <footer class={`ide-sync-footer ${ideThemeSynced ? 'is-synced' : ''}`}>

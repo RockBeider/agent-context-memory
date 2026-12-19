@@ -702,8 +702,8 @@ async function runTests() {
       'taskDispatchedNew',
       'appTitleCompact',
       'cloudShort',
-      'cloudComingSoon',
-      'cloudComingSoonShort',
+      'cloudProjects',
+      'cloudPrefer',
       'newShort',
       'targetsCount',
       'targetCountSingle',
@@ -751,7 +751,7 @@ async function runTests() {
       'Bundle missing com.google.antigravity/message'
     );
     assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
-    assert.ok(bundleMod.BUNDLE_JS.includes('cloudComingSoon'), 'Bundle missing cloudComingSoon disabled guard');
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloud-panel') && !bundleMod.BUNDLE_JS.includes('cloudComingSoon'));
     assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
@@ -771,7 +771,7 @@ async function runTests() {
     const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
     const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
-    assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
+    assert.ok(topHeaderSrc.includes('onClick={openCloud}') && appSrc.includes('<CloudPanel'));
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
     assert.ok(
       detailPaneSrc.includes('Boolean(canOpenWorkspaceFile) && Boolean(rootDir)') &&
@@ -1160,6 +1160,24 @@ async function runTests() {
     await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
     dynBridge.destroy();
+
+    for (const mode of ['vscode', 'mcp-app']) {
+      const calls = [];
+      const cloud = dynHarness.exports.createTransport({
+        config: { mode },
+        getRootDir: () => sqliteDir,
+        mcpBridge: { callServerTool: (tool, args, opts) => calls.push({ tool, args, opts }) },
+      });
+      await cloud.loadCloudStatus();
+      await cloud.loadCloudProjects();
+      await cloud.runCloudPush({ dryRun: true, prefer: 'local' });
+      await cloud.runCloudPull({ dryRun: false, prefer: 'remote', previewId: 'confirmed', strategy: 'merge' });
+      assert.deepStrictEqual(calls.map(c => c.args.action), ['cloud_status', 'cloud_projects', 'cloud_push', 'cloud_pull']);
+      assert.deepStrictEqual(calls.map(c => c.opts.timeoutMs), [30000, 30000, 120000, 120000]);
+      assert.ok(calls.every(c => c.tool === 'acm_viewer_data' && c.args.rootDir === sqliteDir));
+      assert.strictEqual(calls[2].args.payload.prefer, 'local');
+      assert.strictEqual(calls[3].args.payload.previewId, 'confirmed');
+    }
 
     // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
     {
@@ -1711,12 +1729,27 @@ async function runTests() {
           });
           assert.strictEqual(noTokPush.status, 403);
 
-          const pushRes = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+          const sync = (direction, body) => requestHttp(cloudSrv.url + '/api/cloud/' + direction, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
-            body: { dryRun: false },
+            body,
           });
-          assert.strictEqual(pushRes.status, 200);
+          const projects = async () => (await requestHttp(cloudSrv.url + '/api/cloud/projects')).json;
+          assert.strictEqual((await sync('pull', { dryRun: true, prefer: 'bad' })).status, 400);
+          assert.strictEqual((await sync('push', { dryRun: 'true' })).status, 400);
+          const first = await sync('push', { dryRun: true, prefer: 'local' });
+          assert.ok(first.json.previewId, JSON.stringify(first.json));
+          assert.strictEqual(first.json.target, stRes.json.target);
+          assert.strictEqual(first.json.target, path.resolve(cloudVault));
+          assert.strictEqual((await projects()).count, 0);
+          const previewId = first.json.previewId;
+          assert.strictEqual((await sync('push', { previewId, prefer: 'remote' })).status, 409);
+          const pushRes = await sync('push', { previewId, prefer: 'local' });
+          assert.strictEqual(pushRes.status, 200, JSON.stringify(pushRes.json));
+          assert.strictEqual((await sync('push', { previewId, prefer: 'local' })).status, 409);
+          const list = await projects();
+          assert.strictEqual(list.count, 1);
+          assert.strictEqual(list.projects[0].projectId, list.currentProjectId);
           assert.strictEqual(pushRes.json.ok, true);
 
           const pullRes = await requestHttp(`${cloudSrv.url}/api/cloud/pull`, {
@@ -1727,6 +1760,22 @@ async function runTests() {
           assert.strictEqual(pullRes.status, 200);
           assert.strictEqual(pullRes.json.ok, true);
           assert.strictEqual(pullRes.json.dryRun, true);
+          assert.ok(pullRes.json.diff.summary);
+          assert.ok(Array.isArray(pullRes.json.diff.conflicts));
+          const pending = await sync('push', { dryRun: true, prefer: 'remote' });
+          const changed = createMemoryStore(sqliteDir, { skipProjection: true });
+          try {
+            changed.upsertTask({ title: 'Changed after preview', status: 'todo' });
+          } finally {
+            changed.close();
+          }
+          const stale = await sync('push', { prefer: 'remote', previewId: pending.json.previewId });
+          assert.strictEqual(stale.status, 409);
+          assert.strictEqual((await projects()).projects[0].revision, 1);
+          const fresh = await sync('pull', { dryRun: true, prefer: 'newer' });
+          const applied = await sync('pull', { previewId: fresh.json.previewId, prefer: 'newer' });
+          assert.strictEqual(applied.status, 200, JSON.stringify(applied.json));
+          assert.strictEqual(applied.json.strategy, 'merge');
         } finally {
           await cloudSrv.close();
         }

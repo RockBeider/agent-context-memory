@@ -25,9 +25,10 @@ const READ_ACTIONS = new Set([
   'detail',
   'workspaces',
   'cloud_status',
+  'cloud_projects',
   'task_commit_preview',
 ]);
-const WRITE_ACTIONS = new Set(['task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit']);
+const WRITE_ACTIONS = new Set(['task_upsert', 'task_delete', 'task_complete', 'compact', 'task_commit', 'cloud_push', 'cloud_pull']);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
 const MAX_EXTERNAL_URL_LENGTH = 2048;
 const MAX_AGENT_PROMPT_LENGTH = 32 * 1024;
@@ -45,10 +46,10 @@ function isPlainObject(value) {
 }
 
 /**
- * compact 액션은 dryRun 미리보기만 읽기로 취급한다.
+ * compact 및 동기화 액션은 dryRun 미리보기만 읽기로 취급한다.
  */
 function isWriteAction(action, args) {
-  if (action === 'compact') {
+  if (['compact', 'cloud_push', 'cloud_pull'].includes(action)) {
     return !(isPlainObject(args.payload) && args.payload.dryRun === true);
   }
   return WRITE_ACTIONS.has(action);
