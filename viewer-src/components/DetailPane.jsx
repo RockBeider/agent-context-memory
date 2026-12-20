@@ -227,20 +227,20 @@ export function DetailPane({
   const tags = (item.tags || []).filter((tag) => !isLinked(tag));
   if (item.relatedTaskCode && !isLinked(item.relatedTaskCode)) props.push({ k: copy.relatedTask || 'Related Task', v: item.relatedTaskCode });
   if (item.branch) props.push({ k: copy.branch || 'Branch', v: item.branch });
-  if (item.date) props.push({ k: copy.date || 'Date', v: item.date });
+  // 제목 하단 타임라인: 모든 기록 유형에 생성 일시를, 완료된 태스크에는 완료 일시를 로컬 시간으로 표시한다.
+  const docTimeline = [];
+  const createdText = formatDateTime(item.createdAt);
+  if (createdText) docTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
+  if (item.kind === 'task') {
+    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
+    const completedText = formatDateTime(completedIso);
+    if (completedText) docTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
+  }
+  // ADR 날짜가 생성 일자와 같으면 타임라인과 중복이므로 속성에서 생략한다.
+  if (item.date && item.date !== createdText.slice(0, 10)) props.push({ k: copy.date || 'Date', v: item.date });
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
   const updatedText = formatDateTime(item.updatedAt);
   if (updatedText) props.push({ k: copy.updatedAt, v: updatedText });
-
-  // 태스크 제목 하단 타임라인: 생성 일시와 완료 일시(완료 상태일 때만)를 로컬 시간으로 표시한다.
-  const taskTimeline = [];
-  if (item.kind === 'task') {
-    const createdText = formatDateTime(item.createdAt);
-    if (createdText) taskTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
-    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
-    const completedText = formatDateTime(completedIso);
-    if (completedText) taskTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
-  }
 
   const fileList = item.kind === 'task' ? item.targets : item.relatedFiles;
   const fileSectionTitle = item.kind === 'task' ? copy.targets : copy.relatedFiles;
@@ -324,9 +324,9 @@ export function DetailPane({
 
           <div class="doc-header">
             <h2 class="doc-title">{item.title}</h2>
-            {taskTimeline.length > 0 && (
+            {docTimeline.length > 0 && (
               <div class="doc-timeline">
-                {taskTimeline.map((t) => (
+                {docTimeline.map((t) => (
                   <span class="doc-timeline-item" key={t.k}>
                     <span class="doc-timeline-label">{t.k}</span>
                     <time dateTime={t.iso}>{t.v}</time>

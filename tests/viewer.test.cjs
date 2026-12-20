@@ -865,6 +865,14 @@ async function runTests() {
         detailPaneSrc.includes('canOpenWorkspaceFile'),
       'DetailPane.jsx missing global/local fallback or file-open guard'
     );
+    // 패턴·ADR도 태스크와 같은 제목 하단 타임라인에 생성 일시를 표시한다.
+    assert.ok(
+      detailPaneSrc.includes('docTimeline.map') &&
+        !detailPaneSrc.includes('taskTimeline') &&
+        /const createdText = formatDateTime\(item\.createdAt\);\s*\n\s*if \(createdText\) docTimeline\.push/.test(detailPaneSrc) &&
+        detailPaneSrc.includes("item.date !== createdText.slice(0, 10)"),
+      'DetailPane.jsx must show created time under the title for every record kind'
+    );
 
     const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
     assert.strictEqual(getStatusTone('ready'), 'ready');
