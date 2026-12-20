@@ -1138,6 +1138,8 @@ function updateGitIgnore(targetDir, silent = false, lang = DEFAULT_LANGUAGE, opt
 }
 
 function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, options = {}) {
+  const { selectedProducts, installSessionHooks } = require('./session-adapters.cjs');
+  const sessionProducts = selectedProducts(targetDir, options);
   const lang = options.lang || DEFAULT_LANGUAGE;
   const tr = createTranslator(lang);
   const stats = {
@@ -1593,6 +1595,9 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     } catch (_) {}
   }
 
+  if (effectiveStorage === 'sqlite') {
+    stats.sessionHooks = installSessionHooks(targetDir, sessionProducts);
+  }
   return {
     stats,
     hooksResult,
@@ -1965,6 +1970,7 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      selectionSource: resolvedTargets.source,
       bridgeFiles: resolvedTargets.bridgeFiles,
       dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,
@@ -2194,6 +2200,7 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      selectionSource: resolvedTargets.source,
       bridgeFiles: resolvedTargets.bridgeFiles,
       dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,

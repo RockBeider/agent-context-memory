@@ -349,6 +349,18 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/session-hook.test.cjs',
+    tier: 'fast',
+    matches: [
+      'scripts/acm/session-hook.cjs',
+      'scripts/acm/session-adapters.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/agent-profiles.cjs',
+      'scripts/acm/install-template.cjs',
+      'bin/agent-context-memory.js',
+    ],
+  },
+  {
     file: 'tests/sqlite-storage.test.cjs',
     tier: 'fast',
     matches: [

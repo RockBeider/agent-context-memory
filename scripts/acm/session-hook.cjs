@@ -1,0 +1,52 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { normalizeSessionEvent } = require('./session-adapters.cjs');
+
+function workspace(dir) {
+  let current = fs.realpathSync(dir);
+  while (!fs.existsSync(path.join(current, '.agents/acm/config.json'))) {
+    const parent = path.dirname(current);
+    if (current === parent) return null;
+    current = parent;
+  }
+  return current;
+}
+
+function report(agent, payload, dir = process.cwd()) {
+  const event = normalizeSessionEvent(agent, payload);
+  if (!event) return false;
+  const root = workspace(dir);
+  if (!root) return false;
+  const cwd = fs.realpathSync(path.resolve(dir, payload.cwd || '.'));
+  if (workspace(cwd) !== root || (event.rootDir && fs.realpathSync(path.resolve(cwd, event.rootDir)) !== root)) {
+    return false;
+  }
+  const { loadConfig, resolveStoragePath } = require('./storage/config.cjs');
+  const { storage } = loadConfig(root);
+  if (storage.provider !== 'sqlite' || !fs.existsSync(resolveStoragePath(root, storage.dbPath))) return false;
+  const { createMemoryStore } = require('./storage/memory-store.cjs');
+  const store = createMemoryStore(root, { skipProjection: true, skipMirror: true, skipWorkspaceRegistry: true });
+  try {
+    return store.reportSession({ ...event, cwd });
+  } finally {
+    store.close();
+  }
+}
+
+async function runHook(agent) {
+  // 원문과 도구 출력은 기록하지 않는다. 보고 실패로 에이전트 작업을 중단하지 않는다.
+  try {
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of process.stdin) {
+      bytes += chunk.length;
+      if (bytes <= 1024 * 1024) chunks.push(chunk);
+    }
+    if (bytes <= 1024 * 1024) report(agent, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  } catch {
+    if (process.env.ACM_DEBUG_HOOK === '1') console.error('ACM 세션 보고를 건너뛰었습니다.');
+  }
+  process.stdout.write('{}\n');
+}
+
+module.exports = { report, runHook };

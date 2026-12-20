@@ -30,6 +30,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
+  hook <agent>            에이전트 hook의 세션 정보를 표준 입력으로 받아 로컬 태스크에 연결
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
   update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 프로젝트 설정·레거시 자산을 비파괴 업그레이드

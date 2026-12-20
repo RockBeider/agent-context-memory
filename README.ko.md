@@ -558,6 +558,14 @@ flowchart TD
 
 <br/>
 
+### 에이전트 세션 연결
+
+SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini`로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
+
+설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다.
+
+에이전트가 `acm task update` 또는 MCP `acm_task_upsert`로 기존 태스크를 `in_progress`로 전환하면 `acm hook <agent>`가 표준 입력에서 이벤트를 읽습니다. 다른 태스크로 전환하거나 세션이 끝나면 작업 구간을 닫습니다. 세션 ID, 작업 경로, 제공된 원문 경로와 시각만 로컬 DB에 기록하며 대화 본문과 도구 출력은 복사하지 않습니다. 태스크 스냅샷에는 세션 정보가 포함되지 않습니다. DB 파일 자체를 백업하면 세션 정보도 포함됩니다.
+
 ### 지식 축적과 재사용 (패턴 · ADR)
 
 L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은 태스크 기록에 작업 내용이 이미 담긴 시점에 두 가지를 모두 유도합니다.

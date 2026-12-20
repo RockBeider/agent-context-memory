@@ -558,6 +558,14 @@ flowchart TD
 
 <br/>
 
+### Agent session linking
+
+For SQLite projects, `acm init` adds session hooks for Claude Code, Codex and Gemini CLI detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation.
+
+ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json` and `.gemini/settings.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache.
+
+When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. Switching tasks or ending the session closes the work interval. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
+
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 
 L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:

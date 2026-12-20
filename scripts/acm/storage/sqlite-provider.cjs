@@ -352,6 +352,33 @@ class SqliteProvider {
         deleted_at TEXT DEFAULT NULL
       );
 
+      -- 로컬 전용 확장. 동기화 스냅샷 형식과 버전은 유지한다.
+      CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY,
+        agent TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        transcript_path TEXT,
+        started_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        ended_at TEXT,
+        UNIQUE(agent, session_id)
+      );
+      -- replace 복원 시 tasks가 일시적으로 비므로 복원 완료 시 연결을 정리한다.
+      CREATE TABLE IF NOT EXISTS task_sessions (
+        id INTEGER PRIMARY KEY,
+        task_uid TEXT NOT NULL,
+        session_key INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        source TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        ended_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS task_session_history ON task_sessions(task_uid, last_seen_at);
+      CREATE INDEX IF NOT EXISTS task_session_key ON task_sessions(session_key);
+      CREATE UNIQUE INDEX IF NOT EXISTS task_session_current ON task_sessions(session_key)
+        WHERE ended_at IS NULL;
+
       CREATE TABLE IF NOT EXISTS sync_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         direction TEXT NOT NULL,
@@ -639,6 +666,51 @@ class SqliteProvider {
     return this._attachParentCodes(hydrated);
   }
 
+  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended }) {
+    return this._runInTx(() => {
+      const now = new Date().toISOString();
+      const task = taskId ? this.getTask(taskId) : null;
+      if (taskId && task?.status !== 'in_progress') return false;
+      if (task) {
+        this.db.prepare(`INSERT INTO sessions(agent, session_id, cwd, transcript_path, started_at, last_seen_at)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(agent, session_id) DO UPDATE SET
+          cwd=excluded.cwd, transcript_path=COALESCE(excluded.transcript_path, sessions.transcript_path),
+          last_seen_at=excluded.last_seen_at, ended_at=NULL`)
+          .run(agent, sessionId, cwd, transcriptPath || null, now, now);
+      }
+      const row = this.db.prepare('SELECT id FROM sessions WHERE agent=? AND session_id=? AND ended_at IS NULL')
+        .get(agent, sessionId);
+      if (!row) return false;
+      if (task) {
+        this.db.prepare(`UPDATE task_sessions SET ended_at=? WHERE session_key=? AND task_uid<>?
+          AND ended_at IS NULL`).run(now, row.id, task.uid);
+        this.db.prepare(`INSERT OR IGNORE INTO task_sessions(task_uid, session_key, source, started_at, last_seen_at)
+          VALUES (?, ?, ?, ?, ?)`).run(task.uid, row.id, source, now, now);
+      } else {
+        this.db.prepare('UPDATE sessions SET last_seen_at=?, ended_at=? WHERE id=?')
+          .run(now, ended ? now : null, row.id);
+      }
+      this.db.prepare('UPDATE task_sessions SET last_seen_at=?, ended_at=? WHERE session_key=? AND ended_at IS NULL')
+        .run(now, ended ? now : null, row.id);
+      return true;
+    });
+  }
+
+  listTaskSessions(idOrCode) {
+    const task = this.getTask(idOrCode);
+    if (!task) return [];
+    return this.db.prepare(`SELECT s.agent, s.session_id AS sessionId, s.cwd, s.transcript_path AS transcriptPath,
+      ts.source, ts.started_at AS startedAt, ts.last_seen_at AS lastSeenAt, ts.ended_at AS endedAt
+      FROM task_sessions ts JOIN sessions s ON s.id=ts.session_key
+      WHERE ts.task_uid=? ORDER BY ts.last_seen_at DESC, ts.id DESC`).all(task.uid);
+  }
+
+  _pruneSessions() {
+    this.db.exec(`DELETE FROM task_sessions WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=task_sessions.task_uid AND deleted_at IS NULL);
+      DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM task_sessions WHERE session_key=sessions.id);`);
+  }
+
   getTask(idOrCode, options = {}) {
     const task = this._findByIdOrCode('tasks', 'TSK', idOrCode, hydrateTask, options);
     return this._attachParentCodes(task);
@@ -888,6 +960,11 @@ class SqliteProvider {
           deletedAt
         );
 
+      if (status !== 'in_progress' || deletedAt) {
+        this.db.prepare('UPDATE task_sessions SET ended_at=? WHERE task_uid=? AND ended_at IS NULL')
+          .run(new Date().toISOString(), uid);
+      }
+
       // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색되도록 두 토큰을 모두 색인한다.
       const shaTokens =
         commitSha && String(commitSha).length > 7
@@ -1013,6 +1090,7 @@ class SqliteProvider {
         )
         .run(now, now, task.uid);
       this.db.prepare('DELETE FROM memory_fts WHERE uid = ?').run(task.uid);
+      this._pruneSessions();
 
       return {
         ...task,
@@ -1934,6 +2012,9 @@ class SqliteProvider {
 
     return this._runInTx(() => {
       if (strategy === 'replace') {
+        if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
+          this.db.exec('DELETE FROM task_sessions; DELETE FROM sessions;');
+        }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');
         this._setMeta('next_seq_pat', '1');
@@ -1958,6 +2039,7 @@ class SqliteProvider {
         counts.tasks += 1;
       }
 
+      this._pruneSessions();
       // Insert in ascending version order to preserve version-chain referential integrity
       const sortedPatterns = [...(snapshot.patterns || [])].sort(
         (a, b) => (Number(a.version) || 1) - (Number(b.version) || 1)

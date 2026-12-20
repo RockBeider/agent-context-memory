@@ -406,6 +406,9 @@ function ensureGit(actionName, explicitLang = null) {
 
 async function main() {
   const args = process.argv.slice(2);
+  if (args[0] === 'hook') {
+    return require('../scripts/acm/session-hook.cjs').runHook(args[1]);
+  }
   const { lang: parsedLang, invalid: invalidLang } = parseLangFlag(args);
 
   if (invalidLang !== null) {

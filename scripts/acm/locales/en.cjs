@@ -30,6 +30,7 @@ Usage:
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
+  hook <agent>                Link agent hook events from stdin to a local task
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
   update [path] [options]     Non-destructively migrate/update ACM project setup while preserving data & [KEEP] files

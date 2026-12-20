@@ -1,0 +1,136 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { detectAgentSignals } = require('./agent-profiles.cjs');
+
+// 규칙 파일 프로필과 세션 제품을 분리한다. AGENTS.md 자체는 제품 근거가 아니다.
+const adapters = new Map([
+  ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', shell: 'Bash', profile: 'claude' }],
+  ['codex', { file: '.codex/hooks.json', post: 'PostToolUse', shell: 'Bash', profile: 'standard' }],
+  ['gemini-cli', { file: '.gemini/settings.json', post: 'AfterTool', shell: 'run_shell_command', profile: 'gemini' }],
+]);
+
+function detectSessionProducts(root, options = {}) {
+  const { project, runtime, host } = detectAgentSignals(root, options);
+  const collect = (signals) => {
+    const products = new Set();
+    for (const [profile, reasons] of Object.entries(signals)) {
+      if (profile === 'claude') products.add('claude-code');
+      if (profile === 'gemini') products.add('gemini-cli');
+      if (profile === 'cline') products.add('cline');
+      for (const reason of reasons) {
+        const value = reason === 'AI_AGENT' ? (options.env || process.env).AI_AGENT : reason;
+        const product = /codex|cursor|antigravity|windsurf|copilot/i.exec(value)?.[0];
+        if (product) products.add(product.toLowerCase());
+      }
+    }
+    return products;
+  };
+  const local = collect(project.signals);
+  if (fs.lstatSync(path.join(root, '.codex'), { throwIfNoEntry: false })?.isDirectory()) local.add('codex');
+  return { project: local, runtime: collect(runtime.signals), host: collect(host.signals) };
+}
+
+function selectedProducts(root, options) {
+  const { project, runtime } = detectSessionProducts(root, options);
+  const products = new Set([...project, ...runtime]);
+  if (options.agent) {
+    products.clear();
+    for (const name of String(options.agent).toLowerCase().split(',').map(s => s.trim())) {
+      products.add(name === 'claude' ? 'claude-code' : name === 'gemini' ? 'gemini-cli' : name);
+    }
+  } else if (options.selectionSource === 'prompt') {
+    for (const [name, spec] of adapters) {
+      if (!options.agents.includes(spec.profile)) products.delete(name);
+      else if (spec.profile !== 'standard') products.add(name);
+    }
+  }
+  return [...products].filter(name => adapters.has(name));
+}
+
+function installSessionHooks(root, products) {
+  const result = { changed: [], skipped: [] };
+  for (const name of products) {
+    const spec = adapters.get(name);
+    if (!spec) continue;
+    const file = path.join(root, spec.file);
+    const dir = path.dirname(file);
+    try {
+      // 사용자가 관리하는 링크, JSONC, 형식이 다른 설정은 덮어쓰지 않는다.
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error();
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error();
+      const config = stat ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
+      if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error();
+      if (config.hooks === undefined) config.hooks = {};
+      if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw Error();
+      // npx 설치도 네트워크 재조회 없이 동일한 로컬 패키지를 사용한다.
+      const launcher = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx --offline -y agent-context-memory' : 'acm';
+      const command = launcher + ' hook ' + name;
+      let changed = false;
+      for (const event of [spec.post, 'SessionEnd']) {
+        if (config.hooks[event] === undefined) config.hooks[event] = [];
+        const groups = config.hooks[event];
+        if (!Array.isArray(groups)) throw Error();
+        if (groups.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
+          h.command === 'npx --offline -y agent-context-memory hook ' + name))) continue;
+        const group = { hooks: [{ type: 'command', command }] };
+        if (event === spec.post) group.matcher = '^(' + spec.shell + '|.*acm_task_upsert)$';
+        groups.push(group);
+        changed = true;
+      }
+      if (!changed) continue;
+      fs.mkdirSync(dir, { recursive: true });
+      const data = JSON.stringify(config, null, 2) + '\n';
+      if (stat) {
+        const temp = file + '.' + randomUUID() + '.tmp';
+        try {
+          fs.writeFileSync(temp, data, { flag: 'wx', mode: stat.mode & 0o777 });
+          if (fs.statSync(file).mtimeMs !== stat.mtimeMs) throw Error();
+          fs.renameSync(temp, file);
+        } finally {
+          fs.rmSync(temp, { force: true });
+        }
+      } else {
+        fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
+      }
+      result.changed.push(spec.file);
+    } catch {
+      result.skipped.push(spec.file);
+    }
+  }
+  return result;
+}
+
+function normalizeSessionEvent(agent, payload) {
+  const spec = adapters.get(agent);
+  const id = payload?.session_id;
+  if (!spec || typeof id !== 'string' || !/^[\w.-]{1,200}$/.test(id)) return null;
+  const ended = payload.hook_event_name === 'SessionEnd';
+  if (!ended && payload.hook_event_name !== spec.post) return null;
+  const event = { agent, sessionId: id, ended };
+  if (ended) return event;
+  const input = payload.tool_input;
+  const response = payload.tool_response;
+  const exitCode = response?.exit_code ?? response?.exitCode ?? response?.metadata?.exit_code;
+  if (response?.isError || response?.error || (exitCode != null && Number(exitCode) !== 0) ||
+      response?.interrupted || payload.error) return null;
+  if (/(?:^|_+)acm_task_upsert$/.test(payload.tool_name) && input?.status === 'in_progress') {
+    event.taskId = input.idOrCode;
+    event.source = 'mcp';
+    event.rootDir = input.rootDir;
+  } else if (payload.tool_name === spec.shell && typeof input?.command === 'string') {
+    const match = /^\s*(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)(\s+[^;&|\r\n]*)$/i.exec(input.command);
+    if (match && /(?:^|\s)--status(?:=|\s+)in_progress(?:\s|$)/.test(match[2])) {
+      event.taskId = match[1];
+      event.source = 'cli';
+    }
+  }
+  if (event.source && (typeof event.taskId !== 'string' || !event.taskId.trim())) return null;
+  if (typeof payload.transcript_path === 'string' && payload.transcript_path.length <= 4096) {
+    event.transcriptPath = payload.transcript_path;
+  }
+  return event;
+}
+
+module.exports = { detectSessionProducts, selectedProducts, installSessionHooks, normalizeSessionEvent };

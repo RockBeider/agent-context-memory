@@ -58,6 +58,8 @@ const RUNTIME_RELATIVE_FILES = [
   'smart-pull.cjs',
   'rule-composer.cjs',
   'agent-profiles.cjs',
+  'session-adapters.cjs',
+  'session-hook.cjs',
   'sync-agent-rules.cjs',
   'acm-manifest.cjs',
   'backup-archive.cjs',
