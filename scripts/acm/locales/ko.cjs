@@ -738,7 +738,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskDeleteDoneWarning:
       '주의: {{code}}는 완료된 태스크입니다{{shaSuffix}}. 삭제 시 ACM 기록에서 제거되며 실제 Git 커밋은 유지됩니다.',
     hygieneDuplicate:
-      '완료된 태스크 {{relatedCode}}{{shaSuffix}}와 중복·통합된 것으로 보입니다. 완료 처리 또는 삭제를 검토하십시오.',
+      '완료된 태스크 {{relatedCode}}와 동일한 제목입니다. 두 작업의 내용을 비교해 보세요.',
     hygieneEmptyPaused:
       '수행 결과와 대상 영역이 없는 보류 태스크입니다. 불필요하면 삭제하거나 이미 반영되었다면 완료 처리하십시오.',
     hygieneStale:
@@ -915,10 +915,12 @@ ACM 메모리 DB CLI
     cleanupSuggestionsHeader:
       '[정리 제안] 완료 또는 삭제로 정리가 필요한 태스크 {{count}}건:',
     cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionCompare:
+      '    -> 비교: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제: npm run acm -- task delete {{code}}',
+      '    -> 완료 처리: npm run acm -- task complete {{code}} | 삭제: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
+      '    -> 완료 처리: npm run acm -- task complete {{code}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease 점유] {{code}} -> {{owner}} (만료: {{expiresAt}})',
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
@@ -1448,6 +1450,10 @@ profile 사용법 (github-vault, google-drive, local-folder):
     profileErrStale: '[오류] 그사이 프로필 상태가 바뀌었습니다. 목록을 새로 고친 뒤 다시 시도하십시오.',
     profileErrSharedBranch: '[오류] 다른 데이터가 있는 브랜치라 삭제할 수 없습니다. 대신 reset을 사용하십시오.',
     profileErrReadFailed: '[오류] 원격에서 프로필 목록을 읽지 못했습니다.',
+    profileErrForked: '[오류] 원격에 병합되지 않은 동시 변경이 있습니다. 먼저 `acm cloud push`로 병합한 뒤 다시 시도하십시오.',
+    profileErrOutcomeUnknown: '[오류] 원격 변경이 적용되었는지 확인하지 못했습니다. 로컬 동기화 상태는 유지했습니다. 목록을 새로 고쳐 확인한 뒤 다시 시도하십시오.',
+    remoteReset: '[오류] push를 시작한 뒤 원격이 초기화되거나 삭제되어 저장하지 않았고 자동 재시도도 하지 않았습니다. 원격을 확인한 뒤 저장하려면 push를 다시 실행하십시오.',
+    lockBusy: '[오류] 다른 작업이 동기화 폴더를 사용 중입니다. 실행 중인 ACM 작업이 없고 해당 프로세스가 끝났다면 {{path}} 파일을 지운 뒤 다시 시도하십시오.',
     profileErrBackupFailed: '[오류] 전환 전 백업을 만들지 못했습니다. 아무것도 변경하지 않았습니다.',
     profileErrRecoveryFailed: '[오류] 전환에 실패했고 로컬 파일을 복구하지 못했습니다. 백업에서 복원하십시오: {{backup}}',
     invalidDirection: '[오류] 잘못된 비교 방향입니다: "{{direction}}". push 또는 pull을 지정하십시오.',

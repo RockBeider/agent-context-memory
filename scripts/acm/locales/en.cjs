@@ -738,7 +738,7 @@ Examples:
     taskDeleteDoneWarning:
       'Warning: {{code}} is a completed task{{shaSuffix}}. Deleting it removes the task record from ACM history (Git commits remain intact).',
     hygieneDuplicate:
-      'Appears duplicated/superseded by completed task {{relatedCode}}{{shaSuffix}}. Consider completing or deleting this record.',
+      'Same title as completed task {{relatedCode}}. Compare the two tasks.',
     hygieneEmptyPaused:
       'Paused task with no recorded results or targets. Consider deleting or completing it.',
     hygieneStale:
@@ -915,10 +915,12 @@ Options:
     cleanupSuggestionsHeader:
       '[Cleanup Suggestions] {{count}} task(s) may be resolved by completing or deleting:',
     cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionCompare:
+      '    -> Compare: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Delete: npm run acm -- task delete {{code}}',
+      '    -> Complete: npm run acm -- task complete {{code}} | Delete: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
+      '    -> Complete: npm run acm -- task complete {{code}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease Acquired] {{code}} -> {{owner}} (expires: {{expiresAt}})',
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
@@ -1452,6 +1454,10 @@ Profile Usage (github-vault, google-drive, local-folder):
     profileErrStale: '[Error] The profiles changed in the meantime. Refresh the list and try again.',
     profileErrSharedBranch: '[Error] This branch holds other data, so it cannot be deleted. Reset it instead.',
     profileErrReadFailed: '[Error] Could not read the profile list from the remote.',
+    profileErrForked: '[Error] The remote has unmerged concurrent changes. Run `acm cloud push` first to merge them, then try again.',
+    profileErrOutcomeUnknown: '[Error] Could not confirm whether the remote change was applied. Local sync state was kept. Refresh the list and check before retrying.',
+    remoteReset: '[Error] The remote was reset or deleted after this push started, so it was not saved or retried automatically. Check the remote, then run push again if you still want to save.',
+    lockBusy: '[Error] Another task is using the sync folder. If no ACM task is running and its process has ended, delete {{path}} and try again.',
     profileErrBackupFailed: '[Error] Could not create the backup before switching. Nothing was changed.',
     profileErrRecoveryFailed: '[Error] Switching failed and local files could not be restored. Restore from the backup: {{backup}}',
     invalidDirection: '[Error] Invalid diff direction: "{{direction}}". Use push or pull.',

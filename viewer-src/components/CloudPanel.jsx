@@ -7,6 +7,8 @@ import { CloudProfileConfirm } from './CloudProfileConfirm.jsx';
 
 const PROFILE_REASONS = {
   PROFILE_STALE: 'cloudProfileStale',
+  PROFILE_FORKED: 'cloudProfileForked',
+  PROFILE_OUTCOME_UNKNOWN: 'cloudProfileOutcomeUnknown',
   PROFILE_NOT_FOUND: 'cloudProfileNotFound',
   PROFILE_PROTECTED: 'cloudProfileProtected',
   INVALID_PROFILE_NAME: 'cloudProfileBadName',

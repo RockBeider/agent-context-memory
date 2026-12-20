@@ -37,6 +37,8 @@ const {
   verifyPayloadChecksums,
   collectCustomConfigEntries,
   readCustomConfigEntries,
+  lineageOf,
+  newLineageId,
 } = require('./bundle-engine.cjs');
 const {
   computeCloudDiff,
@@ -225,6 +227,33 @@ function parseJsonFile(filesMap, name) {
 }
 
 /**
+ * 원격 정본 스냅샷에 분기 스냅샷을 레코드 UID 기준 LWW로 합친 병합 기준을 만든다.
+ * 같은 분기를 다시 합쳐도 결과가 같으므로(멱등) 봉인이 실패해 다음 push가 재병합해도 레코드가 중복되지 않는다.
+ * 분기의 공유 설정·커스텀 파일은 병합하지 않고 정본 것을 유지한다(분기 원본 파일은 원격에 보존된다).
+ */
+function withForkSnapshots(remote, forks) {
+  if (!Array.isArray(forks) || forks.length === 0) return remote;
+  let snap = parseJsonFile(remote && remote.filesMap, 'memory-snapshot.json');
+  for (const fork of forks) {
+    const forkSnap = parseJsonFile(fork.filesMap, 'memory-snapshot.json');
+    if (!forkSnap) continue;
+    if (!snap) {
+      snap = forkSnap;
+      continue;
+    }
+    const merged = mergeSnapshots(snap, forkSnap, {});
+    snap = { schemaVersion: snap.schemaVersion, tasks: merged.tasks, patterns: merged.patterns, adrs: merged.adrs };
+  }
+  if (!snap) return remote;
+  const base = remote || forks[0];
+  return {
+    ...base,
+    manifest: base.manifest,
+    filesMap: { ...base.filesMap, 'memory-snapshot.json': Buffer.from(JSON.stringify(snap), 'utf-8') },
+  };
+}
+
+/**
  * 업로드 시와 같은 조건(마스킹·추가 경로)으로 로컬 커스텀 설정 파일을 비교용 Map으로 수집한다.
  */
 function collectLocalCustomEntries(rootDir, cfg, autoScrub) {
@@ -356,6 +385,7 @@ function connectProvider(rootDir, config, options = {}) {
       token: tokenRes.token,
       apiBaseUrl: options.apiBaseUrl,
       fetchImpl: options.fetchImpl,
+      graphqlTimeoutMs: options.graphqlTimeoutMs,
     });
     return { providerName, projectId, provider, tokenRes };
   }
@@ -374,6 +404,7 @@ function connectProvider(rootDir, config, options = {}) {
     const provider = createOnlineProvider('local-folder', {
       folderPath,
       maxHistory: options.maxHistory,
+      lockTimeoutMs: options.lockTimeoutMs,
     });
     return { providerName, projectId, provider, folderPath: path.resolve(String(folderPath)) };
   }
@@ -640,8 +671,17 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
 
   let remote = null;
   let remoteError = null;
+  let storage = null;
   try {
     remote = await provider.readProject(projectId);
+    // Drive 저장 구조(schema)·미해소 분기 정보는 추가 필드로만 제공한다.
+    if (typeof provider.inspect === 'function') {
+      try {
+        storage = await provider.inspect(projectId);
+      } catch (_) {
+        storage = null;
+      }
+    }
   } catch (err) {
     remoteError = options.viewer
       ? (err.code === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'REMOTE_ERROR')
@@ -681,6 +721,9 @@ async function getCloudStatus(rootDir = process.cwd(), options = {}) {
     remoteManifest: remote ? remote.manifest : null,
     remoteError,
     stats,
+    ...(storage
+      ? { driveSchema: storage.driveSchema, forks: storage.forks, legacyDiverged: storage.legacyDiverged }
+      : {}),
   };
 }
 
@@ -731,12 +774,21 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
 
   try {
     let lastError = null;
+    // 첫 시도에서 본 원격 계보. 재시도 중 계보가 바뀌었으면(초기화·삭제 후 재작성) 자동 병합하지 않고 충돌로 멈춘다.
+    let startLineage;
 
     for (let attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
       const remote = await provider.readProject(projectId);
       if (remote) {
         verifyPayloadChecksums(remote.manifest, remote.filesMap);
       }
+      const remoteLineage = remote ? lineageOf(remote.manifest) : null;
+      if (attempt === 0) startLineage = remoteLineage;
+      else if (startLineage !== null && remoteLineage !== startLineage) throw remoteResetError(lang, lastError);
+      // 해소되지 않은 원격 분기(예: Drive anchor 경합, 구버전 PC의 레거시 head 갱신)는 원격 스냅샷에 합쳐 병합한다.
+      const forks = !force && typeof provider.readForks === 'function' ? await provider.readForks(projectId) : [];
+      for (const fork of forks) verifyPayloadChecksums(fork.manifest, fork.filesMap);
+      const mergeBase = withForkSnapshots(remote, forks);
 
       const mdState = store.providerName !== 'sqlite' ? loadMarkdownSyncState(resolvedRoot, connection.target) : null;
       const localSnap = store.exportSnapshot({ includeDeleted: true });
@@ -751,12 +803,12 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
       let filePlan = { skipPaths: [], overrides: new Map(), writeLocal: [] };
       let remoteCustom = new Map();
 
-      if (remote && !force && remote.filesMap['memory-snapshot.json']) {
+      if (mergeBase && !force && mergeBase.filesMap['memory-snapshot.json']) {
         const built = buildCloudDiff({
           resolvedRoot,
           cfg,
           localSnap,
-          remote,
+          remote: mergeBase,
           direction: 'push',
           includeCustomFiles: includeCustomConfig,
           autoScrub,
@@ -810,6 +862,8 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         autoScrub,
         machineName: options.machineName || os.hostname(),
         customOverrides: filePlan.overrides.size > 0 ? filePlan.overrides : null,
+        // 기존 계보는 유지하고(lineageId가 없던 데이터는 그대로), 빈 원격에 처음 쓸 때만 새 계보를 시작한다.
+        lineageId: remote ? remote.manifest.lineageId : newLineageId(),
       });
 
       const pushedCount =
@@ -842,7 +896,9 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           requireExistingBranch: isProjectProfileBranch(provider.branch, projectId),
           manifest: payload.manifest,
           expectedRevision: remote ? remote.manifest.revision : null,
+          expectedLineage: remote ? remoteLineage : undefined,
           expectedRefSha: remote ? remote.ref : null,
+          mergedForks: forks.map((fork) => fork.key),
           force,
           message: `acm-cloud: sync ${projectId} (rev ${nextRevision})`,
         });
@@ -905,6 +961,8 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         };
       } catch (err) {
         lastError = err;
+        // 초기화·삭제가 감지된 push는 자동 병합·재시도하지 않는다. 사용자가 새 push를 실행해야 저장된다.
+        if (err && err.remoteReset) throw remoteResetError(lang, err);
         if (err && err.code === 'CONFLICT' && !force && attempt < MAX_CONFLICT_RETRIES) {
           continue;
         }
@@ -1792,6 +1850,14 @@ function profileError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+function remoteResetError(lang, cause) {
+  return Object.assign(new Error(t('cloud.remoteReset', {}, lang)), {
+    code: 'REMOTE_RESET',
+    statusCode: 409,
+    cause: cause || undefined,
+  });
+}
+
 // 관리 작업은 현재 연결에만 적용한다. 명령의 대상 ID가 현재 프로필 판정을 바꾸지 않도록 한다.
 async function profileContext(rootDir, options) {
   const root = path.resolve(rootDir);
@@ -1802,6 +1868,8 @@ async function profileContext(rootDir, options) {
   const { provider, providerName, projectId } = connection;
   const github = providerName === 'github-vault';
   const profiles = [];
+  // 내부 조건 검증용 식별자(GitHub 커밋 SHA, Local 계보·리비전, Drive 커밋 ID). 공개 출력에는 넣지 않는다.
+  const identities = new Map();
   if (github) {
     const result = await provider.listBranches({
       projectId,
@@ -1814,6 +1882,7 @@ async function profileContext(rootDir, options) {
       const label = managed && !b.isDefault ? await provider.readProfileName(projectId, b.sha) : null;
       profiles.push({ id, branch: b.name, displayName: label || (b.isDefault ? 'Default' : b.name),
         current: b.current, isDefault: b.isDefault, revision: b.slot?.revision || 0 });
+      if (b.sha) identities.set(id, { sha: b.sha });
     }
     if (!profiles.some(p => p.isDefault)) {
       const name = result.defaultBranch || 'main';
@@ -1824,6 +1893,7 @@ async function profileContext(rootDir, options) {
     const active = provider.profileId || 'default';
     provider.profileId = null;
     for (const p of await provider.listProfiles(projectId)) {
+      if (p.identity) identities.set(p.id, p.identity);
       profiles.push({ ...p, current: p.id === active, isDefault: p.id === 'default' });
     }
   }
@@ -1847,7 +1917,28 @@ async function profileContext(rootDir, options) {
     if (!profile) throw profileError('PROFILE_NOT_FOUND', '해당 프로젝트에 프로필이 없습니다.');
     return profile;
   }
-  return { root, cfg, github, projectId, provider, providerName, profiles, find, resolve };
+  const identity = id => identities.get(id) || null;
+  return { root, cfg, github, projectId, provider, providerName, profiles, find, resolve, identity };
+}
+
+const OUTCOME_UNKNOWN_CODES = new Set(['GITHUB_GRAPHQL_UNKNOWN', 'GDRIVE_OUTCOME_UNKNOWN']);
+
+// Provider의 조건부 변경 오류를 공통 프로필 오류로 바꾼다. 원인은 cause로 남긴다.
+function profileMutationError(err) {
+  if (!err || typeof err !== 'object') return err;
+  if (err.code === 'CONFLICT' && err.reason === 'LOCKED') return err;
+  if (err.code === 'CONFLICT') {
+    return Object.assign(profileError('PROFILE_STALE', '프로필 상태가 변경되었습니다. 목록을 새로 고치세요.'),
+      { statusCode: 409, cause: err });
+  }
+  if (err.code === 'BRANCH_NOT_FOUND' || err.code === 'PROFILE_NOT_FOUND') {
+    return Object.assign(profileError('PROFILE_NOT_FOUND', '해당 프로젝트에 프로필이 없습니다.'), { cause: err });
+  }
+  if (err.code === 'PROFILE_FORKED') return Object.assign(err, { statusCode: 409 });
+  if (OUTCOME_UNKNOWN_CODES.has(err.code)) {
+    return Object.assign(profileError('PROFILE_OUTCOME_UNKNOWN', '원격 변경 적용 여부를 확인하지 못했습니다.'), { cause: err });
+  }
+  return err;
 }
 
 async function listCloudProfiles(rootDir = process.cwd(), options = {}) {
@@ -1886,26 +1977,40 @@ async function createCloudProfile(rootDir = process.cwd(), options = {}) {
   if (github) profile.branch = profileBranchPrefix(projectId) + id;
   if (!options.dryRun) {
     const destination = ctx.resolve(profile).provider;
-    if (github) await provider.createBranch(profile.branch, { empty: true });
+    // 실패 정리는 이 호출이 마지막으로 만든 상태일 때만 지운다(그사이 다른 쓰기가 있으면 남기고 cleanupError로 알린다).
+    let lastSha = null;
+    let written = null;
+    if (github) lastSha = (await provider.createBranch(profile.branch, { empty: true })).sha;
     let created = github;
     try {
       const saved = await destination.saveProfile(projectId, profile.displayName, true);
       created = true;
+      if (github && saved && saved.ref) lastSha = saved.ref;
       if (remote) {
-        // 복제에는 해당 프로젝트의 검증된 페이로드만 포함하고 독립 리비전을 시작한다.
-        const manifest = { ...remote.manifest, revision: 1, projectId, updatedAt: new Date().toISOString() };
+        // 복제에는 해당 프로젝트의 검증된 페이로드만 포함하고 독립 리비전과 새 계보를 시작한다.
+        const manifest = { ...remote.manifest, revision: 1, projectId, updatedAt: new Date().toISOString(),
+          lineageId: newLineageId() };
         const files = { 'manifest.json': Buffer.from(JSON.stringify(manifest, null, 2) + '\n') };
         for (const name of ['memory-snapshot.json', 'config-shared.json', 'custom-config.zip']) {
           if (manifest.files[name]) files[name] = remote.filesMap[name];
         }
         verifyPayloadChecksums(manifest, files);
-        await destination.writeProject(projectId, files, { manifest, expectedRefSha: github ? saved.ref : null });
+        const res = await destination.writeProject(projectId, files, {
+          manifest, expectedRevision: null, expectedRefSha: github ? saved.ref : null, requireExistingBranch: github,
+        });
+        written = manifest;
+        if (github && res && res.ref) lastSha = res.ref;
       }
     } catch (error) {
       if (created && error.code !== 'CONFLICT') {
         try {
-          if (github) await provider.deleteBranch(profile.branch, { onlyProject: projectId });
-          else await destination.clearProfile(projectId, true);
+          if (github) {
+            await provider.deleteProfileBranch(profile.branch, { onlyProject: projectId, expectedSha: lastSha });
+          } else {
+            await destination.clearProfile(projectId, true, {
+              expected: written ? { revision: written.revision, lineage: lineageOf(written) } : { revision: 0, lineage: null },
+            });
+          }
         } catch (cleanupError) { error.cleanupError = cleanupError; }
       }
       throw error;
@@ -1936,10 +2041,18 @@ async function clearCloudProfile(rootDir, options, remove) {
   }
   const { provider, target } = ctx.resolve(profile);
   if (!options.dryRun) {
-    if (ctx.github) {
-      if (remove) await provider.deleteBranch(profile.branch, { onlyProject: ctx.projectId });
-      else await provider.resetBranch(profile.branch, { scope: 'project', projectId: ctx.projectId });
-    } else await provider.clearProfile(ctx.projectId, remove);
+    // 목록에서 확인한 바로 그 상태일 때만 변경한다(GitHub: 커밋 SHA, Local: 계보·리비전, Drive: 커밋 ID).
+    // 실패하거나 결과가 불명확하면 로컬 동기화 상태를 건드리지 않는다.
+    const identity = ctx.identity(profile.id);
+    try {
+      if (ctx.github) {
+        if (!identity) throw profileError('PROFILE_NOT_FOUND', '해당 프로젝트에 프로필이 없습니다.');
+        if (remove) await provider.deleteProfileBranch(profile.branch, { onlyProject: ctx.projectId, expectedSha: identity.sha });
+        else await provider.resetProfileBranch(profile.branch, { projectId: ctx.projectId, expectedSha: identity.sha });
+      } else await provider.clearProfile(ctx.projectId, remove, { expected: identity || { revision: profile.revision } });
+    } catch (err) {
+      throw profileMutationError(err);
+    }
     const store = createMemoryStore(ctx.root, { config: ctx.cfg, skipProjection: true });
     try {
       store.clearOnlineSync?.(target);
@@ -2001,7 +2114,8 @@ const VIEWER_PROFILE_OPS = new Set(['create', 'clone', 'rename', 'switch', 'rese
 // 뷰어 브리지는 오류 코드만 언어 중립적으로 돌려주고 문구는 뷰어가 고른다.
 const VIEWER_PROFILE_REASONS = new Set(['PROFILE_STALE', 'PROFILE_NOT_FOUND', 'PROFILE_PROTECTED',
   'INVALID_PROFILE_NAME', 'PROFILE_ID_FAILED', 'PROFILE_SHARED_BRANCH', 'PROFILE_BACKUP_FAILED',
-  'PROFILE_RECOVERY_FAILED', 'PROFILE_READ_FAILED', 'AUTH_REQUIRED', 'CONFLICT']);
+  'PROFILE_RECOVERY_FAILED', 'PROFILE_READ_FAILED', 'AUTH_REQUIRED', 'CONFLICT', 'PROFILE_FORKED',
+  'PROFILE_OUTCOME_UNKNOWN']);
 let viewerProfileBusy = false;
 
 /**

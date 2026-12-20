@@ -681,6 +681,7 @@ function buildPushPayload({
   autoScrub = true,
   machineName = os.hostname(),
   customOverrides = null,
+  lineageId = undefined,
 }) {
   let tasks = Array.isArray(snapshot && snapshot.tasks) ? snapshot.tasks : [];
   let patterns = Array.isArray(snapshot && snapshot.patterns) ? snapshot.patterns : [];
@@ -769,6 +770,7 @@ function buildPushPayload({
     },
     files: filesMeta,
   };
+  if (typeof lineageId === 'string' && lineageId) manifest.lineageId = lineageId;
 
   filesMap['manifest.json'] = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
 
@@ -784,6 +786,18 @@ function buildPushPayload({
 /**
  * 다운로드한 파일 맵의 존재 여부 및 SHA-256 체크섬을 검증한다.
  */
+/**
+ * 원격 데이터 계보 식별자. 빈 원격에 처음 쓸 때(최초 또는 초기화 이후) 새로 발급되고 이후 갱신에서 유지된다.
+ * 초기화 전의 Rev 1과 초기화 후의 새 Rev 1을 구분한다. lineageId가 없는 기존 데이터는 'legacy'.
+ */
+function lineageOf(manifest) {
+  return manifest && typeof manifest.lineageId === 'string' && manifest.lineageId ? manifest.lineageId : 'legacy';
+}
+
+function newLineageId() {
+  return require('crypto').randomBytes(12).toString('hex');
+}
+
 function verifyPayloadChecksums(manifest, filesMap = {}) {
   if (!manifest || typeof manifest !== 'object' || !manifest.files || typeof manifest.files !== 'object') {
     const err = new Error('Invalid remote manifest: missing files metadata');
@@ -813,6 +827,8 @@ function verifyPayloadChecksums(manifest, filesMap = {}) {
 }
 
 module.exports = {
+  lineageOf,
+  newLineageId,
   PRESET_ROOT_RULE_FILES,
   MAX_CUSTOM_FILE_BYTES,
   isDeniedCustomPath,

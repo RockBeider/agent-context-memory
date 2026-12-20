@@ -26,6 +26,17 @@ const { detectGitBinary, resolveGitExecutable } = require('../scripts/acm/check-
 // (tier와 무관하게 소요 시간 순. 스위트 추가·변경 시 `npm test` 출력의 스위트별 시간을 보고 위치를 정한다)
 const SUITES = [
   {
+    file: 'tests/cloud-profile-race.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/cloud/',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/config.cjs',
+    ],
+  },
+  {
     file: 'tests/cloud-sync.test.cjs',
     tier: 'fast',
     matches: [

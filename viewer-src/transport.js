@@ -123,7 +123,7 @@ export async function apiGet(url, signal) {
   return data;
 }
 
-export async function apiPost(url, body, sessionToken, signal) {
+export async function apiPost(url, body, sessionToken, signal, options = {}) {
   const res = await fetch(url, {
     signal,
     method: 'POST',
@@ -134,6 +134,8 @@ export async function apiPost(url, body, sessionToken, signal) {
     body: JSON.stringify(body || {}),
   });
   const data = await res.json();
+  // 프로필 경합(409)은 사유(reason)를 담은 결과 본문이므로 그대로 돌려준다. 그 밖의 409·오류는 기존대로 예외다.
+  if (res.status === 409 && options.conflictBody && data && typeof data.reason === 'string') return data;
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -331,7 +333,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
  * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
  * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
  * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText, acm/openExternal
- * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/command(허용 목록의 뷰어 명령만)
+ * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/restoreView, acm/command(허용 목록의 뷰어 명령만)
  * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
  */
 export function createVsCodeBridge({
@@ -341,6 +343,7 @@ export function createVsCodeBridge({
   onHostCapabilities,
   onDataChanged,
   onCommand,
+  onRestoreView,
 } = {}) {
   if (!config || config.mode !== 'vscode') return null;
   const api = vscodeApi || getVsCodeApi();
@@ -375,6 +378,11 @@ export function createVsCodeBridge({
 
     if (msg.method === 'acm/dataChanged') {
       if (onDataChanged) onDataChanged(msg.params || {});
+      return;
+    }
+
+    if (msg.method === 'acm/restoreView' && config.surface === 'editor') {
+      onRestoreView?.(msg.params);
       return;
     }
 
@@ -554,7 +562,9 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
     if (config.mode === 'http') {
       const url = '/api/cloud/' + action;
       const signal = AbortSignal.timeout(timeoutMs);
-      return payload ? apiPost(url, payload, getSessionToken(), signal) : apiGet(url, signal);
+      return payload
+        ? apiPost(url, payload, getSessionToken(), signal, { conflictBody: action === 'profile' })
+        : apiGet(url, signal);
     }
     if (!hostBridge) throw new Error('Cloud unavailable');
     return hostBridge.callServerTool('acm_viewer_data', {
@@ -710,17 +720,31 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return { items: [], total: 0 };
     },
 
+    // 연관 기록은 현재 프로젝트 안에서만 탐색한다. 검색 결과와 상태 필터는 적용하지 않는다.
+    async loadRelated(record) {
+      const tab = record.archivedAt ? 'archive' : { task: 'tasks', pattern: 'patterns', adr: 'adrs' }[record.kind];
+      if (!tab || !record.uid) return null;
+      const matches = (item) => item && item.uid === record.uid && item.kind === record.kind &&
+        item.source === 'project' && Boolean(item.archivedAt) === Boolean(record.archivedAt);
+      const { items } = await this.loadItems(tab, 'all', '', 'project');
+      if (items.some(matches)) return { tab, items };
+      // 목록 상한 밖의 대상은 정확한 UID로 확인한 뒤 현재 목록에 보충한다.
+      const detail = await this.loadDetail(record.kind, record.uid);
+      return matches(detail) ? { tab, items: [...items, detail] } : null;
+    },
+
     async loadDetail(kind, idOrCode) {
       if (config.mode === 'snapshot') return null;
       if (config.mode === 'http') {
         const res = await apiGet(
-          `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}`
+          `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}&scope=project`
         );
         return res && res.item ? res.item : null;
       }
       if (hostBridge) {
         const res = await hostBridge.callServerTool('acm_viewer_data', {
           action: 'detail',
+          scope: 'project',
           kind: kind || '',
           idOrCode: idOrCode || '',
           rootDir: getRootDir() || undefined,

@@ -33,6 +33,7 @@ const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs
 const DEFAULT_PORT = 43821;
 const MAX_FALLBACK_PORT = 43840;
 const MAX_JSON_BODY_BYTES = 256 * 1024;
+const PROFILE_CONFLICT_REASONS = new Set(['PROFILE_STALE', 'CONFLICT', 'PROFILE_FORKED']);
 
 function parseUiArgs(argv = []) {
   const opts = {
@@ -370,7 +371,9 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           return;
         }
         if (pathname === '/api/cloud/profile') {
-          sendJson(res, 200, await viewerCloudProfile(resolvedRoot, body, { lang: effLang }));
+          // 확인 이후 원격이 바뀐 경합(PROFILE_STALE·CONFLICT·PROFILE_FORKED)은 409로 알린다. 본문 형식은 동일하다.
+          const out = await viewerCloudProfile(resolvedRoot, body, { lang: effLang });
+          sendJson(res, out && PROFILE_CONFLICT_REASONS.has(out.reason) ? 409 : 200, out);
           return;
         }
         if (pathname === '/api/cloud/push') {

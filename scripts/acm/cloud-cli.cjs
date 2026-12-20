@@ -199,12 +199,18 @@ const PROFILE_ERROR_KEYS = {
   PROFILE_READ_FAILED: 'cloud.profileErrReadFailed',
   PROFILE_BACKUP_FAILED: 'cloud.profileErrBackupFailed',
   PROFILE_RECOVERY_FAILED: 'cloud.profileErrRecoveryFailed',
+  PROFILE_FORKED: 'cloud.profileErrForked',
+  PROFILE_OUTCOME_UNKNOWN: 'cloud.profileErrOutcomeUnknown',
+  REMOTE_RESET: 'cloud.remoteReset',
 };
 
 function formatCloudError(err, tr) {
   if (!err) return 'Unknown error';
   if (PROFILE_ERROR_KEYS[err.code]) {
     return tr(PROFILE_ERROR_KEYS[err.code], { backup: err.backupPath || '-' });
+  }
+  if (err.code === 'CONFLICT' && err.reason === 'LOCKED') {
+    return tr('cloud.lockBusy', { path: err.lockPath || '-' });
   }
   if (err.code === 'REPO_PUBLIC_FORBIDDEN') {
     return tr('cloud.githubRepoPublicError', { repo: err.repo || '' });

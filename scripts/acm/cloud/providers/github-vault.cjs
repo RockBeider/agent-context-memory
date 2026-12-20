@@ -16,6 +16,11 @@ const BRANCH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const VAULT_INIT_FILE = '.acm-vault-init';
 const VAULT_INIT_CONTENT = 'Agent Context Memory private sync vault\n';
 const MAX_BRANCH_PAGES = 10;
+const ZERO_OID = '0'.repeat(40);
+const OID_RE = /^[0-9a-f]{40}$/i;
+const DEFAULT_GRAPHQL_TIMEOUT_MS = 30000;
+const UPDATE_REFS_MUTATION =
+  'mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }';
 
 function isValidBranchName(name) {
   const s = typeof name === 'string' ? name.trim() : '';
@@ -50,8 +55,156 @@ class GitHubVaultProvider {
     this.token = options.token ? String(options.token).trim() : '';
     this.apiBaseUrl = String(options.apiBaseUrl || 'https://api.github.com').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
+    this.graphqlTimeoutMs = Number.isFinite(options.graphqlTimeoutMs) ? options.graphqlTimeoutMs : DEFAULT_GRAPHQL_TIMEOUT_MS;
     this._cachedUser = null;
     this._resolvedRepo = null;
+  }
+
+  // GitHub.com: https://api.github.com/graphql, GHES: https://HOST/api/v3 -> https://HOST/api/graphql
+  _graphqlUrl() {
+    const base = this.apiBaseUrl;
+    return /\/api\/v3$/i.test(base) ? base.replace(/\/api\/v3$/i, '/api/graphql') : `${base}/graphql`;
+  }
+
+  /**
+   * GraphQL 요청. 결과가 확정된 오류(definite)와 적용 여부를 알 수 없는 오류(indeterminate)를 구분한다.
+   * - 타임아웃·연결 오류·5xx·해석할 수 없는 2xx 본문: code GITHUB_GRAPHQL_UNKNOWN, indeterminate
+   * - 401/403: GITHUB_AUTH_ERROR/GITHUB_FORBIDDEN, HTTP 200의 errors: 유형별 코드(FORBIDDEN, NOT_FOUND 등), definite
+   */
+  async _graphql(query, variables) {
+    if (!this.token) throw Object.assign(new Error('GitHub authentication token is required'), { code: 'AUTH_REQUIRED' });
+    const unknown = (message, extra = {}) =>
+      Object.assign(new Error(`GitHub GraphQL request outcome is unknown: ${message}`), {
+        code: 'GITHUB_GRAPHQL_UNKNOWN', indeterminate: true, ...extra,
+      });
+    let res;
+    let rawText;
+    try {
+      res = await this.fetchImpl(this._graphqlUrl(), {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${this.token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'agent-context-memory',
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(this.graphqlTimeoutMs),
+      });
+      rawText = await res.text();
+    } catch (err) {
+      throw unknown(err && err.message ? err.message : String(err), { cause: err });
+    }
+    let parsed = null;
+    try {
+      parsed = rawText && rawText.trim() ? JSON.parse(rawText) : null;
+    } catch (_) {
+      parsed = null;
+    }
+    if (!res.ok) {
+      const msg = (parsed && parsed.message) || res.statusText || `HTTP ${res.status}`;
+      if (res.status >= 500) throw unknown(`HTTP ${res.status}`, { status: res.status });
+      const code = res.status === 401 ? 'GITHUB_AUTH_ERROR' : res.status === 403 ? 'GITHUB_FORBIDDEN'
+        : res.status === 404 ? 'GITHUB_NOT_FOUND' : 'GITHUB_GRAPHQL_ERROR';
+      throw Object.assign(new Error(`GitHub GraphQL failed (${res.status}): ${msg}`), { code, status: res.status, definite: true });
+    }
+    if (!parsed || typeof parsed !== 'object') throw unknown('unreadable response body');
+    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+      const types = parsed.errors.map(e => String((e && e.type) || ''));
+      const code = types.includes('FORBIDDEN') ? 'GITHUB_FORBIDDEN' : types.includes('NOT_FOUND') ? 'GITHUB_NOT_FOUND'
+        : 'GITHUB_GRAPHQL_ERROR';
+      const message = parsed.errors.map(e => (e && e.message) || 'error').join('; ');
+      throw Object.assign(new Error(`GitHub GraphQL error: ${message}`), {
+        code, definite: true, graphqlErrors: parsed.errors, data: parsed.data || null,
+      });
+    }
+    const payload = parsed.data && parsed.data.updateRefs;
+    if (!payload || typeof payload !== 'object' || !Object.hasOwn(payload, 'clientMutationId')) {
+      throw unknown('missing updateRefs payload');
+    }
+    return parsed.data;
+  }
+
+  async _repositoryNodeId() {
+    if (this._repoNodeId) return this._repoNodeId;
+    const meta = await this.verifyPrivateRepo();
+    if (!meta.nodeId) throw Object.assign(new Error('Repository node ID is unavailable'), { code: 'GITHUB_GRAPHQL_ERROR' });
+    this._repoNodeId = meta.nodeId;
+    return meta.nodeId;
+  }
+
+  /**
+   * ref를 엄격히 읽는다. 404·409(빈 저장소)는 저장소 접근이 확인될 때만 '없음'으로 판정하고,
+   * 저장소 접근 실패나 그 밖의 오류는 그대로 던진다(접근 불가를 '삭제됨'으로 오판하지 않는다).
+   */
+  async _readRefStrict(branch) {
+    const { owner, repo } = await this.resolveRepoTarget();
+    try {
+      const data = await this.request('GET', `/repos/${owner}/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+      const sha = data && data.object && data.object.sha ? String(data.object.sha) : null;
+      if (!sha) throw Object.assign(new Error('Unexpected ref response'), { code: 'GITHUB_GRAPHQL_UNKNOWN', indeterminate: true });
+      return { exists: true, sha };
+    } catch (err) {
+      if (err.status !== 404 && err.status !== 409) throw err;
+    }
+    await this.request('GET', `/repos/${owner}/${repo}`);
+    return { exists: false, sha: null };
+  }
+
+  /**
+   * beforeOid 조건부 ref 갱신(afterOid가 40자리 0이면 삭제). force는 쓰지 않으며 REST로 ref를 바꾸는 fallback은 없다.
+   * - 성공 응답: ref를 다시 읽어 afterOid와 일치하거나 삭제 대상이 없을 때만 성공
+   * - 확정 오류: 인증·권한 오류는 그대로 던진다. 그 밖의 오류는 ref가 바뀌었으면 CONFLICT, 사라졌으면 BRANCH_NOT_FOUND
+   * - 불명확(타임아웃 등): ref를 읽어 afterOid(삭제면 없음)면 성공, beforeOid면 한 번 재시도, 다른 값이면 CONFLICT
+   */
+  async _updateRefStrict(branch, beforeOid, afterOid) {
+    const repositoryId = await this._repositoryNodeId();
+    const input = { repositoryId, refUpdates: [{ name: `refs/heads/${branch}`, beforeOid, afterOid }] };
+    const applied = state => (afterOid === ZERO_OID ? !state.exists : state.sha === afterOid);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let failure = null;
+      try {
+        await this._graphql(UPDATE_REFS_MUTATION, { input });
+      } catch (err) {
+        failure = err;
+      }
+      if (failure && failure.definite &&
+          ['GITHUB_AUTH_ERROR', 'GITHUB_FORBIDDEN', 'AUTH_REQUIRED'].includes(failure.code)) {
+        throw failure;
+      }
+      let state;
+      try {
+        state = await this._readRefStrict(branch);
+      } catch (readErr) {
+        if (!failure) throw Object.assign(new Error('Could not verify the ref update'), {
+          code: 'GITHUB_GRAPHQL_UNKNOWN', indeterminate: true, cause: readErr,
+        });
+        if (failure.indeterminate) throw Object.assign(failure, { verifyError: readErr });
+        throw failure;
+      }
+      if (!failure) {
+        if (state.exists && state.sha === beforeOid && afterOid !== beforeOid) {
+          throw Object.assign(new Error('GitHub reported success but the ref was not updated'), {
+            code: 'GITHUB_GRAPHQL_UNKNOWN', indeterminate: true,
+          });
+        }
+        if (applied(state)) return { applied: true, verified: true };
+      } else if (failure.indeterminate) {
+        if (applied(state)) return { applied: true, verified: true, recovered: true };
+        if (state.exists && state.sha === beforeOid && attempt === 0) continue;
+        if (state.exists && state.sha === beforeOid) throw failure;
+      }
+      if (!state.exists) {
+        throw branchError('BRANCH_NOT_FOUND', `Vault branch "${branch}" no longer exists`, branch);
+      }
+      if (state.sha !== beforeOid) {
+        throw Object.assign(new Error(`Vault branch "${branch}" changed: expected ${beforeOid}, found ${state.sha}`), {
+          code: 'CONFLICT', remoteRef: state.sha, cause: failure,
+        });
+      }
+      throw failure;
+    }
+    throw Object.assign(new Error('GitHub ref update outcome is unknown'), { code: 'GITHUB_GRAPHQL_UNKNOWN', indeterminate: true });
   }
 
   async request(method, endpoint, body = null) {
@@ -189,6 +342,7 @@ class GitHubVaultProvider {
         fullName: repoData.full_name || fullName,
         defaultBranch: repoData.default_branch || this.branch,
         htmlUrl: repoData.html_url || `https://github.com/${fullName}`,
+        nodeId: repoData.node_id ? String(repoData.node_id) : null,
       };
     } catch (err) {
       if (err.code === 'REPO_PUBLIC_FORBIDDEN') throw err;
@@ -587,7 +741,8 @@ class GitHubVaultProvider {
       b.slot = null;
       if (projectId) {
         try {
-          b.slot = await this.readProjectManifest(projectId, b.name);
+          // 목록의 커밋 SHA 기준으로 읽어 리비전과 SHA가 같은 시점을 가리키게 한다.
+          b.slot = await this.readProjectManifest(projectId, b.sha || b.name);
         } catch (err) {
           b.slotError = err.message;
         }
@@ -781,10 +936,86 @@ class GitHubVaultProvider {
       ref: newCommit.sha,
     };
   }
+
+  // ------------------------------------------------------------------
+  // 공통 프로필 전용 조건부 변경(GraphQL updateRefs). expectedSha가 없으면 실행하지 않는다.
+  // ------------------------------------------------------------------
+
+  _requireExpectedSha(expectedSha) {
+    if (typeof expectedSha !== 'string' || !OID_RE.test(expectedSha) || expectedSha === ZERO_OID) {
+      throw Object.assign(new Error('Profile branch changes require the confirmed commit SHA'), { code: 'INVALID_ARGUMENT' });
+    }
+    return expectedSha.toLowerCase();
+  }
+
+  async _treeAt(sha) {
+    try {
+      return await this._getTreeRecursive(sha);
+    } catch (err) {
+      if (err.status === 404 || err.status === 422) {
+        throw Object.assign(new Error(`Confirmed commit ${sha} is unavailable`), { code: 'CONFLICT', cause: err });
+      }
+      throw err;
+    }
+  }
+
+  /** 확인한 커밋(expectedSha)에서 프로젝트 슬롯만 지운 커밋을 만들고, ref가 여전히 그 커밋일 때만 옮긴다. */
+  async resetProfileBranch(name, { projectId, expectedSha } = {}) {
+    const branch = assertValidBranchName(name);
+    const before = this._requireExpectedSha(expectedSha);
+    if (!isValidProjectId(projectId)) {
+      throw Object.assign(new Error(`Invalid projectId: "${projectId}"`), { code: 'INVALID_PROJECT_ID' });
+    }
+    const { owner, repo } = await this.resolveRepoTarget();
+    await this.verifyPrivateRepo();
+    const treeRes = await this._treeAt(before);
+    const prefix = `projects/${projectId}/`;
+    const slotBlobs = treeRes.tree.filter(item => item && item.type === 'blob' && item.path &&
+      item.path.startsWith(prefix) && item.path !== `${prefix}profile.json`);
+    if (slotBlobs.length === 0) {
+      const state = await this._readRefStrict(branch);
+      if (!state.exists) throw branchError('BRANCH_NOT_FOUND', `Vault branch "${branch}" no longer exists`, branch);
+      if (state.sha !== before) {
+        throw Object.assign(new Error(`Vault branch "${branch}" changed`), { code: 'CONFLICT', remoteRef: state.sha });
+      }
+      return { branch, projectId, changed: false, removedFiles: 0, ref: before };
+    }
+    const newTree = await this.request('POST', `/repos/${owner}/${repo}/git/trees`, {
+      base_tree: treeRes.baseTreeSha,
+      tree: slotBlobs.map(item => ({ path: item.path, mode: '100644', type: 'blob', sha: null })),
+    });
+    const newCommit = await this.request('POST', `/repos/${owner}/${repo}/git/commits`, {
+      message: `acm-cloud: reset ${projectId} profile slot`,
+      tree: newTree.sha,
+      parents: [before],
+    });
+    await this._updateRefStrict(branch, before, String(newCommit.sha));
+    return { branch, projectId, changed: true, removedFiles: slotBlobs.length, ref: String(newCommit.sha) };
+  }
+
+  /** 기본 브랜치·공유 브랜치 보호 검사 후, ref가 여전히 expectedSha일 때만 삭제한다. */
+  async deleteProfileBranch(name, { onlyProject = null, expectedSha } = {}) {
+    const branch = assertValidBranchName(name);
+    const before = this._requireExpectedSha(expectedSha);
+    const repoMeta = await this.verifyPrivateRepo();
+    if (branch === repoMeta.defaultBranch) {
+      throw branchError('BRANCH_IS_DEFAULT', `Cannot delete "${branch}": it is the default branch`, branch);
+    }
+    if (onlyProject) {
+      const { tree } = await this._treeAt(before);
+      if (tree.some(item => item.type !== 'tree' && item.path !== VAULT_INIT_FILE &&
+          !item.path.startsWith(`projects/${onlyProject}/`))) {
+        throw branchError('PROFILE_SHARED_BRANCH', '다른 데이터가 있는 브랜치는 삭제할 수 없습니다.', branch);
+      }
+    }
+    await this._updateRefStrict(branch, before, ZERO_OID);
+    return { branch, sha: before, deleted: true };
+  }
 }
 
 module.exports = {
   GitHubVaultProvider,
   DEFAULT_VAULT_REPO_NAME,
   isValidBranchName,
+  ZERO_OID,
 };

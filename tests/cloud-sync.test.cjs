@@ -30,6 +30,13 @@ const {
   runAcmInProcess,
 } = require('./helpers/test-env.cjs');
 const BIN_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
+const {
+  GDRIVE_SCOPE,
+  b64url,
+  httpGetStatus,
+  createMockGitHubServer,
+  createMockGoogleDrive,
+} = require('./helpers/cloud-mocks.cjs');
 
 const { loadConfig, saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
@@ -120,562 +127,6 @@ function setupMarkdownProject(dir, opts = {}) {
   store.close();
 }
 
-function createMockGitHubServer() {
-  let seq = 1;
-  const nextSha = (tag) =>
-    crypto.createHash('sha1').update(`${tag}-${seq++}`).digest('hex');
-
-  const state = {
-    user: { login: 'vaultowner', name: 'Vault Owner', html_url: 'https://github.com/vaultowner' },
-    forbidCreate: false,
-    emptyOnCreate: false,
-    injectConflictOnceForRepo: null,
-    repos: new Map(),
-    commitCalls: 0,
-  };
-
-  function seedRepo(fullName, { isPrivate = true, empty = false, defaultBranch = 'main' } = {}) {
-    const [owner, name] = fullName.split('/');
-    const repoObj = {
-      owner,
-      name,
-      full_name: fullName,
-      private: isPrivate,
-      default_branch: defaultBranch,
-      html_url: `https://github.com/${fullName}`,
-      refs: new Map(),
-      commits: new Map(),
-      trees: new Map(),
-      blobs: new Map(),
-    };
-
-    if (!empty) {
-      const initBlobSha = nextSha('blob');
-      repoObj.blobs.set(initBlobSha, {
-        encoding: 'base64',
-        content: Buffer.from('# ACM Vault\n', 'utf-8').toString('base64'),
-      });
-      const initTreeSha = nextSha('tree');
-      repoObj.trees.set(initTreeSha, [{ path: 'README.md', mode: '100644', type: 'blob', sha: initBlobSha }]);
-      const initCommitSha = nextSha('commit');
-      repoObj.commits.set(initCommitSha, { sha: initCommitSha, tree: { sha: initTreeSha }, parents: [] });
-      repoObj.refs.set(defaultBranch, initCommitSha);
-    }
-
-    state.repos.set(fullName.toLowerCase(), repoObj);
-    return repoObj;
-  }
-
-  function readBody(req) {
-    return new Promise((resolve) => {
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf-8');
-        resolve(raw ? JSON.parse(raw) : {});
-      });
-    });
-  }
-
-  function sendJson(res, status, obj) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(obj));
-  }
-
-  const server = http.createServer(async (req, res) => {
-    const urlObj = new URL(req.url, 'http://127.0.0.1');
-    const pathname = urlObj.pathname;
-    const method = req.method;
-
-    if (!req.headers.authorization || !req.headers.authorization.startsWith('Bearer ')) {
-      return sendJson(res, 401, { message: 'Requires authentication' });
-    }
-
-    if (method === 'GET' && pathname === '/user') {
-      return sendJson(res, 200, state.user);
-    }
-
-    if (method === 'POST' && (pathname === '/user/repos' || /^\/orgs\/[^/]+\/repos$/.test(pathname))) {
-      if (state.forbidCreate) {
-        return sendJson(res, 403, { message: 'Resource not accessible by personal access token' });
-      }
-      const body = await readBody(req);
-      const owner = pathname === '/user/repos' ? state.user.login : pathname.split('/')[2];
-      const fullName = `${owner}/${body.name}`;
-      if (state.repos.has(fullName.toLowerCase())) {
-        return sendJson(res, 422, { message: 'Repository already exists' });
-      }
-      const created = seedRepo(fullName, {
-        isPrivate: Boolean(body.private),
-        empty: state.emptyOnCreate || !body.auto_init,
-        defaultBranch: 'main',
-      });
-      return sendJson(res, 201, {
-        full_name: created.full_name,
-        private: created.private,
-        default_branch: created.default_branch,
-        html_url: created.html_url,
-      });
-    }
-
-    const repoMatch = pathname.match(/^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/);
-    if (!repoMatch) {
-      return sendJson(res, 404, { message: 'Not Found' });
-    }
-
-    const fullName = `${repoMatch[1]}/${repoMatch[2]}`;
-    const repoObj = state.repos.get(fullName.toLowerCase());
-    const subPath = repoMatch[3] || '';
-
-    if (!repoObj) {
-      return sendJson(res, 404, { message: 'Not Found' });
-    }
-
-    if (method === 'GET' && subPath === '') {
-      return sendJson(res, 200, {
-        full_name: repoObj.full_name,
-        private: repoObj.private,
-        default_branch: repoObj.default_branch,
-        html_url: repoObj.html_url,
-      });
-    }
-
-    const refMatch = subPath.match(/^\/git\/ref\/heads\/(.+)$/);
-    if (method === 'GET' && refMatch) {
-      const branch = decodeURIComponent(refMatch[1]);
-      if (repoObj.commits.size === 0) {
-        return sendJson(res, 409, { message: 'Git Repository is empty.' });
-      }
-      const sha = repoObj.refs.get(branch);
-      if (!sha) return sendJson(res, 404, { message: 'Ref not found' });
-      return sendJson(res, 200, { ref: `refs/heads/${branch}`, object: { sha, type: 'commit' } });
-    }
-
-    if (method === 'POST' && subPath === '/git/refs') {
-      const body = await readBody(req);
-      const branch = String(body.ref || '').replace(/^refs\/heads\//, '');
-      repoObj.refs.set(branch, body.sha);
-      return sendJson(res, 201, { ref: `refs/heads/${branch}`, object: { sha: body.sha } });
-    }
-
-    const contentsMatch = subPath.match(/^\/contents\/(.+)$/);
-    if (method === 'PUT' && contentsMatch) {
-      const filePath = contentsMatch[1];
-      const body = await readBody(req);
-      const branch = body.branch || 'main';
-      const blobSha = nextSha('blob');
-      repoObj.blobs.set(blobSha, { encoding: 'base64', content: body.content });
-      const baseEntries = [];
-      const treeSha = nextSha('tree');
-      baseEntries.push({ path: filePath, mode: '100644', type: 'blob', sha: blobSha });
-      repoObj.trees.set(treeSha, baseEntries);
-      const commitSha = nextSha('commit');
-      repoObj.commits.set(commitSha, { sha: commitSha, tree: { sha: treeSha }, parents: [] });
-      repoObj.refs.set(branch, commitSha);
-      return sendJson(res, 201, { commit: { sha: commitSha } });
-    }
-
-    const commitMatch = subPath.match(/^\/git\/commits\/([^/]+)$/);
-    if (method === 'GET' && commitMatch) {
-      const commit = repoObj.commits.get(commitMatch[1]);
-      if (!commit) return sendJson(res, 404, { message: 'Commit not found' });
-      return sendJson(res, 200, commit);
-    }
-
-    const treeMatch = subPath.match(/^\/git\/trees\/([^/]+)$/);
-    if (method === 'GET' && treeMatch) {
-      const entries = repoObj.trees.get(treeMatch[1]);
-      if (!entries) return sendJson(res, 404, { message: 'Tree not found' });
-      return sendJson(res, 200, { sha: treeMatch[1], tree: entries });
-    }
-
-    const blobMatch = subPath.match(/^\/git\/blobs\/([^/]+)$/);
-    if (method === 'GET' && blobMatch) {
-      const blob = repoObj.blobs.get(blobMatch[1]);
-      if (!blob) return sendJson(res, 404, { message: 'Blob not found' });
-      return sendJson(res, 200, { sha: blobMatch[1], ...blob });
-    }
-
-    if (method === 'POST' && subPath === '/git/blobs') {
-      const body = await readBody(req);
-      const sha = nextSha('blob');
-      repoObj.blobs.set(sha, {
-        encoding: body.encoding || 'utf-8',
-        content: body.content || '',
-      });
-      return sendJson(res, 201, { sha });
-    }
-
-    if (method === 'POST' && subPath === '/git/trees') {
-      const body = await readBody(req);
-      const baseEntries = body.base_tree ? [...(repoObj.trees.get(body.base_tree) || [])] : [];
-      const entryMap = new Map(baseEntries.map((e) => [e.path, { ...e }]));
-      for (const item of body.tree || []) {
-        if (item.sha === null) {
-          entryMap.delete(item.path);
-        } else {
-          entryMap.set(item.path, {
-            path: item.path,
-            mode: item.mode || '100644',
-            type: item.type || 'blob',
-            sha: item.sha,
-          });
-        }
-      }
-      const sha = nextSha('tree');
-      repoObj.trees.set(sha, Array.from(entryMap.values()));
-      return sendJson(res, 201, { sha });
-    }
-
-    if (method === 'POST' && subPath === '/git/commits') {
-      const body = await readBody(req);
-      state.commitCalls += 1;
-      const sha = nextSha('commit');
-      repoObj.commits.set(sha, {
-        sha,
-        message: body.message,
-        tree: { sha: body.tree },
-        parents: body.parents || [],
-      });
-      return sendJson(res, 201, { sha });
-    }
-
-    const patchRefMatch = subPath.match(/^\/git\/refs\/heads\/(.+)$/);
-    if (method === 'PATCH' && patchRefMatch) {
-      const branch = decodeURIComponent(patchRefMatch[1]);
-      const body = await readBody(req);
-
-      if (
-        state.injectConflictOnceForRepo &&
-        state.injectConflictOnceForRepo.toLowerCase() === fullName.toLowerCase() &&
-        !body.force
-      ) {
-        state.injectConflictOnceForRepo = null;
-        return sendJson(res, 422, { message: 'Update is not a fast forward' });
-      }
-
-      const currentHead = repoObj.refs.get(branch);
-      const nextCommit = repoObj.commits.get(body.sha);
-      if (
-        !body.force &&
-        currentHead &&
-        nextCommit &&
-        !(nextCommit.parents || []).includes(currentHead)
-      ) {
-        return sendJson(res, 422, { message: 'Update is not a fast forward' });
-      }
-
-      repoObj.refs.set(branch, body.sha);
-      return sendJson(res, 200, { ref: `refs/heads/${branch}`, object: { sha: body.sha } });
-    }
-
-    if (method === 'GET' && subPath === '/branches') {
-      const page = Number(urlObj.searchParams.get('page') || '1');
-      if (page > 1) return sendJson(res, 200, []);
-      return sendJson(
-        res,
-        200,
-        Array.from(repoObj.refs.entries()).map(([name, sha]) => ({ name, commit: { sha }, protected: false }))
-      );
-    }
-
-    if (method === 'GET' && contentsMatch) {
-      const filePath = contentsMatch[1];
-      const branch = urlObj.searchParams.get('ref') || repoObj.default_branch;
-      const headSha = repoObj.refs.get(branch);
-      const commit = headSha && repoObj.commits.get(headSha);
-      const entries = commit ? repoObj.trees.get(commit.tree.sha) || [] : [];
-      const entry = entries.find((e) => e.path === filePath && e.type === 'blob');
-      if (!entry) return sendJson(res, 404, { message: 'Not Found' });
-      const blob = repoObj.blobs.get(entry.sha);
-      const content =
-        blob.encoding === 'base64' ? blob.content : Buffer.from(blob.content, 'utf-8').toString('base64');
-      return sendJson(res, 200, { path: filePath, sha: entry.sha, encoding: 'base64', content });
-    }
-
-    const deleteRefMatch = subPath.match(/^\/git\/refs\/heads\/(.+)$/);
-    if (method === 'DELETE' && deleteRefMatch) {
-      const branch = decodeURIComponent(deleteRefMatch[1]);
-      if (!repoObj.refs.has(branch)) return sendJson(res, 422, { message: 'Reference does not exist' });
-      repoObj.refs.delete(branch);
-      res.writeHead(204);
-      return res.end();
-    }
-
-    return sendJson(res, 404, { message: `Unhandled route ${method} ${pathname}` });
-  });
-
-  return {
-    state,
-    seedRepo,
-    listen: () =>
-      new Promise((resolve) => {
-        server.listen(0, '127.0.0.1', () => {
-          const addr = server.address();
-          resolve(`http://127.0.0.1:${addr.port}`);
-        });
-      }),
-    close: () =>
-      new Promise((resolve) => {
-        server.close(() => resolve());
-      }),
-  };
-}
-
-// ----------------------------------------------------------------------
-// Google Drive (appDataFolder) mock: OAuth token endpoint + Drive v3 API via fetchImpl
-// ----------------------------------------------------------------------
-const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-
-function b64url(buf) {
-  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function httpGetStatus(url) {
-  return new Promise((resolve, reject) => {
-    http
-      .get(url, (res) => {
-        res.resume();
-        res.on('end', () => resolve(res.statusCode));
-      })
-      .on('error', reject);
-  });
-}
-
-function createMockGoogleDrive() {
-  const state = {
-    files: new Map(),
-    seq: 0,
-    clock: 0,
-    account: 'owner@example.com',
-    validAccessTokens: new Set(),
-    refreshTokens: new Set(),
-    issuedCodes: new Map(),
-    tokenCalls: { authorization_code: 0, refresh_token: 0 },
-    invalidGrant: false,
-    revokeCalls: 0,
-    revokeFail: false,
-    failQueue: [],
-    onBlobCreated: null,
-    resumableSessions: new Map(),
-    lastAuthUrl: null,
-    forgedStateRejected: false,
-  };
-
-  const nextIso = () => new Date(Date.UTC(2026, 0, 1) + state.clock++ * 1000).toISOString();
-  const json = (status, obj, headers = {}) =>
-    new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...headers } });
-  const apiError = (status, reason, message = 'mock error') =>
-    json(status, { error: { code: status, message, errors: [{ reason, message }] } });
-  const toBuf = (body) => {
-    if (!body) return Buffer.alloc(0);
-    if (Buffer.isBuffer(body)) return body;
-    if (body instanceof Uint8Array) return Buffer.from(body);
-    return Buffer.from(String(body), 'utf-8');
-  };
-  const metaOf = (f) => ({
-    id: f.id,
-    name: f.name,
-    version: String(f.version),
-    createdTime: f.createdTime,
-    modifiedTime: f.modifiedTime,
-    size: String(f.content.length),
-    appProperties: { ...f.appProperties },
-  });
-  const unescapeQ = (s) => s.replace(/\\(.)/g, '$1');
-
-  function matchQuery(f, q) {
-    if (f.trashed) return false;
-    const apRe = /appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}/g;
-    let m;
-    while ((m = apRe.exec(q))) {
-      if ((f.appProperties || {})[unescapeQ(m[1])] !== unescapeQ(m[2])) return false;
-    }
-    const nm = /(?:^| )name = '((?:[^'\\]|\\.)*)'/.exec(q);
-    if (nm && f.name !== unescapeQ(nm[1])) return false;
-    return true;
-  }
-
-  function createFile(metadata, content) {
-    assert.ok(Array.isArray(metadata.parents) && metadata.parents.includes('appDataFolder'), 'uploads must target appDataFolder');
-    const now = nextIso();
-    const f = {
-      id: `f${++state.seq}`,
-      name: metadata.name,
-      appProperties: metadata.appProperties || {},
-      content,
-      version: 1,
-      createdTime: now,
-      modifiedTime: now,
-      trashed: false,
-    };
-    state.files.set(f.id, f);
-    if (f.appProperties.acmKind === 'blob' && typeof state.onBlobCreated === 'function') {
-      state.onBlobCreated(f);
-    }
-    return f;
-  }
-
-  function parseMultipart(contentType, buf) {
-    const boundary = /boundary=([^;]+)/.exec(contentType)[1];
-    const parts = buf.toString('latin1').split(`--${boundary}`).slice(1, -1);
-    const bodies = parts.map((p) => {
-      const idx = p.indexOf('\r\n\r\n');
-      return Buffer.from(p.slice(idx + 4).replace(/\r\n$/, ''), 'latin1');
-    });
-    return { metadata: JSON.parse(bodies[0].toString('utf-8')), content: bodies[1] };
-  }
-
-  function bumpHead(projectId) {
-    for (const f of state.files.values()) {
-      if (f.name === `projects/${projectId}/head.json`) {
-        f.version += 1;
-        f.modifiedTime = nextIso();
-      }
-    }
-  }
-
-  async function fetchImpl(url, init = {}) {
-    const u = new URL(url);
-    const method = String(init.method || 'GET').toUpperCase();
-    const headers = init.headers || {};
-
-    if (u.host === 'oauth2.googleapis.com' && u.pathname === '/revoke') {
-      // 실제 Google과 같이 refresh token 철회는 해당 사용자·Client 승인 전체를 무효화한다.
-      state.revokeCalls += 1;
-      if (state.revokeFail) return json(503, { error: 'backend_error', error_description: 'mock outage' });
-      const token = new URLSearchParams(String(init.body || '')).get('token');
-      if (!state.refreshTokens.has(token)) return json(400, { error: 'invalid_token', error_description: 'Token expired or revoked' });
-      state.refreshTokens.clear();
-      state.validAccessTokens.clear();
-      return json(200, {});
-    }
-
-    if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
-      const params = new URLSearchParams(String(init.body || ''));
-      const grant = params.get('grant_type');
-      state.tokenCalls[grant] = (state.tokenCalls[grant] || 0) + 1;
-      if (grant === 'authorization_code') {
-        const rec = state.issuedCodes.get(params.get('code'));
-        if (!rec) return json(400, { error: 'invalid_grant' });
-        const challenge = b64url(crypto.createHash('sha256').update(params.get('code_verifier') || '').digest());
-        if (
-          challenge !== rec.challenge ||
-          params.get('redirect_uri') !== rec.redirectUri ||
-          params.get('client_id') !== rec.clientId
-        ) {
-          return json(400, { error: 'invalid_grant', error_description: 'PKCE/redirect/client mismatch' });
-        }
-        state.issuedCodes.delete(params.get('code'));
-        state.lastClientSecret = params.get('client_secret');
-        const n = ++state.seq;
-        state.validAccessTokens.add(`at-${n}`);
-        state.refreshTokens.add(`rt-${n}`);
-        return json(200, { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
-      }
-      if (grant === 'refresh_token') {
-        if (state.invalidGrant || !state.refreshTokens.has(params.get('refresh_token'))) {
-          return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
-        }
-        const n = ++state.seq;
-        state.validAccessTokens.add(`at-${n}`);
-        return json(200, { access_token: `at-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
-      }
-      return json(400, { error: 'unsupported_grant_type' });
-    }
-
-    if (u.host !== 'www.googleapis.com') return json(404, {});
-    const bearer = String(headers.Authorization || headers.authorization || '').replace(/^Bearer /, '');
-    if (!state.validAccessTokens.has(bearer)) return apiError(401, 'authError', 'Invalid Credentials');
-    if (state.failQueue.length > 0) {
-      const f = state.failQueue.shift();
-      return apiError(f.status, f.reason, 'injected failure');
-    }
-
-    const p = u.pathname;
-    if (method === 'GET' && p === '/drive/v3/about') {
-      return json(200, { user: { emailAddress: state.account, displayName: 'Owner' } });
-    }
-    if (method === 'GET' && p === '/drive/v3/files') {
-      assert.strictEqual(u.searchParams.get('spaces'), 'appDataFolder');
-      const q = u.searchParams.get('q') || '';
-      const all = Array.from(state.files.values()).filter((f) => matchQuery(f, q));
-      const pageSize = Math.min(Number(u.searchParams.get('pageSize')) || 100, 2);
-      const start = Number(u.searchParams.get('pageToken') || 0);
-      const page = all.slice(start, start + pageSize);
-      const body = { files: page.map(metaOf) };
-      if (start + pageSize < all.length) body.nextPageToken = String(start + pageSize);
-      return json(200, body);
-    }
-    const fileMatch = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
-    if (fileMatch) {
-      const f = state.files.get(decodeURIComponent(fileMatch[1]));
-      if (!f) return apiError(404, 'notFound', 'File not found');
-      if (method === 'DELETE') {
-        state.files.delete(f.id);
-        return new Response(null, { status: 204 });
-      }
-      if (method === 'GET') {
-        if (u.searchParams.get('alt') === 'media') return new Response(f.content, { status: 200 });
-        return json(200, metaOf(f));
-      }
-    }
-    if (p === '/upload/drive/v3/files' && method === 'POST') {
-      const type = u.searchParams.get('uploadType');
-      const ct = String(headers['Content-Type'] || headers['content-type'] || '');
-      if (type === 'multipart') {
-        const { metadata, content } = parseMultipart(ct, toBuf(init.body));
-        return json(200, metaOf(createFile(metadata, content)));
-      }
-      if (type === 'resumable') {
-        const sid = `s${++state.seq}`;
-        state.resumableSessions.set(sid, JSON.parse(toBuf(init.body).toString('utf-8')));
-        return json(200, {}, { location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${sid}` });
-      }
-    }
-    if (p === '/upload/drive/v3/files' && method === 'PUT') {
-      const sid = u.searchParams.get('upload_id');
-      const metadata = state.resumableSessions.get(sid);
-      if (!metadata) return apiError(404, 'notFound', 'Upload session not found');
-      state.resumableSessions.delete(sid);
-      return json(200, metaOf(createFile(metadata, toBuf(init.body))));
-    }
-    const upd = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(p);
-    if (upd && method === 'PATCH') {
-      const f = state.files.get(decodeURIComponent(upd[1]));
-      if (!f) return apiError(404, 'notFound', 'File not found');
-      f.content = toBuf(init.body);
-      f.version += 1;
-      f.modifiedTime = nextIso();
-      return json(200, metaOf(f));
-    }
-    return apiError(400, 'badRequest', `Unhandled mock route ${method} ${p}`);
-  }
-
-  // 브라우저 대역: 위조 state 콜백이 거부되는지 확인한 뒤 정상 콜백을 보낸다.
-  async function openBrowser(authUrl) {
-    const au = new URL(authUrl);
-    state.lastAuthUrl = au;
-    const code = `code-${++state.seq}`;
-    state.issuedCodes.set(code, {
-      challenge: au.searchParams.get('code_challenge'),
-      redirectUri: au.searchParams.get('redirect_uri'),
-      clientId: au.searchParams.get('client_id'),
-    });
-    const redirect = au.searchParams.get('redirect_uri');
-    const forged = await httpGetStatus(`${redirect}/?code=${code}&state=forged-state`);
-    state.forgedStateRejected = forged === 400;
-    const ok = await httpGetStatus(`${redirect}/?code=${code}&state=${encodeURIComponent(au.searchParams.get('state'))}`);
-    assert.strictEqual(ok, 200, 'valid OAuth callback must succeed');
-  }
-
-  const listByKind = (projectId, kind) =>
-    Array.from(state.files.values()).filter(
-      (f) => f.appProperties.acmProjectId === projectId && f.appProperties.acmKind === kind
-    );
-
-  return { state, fetchImpl, openBrowser, bumpHead, listByKind };
-}
 
 async function checkProfiles(root, opts = {}) {
   const cloud = require('../scripts/acm/cloud/cloud-sync.cjs');
@@ -923,7 +374,7 @@ async function runGoogleDriveScenarios(tempRoots) {
     assert.strictEqual(drive.state.tokenCalls.authorization_code, 1, 'second setup must not re-run OAuth');
 
     // [G4] push/pull/list/status
-    console.log('[G4] google-drive push/pull/list/status via appDataFolder head.json + rev files');
+    console.log('[G4] google-drive push/pull/list/status via appDataFolder schema 2 (anchor + reserved-id commits)');
     const gStoreA = createMemoryStore(gdA);
     gStoreA.upsertTask({ title: 'Drive task from A', status: 'in_progress', purpose: 'gdrive sync', targets: ['src/a.ts'] });
     gStoreA.upsertPattern({ title: 'Drive pattern', summary: 'appDataFolder head swap', category: 'cloud' });
@@ -932,11 +383,15 @@ async function runGoogleDriveScenarios(tempRoots) {
     const gPush1 = await pushCloudSync(gdA, gdOpts);
     assert.strictEqual(gPush1.revision, 1);
     const pidGd = gPush1.projectId;
-    const heads = drive.listByKind(pidGd, 'head');
-    assert.strictEqual(heads.length, 1);
-    assert.strictEqual(heads[0].name, `projects/${pidGd}/head.json`);
-    const rev1Blobs = drive.listByKind(pidGd, 'blob');
-    assert.ok(rev1Blobs.length >= 2 && rev1Blobs.every((f) => /\.rev-1$/.test(f.name)));
+    const anchors = drive.listByKind(pidGd, 'anchor');
+    assert.strictEqual(anchors.length, 1);
+    assert.strictEqual(anchors[0].name, `projects/${pidGd}/anchor.json`);
+    assert.strictEqual(drive.listByKind(pidGd, 'head').length, 0, 'schema 2 must not create a legacy head.json');
+    const commits1 = drive.listByKind(pidGd, 'commit');
+    assert.strictEqual(commits1.length, 1);
+    assert.strictEqual(commits1[0].id, anchors[0].appProperties.acmRoot, 'first commit must be created at the anchored root id');
+    const rev1Blobs = drive.listByKind(pidGd, 'blob2');
+    assert.ok(rev1Blobs.length >= 2 && rev1Blobs.every((f) => /\.c1$/.test(f.name) && drive.state.generatedIds.has(f.id)));
 
     const gPull1 = await pullCloudSync(gdB, gdOpts);
     assert.strictEqual(gPull1.revision, 1);
@@ -952,6 +407,7 @@ async function runGoogleDriveScenarios(tempRoots) {
     const gStatus = await getCloudStatus(gdA, gdOpts);
     assert.strictEqual(gStatus.syncState, 'in-sync');
     assert.strictEqual(gStatus.account, 'owner@example.com');
+    assert.deepStrictEqual([gStatus.driveSchema, gStatus.forks, gStatus.legacyDiverged], [2, 0, false]);
     // 뷰어 전달용 sanitize: google-drive 상태의 provider/account는 유지하고 자격 증명 키는 제거한다.
     const { cloudViewerPayload } = require('../scripts/acm/cloud/cloud-sync.cjs');
     const safe = cloudViewerPayload({
@@ -996,12 +452,12 @@ async function runGoogleDriveScenarios(tempRoots) {
       },
     });
     const staleRemote = await directProvider.readProject(pidGd);
-    assert.ok(/^rev-1@v\d+$/.test(staleRemote.ref));
+    assert.ok(/^c:r\d+$/.test(staleRemote.ref));
 
     const gPushB = await pushCloudSync(gdB, gdOpts);
     assert.strictEqual(gPushB.revision, 2);
 
-    const blobCountBefore = drive.listByKind(pidGd, 'blob').length;
+    const blobCountBefore = drive.listByKind(pidGd, 'blob2').length;
     await assert.rejects(
       directProvider.writeProject(pidGd, staleRemote.filesMap, {
         manifest: { ...staleRemote.manifest, revision: 2 },
@@ -1010,37 +466,45 @@ async function runGoogleDriveScenarios(tempRoots) {
       }),
       (err) => err.code === 'CONFLICT'
     );
-    assert.strictEqual(drive.listByKind(pidGd, 'blob').length, blobCountBefore, 'stale write must not upload files');
+    assert.strictEqual(drive.listByKind(pidGd, 'blob2').length, blobCountBefore, 'stale write must not upload files');
 
-    const fresh = await directProvider.readProject(pidGd);
-    drive.state.onBlobCreated = () => {
-      drive.state.onBlobCreated = null;
-      drive.bumpHead(pidGd);
+    // 업로드 중 다른 PC가 같은 예약 ID에 커밋을 먼저 만들면 409로 지고, 자신의 업로드분만 정리한다.
+    const orphanBlobs = () => {
+      const referenced = new Set();
+      for (const c of drive.listByKind(pidGd, 'commit')) {
+        for (const entry of Object.values(JSON.parse(c.content.toString('utf-8')).files || {})) referenced.add(entry.id);
+      }
+      return drive.listByKind(pidGd, 'blob2').filter((f) => !referenced.has(f.id)).map((f) => f.id);
     };
+    const raceOnFirstBlob = () => {
+      drive.state.createHook = async (meta) => {
+        if (!meta.appProperties || meta.appProperties.acmKind !== 'blob2') return undefined;
+        drive.state.createHook = null;
+        await pushCloudSync(gdB, gdOpts);
+        return undefined;
+      };
+    };
+    const fresh = await directProvider.readProject(pidGd);
+    raceOnFirstBlob();
     await assert.rejects(
       directProvider.writeProject(pidGd, fresh.filesMap, {
         manifest: { ...fresh.manifest, revision: 3 },
         expectedRevision: 2,
         expectedRefSha: fresh.ref,
       }),
-      (err) => err.code === 'CONFLICT'
+      (err) => err.code === 'CONFLICT' && err.remoteRevision === 3 && !err.remoteReset
     );
-    assert.strictEqual(
-      drive.listByKind(pidGd, 'blob').filter((f) => f.appProperties.acmRev === '3').length,
-      0,
-      'uploads of a conflicted write must be discarded'
-    );
+    assert.strictEqual(drive.state.createHook, null);
+    assert.deepStrictEqual(orphanBlobs(), [], 'uploads of a conflicted write must be discarded');
 
     const gStoreA2 = createMemoryStore(gdA);
     gStoreA2.upsertTask({ title: 'Drive task A2', status: 'todo', purpose: 'after conflict', targets: ['src/a2.ts'] });
     gStoreA2.close();
-    drive.state.onBlobCreated = () => {
-      drive.state.onBlobCreated = null;
-      drive.bumpHead(pidGd);
-    };
+    raceOnFirstBlob();
     const gPushRetry = await pushCloudSync(gdA, gdOpts);
-    assert.strictEqual(gPushRetry.retries, 1, 'push must auto-retry once after a head conflict');
-    assert.strictEqual(gPushRetry.revision, 3);
+    assert.strictEqual(gPushRetry.retries, 1, 'push must auto-retry once after losing the reserved commit id');
+    assert.strictEqual(gPushRetry.revision, 5);
+    assert.deepStrictEqual(orphanBlobs(), []);
     const mergedRemote = await directProvider.readProject(pidGd);
     const mergedSnap = JSON.parse(mergedRemote.filesMap['memory-snapshot.json'].toString('utf-8'));
     const mergedTitles = mergedSnap.tasks.map((tk) => tk.title);
@@ -1077,14 +541,26 @@ async function runGoogleDriveScenarios(tempRoots) {
 
     // [G8] maxHistory 초과 revision 정리 + 4MiB 초과 Resumable 업로드
     console.log('[G8] google-drive maxHistory cleanup and resumable upload');
+    const commitsBefore = drive.listByKind(pidGd, 'commit').length;
     for (let i = 0; i < 3; i++) {
       await pushCloudSync(gdA, { ...gdOpts, maxHistory: 2 });
     }
-    const revsLeft = new Set(drive.listByKind(pidGd, 'blob').map((f) => f.appProperties.acmRev));
-    assert.deepStrictEqual(Array.from(revsLeft).sort(), ['5', '6'], 'only the latest maxHistory revisions may remain');
+    const commitDocs = drive
+      .listByKind(pidGd, 'commit')
+      .map((c) => JSON.parse(c.content.toString('utf-8')))
+      .sort((a, b) => b.gen - a.gen);
+    assert.strictEqual(commitDocs.length, commitsBefore + 3, 'commit files are immutable and never deleted');
+    const keptIds = new Set(commitDocs.slice(0, 2).flatMap((c) => Object.values(c.files).map((e) => e.id)));
+    const blobIdsLeft = new Set(drive.listByKind(pidGd, 'blob2').map((f) => f.id));
+    assert.deepStrictEqual(Array.from(blobIdsLeft).sort(), Array.from(keptIds).sort(), 'only payloads of the latest maxHistory commits may remain');
+    assert.deepStrictEqual(commitDocs.slice(0, 2).map((c) => c.revision), [8, 7]);
     const bigPayload = crypto.randomBytes(4 * 1024 * 1024 + 1024);
     const bigMeta = await directProvider._createFile('projects/big/x.rev-1', { acmProjectId: 'big', acmKind: 'blob', acmRev: '1' }, bigPayload);
     assert.ok(Buffer.compare(await directProvider._download(bigMeta.id), bigPayload) === 0);
+    const [bigId] = await directProvider._generateIds(1);
+    const bigReserved = await directProvider._createReserved(bigId, 'projects/big/y.c1', { acmProjectId: 'big', acmKind: 'blob2' }, bigPayload);
+    assert.strictEqual(bigReserved.status, 'mine', 'resumable uploads must keep the reserved id');
+    assert.ok(Buffer.compare(await directProvider._download(bigId), bigPayload) === 0);
 
     await checkProfiles(gdA, gdOpts);
     // [G9] invalid_grant -> AUTH_REQUIRED
