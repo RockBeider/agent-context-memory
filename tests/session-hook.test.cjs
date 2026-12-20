@@ -8,6 +8,8 @@ const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs')
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { selectedProducts, detectSessionProducts, installSessionHooks } = require('../scripts/acm/session-adapters.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
+const { describeSessions } = require('../scripts/acm/session-adapters.cjs');
+const { getViewerItemDetail, listViewerItems, buildViewerSnapshot, searchViewerItems } = require('../scripts/acm/viewer/read-model.cjs');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-session-'));
 const root = path.join(tmp, 'project');
@@ -81,6 +83,23 @@ try {
   assert.equal(report('codex', end, root), false);
   assert.ok(store.listTaskSessions(first.uid).filter(s => s.agent === 'codex').every(s => s.endedAt));
   const snapshot = store.exportSnapshot();
+  const detail = getViewerItemDetail(root, { kind: 'task', idOrCode: first.code });
+  assert.equal(detail.sessions.length, 3);
+  assert.equal(detail.sessions.find(s => s.agent === 'codex').intervals.length, 3);
+  assert.ok(detail.sessions.every(s => s.missingTranscript));
+  assert.doesNotMatch(JSON.stringify(detail.sessions), /private\.jsonl|cwd|transcriptPath/);
+  assert.deepEqual(detail.sessions.map(s => s.command).sort(),
+    ['claude --resume same-id', 'codex resume same-id', 'gemini --resume same-id']);
+  const rows = store.listTaskSessions(first.code);
+  assert.ok(describeSessions(rows, () => true).every(s => s.available));
+  assert.ok(describeSessions(rows, () => false).every(s => !s.available));
+  assert.equal(describeSessions([{ agent: 'codex', sessionId: '--help' }], () => true)[0].command, '');
+  const listed = listViewerItems(root, { tab: 'tasks' }).items.find(i => i.uid === first.uid);
+  assert.equal(listed.sessionSummary.count, 3);
+  const hit = searchViewerItems(root, { kind: 'task', query: first.code }).items.find(i => i.uid === first.uid);
+  assert.equal(hit.sessionSummary.count, 3);
+  assert.doesNotMatch(JSON.stringify(listed), /same-id|private\.jsonl/);
+  assert.doesNotMatch(JSON.stringify(buildViewerSnapshot(root)), /same-id|private\.jsonl|sessionSummary/);
   assert.doesNotMatch(JSON.stringify(snapshot), /same-id|private-text|private\.jsonl/);
   store.importSnapshot(snapshot, 'replace');
   assert.equal(store.listTaskSessions(first.uid).length, 5);

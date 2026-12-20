@@ -10,6 +10,7 @@
  */
 
 import { RelatedRecords } from './RelatedRecords.jsx';
+import { LinkedSessions } from './LinkedSessions.jsx';
 import { DetailHeader } from './DetailHeader.jsx';
 import { useState } from 'preact/hooks';
 import {
@@ -74,6 +75,7 @@ export function DetailPane({
   copyText = copyToClipboard,
   agentSessions = [],
   onRunInAgentSession = null,
+  onSessionAction = null,
   dispatching,
   suggestion,
   onBack,
@@ -562,6 +564,12 @@ export function DetailPane({
               <summary>{copy.taskBacklinks} · {backlinks.length}</summary>
               <RelatedRecords records={backlinks} copy={copy} onSelect={onSelectRelated} nested />
             </details>
+          )}
+
+          {item.kind === 'task' && !isExternalSource && (
+            <LinkedSessions task={item} copy={copy} busy={dispatching}
+              canResume={config.mode === 'vscode' && !config.readOnly}
+              onAction={onSessionAction} />
           )}
 
           {canEdit && (

@@ -207,6 +207,22 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
 
   async function dispatch(method, params) {
     switch (method) {
+      case 'acm/resumeAgentSession': {
+        if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
+        if (!host.resumeAgentSession || !isPlainObject(params) || !params.taskUid) {
+          return { ok: false, reason: 'unsupported' };
+        }
+        const rootDir = requireRoot(params.rootDir);
+        const backend = await getBackend();
+        const result = await backend.callTool(VIEWER_TOOL, {
+          action: 'detail', scope: 'project', kind: 'task', idOrCode: params.taskUid, rootDir,
+        });
+        const item = result?.structuredContent?.item;
+        const session = item?.uid === params.taskUid && item.sessions?.find(s =>
+          s.agent === params.agent && s.sessionId === params.sessionId && s.available);
+        if (!session || !host.isTrusted()) return { ok: false, reason: 'unavailable' };
+        return host.resumeAgentSession(requireRoot(rootDir), session);
+      }
       case 'acm/ready':
         return {
           capabilities: {

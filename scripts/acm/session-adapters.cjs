@@ -133,4 +133,60 @@ function normalizeSessionEvent(agent, payload) {
   return event;
 }
 
-module.exports = { detectSessionProducts, selectedProducts, installSessionHooks, normalizeSessionEvent };
+const resumeSpecs = new Map([
+  ['claude-code', { label: 'Claude Code', program: 'claude', option: '--resume' }],
+  ['codex', { label: 'Codex', program: 'codex', option: 'resume' }],
+  ['gemini-cli', { label: 'Gemini CLI', program: 'gemini', option: '--resume' }],
+]);
+
+// 상대 PATH 항목이나 현재 프로젝트의 동명 파일로 실행 가능 여부를 판단하지 않는다.
+function executableAvailable(program, env = process.env) {
+  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  return (env.PATH || '').split(path.delimiter).some(entry => {
+    const dir = entry.replace(/^"|"$/g, '');
+    if (!path.isAbsolute(dir)) return false;
+    return extensions.some(ext => {
+      try {
+        const file = path.join(dir, program + ext);
+        fs.accessSync(file, fs.constants.X_OK);
+        return fs.statSync(file).isFile();
+      } catch { return false; }
+    });
+  });
+}
+
+function sessionLabel(agent) {
+  return resumeSpecs.get(agent)?.label || agent;
+}
+
+function describeSessions(rows, available = executableAvailable) {
+  const seen = new Map();
+  const installed = new Map();
+  const items = [];
+  for (const { agent, sessionId, startedAt, lastSeenAt, endedAt, transcriptPath, cwd } of rows) {
+    const key = agent + ':' + sessionId;
+    if (seen.has(key)) {
+      seen.get(key).push({ startedAt, lastSeenAt, endedAt });
+      continue;
+    }
+    const intervals = [{ startedAt, lastSeenAt, endedAt }];
+    seen.set(key, intervals);
+    const spec = resumeSpecs.get(agent);
+    if (spec && !installed.has(agent)) installed.set(agent, available(spec.program));
+    const valid = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/.test(sessionId) &&
+      !(agent === 'gemini-cli' && /^(latest|\d+)$/i.test(sessionId));
+    const command = valid && spec ? [spec.program, spec.option, sessionId].join(' ') : '';
+    items.push({
+      agent, label: sessionLabel(agent), sessionId, lastSeenAt, endedAt, intervals,
+      missingDirectory: Boolean(cwd && !fs.existsSync(cwd)),
+      command, available: Boolean(command && installed.get(agent)),
+      missingTranscript: Boolean(transcriptPath && path.isAbsolute(transcriptPath) && !fs.existsSync(transcriptPath)),
+    });
+  }
+  return items;
+}
+
+module.exports = {
+  detectSessionProducts, selectedProducts, installSessionHooks, normalizeSessionEvent,
+  describeSessions, sessionLabel,
+};

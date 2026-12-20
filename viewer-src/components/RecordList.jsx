@@ -147,6 +147,15 @@ function RecordRow({
         </div>
       </div>
       <div class="record-title">{item.title}</div>
+      {item.sessionSummary && (
+        <div class="linked-session-badge" title={copy.linkedSessions}>
+          <strong>{item.sessionSummary.label}</strong>
+          {item.sessionSummary.count > 1 && <span>+{item.sessionSummary.count - 1}</span>}
+          <time dateTime={item.sessionSummary.lastSeenAt}>
+            {formatCardDateTime(item.sessionSummary.lastSeenAt)?.short}
+          </time>
+        </div>
+      )}
       {(metaText || (cardTime && cardTime.short)) && (
         <div class="record-meta-row">
           <div class="record-meta">{metaText}</div>

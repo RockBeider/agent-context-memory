@@ -942,6 +942,7 @@ export function App({ initialConfig }) {
 
     return {
       ...rawSelectedItem,
+      sessions: detailMatches?.sessions || [],
       relatedRecords,
       parentTask,
       subtasks,
@@ -1573,6 +1574,29 @@ export function App({ initialConfig }) {
    * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
    * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
    */
+  async function handleSessionAction(task, session, resume) {
+    if (dispatching || !session.command) return;
+    setDispatching(true);
+    let ok = false;
+    try {
+      if (resume) {
+        if (!effectiveReadOnlyRef.current && session.available && hostBridge?.resumeAgentSession) {
+          const result = await hostBridge.resumeAgentSession(rootDirRef.current, task.uid, session.agent, session.sessionId);
+          ok = Boolean(result?.ok);
+        }
+      } else {
+        ok = await copyText(session.command);
+      }
+    } catch {
+      ok = false;
+    } finally {
+      setDispatching(false);
+    }
+    const msg = resume ? (ok ? copy.sessionSent : copy.sessionFailed)
+      : (ok ? copy.sessionCopied : copy.copyPromptFailed);
+    setBanner({ msg, isErr: !ok, actionItem: null });
+  }
+
   async function handleRunInAgentSession(task, agent) {
     if (!task || !agent || dispatching || effectiveReadOnlyRef.current) return;
     if (!hostBridge || typeof hostBridge.openAgentSession !== 'function') return;
@@ -2318,6 +2342,7 @@ export function App({ initialConfig }) {
               : []
           }
           onRunInAgentSession={handleRunInAgentSession}
+          onSessionAction={handleSessionAction}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBack}

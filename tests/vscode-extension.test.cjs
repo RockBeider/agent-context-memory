@@ -231,6 +231,11 @@ async function testMessageRouter(tmpBase) {
   const backend = {
     async callTool(name, args) {
       calls.push({ name, args });
+      if (args.action === 'detail' && args.idOrCode === 'linked') {
+        return { structuredContent: { item: { uid: 'linked', sessions: [
+          { agent: 'codex', sessionId: 's1', available: true },
+        ] } } };
+      }
       if (args.action === 'workspaces') {
         return {
           content: [],
@@ -248,6 +253,7 @@ async function testMessageRouter(tmpBase) {
   };
   const externalOpened = [];
   const agentOpened = [];
+  const resumed = [];
   const router = createMessageRouter({
     getBackend: async () => backend,
     host: {
@@ -270,6 +276,10 @@ async function testMessageRouter(tmpBase) {
       openAgentSession: async (agent, text) => {
         agentOpened.push({ agent, text });
         return agent === 'claude-code' ? { ok: false, reason: 'not_installed' } : { ok: true };
+      },
+      resumeAgentSession: (root, session) => {
+        resumed.push([root, session.sessionId]);
+        return { ok: true };
       },
     },
   });
@@ -370,6 +380,15 @@ async function testMessageRouter(tmpBase) {
     reason: 'not_installed',
   });
   assert.deepStrictEqual(agentOpened.map((a) => a.agent), ['vscode-chat', 'claude-code']);
+  const request = { agent: 'codex', sessionId: 's1', taskUid: 'linked', rootDir: ws };
+  const resume = async params => (await rpc('acm/resumeAgentSession', params)).result;
+  trusted = false;
+  assert.equal((await resume(request)).reason, 'untrusted');
+  trusted = true;
+  assert.equal((await resume({ ...request, sessionId: 's2' })).ok, false);
+  assert.equal((await resume({ ...request, taskUid: 'other' })).ok, false);
+  assert.equal((await resume(request)).ok, true);
+  assert.deepEqual(resumed, [[ws, 's1']]);
 
   const bareRouter = createMessageRouter({
     getBackend: async () => backend,
@@ -449,6 +468,16 @@ function createFakeVscode({
 }
 
 async function testAgentSession() {
+  const commands = [];
+  const launcher = createAgentSessionLauncher({
+    workspace: { isTrusted: true },
+    window: { createTerminal: () => ({ show() {}, sendText: text => commands.push(text) }) },
+  });
+  for (const agent of ['codex', 'claude-code', 'gemini-cli']) {
+    assert.ok(launcher.resume('.', { agent, sessionId: 'safe-id', available: true }).ok);
+    assert.ok(!launcher.resume('.', { agent, sessionId: 'id;other', available: true }).ok);
+  }
+  assert.deepEqual(commands, ['codex resume safe-id', 'claude --resume safe-id', 'gemini --resume safe-id']);
   const samples = [
     'ACM 태스크 TSK-VD4007 ("VS Code VSIX 뷰어") 작업을 진행해줘.\n- 목적: a+b & c=d %20 100%\n\n끝',
     'no-spaces+plus&session=fake',

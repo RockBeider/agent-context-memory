@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { describeSessions, sessionLabel } = require('../session-adapters.cjs');
 const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
 const {
@@ -933,6 +934,7 @@ function listViewerItems(
       total,
       items: items.slice(0, maxLimit),
     };
+    attachSessionSummaries(store, out.items);
     if (sources) out.sources = sources;
     return out;
   } finally {
@@ -1012,6 +1014,7 @@ function searchViewerItems(
           };
         })
         .filter(Boolean);
+      attachSessionSummaries(store, items);
       return {
         query: cleaned,
         kind: storeKind,
@@ -1059,6 +1062,7 @@ function searchViewerItems(
       })
       .filter(Boolean);
 
+    attachSessionSummaries(store, items.filter(item => item.source === 'project'));
     return {
       query: cleaned,
       kind: storeKind,
@@ -1157,6 +1161,23 @@ function buildProjectDetail(store, kind, record, lang) {
   return detail;
 }
 
+// 목록에서는 세션 식별자와 경로 없이 최근 활동과 제품만 한 번에 읽는다.
+function attachSessionSummaries(store, items) {
+  const tasks = new Map(items.filter(item => item.kind === 'task').map(item => [item.uid, item]));
+  if (!tasks.size || !store.listTaskSessions) return;
+  const rows = store.db.prepare(`WITH linked AS (
+    SELECT ts.task_uid, ts.session_key, MAX(ts.last_seen_at) AS seen, MAX(ts.id) AS recent
+    FROM task_sessions ts WHERE ts.task_uid IN (SELECT value FROM json_each(?))
+    GROUP BY ts.task_uid, ts.session_key
+  ) SELECT linked.task_uid, linked.seen, s.agent FROM linked JOIN sessions s ON s.id=linked.session_key
+    ORDER BY linked.seen DESC, linked.recent DESC`).all(JSON.stringify([...tasks.keys()]));
+  for (const row of rows) {
+    const item = tasks.get(row.task_uid);
+    if (item.sessionSummary) item.sessionSummary.count++;
+    else item.sessionSummary = { label: sessionLabel(row.agent), lastSeenAt: row.seen, count: 1 };
+  }
+}
+
 function buildViewerTaskDetail(store, task, effLang, tasks) {
   const allVisible = tasks.filter((item) => item && !item.archivedAt && !item.deletedAt);
   const hierarchyCtx = buildTaskHierarchyContext(allVisible);
@@ -1186,6 +1207,7 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
 
   return {
     ...dto,
+    sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
     parentTask,
     subtasks,
   };
@@ -1294,6 +1316,7 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 0, lang: effLang }).items,
     archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang }).items,
   };
+  for (const task of [...rawTabs.tasks, ...rawTabs.archive]) delete task.sessionSummary;
   attachViewerRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
     ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 0, lang: effLang }).items

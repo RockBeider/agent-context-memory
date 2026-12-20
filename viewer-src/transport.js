@@ -525,6 +525,13 @@ export function createVsCodeBridge({
         return errorAck(err);
       }
     },
+    async resumeAgentSession(rootDir, taskUid, agent, sessionId) {
+      try {
+        return normalizeHostAck(await request('acm/resumeAgentSession', { rootDir, taskUid, agent, sessionId }));
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
     getState() {
       try {
         const st = typeof api.getState === 'function' ? api.getState() : null;

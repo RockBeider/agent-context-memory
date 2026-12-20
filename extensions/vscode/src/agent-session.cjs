@@ -213,7 +213,24 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
     return { ok: false, reason: 'unsupported_agent' };
   }
 
-  return { listAgents, open, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation, getPreferredViewerLocation };
+  function resume(rootDir, session) {
+    if (!vscodeApi.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
+    // 웹뷰가 전달한 명령문은 실행하지 않는다. 허용한 제품과 단일 인자만 사용한다.
+    const prefix = new Map([
+      ['claude-code', 'claude --resume'], ['codex', 'codex resume'], ['gemini-cli', 'gemini --resume'],
+    ]).get(session.agent);
+    if (!prefix || !session.available || typeof session.sessionId !== 'string' ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/.test(session.sessionId) ||
+        (session.agent === 'gemini-cli' && /^(latest|\d+)$/i.test(session.sessionId))) {
+      return { ok: false, reason: 'unsupported_session' };
+    }
+    const terminal = vscodeApi.window.createTerminal({ name: 'ACM · ' + session.agent, cwd: rootDir });
+    terminal.show();
+    terminal.sendText(prefix + ' ' + session.sessionId, true);
+    return { ok: true };
+  }
+
+  return { listAgents, open, resume, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation, getPreferredViewerLocation };
 }
 
 module.exports = {

@@ -560,6 +560,8 @@ flowchart TD
 
 ### Agent session linking
 
+Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to review work intervals and copy a resume command. In trusted VS Code workspaces, **Resume in terminal** runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
+
 For SQLite projects, `acm init` adds session hooks for Claude Code, Codex and Gemini CLI detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation.
 
 ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json` and `.gemini/settings.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache.

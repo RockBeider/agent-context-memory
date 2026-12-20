@@ -560,6 +560,8 @@ flowchart TD
 
 ### 에이전트 세션 연결
 
+뷰어의 태스크 카드에는 최근 활동한 에이전트와 시각이 표시됩니다. 상세 화면의 **연결된 세션**에서 작업 구간을 확인하고 재개 명령을 복사할 수 있습니다. 신뢰된 VS Code 작업 공간에서는 CLI가 PATH에 있으면 **터미널에서 재개**를 선택할 수 있습니다. 현재 프로젝트 폴더에서 실행하므로 이전 작업 폴더가 이동했거나 원문이 삭제되었다면 재개에 실패할 수 있습니다.
+
 SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini`로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
 
 설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다.
