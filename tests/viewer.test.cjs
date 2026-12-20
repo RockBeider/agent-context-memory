@@ -602,6 +602,78 @@ async function runTests() {
       assert.strictEqual(delDoneApi.status, 200);
       assert.strictEqual(delDoneApi.json.deleted.status, 'done');
       assert.deepStrictEqual(links(getLinked()), []);
+
+      // Manual archive of a selected done task over HTTP API
+      const postArchive = (body, token = srv.sessionToken) =>
+        requestHttp(`${srv.url}/api/tasks/archive`, {
+          method: 'POST',
+          headers: token
+            ? { 'Content-Type': 'application/json', 'X-ACM-Token': token }
+            : { 'Content-Type': 'application/json' },
+          body,
+        });
+      const archParent = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { title: 'Quokka archive parent', status: 'todo', groupName: 'Quokka group' },
+      });
+      const archTarget = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: {
+          title: 'Quokka archive target',
+          status: 'in_progress',
+          purpose: 'Quokka purpose body',
+          groupName: 'Quokka group',
+          parentUid: archParent.json.task.uid,
+        },
+      });
+      assert.strictEqual(archTarget.status, 200);
+      const archCode = archTarget.json.task.code;
+
+      const archOpen = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archOpen.status, 400, 'open task must not be archived');
+      assert.match(archOpen.json.error, /done/i);
+
+      const archDone = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: archCode, confirm: true, commitSha: 'feedc0de1234' },
+      });
+      assert.strictEqual(archDone.status, 200);
+
+      assert.strictEqual((await postArchive({ idOrCode: archCode, confirm: true }, null)).status, 403);
+      assert.strictEqual((await postArchive({ idOrCode: archCode })).status, 400, 'confirm is required');
+      assert.strictEqual((await postArchive({ idOrCode: 'TSK-ZZZZZZ', confirm: true })).status, 404);
+
+      const archOk = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archOk.status, 200);
+      assert.strictEqual(archOk.json.ok, true);
+      assert.strictEqual(archOk.json.task.code, archCode);
+      assert.strictEqual(archOk.json.task.status, 'done');
+      assert.ok(archOk.json.task.archivedAt);
+      assert.ok(archOk.json.overview, 'archive response must refresh the overview');
+
+      const archDup = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archDup.status, 400, 'archiving twice must be rejected');
+      assert.match(archDup.json.error, /already archived/i);
+
+      const tasksAfterArch = await requestHttp(`${srv.url}/api/items?tab=tasks&status=all&limit=0`);
+      assert.ok(!tasksAfterArch.json.items.some((it) => it.code === archCode), 'archived task leaves the task list');
+      const archiveTabAfter = await requestHttp(`${srv.url}/api/items?tab=archive&limit=0`);
+      assert.ok(archiveTabAfter.json.items.some((it) => it.code === archCode), 'archived task appears in Archive');
+      const archSearch = await requestHttp(`${srv.url}/api/search?q=${encodeURIComponent('Quokka purpose')}&kind=archive`);
+      assert.deepStrictEqual(archSearch.json.items.map((it) => it.code), [archCode]);
+      const archDetail = await requestHttp(`${srv.url}/api/item?kind=task&id=${archCode}`);
+      assert.strictEqual(archDetail.status, 200);
+      assert.strictEqual(archDetail.json.item.code, archCode);
+      assert.strictEqual(archDetail.json.item.uid, archTarget.json.task.uid);
+      assert.strictEqual(archDetail.json.item.status, 'done');
+      assert.strictEqual(archDetail.json.item.purpose, 'Quokka purpose body');
+      assert.strictEqual(archDetail.json.item.commitSha, 'feedc0de1234');
+      assert.strictEqual(archDetail.json.item.groupName, 'Quokka group');
+      assert.strictEqual(archDetail.json.item.parentUid, archParent.json.task.uid);
+      assert.ok(archDetail.json.item.archivedAt);
     } finally {
       await srv.close();
     }
@@ -632,6 +704,13 @@ async function runTests() {
         body: { idOrCode: activeTask.code, confirm: true },
       });
       assert.strictEqual(roPostComplete.status, 403);
+
+      const roPostArchive = await requestHttp(`${roSrv.url}/api/tasks/archive`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { idOrCode: activeTask.code, confirm: true },
+      });
+      assert.strictEqual(roPostArchive.status, 403);
 
       const roPostCompact = await requestHttp(`${roSrv.url}/api/compact`, {
         method: 'POST',

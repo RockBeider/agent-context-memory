@@ -1061,6 +1061,26 @@ async function runTests() {
     assert.strictEqual(dataCompleteOk.ok, true);
     assert.strictEqual(dataCompleteOk.task.status, 'done');
 
+    const dataArchiveNoConfirm = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'task_archive', payload: { idOrCode: mcpProg.code } } },
+      9060
+    );
+    assert.strictEqual(dataArchiveNoConfirm.result.isError, true);
+
+    const dataArchiveOk = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'task_archive', payload: { idOrCode: mcpProg.code, confirm: true } } },
+        9061
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataArchiveOk.ok, true);
+    assert.strictEqual(dataArchiveOk.task.code, mcpProg.code);
+    assert.strictEqual(dataArchiveOk.task.status, 'done');
+    assert.ok(dataArchiveOk.task.archivedAt);
+    assert.strictEqual(dataArchiveOk.task.commitSha, 'feed567');
+
     // 3-11c. Phase 2: acm_viewer_data cloud_status, cloud_push, cloud_pull & readOnly guard
     const cloudUnconf = (
       await client.sendRequest(

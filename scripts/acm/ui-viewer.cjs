@@ -22,6 +22,7 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,
@@ -309,6 +310,7 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         (pathname === '/api/tasks' ||
           pathname === '/api/tasks/delete' ||
           pathname === '/api/tasks/complete' ||
+          pathname === '/api/tasks/archive' ||
           pathname === '/api/tasks/commit-preview' ||
           pathname === '/api/tasks/commit' ||
           pathname === '/api/compact' ||
@@ -348,6 +350,11 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         }
         if (pathname === '/api/tasks/complete') {
           const out = completeViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/archive') {
+          const out = archiveViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
           return;
         }

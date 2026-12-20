@@ -773,6 +773,16 @@ class MarkdownProvider {
     };
   }
 
+  /**
+   * 개별 아카이브는 archived_at을 보존하는 SQLite 저장소에서만 지원한다.
+   */
+  archiveTasks(_idsOrCodes, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
+    const err = new Error(t('storage.taskArchiveUnsupported', {}, lang));
+    err.code = 'TASK_ARCHIVE_UNSUPPORTED';
+    throw err;
+  }
+
   compact(options = {}) {
     return {
       ok: true,

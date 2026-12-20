@@ -28,7 +28,7 @@ const {
   clearPushStateCache,
 } = require('../scripts/acm/push-state.cjs');
 const { mergeRecordSet } = require('../scripts/acm/storage/git-orphan-sync.cjs');
-const { listViewerItems, getViewerItemDetail } = require('../scripts/acm/viewer/read-model.cjs');
+const { listViewerItems, getViewerItemDetail, archiveViewerTask } = require('../scripts/acm/viewer/read-model.cjs');
 
 console.log('=== Starting Push State Tests ===');
 
@@ -189,6 +189,48 @@ try {
     assert.strictEqual(legacy.pushState, null);
     assert.strictEqual(toTaskDisplayStatus(legacy, 'ko'), '완료');
     console.log('[PASS] completion without push state keeps legacy done display');
+
+    // 9-1. 개별 아카이브: 푸시 대기는 차단, 푸시 확인 태스크는 push 정보 보존, 다른 대기 태스크 추적 유지
+    addTask(store, 'TSK-FFFFFF', 'Archive after push');
+    const shaF = commitFile(workDir, 'file.txt', 'f\n', 'feat(scripts): [TSK-FFFFFF] archive after push');
+    store.completeTask('TSK-FFFFFF', shaF, { pushState: 'pending' });
+    assert.throws(
+      () => store.archiveTasks(['TSK-FFFFFF'], { lang: 'ko' }),
+      (err) => err.code === 'TASK_ARCHIVE_PUSH_PENDING'
+    );
+    assert.throws(
+      () => archiveViewerTask(workDir, { idOrCode: 'TSK-FFFFFF', confirm: true }, { lang: 'ko' }),
+      (err) => err.code === 'TASK_ARCHIVE_PUSH_PENDING',
+      'viewer must keep blocking a task that is still unpushed'
+    );
+
+    const pushedBeforeArchive = store.getTask('TSK-AAAAAA');
+    const archivedA = archiveViewerTask(workDir, { idOrCode: 'TSK-AAAAAA', confirm: true }, { lang: 'ko' });
+    assert.strictEqual(archivedA.ok, true);
+    const storedA = store.getTask('TSK-AAAAAA');
+    assert.ok(storedA.archivedAt);
+    assert.strictEqual(storedA.status, 'done');
+    assert.strictEqual(storedA.pushState, 'pushed');
+    assert.strictEqual(storedA.pushedAt, pushedBeforeArchive.pushedAt);
+    assert.strictEqual(storedA.commitSha, pushedBeforeArchive.commitSha);
+    assert.deepStrictEqual(
+      store.listPushPendingTasks().map((x) => x.code),
+      ['TSK-FFFFFF'],
+      'archiving a pushed task must not touch other pending tracking'
+    );
+
+    // 이미 푸시됐지만 아직 판정 전인 태스크는 뷰어 아카이브가 먼저 판정해 처리한다.
+    runGitFast(workDir, ['push', '-q', 'origin', 'main']);
+    const archivedF = archiveViewerTask(workDir, { idOrCode: 'TSK-FFFFFF', confirm: true }, { lang: 'ko' });
+    assert.strictEqual(archivedF.ok, true);
+    const storedF = store.getTask('TSK-FFFFFF');
+    assert.ok(storedF.archivedAt);
+    assert.strictEqual(storedF.pushState, 'pushed');
+    assert.strictEqual(storedF.commitSha, shaF);
+    assert.strictEqual(store.listPushPendingTasks().length, 0);
+    const unpushedAfter = listViewerItems(workDir, { tab: 'tasks', status: 'unpushed', lang: 'ko' });
+    assert.strictEqual(unpushedAfter.items.length, 0);
+    console.log('[PASS] manual archive blocks unpushed tasks and keeps push tracking intact');
   } finally {
     store.close();
   }

@@ -27,7 +27,12 @@ const {
   resolveDefaultAuthor,
   normalizeRetentionConfig,
 } = require('./config.cjs');
-const { isTaskDeletable, assertNoOpenSubtasks, shouldEnforceSubtaskGuard } = require('./task-hygiene.cjs');
+const {
+  isTaskDeletable,
+  assertNoOpenSubtasks,
+  shouldEnforceSubtaskGuard,
+  findOpenSubtasks,
+} = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 
 const SCHEMA_VERSION = '3';
@@ -1044,6 +1049,82 @@ class SqliteProvider {
       };
       if (options.commitSha) input.commitSha = String(options.commitSha).trim();
       return this.upsertTask(input, { skipValidation: true, lang });
+    });
+  }
+
+  /**
+   * 완료(done) 태스크를 보관 기간과 무관하게 즉시 아카이브한다.
+   * 상태·코드·본문·커밋 정보·부모 연결은 그대로 두고 archived_at만 기록하며 FTS 색인에서 제외한다.
+   * 미완료·이미 아카이브됨·푸시 대기·미완료 하위 태스크가 남은 부모는 거부하고,
+   * 여러 건 중 하나라도 거부되면 아무것도 변경하지 않는다.
+   *
+   * @param {string|string[]} idsOrCodes
+   * @param {{ lang?: string, archivedAt?: string }} [options]
+   * @returns {object[]} 아카이브된 태스크 목록
+   */
+  archiveTasks(idsOrCodes, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    const ids = (Array.isArray(idsOrCodes) ? idsOrCodes : [idsOrCodes])
+      .map((value) => String(value === undefined || value === null ? '' : value).trim())
+      .filter(Boolean);
+    if (ids.length === 0) {
+      throw new Error(t('storage.taskArchiveIdsRequired', {}, lang));
+    }
+
+    return this._runInTx(() => {
+      const targets = [];
+      const seenUids = new Set();
+      for (const id of ids) {
+        const task = this.getTask(id);
+        if (!task || task.deletedAt) {
+          const err = new Error(t('storage.taskNotFoundArchive', { id }, lang));
+          err.code = 'TASK_NOT_FOUND';
+          throw err;
+        }
+        if (seenUids.has(task.uid)) continue;
+        seenUids.add(task.uid);
+        if (task.archivedAt) {
+          const err = new Error(t('storage.taskAlreadyArchived', { code: task.code }, lang));
+          err.code = 'TASK_ALREADY_ARCHIVED';
+          throw err;
+        }
+        if (normalizeTaskStatus(task.status) !== 'done') {
+          const err = new Error(
+            t('storage.taskArchiveNotDone', { code: task.code, status: toDisplayStatus(task.status, lang) }, lang)
+          );
+          err.code = 'TASK_ARCHIVE_NOT_DONE';
+          throw err;
+        }
+        if (normalizePushState(task.pushState) === 'pending') {
+          const err = new Error(t('storage.taskArchivePushPending', { code: task.code }, lang));
+          err.code = 'TASK_ARCHIVE_PUSH_PENDING';
+          throw err;
+        }
+        const openChildren = findOpenSubtasks(this, task);
+        if (openChildren.length > 0) {
+          const err = new Error(
+            t(
+              'storage.taskArchiveOpenSubtasks',
+              { code: task.code, children: openChildren.map((child) => child.code).join(', ') },
+              lang
+            )
+          );
+          err.code = 'TASK_OPEN_SUBTASKS';
+          throw err;
+        }
+        targets.push(task);
+      }
+
+      const now = options.archivedAt || new Date().toISOString();
+      const updateStmt = this.db.prepare(
+        'UPDATE tasks SET archived_at = ?, updated_at = ? WHERE uid = ? AND archived_at IS NULL AND deleted_at IS NULL'
+      );
+      const deleteFtsStmt = this.db.prepare('DELETE FROM memory_fts WHERE uid = ?');
+      for (const task of targets) {
+        updateStmt.run(now, now, task.uid);
+        deleteFtsStmt.run(task.uid);
+      }
+      return targets.map((task) => this.getTask(task.uid));
     });
   }
 

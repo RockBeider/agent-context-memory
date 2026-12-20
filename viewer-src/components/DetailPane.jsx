@@ -85,6 +85,7 @@ export function DetailPane({
   onCopyRunPrompt,
   onRequestDelete,
   onRequestComplete,
+  onRequestArchive = null,
   onSelectTask,
   onSelectRelated,
   onSelectGroup,
@@ -122,6 +123,15 @@ export function DetailPane({
     !isExternalSource &&
     item.kind === 'task' &&
     !['in_progress', 'ready'].includes(item.status);
+  // 완료·푸시 확인된 프로젝트 태스크만 즉시 아카이브할 수 있다(미완료·푸시 대기·이미 아카이브 제외).
+  const canArchive =
+    Boolean(onRequestArchive) &&
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    item.status === 'done' &&
+    !item.pushPending &&
+    !item.archivedAt;
   const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
@@ -287,6 +297,7 @@ export function DetailPane({
         navigation={navigation}
         onEdit={canEdit ? onEditTask : null}
         onDelete={canDelete ? onRequestDelete : null}
+        onArchive={canArchive ? onRequestArchive : null}
         onAdd={canAddSubtask && subtasks.length === 0 ? onAddSubtask : null}
       />
 

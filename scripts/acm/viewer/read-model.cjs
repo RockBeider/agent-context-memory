@@ -1526,6 +1526,69 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   };
 }
 
+/**
+ * Moves completed (`done`) tasks to the archive from the viewer after explicit `confirm: true`.
+ * Accepts `idOrCode` or `idsOrCodes`. Status, code, body, commit info and links are preserved;
+ * open, already archived, push-pending tasks and parents with open subtasks are rejected (all-or-nothing).
+ */
+function archiveViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const rawIds = Array.isArray(payload.idsOrCodes)
+    ? payload.idsOrCodes
+    : [payload.idOrCode || payload.uid || payload.code || ''];
+  const ids = rawIds.map((value) => String(value === undefined || value === null ? '' : value).trim()).filter(Boolean);
+  if (ids.length === 0) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let archived = [];
+  try {
+    if (typeof store.archiveTasks !== 'function') {
+      throw new Error(tr('storage.taskArchiveUnsupported'));
+    }
+    const existing = [];
+    for (const id of ids) {
+      const task = store.getTask(id);
+      if (!task || task.deletedAt) {
+        const err = new Error(tr('dbCli.notFound', { id }));
+        err.statusCode = 404;
+        throw err;
+      }
+      existing.push(task);
+    }
+    if (payload.confirm !== true) {
+      throw new Error(tr('viewer.archiveConfirmRequired', { code: existing.map((task) => task.code).join(', ') }));
+    }
+    // 이미 원격에 반영된 커밋이 푸시 대기로 남아 있으면 먼저 판정해 불필요한 차단을 피한다.
+    if (existing.some((task) => isTaskPushPending(task))) {
+      safeReconcilePushState(resolvedRoot, store, effLang);
+    }
+    archived = store.archiveTasks(
+      existing.map((task) => task.uid),
+      { lang: effLang }
+    );
+  } finally {
+    store.close();
+  }
+
+  const items = archived.map((task) => normalizeRecordForViewer('task', task, effLang));
+  return {
+    ok: true,
+    task: items[0] || null,
+    archived: items,
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
 const ACTIVE_COMMIT_LOCKS = new Set();
 
 function normalizeCommitLockKey(resolvedRoot) {
@@ -1719,6 +1782,7 @@ module.exports = {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,

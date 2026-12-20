@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, ChevronLeft, ChevronRight, Check, Copy, Ellipsis, List, Pencil, Plus, Trash2 } from 'lucide-preact';
+import { Archive, ArrowLeft, ChevronLeft, ChevronRight, Check, Copy, Ellipsis, List, Pencil, Plus, Trash2 } from 'lucide-preact';
 import { fmt, getStatusTone, getTaskViewStatus } from '../utils.js';
 
-export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit, onDelete, onAdd }) {
+export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit, onDelete, onArchive, onAdd }) {
+  const hasMenuActions = Boolean(onDelete || onArchive);
   const backLabel = navigation.sourceCode
     ? fmt(copy.backToRecord, { code: navigation.sourceCode }) : copy.backToList;
   const [copied, setCopied] = useState(false);
@@ -94,7 +95,7 @@ export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit,
             </span>
           )}
         </div>
-        {(onEdit || onDelete || onAdd) && (
+        {(onEdit || hasMenuActions || onAdd) && (
           <div class="detail-actions">
             {onAdd && (
               <button type="button" class="btn detail-add" onClick={() => action(onAdd)}>
@@ -107,8 +108,8 @@ export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit,
                 <Pencil size={16} aria-hidden="true" /><span>{copy.editShort || copy.editTask}</span>
               </button>
             )}
-            {(onDelete || onAdd) && (
-              <div class={onDelete ? 'detail-more' : 'detail-more only-add'} ref={menu}>
+            {(hasMenuActions || onAdd) && (
+              <div class={hasMenuActions ? 'detail-more' : 'detail-more only-add'} ref={menu}>
                 <button type="button" ref={toggle} class="btn btn-ghost" aria-expanded={open}
                   aria-label={copy.moreActions} title={copy.moreActions} onClick={() => setOpen(!open)}>
                   <Ellipsis size={18} aria-hidden="true" />
@@ -118,6 +119,11 @@ export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit,
                     {onAdd && (
                       <button type="button" class="menu-item detail-add-compact" onClick={() => action(onAdd)}>
                         <Plus size={16} aria-hidden="true" /> {copy.addSubtask}
+                      </button>
+                    )}
+                    {onArchive && (
+                      <button type="button" class="menu-item detail-archive" onClick={() => action(onArchive)}>
+                        <Archive size={16} aria-hidden="true" /> {copy.archiveTask}
                       </button>
                     )}
                     {onDelete && (

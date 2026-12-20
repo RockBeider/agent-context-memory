@@ -51,6 +51,7 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,
@@ -583,7 +584,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_profiles, cloud_profile, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_archive, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_profiles, cloud_profile, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -597,6 +598,7 @@ const TOOLS = [
             'task_upsert',
             'task_delete',
             'task_complete',
+            'task_archive',
             'task_commit_preview',
             'task_commit',
             'compact',
@@ -1498,6 +1500,9 @@ function executeToolCall(name, rawArgs, ctx) {
         break;
       case 'task_complete':
         data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_archive':
+        data = archiveViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
       case 'task_commit_preview':
         if (payload.readOnly === true) {

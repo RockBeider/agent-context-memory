@@ -734,6 +734,15 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
     taskNotFoundPush: '푸시 확인 처리할 태스크를 찾을 수 없습니다: {{id}}',
     taskNotDoneForPush: '완료(done) 상태 태스크만 푸시 확인 처리할 수 있습니다: {{code}}',
+    taskNotFoundArchive: '아카이브할 태스크를 찾을 수 없습니다: {{id}}',
+    taskArchiveIdsRequired: '아카이브할 태스크 ID 또는 코드가 하나 이상 필요합니다.',
+    taskArchiveNotDone: '완료(done) 상태 태스크만 아카이브할 수 있습니다: {{code}} (현재 상태: {{status}})',
+    taskAlreadyArchived: '태스크 {{code}}는 이미 아카이브되어 있습니다.',
+    taskArchivePushPending:
+      '태스크 {{code}}는 커밋은 됐지만 아직 푸시되지 않았습니다. 푸시가 확인된 뒤 아카이브하십시오.',
+    taskArchiveOpenSubtasks:
+      '완료되지 않은 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 아카이브할 수 없습니다.',
+    taskArchiveUnsupported: '개별 태스크 아카이브는 SQLite 저장소에서만 지원됩니다.',
     taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
     taskDeleteStatusBlocked:
       '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
@@ -1204,6 +1213,8 @@ ACM Stdio MCP 서버
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
+    archiveConfirmRequired:
+      '[오류] 뷰어에서 태스크({{code}})를 아카이브하려면 명시적 재확인(confirm: true)이 필요합니다.',
     commitConfirmRequired:
       '[오류] 뷰어에서 커밋을 실행하려면 명시적 재확인(confirm: true)이 필요합니다.',
     commitNonGitBlocked:

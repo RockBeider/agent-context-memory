@@ -1716,6 +1716,25 @@ export function App({ initialConfig }) {
           isErr: false,
           actionItem: null,
         });
+      } else if (mode === 'archive') {
+        const res = await transport.archiveTask(task.code);
+        setConfirmModal({
+          open: false,
+          mode: 'delete',
+          task: null,
+          suggestedCommitSha: '',
+          loading: false,
+          errorMsg: '',
+        });
+        if (res.overview) applyOverview(res.overview);
+        // 아카이브된 태스크는 일반 목록에서 빠지므로 삭제와 같이 목록 선택을 초기화한다.
+        changeList();
+        await loadList(tab, statusFilter, query, null);
+        setBanner({
+          msg: fmt(copy.taskArchivedBanner, { code: task.code }),
+          isErr: false,
+          actionItem: null,
+        });
       } else {
         const res = await transport.completeTask(task.code, commitSha);
         setConfirmModal({
@@ -2310,6 +2329,7 @@ export function App({ initialConfig }) {
           onCopyRunPrompt={handleCopyRunPrompt}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
           onRequestComplete={(t) => openConfirmModal('complete', t)}
+          onRequestArchive={(t) => openConfirmModal('archive', t)}
           canCommitTask={canCommitReady}
           onRequestCommit={(t) => openCommitModal('single', t)}
           commitUrlTemplate={(overview && overview.git && overview.git.commitUrlTemplate) || null}

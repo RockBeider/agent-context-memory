@@ -294,7 +294,7 @@ async function testMessageRouter(tmpBase) {
   assert.ok(isInside(ws, calls[calls.length - 1].args.rootDir), 'rootDir must default to workspace');
 
   const before = calls.length;
-  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull', 'cloud_profile']) {
+  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull', 'cloud_profile']) {
     const res = await viewer({ action, payload: {} });
     assert.strictEqual(res.error && res.error.code, RPC_SERVER_ERROR, `${action} must be blocked when untrusted`);
   }

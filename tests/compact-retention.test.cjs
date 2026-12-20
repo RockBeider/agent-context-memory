@@ -423,6 +423,132 @@ async function runTests() {
       'Markdown mode should not emit SQLite Projection Policy banner'
     );
 
+    // -------------------------------------------------------------------------
+    // 7. Manual archive of selected done tasks (archiveTasks)
+    // -------------------------------------------------------------------------
+    console.log('[Stage 7] Manual archive: field preservation, guards, all-or-nothing, markdown');
+    const manualDir = path.join(tempRoot, 'manual-archive');
+    fs.mkdirSync(manualDir, { recursive: true });
+    saveConfig(manualDir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
+    const manualStore = createMemoryStore(manualDir, { lang: 'en', skipProjection: true });
+    try {
+      const doneInput = (title, extra = {}) => ({
+        title,
+        status: 'done',
+        purpose: `${title} purpose`,
+        results: [`${title} result`],
+        targets: [`src/${title.replace(/\s+/g, '-')}.js`],
+        commitSha: 'abc1234def5678',
+        groupName: 'Archive group',
+        ...extra,
+      });
+      const parent = manualStore.upsertTask(doneInput('Zephyr parent'), { skipValidation: true });
+      const child = manualStore.upsertTask(doneInput('Zephyr child', { parentCode: parent.code }), {
+        skipValidation: true,
+      });
+      const before = manualStore.getTask(child.code);
+      assert.strictEqual(manualStore.search('Zephyr', { kind: 'task', limit: 10 }).length, 2);
+
+      const [archivedChild] = manualStore.archiveTasks([child.code], { lang: 'en' });
+      assert.ok(archivedChild.archivedAt, 'archivedAt must be recorded');
+      for (const key of ['uid', 'code', 'status', 'title', 'purpose', 'commitSha', 'completedAt', 'parentUid', 'groupName', 'pushState']) {
+        assert.deepStrictEqual(archivedChild[key], before[key], `archive must preserve ${key}`);
+      }
+      assert.deepStrictEqual(archivedChild.results, before.results);
+      assert.deepStrictEqual(archivedChild.targets, before.targets);
+      assert.ok(
+        !manualStore.listTasks({ includeDone: true, includeArchived: false }).some((x) => x.code === child.code),
+        'archived task must leave the regular task list'
+      );
+      assert.ok(
+        manualStore.listTasks({ includeDone: true, includeArchived: true }).some((x) => x.code === child.code),
+        'archived task must stay listable with includeArchived'
+      );
+      assert.deepStrictEqual(
+        manualStore.search('Zephyr', { kind: 'task', limit: 10 }).map((hit) => hit.code),
+        [parent.code],
+        'archived task must leave the hot FTS index'
+      );
+
+      // Duplicate processing is rejected and leaves the record untouched.
+      assert.throws(
+        () => manualStore.archiveTasks(child.code, { lang: 'en' }),
+        (err) => err.code === 'TASK_ALREADY_ARCHIVED'
+      );
+      assert.strictEqual(manualStore.getTask(child.code).archivedAt, archivedChild.archivedAt);
+
+      // Open tasks are rejected.
+      for (const status of ['todo', 'in_progress', 'paused', 'ready']) {
+        const open = manualStore.upsertTask(
+          { title: `Open ${status}`, status, purpose: 'p', results: ['r'], targets: ['t'] },
+          { skipValidation: true }
+        );
+        assert.throws(
+          () => manualStore.archiveTasks([open.code], { lang: 'en' }),
+          (err) => err.code === 'TASK_ARCHIVE_NOT_DONE',
+          `${status} task must not be archived`
+        );
+        assert.strictEqual(manualStore.getTask(open.code).archivedAt, null);
+      }
+
+      // Push-pending tasks are rejected; tracking stays intact.
+      const pending = manualStore.upsertTask(doneInput('Pending push', { pushState: 'pending' }), {
+        skipValidation: true,
+      });
+      assert.throws(
+        () => manualStore.archiveTasks([pending.code], { lang: 'en' }),
+        (err) => err.code === 'TASK_ARCHIVE_PUSH_PENDING'
+      );
+      assert.ok(manualStore.listPushPendingTasks().some((x) => x.code === pending.code));
+
+      // Parent with an open subtask is rejected.
+      const openParent = manualStore.upsertTask(doneInput('Open parent'), { skipValidation: true });
+      const openChild = manualStore.upsertTask(
+        { title: 'Open child', status: 'todo', parentCode: openParent.code },
+        { skipValidation: true }
+      );
+      assert.throws(
+        () => manualStore.archiveTasks([openParent.code], { lang: 'en' }),
+        (err) => err.code === 'TASK_OPEN_SUBTASKS' && err.message.includes(openChild.code)
+      );
+
+      // All-or-nothing: one rejected id blocks the whole batch.
+      assert.throws(
+        () => manualStore.archiveTasks([parent.code, openParent.code], { lang: 'en' }),
+        (err) => err.code === 'TASK_OPEN_SUBTASKS'
+      );
+      assert.strictEqual(manualStore.getTask(parent.code).archivedAt, null, 'batch must roll back entirely');
+      assert.throws(
+        () => manualStore.archiveTasks(['TSK-ZZZZZZ'], { lang: 'en' }),
+        (err) => err.code === 'TASK_NOT_FOUND'
+      );
+      assert.throws(() => manualStore.archiveTasks([], { lang: 'en' }), /At least one task/);
+
+      // The same id twice in one call is archived once.
+      const archivedTwice = manualStore.archiveTasks([parent.code, parent.uid], { lang: 'en' });
+      assert.deepStrictEqual(archivedTwice.map((x) => x.code), [parent.code]);
+      assert.strictEqual(manualStore.getTask(child.code).parentUid, parent.uid, 'parent link must survive');
+    } finally {
+      manualStore.close();
+    }
+
+    const manualMdDir = path.join(tempRoot, 'manual-archive-md');
+    fs.mkdirSync(manualMdDir, { recursive: true });
+    saveConfig(manualMdDir, { storage: { provider: 'markdown' }, language: 'en' });
+    const manualMdStore = createMemoryStore(manualMdDir, { lang: 'en', skipProjection: true });
+    try {
+      const mdDone = manualMdStore.upsertTask(
+        { title: 'Markdown done', status: 'done', purpose: 'p', results: ['r'], targets: ['t'] },
+        { skipValidation: true }
+      );
+      assert.throws(
+        () => manualMdStore.archiveTasks([mdDone.code], { lang: 'en' }),
+        (err) => err.code === 'TASK_ARCHIVE_UNSUPPORTED'
+      );
+    } finally {
+      manualMdStore.close();
+    }
+
     console.log('=== All ACM Phase 1 Retention & Compaction tests passed (0 errors) ===\n');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });

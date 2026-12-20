@@ -734,6 +734,15 @@ Examples:
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
     taskNotFoundPush: 'Task to mark as pushed not found: {{id}}',
     taskNotDoneForPush: 'Only completed (done) tasks can be marked as pushed: {{code}}',
+    taskNotFoundArchive: 'Task to archive not found: {{id}}',
+    taskArchiveIdsRequired: 'At least one task ID or code to archive is required.',
+    taskArchiveNotDone: 'Only completed (done) tasks can be archived: {{code}} (status: {{status}})',
+    taskAlreadyArchived: 'Task {{code}} is already archived.',
+    taskArchivePushPending:
+      'Task {{code}} is committed but not yet pushed. Archive it after the push is confirmed.',
+    taskArchiveOpenSubtasks:
+      'Cannot archive parent task {{code}} while subtask(s) are not done: {{children}}.',
+    taskArchiveUnsupported: 'Archiving individual tasks is supported only with the SQLite store.',
     taskNotFoundDelete: 'Task not found for deletion: {{id}}',
     taskDeleteStatusBlocked:
       'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
@@ -1204,6 +1213,8 @@ Options:
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
+    archiveConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to archive task {{code}} from the viewer.',
     commitConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to commit from the viewer.',
     commitNonGitBlocked:
