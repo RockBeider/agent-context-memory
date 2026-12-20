@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { AlertTriangle, X } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
-import { popSource, pushSource, readNavigation, recordNeighbors, resolveSelection } from './navigation.js';
+import { currentListView, popSource, pushSource, readNavigation, recordNeighbors, resolveSelection } from './navigation.js';
 import { RecordList } from './components/RecordList.jsx';
 import { DetailPane, RelatedTitleButton } from './components/DetailPane.jsx';
 import { CloudPanel } from './components/CloudPanel.jsx';
@@ -1164,6 +1164,7 @@ export function App({ initialConfig }) {
   );
   const navigation = {
     sourceCode: returnPath[returnPath.length - 1]?.code,
+    openList: handleOpenList,
     previous: neighbors.previous ? () => moveToRecord(neighbors.previous) : null,
     next: neighbors.next ? () => moveToRecord(neighbors.next) : null,
     position: neighbors.position,
@@ -1233,13 +1234,19 @@ export function App({ initialConfig }) {
     }
   }
 
-  function handleBackToList() {
+  function handleBack() {
     const source = popSource(returnPath);
     if (source) return restoreView(source);
+    handleOpenList();
+  }
+
+  function handleOpenList() {
     ++listRequest.current;
-    pendingScroll.current = { ...captureView(), mobileDetailOpen: false };
-    setReturnPath([]);
-    setMobileDetailOpen(false);
+    const list = currentListView({ ...captureView(), returnPath });
+    pendingScroll.current = list;
+    revealSelection.current = list.revealSelection;
+    setReturnPath(list.returnPath);
+    setMobileDetailOpen(list.mobileDetailOpen);
   }
 
   const handleToggleTheme = useCallback(() => {
@@ -1288,7 +1295,7 @@ export function App({ initialConfig }) {
           return;
         }
         if (mobileDetailOpen || returnPath.length) {
-          handleBackToList();
+          handleBack();
           return;
         }
         if (searchOpen) {
@@ -1364,7 +1371,7 @@ export function App({ initialConfig }) {
     selectedUid,
     selectedItem,
     openTaskModalWithRefresh,
-    handleBackToList,
+    handleBack,
     handleSelectRecord,
     hostFeatures.ctrlKSearch,
   ]);
@@ -2183,7 +2190,7 @@ export function App({ initialConfig }) {
           onRunInAgentSession={handleRunInAgentSession}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
-          onBack={handleBackToList}
+          onBack={handleBack}
           navigation={navigation}
           detailScrollRef={detailScrollRef}
           onEditTask={(t) => openTaskModalWithRefresh({ editingTask: t, defaultParentUid: '' })}

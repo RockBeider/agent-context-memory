@@ -1543,6 +1543,11 @@ button, input, select, textarea {
   border-bottom: 1px solid var(--border);
 }
 
+.current-list-btn {
+  flex: none;
+  padding: 0 8px;
+}
+
 .record-navigation {
   flex: none;
   padding: 4px 6px;
@@ -1649,6 +1654,9 @@ button, input, select, textarea {
 .detail-edit span { display: none; }
 
 @container detail (max-width: 319px) {
+  .current-list-btn span { display: none; }
+  .record-navigation .btn { padding: 0 4px; }
+  .back-btn { padding: 0 6px; gap: 3px; font-size: 12px; }
   .detail-record-row, .detail-identity { gap: 3px; }
   .detail-actions .btn { min-width: 32px; }
   .detail-identity .status-pill { font-size: 11px; padding: 3px 6px; }

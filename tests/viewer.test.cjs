@@ -1323,7 +1323,7 @@ async function runTests() {
     // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
     {
       const plain = (v) => JSON.parse(JSON.stringify(v));
-      const { readNavigation, resolveSelection, recordNeighbors, pushSource, popSource } =
+      const { readNavigation, resolveSelection, recordNeighbors, pushSource, popSource, currentListView } =
         loadEsmViewerModule('viewer-src/navigation.js').exports;
       const original = {
         tab: 'tasks', selectedUid: 'U1', code: 'item1', statusFilter: 'active', query: '복원', searchOpen: true,
@@ -1332,7 +1332,16 @@ async function runTests() {
       };
       const linked = { ...original, tab: 'patterns', selectedUid: 'U2', code: 'item2', query: '' };
       const pathToDetail = pushSource(pushSource([], original), linked);
-      const saved = readNavigation(plain({ tab: 'adrs', selectedUid: 'U3', returnPath: pathToDetail }));
+      const saved = readNavigation(plain({ tab: 'adrs', selectedUid: 'U3', mobileDetailOpen: true, returnPath: pathToDetail }));
+      // 목록 버튼은 현재 ADR을 선택하고, 돌아가기는 직전 패턴만 복원한다.
+      const directList = currentListView(saved);
+      assert.strictEqual(directList.tab, 'adrs');
+      assert.strictEqual(directList.selectedUid, 'U3');
+      assert.strictEqual(directList.mobileDetailOpen, false);
+      assert.strictEqual(directList.revealSelection, true);
+      assert.strictEqual(popSource(directList.returnPath), null);
+      assert.deepStrictEqual(plain(currentListView({ ...original, returnPath: [] })),
+        { ...original, mobileDetailOpen: false, returnPath: [] });
       const previous = popSource(saved.returnPath);
       assert.deepStrictEqual(plain(previous), { ...linked, returnPath: [original] });
       assert.deepStrictEqual(plain(popSource(previous.returnPath)), { ...original, returnPath: [] });
@@ -1767,6 +1776,9 @@ async function runTests() {
       assert.ok(bundleMod.BUNDLE_CSS.includes('@container detail'));
       assert.strictEqual(vsCfg.copyMap.ko.backToList, '목록으로 돌아가기');
       assert.strictEqual(vsCfg.copyMap.en.backToList, 'Back to list');
+      assert.strictEqual(vsCfg.copyMap.ko.listShort, '목록');
+      assert.strictEqual(vsCfg.copyMap.en.listShort, 'List');
+      assert.ok(vsCfg.copyMap.ko.openCurrentList && vsCfg.copyMap.en.openCurrentList);
       console.log('[PASS] VS Code webview mode (features, bridge, transport, CSP HTML, --emit-assets) verified.');
     }
 

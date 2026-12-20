@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ArrowLeft, ChevronLeft, ChevronRight, Check, Copy, Ellipsis, Pencil, Plus, Trash2 } from 'lucide-preact';
+import { ArrowLeft, ChevronLeft, ChevronRight, Check, Copy, Ellipsis, List, Pencil, Plus, Trash2 } from 'lucide-preact';
 import { fmt, getStatusTone, getTaskViewStatus } from '../utils.js';
 
 export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit, onDelete, onAdd }) {
@@ -53,9 +53,15 @@ export function DetailHeader({ navigation, item, copy, copyText, onBack, onEdit,
   return (
     <header class="detail-topbar">
       <div class="detail-navigation">
-        <button type="button" class="back-btn" onClick={onBack} title={backLabel}>
-          <ArrowLeft size={18} aria-hidden="true" /><span>{backLabel}</span>
+        <button type="button" class="back-btn" onClick={onBack} title={backLabel} aria-label={backLabel}>
+          <ArrowLeft size={18} aria-hidden="true" /><span>{navigation.sourceCode || backLabel}</span>
         </button>
+        {navigation.sourceCode && (
+          <button type="button" class="btn current-list-btn" onClick={navigation.openList}
+            title={copy.openCurrentList} aria-label={copy.openCurrentList}>
+            <List size={16} aria-hidden="true" /><span>{copy.listShort}</span>
+          </button>
+        )}
         <div class="record-navigation">
           <button type="button" class="btn btn-ghost" disabled={!navigation.previous}
             title={copy.previousRecord} aria-label={copy.previousRecord} onClick={navigation.previous}>

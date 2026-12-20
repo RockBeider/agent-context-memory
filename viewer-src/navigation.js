@@ -54,6 +54,16 @@ export function popSource(path) {
   return { ...path[path.length - 1], returnPath: path.slice(0, -1) };
 }
 
+// 연관 기록에서 목록으로 바로 이동하면 출발 경로를 비우고 현재 항목을 드러낸다.
+export function currentListView(view) {
+  return {
+    ...view,
+    mobileDetailOpen: false,
+    revealSelection: view.returnPath.length > 0 || view.revealSelection,
+    returnPath: [],
+  };
+}
+
 // 검색·아카이브는 결과 순서를 유지하고 태스크 탭의 서브태스크만 형제로 한정한다.
 export function recordNeighbors(visible, items, current, tab, query) {
   const parent = tab === 'tasks' && !query.trim() && current?.kind === 'task' && current.parentUid;
