@@ -622,6 +622,10 @@ const TOOLS = [
           type: 'string',
           description: 'Task status filter for items action.',
         },
+        groupName: {
+          type: 'string',
+          description: 'Task group name for the items action.',
+        },
         parentUid: {
           type: 'string',
           description: 'Optional parent task UID alias for parentCode.',
@@ -1457,6 +1461,7 @@ function executeToolCall(name, rawArgs, ctx) {
         break;
       case 'items':
         data = listViewerItems(viewerReadRoot, {
+          groupName: args.groupName || '',
           tab: args.tab || 'tasks',
           status: args.status || 'all',
           scope: args.scope || 'project',

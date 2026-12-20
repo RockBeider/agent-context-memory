@@ -585,7 +585,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return null;
     },
 
-    async loadItems(tab, statusFilter, query, scope = 'project') {
+    async loadItems(tab, statusFilter, query, scope = 'project', groupName = '') {
       const normScope = String(scope || 'project').trim().toLowerCase() || 'project';
       if (config.mode === 'snapshot') {
         const snap = config.snapshot || { tabs: {}, globalPatterns: [] };
@@ -691,9 +691,10 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}`
           );
         }
+        const groupQuery = tab === 'tasks' && groupName ? '&group=' + encodeURIComponent(groupName) : '';
         const scopeQuery = tab === 'patterns' ? `&scope=${encodeURIComponent(normScope)}` : '';
         return apiGet(
-          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}`
+          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}${groupQuery}`
         );
       }
 
@@ -710,6 +711,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         }
         return hostBridge.callServerTool('acm_viewer_data', {
           action: 'items',
+          ...(tab === 'tasks' && groupName ? { groupName } : {}),
           tab,
           status: statusFilter,
           scope: tab === 'patterns' ? normScope : 'project',

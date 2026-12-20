@@ -72,6 +72,26 @@ export function buildWorkspaceSwitcherModel(workspaces, activeRootDir) {
   };
 }
 
+export function filterTaskGroup(items, group) {
+  if (!group) return items;
+  const key = group.trim().toLowerCase();
+  return items.filter((item) => item.kind === 'task' && (item.groupName || '').trim().toLowerCase() === key);
+}
+
+export function taskRelations(records) {
+  const knowledge = [];
+  const backlinks = [];
+  const references = new Map();
+  for (const record of records) {
+    if (record.kind !== 'task') knowledge.push(record);
+    else {
+      if (record.relations?.includes('referenced_by')) backlinks.push(record);
+      if (record.relations?.includes('references')) references.set(record.code.toUpperCase(), record);
+    }
+  }
+  return { knowledge, backlinks, references };
+}
+
 /**
  * 깔때기 필터 팝오버와 조건 알약이 함께 쓰는 섹션별 선택지(단일 정의).
  * 첫 번째 선택지가 기본값이다. 스냅샷 모드에는 전체 프로젝트 범위가 없다.

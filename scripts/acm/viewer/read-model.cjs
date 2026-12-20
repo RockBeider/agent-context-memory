@@ -632,6 +632,14 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const pushPendingCount =
       typeof store.listPushPendingTasks === 'function' ? store.listPushPendingTasks().length : 0;
     const visibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+    const taskGroups = new Map();
+    for (const task of visibleTasks) {
+      const name = String(task.groupName || '').trim();
+      if (!name || task.deletedAt || task.archivedAt) continue;
+      const key = name.toLowerCase();
+      if (!taskGroups.has(key)) taskGroups.set(key, { name, count: 0 });
+      taskGroups.get(key).count++;
+    }
     const cleanupSuggestions = detectTaskCleanupSuggestions(visibleTasks, { lang: effLang });
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
@@ -736,6 +744,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
         includeCustomConfig: Boolean(onlineCfg.includeCustomConfig),
       },
       cleanupSuggestions,
+      taskGroups: [...taskGroups.values()],
       counts: {
         tasks: {
           total: taskTotal,
@@ -784,7 +793,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
  */
 function listViewerItems(
   rootDir = process.cwd(),
-  { tab = 'tasks', status = 'all', scope = 'project', limit = 200, lang = null } = {}
+  { tab = 'tasks', status = 'all', groupName = '', scope = 'project', limit = 200, lang = null } = {}
 ) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
@@ -845,6 +854,8 @@ function listViewerItems(
       } else if (normStatus !== 'all') {
         raw = allVisible.filter((item) => viewerTaskStatusKey(item) === normStatus);
       }
+      const groupKey = String(groupName || '').trim().toLowerCase();
+      if (groupKey) raw = raw.filter((task) => String(task.groupName || '').trim().toLowerCase() === groupKey);
       items = raw
         .map((item) => normalizeRecordForViewer('task', item, effLang, null, hierarchyCtx))
         .sort(compareViewerTasks);

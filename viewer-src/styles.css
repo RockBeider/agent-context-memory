@@ -2124,6 +2124,22 @@ button, input, select, textarea {
   background: var(--surface-elevated);
   border-radius: 0 4px 4px 0;
 }
+.task-backlinks > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.task-reference {
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.task-reference,
 .md-content a {
   color: var(--primary);
   text-decoration: underline;

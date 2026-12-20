@@ -24,6 +24,7 @@ import {
 } from './transport.js';
 import {
   buildTaskDisplayGroups,
+  filterTaskGroup,
   buildTaskRunPrompt,
   compareSubtasksDesc,
   copyToClipboard,
@@ -227,6 +228,9 @@ export function App({ initialConfig }) {
     }
   }, [activeLang, copy.appTitle]);
   const [tab, setTab] = useState(config.initialTab || 'tasks');
+  const [groupFilter, setGroupFilter] = useState('');
+  const groupFilterRef = useRef('');
+  groupFilterRef.current = groupFilter;
   const [statusFilter, setStatusFilter] = useState('all');
   const [taskViewMode, setTaskViewMode] = useState(() =>
     getInitialTaskViewMode(initialConfig.mode)
@@ -500,6 +504,7 @@ export function App({ initialConfig }) {
         }
         if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
+        setGroupFilter('');
         if (sc.status) setStatusFilter(sc.status);
         if (sc.scope) {
           if (sc.query) {
@@ -511,7 +516,7 @@ export function App({ initialConfig }) {
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
         if (Array.isArray(sc.items)) {
           setItems(sc.items);
-          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query) {
+          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query && (sc.status || statusFilterRef.current) === 'all') {
             setProjectTasksCache(sc.items);
           }
           setSelectedUid((prev) => {
@@ -554,21 +559,23 @@ export function App({ initialConfig }) {
             patternScopeRef.current,
             searchScopeRef.current
           );
-        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
+        const group = groupFilterRef.current;
+        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope, group);
         if (request !== listRequest.current) return;
         const list = res.items || [];
         setItems(list);
         if (
           targetTab === 'tasks' &&
           !String(targetQuery || '').trim() &&
-          (targetFilter === 'all' || targetFilter === 'active')
+          !group && targetFilter === 'all'
         ) {
           setProjectTasksCache(list);
         }
         setSelectedUid((prev) => {
           const preferred = preserveSelectionUid || prev;
-          if (preferred && list.some((x) => x.uid === preferred)) return preferred;
-          const ordered = applyListSort(list, targetTab, targetQuery, sortKeyRef.current);
+          const visible = filterTaskGroup(list, groupFilterRef.current);
+          if (preferred && visible.some((x) => x.uid === preferred)) return preferred;
+          const ordered = applyListSort(visible, targetTab, targetQuery, sortKeyRef.current);
           return ordered[0] ? ordered[0].uid : null;
         });
       } catch (err) {
@@ -676,11 +683,11 @@ export function App({ initialConfig }) {
     if (list?.clientHeight) positions.current.listTop = list.scrollTop;
     if (detail?.clientHeight && delayedDetail.current?.uid !== selectedUid) positions.current.detailTop = detail.scrollTop;
     return {
-      tab, statusFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+      tab, statusFilter, groupFilter, query, searchOpen, patternScope, searchScope, selectedUid,
       mobileDetailOpen, sortKey, taskViewMode, collapsedGroups, revealSelection: revealSelection.current,
       ...positions.current,
     };
-  }, [tab, statusFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+  }, [tab, statusFilter, groupFilter, query, searchOpen, patternScope, searchScope, selectedUid,
     mobileDetailOpen, sortKey, taskViewMode, collapsedGroups]);
 
   useLayoutEffect(() => {
@@ -824,7 +831,7 @@ export function App({ initialConfig }) {
     if (preloadedTab.current) {
       const loaded = preloadedTab.current;
       preloadedTab.current = null;
-      if (loaded.tab === tab && loaded.query === query && loaded.statusFilter === statusFilter &&
+      if ((loaded.groupFilter || '') === groupFilter && loaded.tab === tab && loaded.query === query && loaded.statusFilter === statusFilter &&
           loaded.patternScope === patternScope && loaded.searchScope === searchScope) return undefined;
     }
     const generation = ++listRequest.current;
@@ -842,12 +849,18 @@ export function App({ initialConfig }) {
       query ? 160 : 0
     );
     return () => clearTimeout(timer);
-  }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
+  }, [tab, statusFilter, groupFilter, query, patternScope, searchScope, loadList]);
 
   const listItems = useMemo(
-    () => applyListSort(items, tab, query, sortKey),
-    [items, tab, query, sortKey]
+    () => applyListSort(filterTaskGroup(items, groupFilter), tab, query, sortKey),
+    [items, groupFilter, tab, query, sortKey]
   );
+
+  useEffect(() => {
+    if (groupFilter && !listItems.some((x) => x.uid === selectedUid)) {
+      setSelectedUid(listItems[0]?.uid || null);
+    }
+  }, [groupFilter, listItems, selectedUid]);
 
   const rawSelectedItem = useMemo(
     () => listItems.find((x) => x.uid === selectedUid) || listItems[0] || null,
@@ -923,6 +936,12 @@ export function App({ initialConfig }) {
     };
   }, [rawSelectedItem, selectedDetail, items, projectTasksCache]);
 
+  const groupName = selectedItem?.groupName?.trim();
+  const groupCount = !groupName || selectedItem.source !== 'project' ? 0
+    : config.mode !== 'snapshot' && overview?.taskGroups
+      ? overview.taskGroups.find((g) => g.name.toLowerCase() === groupName.toLowerCase())?.count
+      : filterTaskGroup(projectTasksCache, groupName).length;
+
   const displayGroups = useMemo(() => {
     if (tab !== 'tasks' || String(query || '').trim()) return null;
     return buildTaskDisplayGroups(listItems, {
@@ -947,7 +966,21 @@ export function App({ initialConfig }) {
     );
   }, [projectTasksCache, items]);
 
+  const needsTaskCache = Boolean(query) || (tab === 'tasks' && statusFilter !== 'all');
+  // 상태별 목록과 검색 결과만으로는 프로젝트 전체 그룹 건수를 계산할 수 없다.
+  useEffect(() => {
+    if (!needsTaskCache) return;
+    let cancelled = false;
+    transport.loadItems('tasks', 'all', '', 'project').then((res) => {
+      if (!cancelled && Array.isArray(res.items)) setProjectTasksCache(res.items);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [needsTaskCache, transport, rootDir, overview?.dataSignature]);
+
   const existingGroups = useMemo(() => {
+    if (overview?.taskGroups && config.mode !== 'snapshot') {
+      return overview.taskGroups.map((g) => g.name).sort((a, b) => a.localeCompare(b));
+    }
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
     const seen = new Set();
     const out = [];
@@ -960,7 +993,7 @@ export function App({ initialConfig }) {
       out.push(g);
     }
     return out.sort((a, b) => a.localeCompare(b));
-  }, [projectTasksCache, items]);
+  }, [projectTasksCache, items, overview, config.mode]);
 
   const openTaskModalWithRefresh = useCallback(
     (modalState) => {
@@ -973,7 +1006,7 @@ export function App({ initialConfig }) {
         configRef.current.mode !== 'snapshot' &&
         (tabRef.current !== 'tasks' ||
           Boolean(String(queryRef.current || '').trim()) ||
-          !['all', 'active'].includes(statusFilterRef.current))
+          groupFilterRef.current || statusFilterRef.current !== 'all')
       ) {
         transport
           .loadItems('tasks', 'all', '', 'project')
@@ -1104,6 +1137,7 @@ export function App({ initialConfig }) {
     pendingScroll.current = null;
     delayedDetail.current = null;
     setItems([]);
+    setGroupFilter('');
     setProjectTasksCache([]);
     setCollapsedGroups({});
     positions.current = { listTop: 0, detailTop: 0 };
@@ -1131,19 +1165,20 @@ export function App({ initialConfig }) {
     if (!view) return;
     const request = ++listRequest.current;
     const root = rootDirRef.current;
-    const changed = view.tab !== tab || view.query !== query || view.statusFilter !== statusFilter ||
+    const changed = (view.groupFilter || '') !== groupFilter || view.tab !== tab || view.query !== query || view.statusFilter !== statusFilter ||
       view.patternScope !== patternScope || view.searchScope !== searchScope;
     try {
       const scope = resolveEffectiveScope(view.tab, view.query, view.patternScope, view.searchScope);
-      const result = await transport.loadItems(view.tab, view.statusFilter, view.query, scope);
+      const result = await transport.loadItems(view.tab, view.statusFilter, view.query, scope, view.groupFilter);
       if (request !== listRequest.current || root !== rootDirRef.current || query !== queryRef.current) return;
       const list = result.items || [];
       const order = view.sortKey || sortKey;
-      const selected = resolveSelection(view, applyListSort(list, view.tab, view.query, order));
+      const selected = resolveSelection(view, applyListSort(filterTaskGroup(list, view.groupFilter), view.tab, view.query, order));
       if (changed) preloadedTab.current = view;
       revealSelection.current = selected.revealSelection;
       pendingScroll.current = selected;
       setReturnPath(selected.returnPath);
+      setGroupFilter(view.groupFilter || '');
       setTab(view.tab);
       setStatusFilter(view.statusFilter);
       setQuery(view.query);
@@ -1154,7 +1189,7 @@ export function App({ initialConfig }) {
       setSortKey(order);
       setCollapsedGroups(view.collapsedGroups);
       setItems(list);
-      if (view.tab === 'tasks' && !view.query && view.statusFilter === 'all') setProjectTasksCache(list);
+      if (view.tab === 'tasks' && !view.query && !view.groupFilter && view.statusFilter === 'all') setProjectTasksCache(list);
       setSelectedUid(selected.selectedUid);
       setMobileDetailOpen(selected.mobileDetailOpen);
     } catch (err) {
@@ -1216,12 +1251,13 @@ export function App({ initialConfig }) {
       const result = await transport.loadRelated(record);
       if (!isCurrent()) return;
       if (!result) throw new Error(fmt(copy.relatedMissing, { code: record.code }));
-      if (tab !== result.tab || query || statusFilter !== 'all' || patternScope !== 'project') {
+      if (groupFilter || tab !== result.tab || query || statusFilter !== 'all' || patternScope !== 'project') {
         preloadedTab.current = {
           tab: result.tab, query: '', statusFilter: 'all', patternScope: 'project', searchScope,
         };
       }
       rememberSource();
+      setGroupFilter('');
       setTab(result.tab);
       setQuery('');
       setSearchOpen(false);
@@ -1237,7 +1273,7 @@ export function App({ initialConfig }) {
 
   function handleSelectTaskFromDetail(targetUid) {
     if (!targetUid) return;
-    if (items.some((item) => item.uid === targetUid)) {
+    if (listItems.some((item) => item.uid === targetUid)) {
       rememberSource();
       moveToRecord(targetUid);
     } else {
@@ -1393,6 +1429,10 @@ export function App({ initialConfig }) {
     setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
     setBanner({ msg: saveWarningText(res), isErr: false, actionItem: null });
     if (res.overview) applyOverview(res.overview);
+    if (groupFilter && !filterTaskGroup([{ ...payload, kind: 'task' }], groupFilter).length) {
+      setGroupFilter('');
+      groupFilterRef.current = '';
+    }
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid, 'project');
@@ -1939,9 +1979,11 @@ export function App({ initialConfig }) {
         onSelectTab={(nextTab) => {
           if (nextTab === tab) return;
           changeList();
+          setGroupFilter('');
           setTab(nextTab);
         }}
         onQueryChange={(val) => {
+          setGroupFilter('');
           setQuery(val);
           changeList();
         }}
@@ -1976,6 +2018,12 @@ export function App({ initialConfig }) {
         taskViewMode={taskViewMode}
         patternScope={patternScope}
         searchScope={searchScope}
+        groupFilter={groupFilter}
+        groups={existingGroups}
+        onSelectGroup={(name) => {
+          setGroupFilter(name);
+          changeList();
+        }}
         onSelectFilter={(nextFilter) => {
           setStatusFilter(nextFilter);
           changeList();
@@ -1991,7 +2039,8 @@ export function App({ initialConfig }) {
           changeList();
         }}
         onClearPill={(pillId) => {
-          if (pillId === 'status') setStatusFilter('all');
+          if (pillId === 'group') setGroupFilter('');
+          else if (pillId === 'status') setStatusFilter('all');
           else if (pillId === 'patternScope') setPatternScope('project');
           else if (pillId === 'searchScope') setSearchScope('project');
           else if (pillId === 'query') {
@@ -2137,6 +2186,7 @@ export function App({ initialConfig }) {
               type="button"
               class="btn btn-sm"
               onClick={() => {
+                setGroupFilter('');
                 setTab('tasks');
                 setStatusFilter('all');
                 setQuery('');
@@ -2221,6 +2271,18 @@ export function App({ initialConfig }) {
           onOpenCommitLink={hostFeatures.bridge ? handleOpenCommitLink : null}
           onSelectTask={handleSelectTaskFromDetail}
           onSelectRelated={handleSelectRelated}
+          groupCount={groupCount}
+          onSelectGroup={(name) => {
+            changeList();
+            setTab('tasks');
+            setQuery('');
+            setSearchOpen(false);
+            setStatusFilter('all');
+            setGroupFilter(name.trim());
+            setSelectedUid(selectedItem.uid);
+            setCollapsedGroups({});
+            revealSelection.current = true;
+          }}
           onAddSubtask={(parentItem) =>
             openTaskModalWithRefresh({
               editingTask: null,

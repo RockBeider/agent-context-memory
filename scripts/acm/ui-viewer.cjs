@@ -238,7 +238,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         const status = parsedUrl.searchParams.get('status') || 'all';
         const scope = parsedUrl.searchParams.get('scope') || 'project';
         const limit = parsedUrl.searchParams.get('limit') || '200';
-        const data = listViewerItems(resolvedRoot, { tab, status, scope, limit, lang: effLang });
+        const groupName = parsedUrl.searchParams.get('group') || '';
+        const data = listViewerItems(resolvedRoot, { tab, status, groupName, scope, limit, lang: effLang });
         sendJson(res, 200, data);
         return;
       }

@@ -26,8 +26,8 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-preact';
-import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus } from '../utils.js';
-import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
+import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus, taskRelations } from '../utils.js';
+import { linkTaskCodes, escapeHtml, renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 /**
  * ISO 타임스탬프를 로컬 시간 기준 'YYYY-MM-DD HH:mm' 문자열로 포맷한다. 파싱 불가 시 빈 문자열.
@@ -40,14 +40,14 @@ function formatDateTime(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function MarkdownSection({ title, content }) {
+function MarkdownSection({ title, content, references }) {
   if (!content) return null;
   return (
     <section class="doc-section">
       <div class="doc-section-title">{title}</div>
       <div
         class="md-content"
-        dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(content) }}
+        dangerouslySetInnerHTML={{ __html: linkTaskCodes(renderSafeMarkdown(content), references) }}
       />
     </section>
   );
@@ -87,6 +87,8 @@ export function DetailPane({
   onRequestComplete,
   onSelectTask,
   onSelectRelated,
+  onSelectGroup,
+  groupCount,
   onAddSubtask,
   onOpenWorkspaceFile,
   canCommitTask = false,
@@ -222,6 +224,11 @@ export function DetailPane({
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
   if (item.kind === 'pattern') props.push({ k: copy.accessCount, v: String(item.accessCount || 0) });
   const related = item.relatedRecords || [];
+  const { knowledge, backlinks, references } = taskRelations(related);
+  function openReference(event) {
+    const code = event.target.closest('[data-task-code]')?.dataset.taskCode;
+    if (references.has(code)) onSelectRelated(references.get(code));
+  }
   const linkedTasks = new Set(related.filter((ref) => ref.kind === 'task').map((ref) => ref.code.toUpperCase()));
   const isLinked = (code) => linkedTasks.has(String(code).trim().toUpperCase());
   const tags = (item.tags || []).filter((tag) => !isLinked(tag));
@@ -284,18 +291,19 @@ export function DetailPane({
       />
 
       <div class="detail-scroll" ref={detailScrollRef} key={item.uid}>
-        <article class="detail-doc">
+        <article class="detail-doc" onClick={openReference}>
           {item.kind === 'task' && (item.groupName || item.parentTask || item.parentCode) && (
             <div class="parent-breadcrumb-wrap">
               {item.groupName && (
-                <div
-                  class="parent-breadcrumb is-static group-breadcrumb"
+                <button type="button" disabled={isExternalSource} onClick={() => onSelectGroup(item.groupName)}
+                  class="parent-breadcrumb group-breadcrumb"
                   title={`${copy.groupLabel || 'Group'}: ${item.groupName}`}
                 >
                   <FolderTree size={13} class="icon" aria-hidden="true" />
                   <span class="sr-only">{copy.groupLabel || 'Group'}</span>
                   <span class="parent-breadcrumb-title">{item.groupName}</span>
-                </div>
+                  {groupCount > 0 && <span>({groupCount})</span>}
+                </button>
               )}
               {!(item.parentTask || item.parentCode) ? null : item.parentTask && onSelectTask ? (
                 <button
@@ -323,7 +331,7 @@ export function DetailPane({
           )}
 
           <div class="doc-header">
-            <h2 class="doc-title">{item.title}</h2>
+            <h2 class="doc-title" dangerouslySetInnerHTML={{ __html: linkTaskCodes(escapeHtml(item.title), references) }} />
             {docTimeline.length > 0 && (
               <div class="doc-timeline">
                 {docTimeline.map((t) => (
@@ -397,7 +405,7 @@ export function DetailPane({
 
           {item.kind === 'task' && (
             <>
-              <MarkdownSection title={copy.purpose} content={item.purpose} />
+              <MarkdownSection title={copy.purpose} content={item.purpose} references={references} />
               {item.results && item.results.length > 0 && (
                 <section class="doc-section">
                   <div class="doc-section-title">{copy.results}</div>
@@ -406,7 +414,7 @@ export function DetailPane({
                       <li
                         key={i}
                         class="md-content"
-                        dangerouslySetInnerHTML={{ __html: renderSafeInlineMarkdown(r) }}
+                        dangerouslySetInnerHTML={{ __html: linkTaskCodes(renderSafeInlineMarkdown(r), references) }}
                       />
                     ))}
                   </ul>
@@ -537,7 +545,13 @@ export function DetailPane({
             </section>
           )}
 
-          <RelatedRecords records={related} copy={copy} onSelect={onSelectRelated} />
+          <RelatedRecords records={item.kind === 'task' ? knowledge : related} copy={copy} onSelect={onSelectRelated} />
+          {item.kind === 'task' && backlinks.length > 0 && (
+            <details key={item.uid} class="doc-section task-backlinks">
+              <summary>{copy.taskBacklinks} · {backlinks.length}</summary>
+              <RelatedRecords records={backlinks} copy={copy} onSelect={onSelectRelated} nested />
+            </details>
+          )}
 
           {canEdit && (
             <section class="doc-section status-section">

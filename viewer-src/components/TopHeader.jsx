@@ -100,6 +100,9 @@ export function TopHeader({
   searchOpen = false,
   onOpenSearch,
   onCloseSearch,
+  groupFilter = '',
+  groups = [],
+  onSelectGroup,
   statusFilter = 'all',
   sortKey = 'updated',
   taskViewMode = 'grouped',
@@ -158,6 +161,8 @@ export function TopHeader({
 
   const filterSections = getFilterSections(tab, query);
   const allPills = getActiveFilterPills({ tab, query, statusFilter, patternScope, searchScope, copy });
+  if (filterSections.includes('status') && (groups.length || groupFilter)) filterSections.splice(1, 0, 'group');
+  if (groupFilter) allPills.push({ id: 'group', label: copy.groupLabel, value: groupFilter });
   const hasFilterCondition = allPills.some((p) => p.id !== 'query');
   // 검색 입력이 열려 있으면 검색어 알약은 입력칸과 중복되므로 뺀다(넓은 화면은 CSS로 숨김).
   const pills = searchOpen ? allPills.filter((p) => p.id !== 'query') : allPills;
@@ -613,9 +618,11 @@ export function TopHeader({
             {filterOpen && filterSections.length > 0 && (
               <FilterPopover
                 sections={filterSections}
+                groups={groups}
                 copy={copy}
                 mode={config.mode}
                 values={{
+                  group: groupFilter,
                   status: statusFilter,
                   patternScope,
                   searchScope,
@@ -623,6 +630,7 @@ export function TopHeader({
                   viewMode: taskViewMode,
                 }}
                 handlers={{
+                  group: onSelectGroup,
                   status: onSelectFilter,
                   patternScope: onSelectPatternScope,
                   searchScope: onSelectSearchScope,

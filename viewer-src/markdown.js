@@ -68,6 +68,35 @@ renderer.codespan = function ({ text }) {
 
 safeMarked.use({ renderer });
 
+// 안전하게 렌더링된 HTML의 텍스트만 바꾼다. 기존 링크와 속성은 그대로 둔다.
+export function linkTaskCodes(html, references) {
+  if (!references?.size) return html;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    if (node.parentElement?.closest('a')) continue;
+    const text = node.data;
+    let start = 0;
+    for (const match of text.matchAll(/\bTSK-[A-Z0-9]+\b/gi)) {
+      const ref = references.get(match[0].toUpperCase());
+      if (!ref) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'task-reference';
+      button.dataset.taskCode = ref.code.toUpperCase();
+      button.textContent = match[0];
+      button.title = ref.title;
+      node.before(text.slice(start, match.index), button);
+      start = match.index + match[0].length;
+    }
+    if (start) node.data = text.slice(start);
+  }
+  return template.innerHTML;
+}
+
 export function renderSafeMarkdown(source) {
   const text = String(source || '').trim();
   if (!text) return '';

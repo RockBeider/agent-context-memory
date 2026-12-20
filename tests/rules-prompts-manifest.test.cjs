@@ -674,6 +674,9 @@ async function runTests() {
             assert.match(body, /Markdown 대화|structured Markdown in chat/);
             assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
             assert.match(body, /파일·함수별 변경 순서.*기대 결과|file\/function changes in order.*expected results/);
+            assert.match(body, /--group/);
+            const beforeGroups = composeGovernanceRule(profile, { legacyBeforeGroups: true });
+            assert.ok(!beforeGroups.includes('--group') && validBodies.has(beforeGroups), tag);
             const brief = composeGovernanceRule(profile, { legacyBriefPlan: true });
             assert.ok(brief !== body && validBodies.has(brief), tag);
             assert.ok(Buffer.byteLength(body) <= Buffer.byteLength(brief), tag);

@@ -10,18 +10,18 @@ function relationLabel(record, copy) {
   return '';
 }
 
-export function RelatedRecords({ records, copy, onSelect }) {
+export function RelatedRecords({ records, copy, onSelect, nested = false }) {
   if (!records.length) return null;
   const groups = [['task', copy.tabTasks], ['pattern', copy.tabPatterns], ['adr', copy.tabAdrs]];
   return (
-    <section class="doc-section related-records" aria-label={copy.relatedRecords}>
-      <div class="doc-section-title">{copy.relatedRecords} · {records.length}</div>
+    <section class="doc-section related-records" aria-label={nested ? copy.taskBacklinks : copy.relatedRecords}>
+      {!nested && <div class="doc-section-title">{copy.relatedRecords} · {records.length}</div>}
       {groups.map(([kind, label]) => {
         const rows = records.filter((record) => record.kind === kind);
         if (!rows.length) return null;
         return (
           <div class="related-group" key={kind}>
-            <div class="related-heading">{label} <span>{rows.length}</span></div>
+            {!nested && <div class="related-heading">{label} <span>{rows.length}</span></div>}
             {rows.map((record) => {
               const relation = relationLabel(record, copy);
               const status = record.archivedAt ? copy.tabArchive : record.statusLabel || record.status;

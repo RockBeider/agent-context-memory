@@ -1335,10 +1335,14 @@ async function runTests() {
       const { readNavigation, resolveSelection, recordNeighbors, pushSource, popSource, currentListView } =
         loadEsmViewerModule('viewer-src/navigation.js').exports;
       const original = {
-        tab: 'tasks', selectedUid: 'U1', code: 'item1', statusFilter: 'active', query: '복원', searchOpen: true,
+        tab: 'tasks', selectedUid: 'U1', code: 'item1', groupFilter: '', statusFilter: 'active', query: '복원', searchOpen: true,
         searchScope: 'all_projects', patternScope: 'global', taskViewMode: 'flat', sortKey: 'updated',
         collapsedGroups: { group: true }, listTop: 325, detailTop: 184, mobileDetailOpen: true, revealSelection: false,
       };
+      const groupedSource = { ...original, groupFilter: 'Core', query: '' };
+      const restoredGroup = readNavigation(plain({ tab: 'patterns', returnPath: pushSource([], groupedSource) }));
+      assert.strictEqual(popSource(restoredGroup.returnPath).groupFilter, 'Core');
+      assert.strictEqual(readNavigation({ ...original, groupFilter: 'Core' }).groupFilter, '');
       const linked = { ...original, tab: 'patterns', selectedUid: 'U2', code: 'item2', query: '' };
       const pathToDetail = pushSource(pushSource([], original), linked);
       const saved = readNavigation(plain({ tab: 'adrs', selectedUid: 'U3', mobileDetailOpen: true, returnPath: pathToDetail }));
@@ -3225,6 +3229,13 @@ async function runTests() {
           { lang: 'ko' }
         ).task;
 
+        const groupOverview = getViewerOverview(p5Dir, { lang: 'ko' });
+        assert.deepStrictEqual(groupOverview.taskGroups, [{ name: 'Core', count: 3 }]);
+        const limited = listViewerItems(p5Dir, { groupName: ' core ', status: 'in_progress', limit: 1 });
+        assert.strictEqual(limited.total, 2);
+        assert.strictEqual(limited.items.length, 1);
+        assert.strictEqual(listViewerItems(p5Dir, { groupName: 'Cor' }).total, 0);
+
         // Complete sub1 so it is 'done' while group remains active
         completeViewerTask(p5Dir, { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111' }, { lang: 'ko' });
 
@@ -3255,6 +3266,23 @@ async function runTests() {
         assert.deepStrictEqual(links(mutual), [p5Sub2.code]);
         assert.deepStrictEqual(mutual.relatedRecords[0].relations.slice().sort(), ['referenced_by', 'references']);
         assert.strictEqual(mutual.subtasks.length, 2);
+        const { taskRelations, filterTaskGroup } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const split = taskRelations(mutual.relatedRecords);
+        assert.strictEqual(split.references.get(split.backlinks[0].code), split.backlinks[0]);
+        assert.ok(split.knowledge.every((row) => row.kind !== 'task'));
+        const incomingOnly = taskRelations(detail.relatedRecords);
+        assert.deepStrictEqual(Array.from(incomingOnly.knowledge, (row) => row.kind).sort(), ['adr', 'pattern']);
+        assert.strictEqual(incomingOnly.backlinks[0].code, doneTask.code);
+        assert.ok(!incomingOnly.references.has(doneTask.code));
+        const members = [
+          { kind: 'task', groupName: 'Core' },
+          { kind: 'task', groupName: ' core ', parentUid: p5Parent.uid },
+          { kind: 'task', groupName: 'Core API' },
+          { kind: 'task' },
+        ];
+        assert.deepStrictEqual(filterTaskGroup(members, 'CORE'), members.slice(0, 2));
+        assert.strictEqual(filterTaskGroup(members, ''), members);
+        assert.strictEqual(filterTaskGroup(members, '없는 그룹').length, 0);
 
         // Active subtask blocks parent deletion
         upsertViewerTask(p5Dir, { idOrCode: p5Parent.code, status: 'paused' }, { lang: 'ko' });

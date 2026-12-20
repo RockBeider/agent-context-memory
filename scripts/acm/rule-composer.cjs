@@ -394,7 +394,9 @@ function buildCompactEnglishLines(profile, options = {}) {
       ? '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.'
       : options?.legacyBriefPlan
         ? '3. [Execution Gate] Run each `TSK` under its initial plan approval. Prefer native planning and reporting tools or artifacts. Otherwise use structured Markdown in chat. Create plan or report files in the repo only if requested by the user or required by explicit project rules. For multiple `TSK`s, create a parent, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.'
-        : '3. [Execution Gate] One plan approval per `TSK`. Plans by scope: observed issue → file/function changes in order → tests and expected results. Prefer native planning/reporting tools. Fill gaps with structured Markdown in chat. Repo plan/report files only on user request or explicit project rule. Multiple `TSK`s require a parent, `--parent` and per-phase approval. Project rules only under `# Project Execution Rules`.',
+        : options?.legacyBeforeGroups
+          ? '3. [Execution Gate] One plan approval per `TSK`. Plans by scope: observed issue → file/function changes in order → tests and expected results. Prefer native planning/reporting tools. Fill gaps with structured Markdown in chat. Repo plan/report files only on user request or explicit project rule. Multiple `TSK`s require a parent, `--parent` and per-phase approval. Project rules only under `# Project Execution Rules`.'
+          : '3. [Execution Gate] One plan approval per `TSK`. Plan by scope: issue → file/function changes in order → tests and expected results. Prefer native planning/reporting, then structured Markdown in chat. Repo plans/reports only by user request or explicit project rule. Multi-`TSK`: parent, `--parent`, phase approvals. Reuse `--group` by topic (optional for one-offs). Project rules only under `# Project Execution Rules`.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -456,7 +458,9 @@ function buildCompactKoreanLines(profile, options = {}) {
       ? '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.'
       : options?.legacyBriefPlan
         ? '3. [실행 게이트] `TSK`별 계획 승인 1회로 일괄 수행. 계획·결과는 네이티브 기능 우선, 불가 시 구조화된 Markdown 대화로 보고. 저장소 내 보고 파일은 사용자 요청·명시적 프로젝트 규칙에 한한다. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인 필수. 프로젝트 규칙은 `# Project Execution Rules` 하위에만 둔다.'
-        : '3. [실행 게이트] `TSK`별 계획 승인 1회(확인한 문제→파일·함수별 변경 순서→검증·기대 결과). 계획·결과는 네이티브 우선, 구조화된 Markdown 대화로 보완. 계획·보고 파일은 요청·명시적 규칙에 한함. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인. 프로젝트 규칙은 `# Project Execution Rules` 아래만.',
+        : options?.legacyBeforeGroups
+          ? '3. [실행 게이트] `TSK`별 계획 승인 1회(확인한 문제→파일·함수별 변경 순서→검증·기대 결과). 계획·결과는 네이티브 우선, 구조화된 Markdown 대화로 보완. 계획·보고 파일은 요청·명시적 규칙에 한함. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인. 프로젝트 규칙은 `# Project Execution Rules` 아래만.'
+          : '3. [실행 게이트] `TSK`별 계획 승인 1회(문제→파일·함수별 변경 순서→검증·기대 결과). 계획·보고는 네이티브 우선, Markdown 대화로 보완. 문서 파일은 요청·명시적 규칙만. 복수 `TSK`는 부모·`--parent`·단계별 승인. 주제별 `--group` 재사용(일회성은 선택). 프로젝트 규칙은 `# Project Execution Rules` 아래만.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -548,6 +552,7 @@ function getAllValidGovernanceBodies() {
             const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
             // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
             bodies.add(composeGovernanceRule(profile));
+            bodies.add(composeGovernanceRule(profile, { legacyBeforeGroups: true }));
             bodies.add(composeGovernanceRule(profile, { legacyBriefPlan: true }));
             bodies.add(composeGovernanceRule(profile, { legacyReporting: true }));
             bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));

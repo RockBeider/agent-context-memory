@@ -10,6 +10,7 @@ function readFrame(view) {
   const groups = view.collapsedGroups;
   return {
     tab: view.tab,
+    groupFilter: view.tab === 'tasks' && !view.query && typeof view.groupFilter === 'string' ? view.groupFilter : '',
     statusFilter: FILTERS.includes(view.statusFilter) ? view.statusFilter : 'all',
     query: typeof view.query === 'string' ? view.query : '',
     searchOpen: view.searchOpen === true,

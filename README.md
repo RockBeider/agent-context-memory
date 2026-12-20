@@ -586,7 +586,8 @@ Split large, multi-phase work into a parent task with subtasks (one level deep) 
 
 - **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`.
 - **Groups**: Use `--group=<name>` to label related tasks, and filter with `acm task list --group=<name>` or `--parent=<code>`.
-- **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title.
+- **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title. Select the group name beside its total task count to see all tasks in that group. The list filter also lets you combine a group with a status.
+- **Task references**: Follow task codes in the title, purpose, or results. Expand “Tasks referencing this task” for incoming links. Related records on tasks show patterns and ADRs only.
 
 ```bash
 acm task add "Payment module" --group=payments

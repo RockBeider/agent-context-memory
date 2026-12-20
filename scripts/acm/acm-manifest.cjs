@@ -356,6 +356,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 주제별 그룹 재사용 기준 도입 전 영문·한글 본문
+  'feaf3bf6dec6c040488af079f34ec03fd68e33090530551668065ac65c9a6d9a',
+  '0ec81fc202dde297d0a66a608c0a339638534ee56249bf9c43ab2df768bbdd20',
   // en: lower body after the marker block
   '3a9e081f27de06213febf6d3f7566b25beb2e47ad547237bbc493403a1a9611c', // e202f7f (계획 상세화 전)
   '287b01e521d13879119221e53435246bfb9a04653f5f88b84d511d833e0013f8', // 4538cf2 (before native reporting)
