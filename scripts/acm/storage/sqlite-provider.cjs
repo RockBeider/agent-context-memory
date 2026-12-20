@@ -27,7 +27,7 @@ const {
   resolveDefaultAuthor,
   normalizeRetentionConfig,
 } = require('./config.cjs');
-const { isTaskDeletable } = require('./task-hygiene.cjs');
+const { isTaskDeletable, assertNoOpenSubtasks, shouldEnforceSubtaskGuard } = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 
 const SCHEMA_VERSION = '3';
@@ -697,6 +697,10 @@ class SqliteProvider {
       if (!options.skipValidation) {
         validateReadyTask({ status, purpose, results, targets });
       }
+      // 미완료 하위 태스크가 남은 부모는 done으로 전환할 수 없다(동기화·가져오기 경로는 skipValidation으로 제외).
+      if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
+        assertNoOpenSubtasks(this, existing, resolveLanguage(this.rootDir, options.lang));
+      }
 
       const uid = existing ? existing.uid : input.uid ? String(input.uid).trim() : generateUlid();
       let code;
@@ -902,6 +906,9 @@ class SqliteProvider {
       const task = this.getTask(idOrCode);
       if (!task) {
         throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+      }
+      if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
+        assertNoOpenSubtasks(this, task, resolveLanguage(this.rootDir, options.lang));
       }
       const now = options.completedAt || new Date().toISOString();
       const sha = commitSha ? String(commitSha).trim() : task.commitSha || null;

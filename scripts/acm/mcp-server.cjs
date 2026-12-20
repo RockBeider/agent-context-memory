@@ -31,6 +31,7 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
 } = require('./storage/task-hygiene.cjs');
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
@@ -1776,12 +1777,18 @@ function executeToolCall(name, rawArgs, ctx) {
 
         const task = store.upsertTask(payload, {
           skipValidation: Boolean(args.skipValidation),
+          // skipValidation은 Ready 3요소 검증만 건너뛴다. 미완료 하위 태스크가 남은 부모의 done 전환은 항상 막는다.
+          enforceSubtaskGuard: true,
           lang: effectiveLang,
         });
         const result = {
           action: existing ? 'updated' : 'created',
           task,
         };
+        const openSubtasksWarning = buildOpenSubtasksWarning(store, task, effectiveLang);
+        if (openSubtasksWarning) {
+          result.warnings = [openSubtasksWarning];
+        }
         // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
         const hints = buildTransitionHints(store, task, existing ? existing.status : null);
         if (hints) {

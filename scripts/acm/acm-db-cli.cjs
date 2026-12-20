@@ -68,6 +68,8 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
+  OPEN_SUBTASKS_ERROR_CODE,
 } = require('./storage/task-hygiene.cjs');
 const {
   isInteractiveTerminal,
@@ -332,12 +334,31 @@ function emitOutput(flags, payload, textLines) {
   }
 }
 
-function emitError(flags, message) {
+function emitError(flags, message, extra = null) {
   if (flags.json) {
-    console.error(JSON.stringify({ ok: false, error: message }));
+    console.error(JSON.stringify({ ok: false, error: message, ...(extra || {}) }));
   } else {
     console.error(message);
   }
+}
+
+/**
+ * Machine-readable fields of known structured errors (e.g. TASK_OPEN_SUBTASKS) for --json output.
+ */
+function structuredErrorFields(err) {
+  if (err && err.code === OPEN_SUBTASKS_ERROR_CODE) {
+    return { code: err.code, taskCode: err.taskCode, openSubtasks: err.openSubtasks || [] };
+  }
+  return null;
+}
+
+/**
+ * Non-blocking warnings after saving a task: a `ready` task with open subtasks cannot be committed yet.
+ */
+function buildTaskWarningOutput(store, task, lang) {
+  const warning = buildOpenSubtasksWarning(store, task, lang);
+  if (!warning) return { lines: [], json: {} };
+  return { lines: [warning.message], json: { warnings: [warning] } };
 }
 
 function promptDeleteConfirm(tr) {
@@ -595,12 +616,14 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
       const created = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
+        enforceSubtaskGuard: true,
         lang,
       });
       const createdHints = buildTaskHintOutput(store, created, null, tr);
+      const createdWarnings = buildTaskWarningOutput(store, created, lang);
       emitOutput(
         flags,
-        { ok: true, task: created, ...createdHints.json },
+        { ok: true, task: created, ...createdHints.json, ...createdWarnings.json },
         [
           tr('dbCli.taskCreated', {
             code: created.code,
@@ -608,6 +631,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             status: toDisplayStatus(created.status, lang),
           }),
           ...createdHints.lines,
+          ...createdWarnings.lines,
         ]
       );
       return 0;
@@ -642,12 +666,14 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
       const updated = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
+        enforceSubtaskGuard: true,
         lang,
       });
       const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
+      const updatedWarnings = buildTaskWarningOutput(store, updated, lang);
       emitOutput(
         flags,
-        { ok: true, task: updated, ...updatedHints.json },
+        { ok: true, task: updated, ...updatedHints.json, ...updatedWarnings.json },
         [
           tr('dbCli.taskUpdated', {
             code: updated.code,
@@ -655,6 +681,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             status: toDisplayStatus(updated.status, lang),
           }),
           ...updatedHints.lines,
+          ...updatedWarnings.lines,
         ]
       );
       return 0;
@@ -2980,7 +3007,7 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
           return 1;
       }
     } catch (err) {
-      emitError(flags, tr('dbCli.execError', { message: err.message }));
+      emitError(flags, tr('dbCli.execError', { message: err.message }), structuredErrorFields(err));
       return 1;
     }
   } finally {

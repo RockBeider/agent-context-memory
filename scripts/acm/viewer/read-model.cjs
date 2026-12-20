@@ -37,6 +37,7 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
 } = require('../storage/task-hygiene.cjs');
 const {
   normalizeWorkspaceKey,
@@ -1343,6 +1344,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 
   const store = createMemoryStore(resolvedRoot, { lang: effLang });
   let saved = null;
+  let openSubtasksWarning = null;
   try {
     const lookupId = payload.idOrCode || payload.uid || payload.code || null;
     let existing = null;
@@ -1383,6 +1385,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     }
 
     saved = store.upsertTask(input, { lang: effLang });
+    openSubtasksWarning = buildOpenSubtasksWarning(store, saved, effLang);
   } finally {
     store.close();
   }
@@ -1391,6 +1394,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     ok: true,
     task: normalizeRecordForViewer('task', saved, effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+    ...(openSubtasksWarning ? { warnings: [openSubtasksWarning] } : {}),
   };
 }
 

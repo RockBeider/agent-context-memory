@@ -122,6 +122,17 @@ function getInitialSortKey(mode) {
 }
 
 /**
+ * 태스크 저장 응답의 비차단 경고(예: 미완료 하위 태스크가 남은 Ready 부모)를 배너 문구로 합친다.
+ */
+function saveWarningText(res) {
+  const warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
+  return warnings
+    .map((w) => (w && w.message ? String(w.message) : ''))
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
  * 정리 제안의 닫기 식별 키. 태스크와 제안 사유 코드를 함께 묶어, 사유가 바뀌면 다시 보이게 한다.
  */
 function cleanupDismissKey(suggestion) {
@@ -1380,7 +1391,7 @@ export function App({ initialConfig }) {
     if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
-    setBanner({ msg: '', isErr: false, actionItem: null });
+    setBanner({ msg: saveWarningText(res), isErr: false, actionItem: null });
     if (res.overview) applyOverview(res.overview);
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
@@ -1402,6 +1413,8 @@ export function App({ initialConfig }) {
         idOrCode: item.code,
         status: nextStatus,
       });
+      const warningText = saveWarningText(res);
+      if (warningText) setBanner({ msg: warningText, isErr: false, actionItem: null });
       if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, res.task ? res.task.uid : item.uid);
     } catch (err) {

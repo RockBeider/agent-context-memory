@@ -19,7 +19,7 @@ const {
 } = require('./id-utils.cjs');
 const { loadConfig, resolveDefaultAuthor } = require('./config.cjs');
 const { validateReadyTask } = require('./sqlite-provider.cjs');
-const { isTaskDeletable } = require('./task-hygiene.cjs');
+const { isTaskDeletable, assertNoOpenSubtasks, shouldEnforceSubtaskGuard } = require('./task-hygiene.cjs');
 const {
   resolveTaskFiles,
   resolveMemoryFiles,
@@ -287,6 +287,10 @@ class MarkdownProvider {
     if (!options.skipValidation) {
       validateReadyTask({ status, purpose, results, targets }, lang);
     }
+    // 미완료 하위 태스크가 남은 부모는 done으로 전환할 수 없다(동기화·가져오기 경로는 skipValidation으로 제외).
+    if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
+      assertNoOpenSubtasks(this, existing, lang);
+    }
 
     const code = existing
       ? existing.code
@@ -390,6 +394,9 @@ class MarkdownProvider {
     const task = this.getTask(idOrCode);
     if (!task) {
       throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+    }
+    if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
+      assertNoOpenSubtasks(this, task, resolveLanguage(this.rootDir, options.lang || this.options.lang));
     }
     this._clearTaskLease(task.code);
     return this.upsertTask(

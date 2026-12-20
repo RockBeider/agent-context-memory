@@ -542,6 +542,9 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     compactRow: '[작업 {{idx}}] {{status}} | {{title}} ({{countLabel}}) -> {{header}}',
     errNoMatchingGroup: '[오류] 일치하는 작업 그룹을 찾을 수 없습니다: {{arg}}',
     errNoReadyAll: '  [중단] 현재 작업 기억에 "[커밋 대기]" / "[Ready]" 상태로 매칭된 작업이 없습니다.',
+    allOpenSubtasksAbort:
+      '  [중단] 이번 일괄 커밋에 포함되지 않은 미완료 하위 서브태스크가 남은 "[커밋 대기]" 상위 태스크가 있어 아무것도 커밋하지 않았습니다.',
+    openSubtasksCommitBlocked: '[차단] 커밋하지 않았습니다. {{message}}',
     errNoReadyAllHint1: '         먼저 "acm task"(SQLite) 또는 task.md(Markdown)에 "[커밋 대기] TSK-K7M29A" 양식',
     errNoReadyAllHint2: '         (목적 / 수행결과 / 대상영역)으로 기록한 뒤 다시 실행하세요.',
     allStart: '  [커밋 대기 작업 순차 원자 커밋 시작] 총 {{count}}개 작업',
@@ -754,6 +757,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
       '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
     taskDeleteActiveSubtasksBlocked:
       '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
+    taskCompleteOpenSubtasksBlocked:
+      '완료되지 않은 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 완료 처리할 수 없습니다. 하위 서브태스크를 먼저 완료하거나, 후속 과제로 분리하려면 `acm task update <하위 코드> --parent=none`으로 상위 연결을 해제하십시오.',
+    taskReadyOpenSubtasksWarning:
+      '[경고] {{code}}에 완료되지 않은 하위 서브태스크({{children}})가 있습니다. 완료하거나 `acm task update <하위 코드> --parent=none`으로 상위 연결을 해제하기 전까지 커밋(acm commit)이 차단됩니다.',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
     leaseTaskNotFoundRelease: 'Lease를 해제할 태스크를 찾을 수 없습니다: {{id}}',

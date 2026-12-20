@@ -37,6 +37,83 @@ function getTaskDeleteNonRevertNotice(lang = DEFAULT_LANGUAGE) {
   return t('storage.taskDeleteNonRevertNotice', {}, normLang);
 }
 
+const OPEN_SUBTASKS_ERROR_CODE = 'TASK_OPEN_SUBTASKS';
+
+/**
+ * Returns the subtasks of `task` that are neither `done` nor deleted.
+ * Works with any store exposing `listTasks({ includeDone, parentCode })` (SQLite / Markdown providers).
+ *
+ * @param {object} store
+ * @param {object} task
+ * @returns {object[]}
+ */
+function findOpenSubtasks(store, task) {
+  if (!store || typeof store.listTasks !== 'function' || !task || !task.code) return [];
+  return store
+    .listTasks({ includeDone: true, parentCode: task.code })
+    .filter(
+      (child) =>
+        child &&
+        child.code !== task.code &&
+        !child.deletedAt &&
+        normalizeTaskStatus(child.status) !== 'done'
+    );
+}
+
+/**
+ * Builds the TASK_OPEN_SUBTASKS error raised when a parent task would become `done`
+ * while some of its subtasks are still open.
+ */
+function createOpenSubtasksError(task, openChildren, lang = DEFAULT_LANGUAGE) {
+  const codes = openChildren.map((child) => child.code);
+  const normLang = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  const err = new Error(
+    t('storage.taskCompleteOpenSubtasksBlocked', { code: task.code, children: codes.join(', ') }, normLang)
+  );
+  err.code = OPEN_SUBTASKS_ERROR_CODE;
+  err.taskCode = task.code;
+  err.openSubtasks = codes;
+  return err;
+}
+
+/**
+ * Throws TASK_OPEN_SUBTASKS when `task` still has open subtasks.
+ */
+function assertNoOpenSubtasks(store, task, lang = DEFAULT_LANGUAGE) {
+  const open = findOpenSubtasks(store, task);
+  if (open.length > 0) {
+    throw createOpenSubtasksError(task, open, lang);
+  }
+}
+
+/**
+ * Decides whether an upsert must enforce the open-subtask guard on a `done` transition.
+ * Default: enforced unless `skipValidation` (sync/import paths). `enforceSubtaskGuard` overrides it,
+ * so user-facing entry points (CLI/MCP) stay guarded even with `--skip-validation`.
+ */
+function shouldEnforceSubtaskGuard(options = {}) {
+  if (options && options.enforceSubtaskGuard !== undefined) return Boolean(options.enforceSubtaskGuard);
+  return !(options && options.skipValidation);
+}
+
+/**
+ * Returns a non-blocking warning when a `ready` task still has open subtasks (its commit will be blocked).
+ * Returns null otherwise.
+ */
+function buildOpenSubtasksWarning(store, task, lang = DEFAULT_LANGUAGE) {
+  if (!task || normalizeTaskStatus(task.status) !== 'ready') return null;
+  const open = findOpenSubtasks(store, task);
+  if (open.length === 0) return null;
+  const codes = open.map((child) => child.code);
+  const normLang = normalizeLanguage(lang) || DEFAULT_LANGUAGE;
+  return {
+    code: OPEN_SUBTASKS_ERROR_CODE,
+    taskCode: task.code,
+    openSubtasks: codes,
+    message: t('storage.taskReadyOpenSubtasksWarning', { code: task.code, children: codes.join(', ') }, normLang),
+  };
+}
+
 function normalizeTitle(title) {
   return String(title || '')
     .toLowerCase()
@@ -194,4 +271,10 @@ module.exports = {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  OPEN_SUBTASKS_ERROR_CODE,
+  findOpenSubtasks,
+  createOpenSubtasksError,
+  assertNoOpenSubtasks,
+  shouldEnforceSubtaskGuard,
+  buildOpenSubtasksWarning,
 };

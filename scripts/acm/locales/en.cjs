@@ -542,6 +542,9 @@ Examples:
     compactRow: '[Group {{idx}}] {{status}} | {{title}} ({{countLabel}}) -> {{header}}',
     errNoMatchingGroup: '[Error] No matching task group found: {{arg}}',
     errNoReadyAll: '  [Aborted] No [Ready] task matched in working memory.',
+    allOpenSubtasksAbort:
+      '  [Aborted] No commit was made: some [Ready] parent tasks still have subtasks that are not done (and not in this batch).',
+    openSubtasksCommitBlocked: '[Blocked] No commit was made. {{message}}',
     errNoReadyAllHint1: '            First record the task as "[Ready] TSK-K7M29A" via "acm task" (SQLite) or task.md (Markdown)',
     errNoReadyAllHint2: '            with (Purpose / Results / Targets), then run again.',
     allStart: '  [Sequential Atomic Commit Start] {{count}} [Ready] task(s)',
@@ -754,6 +757,10 @@ Examples:
       'Cannot set a parent on {{code}} because it already has active subtasks.',
     taskDeleteActiveSubtasksBlocked:
       'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
+    taskCompleteOpenSubtasksBlocked:
+      'Cannot complete parent task {{code}} while subtask(s) are not done: {{children}}. Finish the subtasks first, or detach a follow-up subtask with `acm task update <subtask code> --parent=none`.',
+    taskReadyOpenSubtasksWarning:
+      '[Warning] {{code}} still has subtask(s) that are not done: {{children}}. Committing it (acm commit) stays blocked until they are done or detached with `acm task update <subtask code> --parent=none`.',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
     leaseTaskNotFoundRelease: 'Task not found for lease release: {{id}}',

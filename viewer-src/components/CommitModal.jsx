@@ -97,7 +97,9 @@ export function CommitModal({
           {preview && !loadingPreview && !canCommit && (
             <div class="notice-box warn">
               <AlertTriangle size={14} class="icon" />
-              <span>{isAll ? copy.commitAllNoReadyHint : copy.commitNoChangesHint}</span>
+              <span>
+                {preview.blockedMessage || (isAll ? copy.commitAllNoReadyHint : copy.commitNoChangesHint)}
+              </span>
             </div>
           )}
 

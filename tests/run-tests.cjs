@@ -367,6 +367,22 @@ const SUITES = [
     tier: 'fast',
     matches: ['scripts/acm/group-status.cjs'],
   },
+  {
+    file: 'tests/commit-subtask-guard.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/markdown-provider.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
 ];
 
 function parseCliArgs(argv = []) {

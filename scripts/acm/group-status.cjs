@@ -24,6 +24,7 @@ const checkGitMod = require('./check-git.cjs');
 const { resolveInitialPushState, reconcilePushState } = require('./push-state.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
+const { findOpenSubtasks, OPEN_SUBTASKS_ERROR_CODE } = require('./storage/task-hygiene.cjs');
 const { assessTaskInStore, formatCandidateLines, serializeHints } = require('./knowledge-advisor.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
 const {
@@ -918,10 +919,20 @@ function loadTasksFromStore() {
           tasks = store.listTasks({ includeDone: false });
         }
       }
+      // listTasks({ includeDone: false })는 삭제·완료되지 않은 태스크만 반환하므로 여기서 모은 자식이 곧 미완료 하위 태스크다.
+      const openChildrenByParent = new Map();
+      for (const task of tasks) {
+        if (!task.parentCode) continue;
+        const key = String(task.parentCode).toUpperCase();
+        if (!openChildrenByParent.has(key)) openChildrenByParent.set(key, []);
+        openChildrenByParent.get(key).push(task.code);
+      }
       return tasks.map((task) => {
         const parsed = parseCode(task.code, 'TSK');
         const canonicalStatus = normalizeTaskStatus(task.status);
         return {
+          parentCode: task.parentCode || null,
+          openSubtasks: openChildrenByParent.get(String(task.code).toUpperCase()) || [],
           source: 'sqlite',
           id: `task-${task.code}`,
           taskNum: parsed && parsed.num !== null ? String(parsed.num) : '',
@@ -1021,6 +1032,8 @@ function classifyChanges() {
         status: task.status,
         source: task.source === 'sqlite' ? 'sqlite' : 'task.md',
         purpose: task.purpose,
+        parentCode: task.parentCode || null,
+        openSubtasks: task.openSubtasks || [],
         files: matchedFiles,
         sharedOnly: false,
         message: msg,
@@ -1041,6 +1054,8 @@ function classifyChanges() {
           status: task.status,
           source: task.source === 'sqlite' ? 'sqlite' : 'task.md',
           purpose: task.purpose,
+          parentCode: task.parentCode || null,
+          openSubtasks: task.openSubtasks || [],
           files: [],
           sharedFiles: allMatchingInGit,
           sharedOnly: true,
@@ -1490,9 +1505,60 @@ function autoCompleteTask(group, sha) {
 }
 
 /**
+ * 커밋 직전 저장소에서 미완료 하위 태스크를 다시 조회한다(같은 배치에서 먼저 커밋된 하위 태스크 반영).
+ * SQLite 저장소에서만 부모-하위 관계를 추적하므로 그 외에는 빈 배열을 반환한다.
+ */
+function readOpenSubtaskCodes(tskId) {
+  if (!tskId) return [];
+  const cfg = loadConfig(ROOT_DIR);
+  if (!cfg.storage || cfg.storage.provider !== 'sqlite') return [];
+  const store = createMemoryStore(ROOT_DIR, { config: cfg, skipProjection: true });
+  try {
+    const task = store.getTask(tskId);
+    if (!task || task.deletedAt || normalizeTaskStatus(task.status) === 'done') return [];
+    return findOpenSubtasks(store, task).map((child) => child.code);
+  } finally {
+    store.close();
+  }
+}
+
+function formatOpenSubtasksBlocked(code, openSubtasks) {
+  return tr('storage.taskCompleteOpenSubtasksBlocked', { code, children: openSubtasks.join(', ') });
+}
+
+/**
+ * Ready 그룹 일괄 커밋 계획: 같은 배치의 Ready 하위 태스크는 부모보다 먼저 커밋하고,
+ * 배치 밖에 미완료 하위 태스크가 남은 부모는 blocked로 모은다(하나라도 있으면 아무것도 커밋하지 않는다).
+ */
+function planReadyBatch(readyGroups) {
+  const batchCodes = new Set(readyGroups.map((g) => String(g.tskId || '').toUpperCase()).filter(Boolean));
+  const inBatch = (code) => batchCodes.has(String(code).toUpperCase());
+  const blocked = [];
+  for (const g of readyGroups) {
+    const outside = (g.openSubtasks || []).filter((code) => !inBatch(code));
+    if (outside.length > 0) blocked.push({ code: g.tskId, openSubtasks: outside });
+  }
+  const waitsForBatchChild = (g) => (g.openSubtasks || []).some(inBatch);
+  const ordered = [...readyGroups.filter((g) => !waitsForBatchChild(g)), ...readyGroups.filter(waitsForBatchChild)];
+  return { ordered, blocked };
+}
+
+function formatBlockedBatch(blocked) {
+  return blocked.map((b) => formatOpenSubtasksBlocked(b.code, b.openSubtasks)).join('\n');
+}
+
+/**
  * 8-2. Commits a single task group safely and auto-archives on success.
+ * Blocks (no git commit) when the task still has subtasks that are not done.
  */
 function executeCommitGroup(group, { customMessage } = {}) {
+  if (isTaskGroup(group) && group.tskId) {
+    const openSubtasks = readOpenSubtaskCodes(group.tskId);
+    if (openSubtasks.length > 0) {
+      out.error(tr('groupStatus.openSubtasksCommitBlocked', { message: formatOpenSubtasksBlocked(group.tskId, openSubtasks) }));
+      return false;
+    }
+  }
   let msg = group.message;
   if (customMessage !== undefined && customMessage !== null) {
     const normalized = normalizeCustomCommitMessage(customMessage);
@@ -2044,8 +2110,17 @@ function main() {
 
   // 3) --all sequential commit for [Ready] tasks only
   if (isAll) {
-    const commitReadyGroups = groups.filter((g) => isTaskGroup(g) && g.canonicalStatus === 'ready');
+    const readyBatch = planReadyBatch(groups.filter((g) => isTaskGroup(g) && g.canonicalStatus === 'ready'));
+    const commitReadyGroups = readyBatch.ordered;
     const skippedGroups = groups.filter((g) => !(isTaskGroup(g) && g.canonicalStatus === 'ready'));
+
+    if (readyBatch.blocked.length > 0) {
+      console.error('=======================================================');
+      console.error(tr('groupStatus.allOpenSubtasksAbort'));
+      console.error(formatBlockedBatch(readyBatch.blocked));
+      console.error('=======================================================\n');
+      process.exit(1);
+    }
 
     if (commitReadyGroups.length === 0) {
       console.error('=======================================================');
@@ -2268,21 +2343,29 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
         preservedFiles: [],
       };
     }
-    const readyGroups = groups.filter(isReadyTaskGroup);
     if (mode === 'all') {
+      const { ordered: readyGroups, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
       const preservedFiles = groups
         .filter((g) => !isReadyTaskGroup(g))
         .flatMap((g) => (g.files || []).map((f) => f.file));
-      const canCommit = readyGroups.length > 0;
+      const isBlocked = blocked.length > 0;
+      const canCommit = readyGroups.length > 0 && !isBlocked;
       return {
         ok: true,
         mode: 'all',
         isNonGit: false,
         canCommit,
-        reason: canCommit ? null : totalFiles === 0 ? 'clean_working_tree' : 'no_ready_changes',
+        reason: canCommit
+          ? null
+          : isBlocked
+            ? 'open_subtasks'
+            : totalFiles === 0
+              ? 'clean_working_tree'
+              : 'no_ready_changes',
         totalDirtyFiles: totalFiles,
         readyGroups: readyGroups.map(serializeGroupPreview),
         preservedFiles,
+        ...(isBlocked ? { blocked, blockedMessage: formatBlockedBatch(blocked) } : {}),
       };
     }
     const matched = findReadyGroup(groups, idOrCode);
@@ -2290,18 +2373,29 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
       .filter((g) => g !== matched)
       .flatMap((g) => (g.files || []).map((f) => f.file));
     const group = matched ? serializeGroupPreview(matched) : null;
+    const openSubtasks = matched ? matched.openSubtasks || [] : [];
+    const isBlocked = openSubtasks.length > 0;
     return {
       ok: true,
       mode: 'single',
       isNonGit: false,
-      canCommit: Boolean(matched),
-      reason: matched ? null : totalFiles === 0 ? 'clean_working_tree' : 'no_matched_files',
+      canCommit: Boolean(matched) && !isBlocked,
+      reason: isBlocked
+        ? 'open_subtasks'
+        : matched
+          ? null
+          : totalFiles === 0
+            ? 'clean_working_tree'
+            : 'no_matched_files',
       totalDirtyFiles: totalFiles,
       group,
       files: group ? group.files : [],
       sharedOnly: group ? group.sharedOnly : false,
       message: group ? group.message : null,
       preservedFiles,
+      ...(isBlocked
+        ? { openSubtasks, blockedMessage: formatOpenSubtasksBlocked(matched.tskId, openSubtasks) }
+        : {}),
     };
   });
 }
@@ -2319,7 +2413,7 @@ function executeTaskCommit(
       return { ok: false, committed: [], error: tr('groupStatus.nonGitCommitBlocked') };
     }
     const errorText = (fallback) => out.errors.join('\n').trim() || fallback;
-    const readyGroups = groups.filter(isReadyTaskGroup);
+    const { ordered: readyGroups, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
     const preservedFiles = groups
       .filter((g) => !readyGroups.includes(g))
       .flatMap((g) => (g.files || []).map((f) => f.file));
@@ -2328,6 +2422,15 @@ function executeTaskCommit(
     if (mode === 'all') {
       if (readyGroups.length === 0) {
         return { ok: false, committed, error: tr('groupStatus.errNoReadyAll') };
+      }
+      if (blocked.length > 0) {
+        return {
+          ok: false,
+          committed,
+          code: OPEN_SUBTASKS_ERROR_CODE,
+          blocked,
+          error: `${tr('groupStatus.allOpenSubtasksAbort')}\n${formatBlockedBatch(blocked)}`,
+        };
       }
       for (const g of readyGroups) {
         const sha = executeCommitGroup(g);
@@ -2349,6 +2452,15 @@ function executeTaskCommit(
     const target = findReadyGroup(groups, idOrCode);
     if (!target) {
       return { ok: false, committed, error: tr('groupStatus.errNoMatchingGroup', { arg: idOrCode }) };
+    }
+    if ((target.openSubtasks || []).length > 0) {
+      return {
+        ok: false,
+        committed,
+        code: OPEN_SUBTASKS_ERROR_CODE,
+        openSubtasks: target.openSubtasks,
+        error: formatOpenSubtasksBlocked(target.tskId, target.openSubtasks),
+      };
     }
     let usedHeader = target.message.header;
     if (customMessage !== undefined && customMessage !== null) {
