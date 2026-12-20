@@ -133,6 +133,8 @@ function testManifest() {
     .sort((a, b) => Number(a.group.split('@')[1]) - Number(b.group.split('@')[1]))
     .map((m) => m.command);
   assert.deepStrictEqual(navOrder, ['acm.newTask', 'acm.refresh', 'acm.openInEditor']);
+  assert.ok(extensionJs.includes('editorPanels.show(sidebar.getViewState())'));
+  assert.ok(sidebarSrc.includes('current?.attachment.getViewState()'));
   const paletteNewTask = (pkg.contributes.menus.commandPalette || []).find((m) => m.command === 'acm.newTask');
   assert.ok(paletteNewTask && /isWorkspaceTrusted/.test(paletteNewTask.when));
 
@@ -896,6 +898,24 @@ async function testViewerCommands() {
   channel.dispose();
   channel.markReady();
   assert.strictEqual(posted.length, 3, 'disposed channel must drop pending commands');
+  // 에디터가 준비되기 전에는 최신 화면만 보류하고, 재사용 시에는 즉시 복원한다.
+  const views = [];
+  const editor = createCommandChannel((method, params) => views.push({ method, params }));
+  const target = { tab: 'patterns', query: '검색', selectedUid: 'U1', listTop: 345, returnPath: [{ tab: 'tasks', selectedUid: 'U2', code: 'item2' }] };
+  editor.restoreView({ tab: 'tasks' });
+  editor.restoreView(target);
+  editor.restoreView({});
+  assert.strictEqual(views.length, 0);
+  editor.markReady();
+  editor.markReady();
+  assert.deepStrictEqual(views, [{ method: 'acm/restoreView', params: target }]);
+  editor.restoreView({ tab: 'adrs' });
+  assert.strictEqual(views[1].params.tab, 'adrs');
+  editor.reset();
+  editor.restoreView(target);
+  editor.dispose();
+  editor.markReady();
+  assert.strictEqual(views.length, 2);
   assert.strictEqual(VIEWER_COMMAND_METHOD, 'acm/command');
   assert.deepStrictEqual([...VIEWER_COMMANDS], ['newTask']);
 

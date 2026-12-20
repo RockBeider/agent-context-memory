@@ -55,7 +55,7 @@ function createSidebarProvider(viewerHost) {
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
   }
 
-  return { provider, runCommand };
+  return { provider, runCommand, getViewState: () => current?.attachment.getViewState() || {} };
 }
 
 /**
@@ -64,7 +64,7 @@ function createSidebarProvider(viewerHost) {
 function registerSidebar(context, viewerHost) {
   const sidebar = createSidebarProvider(viewerHost);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(VIEW_ID, sidebar.provider));
-  return { runCommand: sidebar.runCommand };
+  return { runCommand: sidebar.runCommand, getViewState: sidebar.getViewState };
 }
 
 module.exports = { registerSidebar, VIEW_ID };

@@ -28,7 +28,6 @@ import {
   Sun,
   Moon,
   X,
-  ExternalLink,
   Funnel,
   ArrowLeft,
 } from 'lucide-preact';
@@ -98,7 +97,6 @@ export function TopHeader({
   onExportHtml,
   onToggleTheme,
   hostFeatures = null,
-  onOpenInEditor = null,
   searchOpen = false,
   onOpenSearch,
   onCloseSearch,
@@ -376,19 +374,6 @@ export function TopHeader({
           >
             <Plus size={14} class="icon" />
             <span class="new-task-label-wide">{newTaskLabel}</span>
-          </button>
-        )}
-
-        {onOpenInEditor && (
-          <button
-            type="button"
-            id="openInEditorBtn"
-            class="btn btn-sm btn-icon"
-            aria-label={copy.openInEditor || 'Open in Editor'}
-            title={copy.openInEditor || 'Open in Editor'}
-            onClick={onOpenInEditor}
-          >
-            <ExternalLink size={14} class="icon" />
           </button>
         )}
 

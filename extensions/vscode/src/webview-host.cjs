@@ -147,7 +147,14 @@ function createViewerHost(services) {
       },
     };
     live.add(entry);
+    let viewState = {};
     const sub = webview.onDidReceiveMessage(async (msg) => {
+      if (surface === 'sidebar' && msg?.jsonrpc === '2.0' && msg.method === 'acm/viewState') {
+        if (['tasks', 'patterns', 'adrs', 'archive'].includes(msg.params?.tab)) {
+          viewState = msg.params;
+        }
+        return;
+      }
       const resp = await router.handle(msg);
       if (resp) webview.postMessage(resp);
       // 웹뷰가 연결(acm/ready)을 마친 뒤에만 보류 중인 뷰어 명령을 전달한다.
@@ -159,6 +166,8 @@ function createViewerHost(services) {
       sub.dispose();
       channel.dispose();
     });
+    disposable.restoreView = (view) => channel.restoreView(view);
+    disposable.getViewState = () => viewState;
     /** 뷰어 명령(acm/command)을 이 웹뷰에 전달한다. 연결 전이면 보류한다. */
     disposable.runCommand = (name) => channel.run(name);
     /** 웹뷰가 숨겨져 문서가 해제될 때 호출한다(retainContextWhenHidden 미사용). */
