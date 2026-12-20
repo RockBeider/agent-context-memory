@@ -360,6 +360,7 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
     return {
       uid: record.uid || record.code,
       kind: 'pattern',
+      ...(source === 'global' || source === 'mirror' ? { relatedRecords: [] } : {}),
       code: record.code || '',
       title: record.title || '',
       category: record.category || '',
@@ -1051,11 +1052,85 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
-function buildViewerTaskDetail(store, task, effLang) {
-  if (!task) return null;
-  const allVisible = store
-    .listTasks({ includeDone: true, includeArchived: false })
-    .filter((item) => item && !item.archivedAt && !item.deletedAt);
+function viewerTaskRefs(item) {
+  if (item.kind === 'pattern') return item.tags;
+  if (item.kind === 'adr') return [item.relatedTaskCode];
+  const text = [item.title, item.purpose, ...item.results].join('\n');
+  return text.match(/\bTSK-[A-Z0-9]+\b/gi) || [];
+}
+
+function relationKey(code) {
+  return String(code || '').trim().toUpperCase();
+}
+
+// 현재 프로젝트의 기록만 사용한다. 상세 조회는 한 건, 스냅샷은 수록된 기록 전체에 연결을 붙인다.
+function attachViewerRelations(records, targets = records) {
+  const project = records.filter((item) => item && item.source === 'project' && !item.deletedAt);
+  const tasks = new Map(project.filter((item) => item.kind === 'task').map((item) => [relationKey(item.code), item]));
+  const selected = new Map();
+  for (const item of targets) {
+    item.relatedRecords = [];
+    if (item.source === 'project') selected.set(relationKey(item.code), new Map());
+  }
+
+  function add(from, to, relation) {
+    const links = selected.get(relationKey(from.code));
+    if (!links) return;
+    const id = relationKey(to.code);
+    if (!links.has(id)) {
+      const { uid, code, kind, title, status, statusLabel, archivedAt } = to;
+      links.set(id, {
+        uid, code, kind, title, status, statusLabel, archivedAt: archivedAt || null,
+        pushPending: Boolean(to.pushPending), relations: [],
+      });
+    }
+    const { relations } = links.get(id);
+    if (!relations.includes(relation)) relations.push(relation);
+  }
+
+  for (const item of project) {
+    const isTask = item.kind === 'task';
+    for (const ref of viewerTaskRefs(item)) {
+      const task = tasks.get(relationKey(ref));
+      if (!task || item.uid === task.uid) continue;
+      add(item, task, isTask ? 'references' : 'linked');
+      add(task, item, isTask ? 'referenced_by' : 'linked');
+    }
+  }
+  for (const item of targets) {
+    const links = selected.get(relationKey(item.code));
+    if (links) item.relatedRecords = [...links.values()].sort((a, b) => a.code.localeCompare(b.code));
+  }
+}
+
+function buildProjectDetail(store, kind, record, lang) {
+  if (!record || record.deletedAt) return null;
+  const tasks = store.listTasks({ includeDone: true, includeArchived: true });
+  const detail = kind === 'task'
+    ? buildViewerTaskDetail(store, record, lang, tasks)
+    : normalizeRecordForViewer(kind, record, lang);
+  const records = [];
+  function collect(type, items) {
+    for (const item of items) {
+      if (item && !item.deletedAt) records.push(normalizeRecordForViewer(type, item, lang));
+    }
+  }
+  if (kind === 'task') {
+    collect('task', tasks);
+    collect('pattern', store.listPatterns({ includeSuperseded: true, includeArchived: true }));
+    collect('adr', store.listAdrs({}));
+  } else {
+    // 패턴과 ADR은 명시한 태스크만 필요하다. 다른 지식 기록은 읽지 않는다.
+    const refs = new Set(viewerTaskRefs(detail).map(relationKey));
+    collect('task', tasks.filter((task) => refs.has(relationKey(task.code))));
+    records.push(detail);
+  }
+  attachViewerRelations(records, [detail]);
+  return detail;
+}
+
+function buildViewerTaskDetail(store, task, effLang, tasks) {
+  const allVisible = tasks.filter((item) => item && !item.archivedAt && !item.deletedAt);
   const hierarchyCtx = buildTaskHierarchyContext(allVisible);
   const dto = normalizeRecordForViewer('task', task, effLang, null, hierarchyCtx);
 
@@ -1122,11 +1197,11 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
   const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
   try {
     if (normKind === 'task' || normKind === 'tasks') {
-      return buildViewerTaskDetail(store, store.getTask(targetId), effLang);
+      return buildProjectDetail(store, 'task', store.getTask(targetId), effLang);
     }
     if (normKind === 'pattern' || normKind === 'patterns') {
       const projPat = store.getPattern(targetId);
-      if (projPat) return normalizeRecordForViewer('pattern', projPat, effLang);
+      if (projPat) return buildProjectDetail(store, 'pattern', projPat, effLang);
       if (normScope !== 'project' && allowGlobal) {
         const gs = openGlobalStore({ lang: effLang });
         try {
@@ -1146,15 +1221,15 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
       return null;
     }
     if (normKind === 'adr' || normKind === 'adrs') {
-      return normalizeRecordForViewer('adr', store.getAdr(targetId), effLang);
+      return buildProjectDetail(store, 'adr', store.getAdr(targetId), effLang);
     }
 
     const task = store.getTask(targetId);
-    if (task) return buildViewerTaskDetail(store, task, effLang);
+    if (task) return buildProjectDetail(store, 'task', task, effLang);
     const pattern = store.getPattern(targetId);
-    if (pattern) return normalizeRecordForViewer('pattern', pattern, effLang);
+    if (pattern) return buildProjectDetail(store, 'pattern', pattern, effLang);
     const adr = store.getAdr(targetId);
-    if (adr) return normalizeRecordForViewer('adr', adr, effLang);
+    if (adr) return buildProjectDetail(store, 'adr', adr, effLang);
 
     if (normScope !== 'project' && allowGlobal) {
       const gs = openGlobalStore({ lang: effLang });
@@ -1191,6 +1266,7 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 1000, lang: effLang }).items,
     archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang }).items,
   };
+  attachViewerRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
     ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 1000, lang: effLang }).items
     : [];

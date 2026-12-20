@@ -563,6 +563,18 @@ function parsePatternsFromMd(rootDir) {
     );
     const filesMatch = content.match(/\*\*(?:Related\s*Files?|연관\s*파일)\*\*:\s*([^\r\n]+)/i);
 
+    // 태그에 포함된 쉼표와 공백을 보존하고 기존 파일의 태그 누락도 허용한다.
+    const tagLine = content.match(/^- \*\*(?:Tags|태그)\*\*:[ \t]*(\[[^\r\n]*\])/im);
+    let tags = [];
+    if (tagLine) {
+      try {
+        const parsedTags = JSON.parse(tagLine[1]);
+        if (Array.isArray(parsedTags)) tags = parsedTags.filter((tag) => typeof tag === 'string');
+      } catch {
+        // 태그 형식 오류가 있어도 본문은 읽을 수 있어야 한다.
+      }
+    }
+
     let relatedFiles = [];
     if (filesMatch) {
       const rawFiles = filesMatch[1].trim();
@@ -586,7 +598,7 @@ function parsePatternsFromMd(rootDir) {
       symptom: symptomMatch ? symptomMatch[1].trim() : '',
       solution: solutionMatch ? solutionMatch[1].trim() : '',
       relatedFiles,
-      tags: [],
+      tags,
       fileName: file,
       createdAt,
       updatedAt: createdAt,
@@ -1039,6 +1051,9 @@ function exportStoreToMarkdown(rootDir, store, options = {}) {
           `- **Solution Pattern**: ${p.solution || p.summary || ''}`,
           `- **Related Files**: ${filesStr}`,
         ];
+    if (Array.isArray(p.tags) && p.tags.length) {
+      patLines.push('- **' + (isKo ? '태그' : 'Tags') + '**: ' + JSON.stringify(p.tags));
+    }
     fs.writeFileSync(path.join(patternsDir, fileName), patLines.join('\n') + '\n', 'utf-8');
     indexLines.push(
       `| ${p.code} | ${p.category || defaultCat} | ${p.summary || p.title} | [${fileName}](file:///./patterns/${fileName}) |`
