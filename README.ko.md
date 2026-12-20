@@ -1064,7 +1064,9 @@ npx agent-context-memory config set language en                     # 언어 전
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-# viewer.autoRefreshIntervalSec
+# viewer.autoRefreshIntervalSec, viewer.listInitialSize, viewer.listPageSize
+npx agent-context-memory config set viewer.listInitialSize 50       # 뷰어 목록에 처음 표시할 건수 (10~1000, 기본 100)
+npx agent-context-memory config set viewer.listPageSize 200         # 더보기 1회당 추가로 표시할 건수 (10~1000, 기본 100)
 
 # 외부 섀도 미러 관리 (~/.acm/mirrors/)
 npx agent-context-memory mirror status

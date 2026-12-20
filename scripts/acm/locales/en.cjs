@@ -991,7 +991,8 @@ Subcommands:
                               retention.stalePatternDays, retention.tombstoneRetentionDays,
                               storage.dbPath, storage.markdownProjection, sync.autoScrub,
                               mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-                              viewer.autoRefreshIntervalSec
+                              viewer.autoRefreshIntervalSec, viewer.listInitialSize,
+                              viewer.listPageSize
   set language <en|ko>        Switch language: re-syncs only unmodified ACM rule blocks,
                               meta.json and the task.md projection (memory data is never translated)
   --dry-run                   (set language) Preview changed/preserved files without writing

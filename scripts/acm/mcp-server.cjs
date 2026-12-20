@@ -648,7 +648,8 @@ const TOOLS = [
         },
         limit: {
           type: 'integer',
-          description: 'Optional result limit.',
+          description:
+            'Optional result limit for items/search (default 200/50). 0 returns every match; the viewer UI pages it on screen.',
         },
         payload: {
           type: 'object',

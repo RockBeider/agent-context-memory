@@ -21,6 +21,11 @@ const RETENTION_KEYS = [
 const MIN_VIEWER_REFRESH_SEC = 5;
 const MAX_VIEWER_REFRESH_SEC = 300;
 const DEFAULT_VIEWER_REFRESH_SEC = 15;
+// 뷰어 목록의 초기 표시 건수(listInitialSize)와 더보기 1회당 추가 건수(listPageSize) 허용 범위.
+const MIN_VIEWER_LIST_SIZE = 10;
+const MAX_VIEWER_LIST_SIZE = 1000;
+const DEFAULT_VIEWER_LIST_SIZE = 100;
+const VIEWER_LIST_SIZE_KEYS = ['listInitialSize', 'listPageSize'];
 
 const MIN_MIRROR_MAX_HISTORY = 1;
 const MAX_MIRROR_MAX_HISTORY = 20;
@@ -66,6 +71,8 @@ const DEFAULT_CONFIG = {
   },
   viewer: {
     autoRefreshIntervalSec: DEFAULT_VIEWER_REFRESH_SEC,
+    listInitialSize: DEFAULT_VIEWER_LIST_SIZE,
+    listPageSize: DEFAULT_VIEWER_LIST_SIZE,
   },
   mirror: {
     enabled: true,
@@ -222,14 +229,45 @@ function validateViewerRefreshIntervalSec(rawValue) {
 }
 
 /**
- * Normalizes the viewer config object, falling back to DEFAULT_VIEWER_REFRESH_SEC on missing/invalid fields.
+ * Validates a viewer list size (`viewer.listInitialSize` / `viewer.listPageSize`, integer in [10, 1000]).
+ */
+function validateViewerListSize(key, rawValue) {
+  const name = `viewer.${key}`;
+  if (!VIEWER_LIST_SIZE_KEYS.includes(key)) {
+    return { valid: false, value: null, error: `Unknown viewer list size key: ${name}` };
+  }
+  if (rawValue === null || rawValue === undefined || typeof rawValue === 'boolean') {
+    return { valid: false, value: null, error: `Invalid integer value for ${name}` };
+  }
+  const str = typeof rawValue === 'string' ? rawValue.trim() : String(rawValue);
+  if (!/^[0-9]+$/.test(str)) {
+    return { valid: false, value: null, error: `Invalid integer value for ${name}: ${rawValue}` };
+  }
+  const num = Number(str);
+  if (!Number.isSafeInteger(num) || num < MIN_VIEWER_LIST_SIZE || num > MAX_VIEWER_LIST_SIZE) {
+    return {
+      valid: false,
+      value: null,
+      error: `${name} must be an integer between ${MIN_VIEWER_LIST_SIZE} and ${MAX_VIEWER_LIST_SIZE}`,
+    };
+  }
+  return { valid: true, value: num, error: null };
+}
+
+/**
+ * Normalizes the viewer config object, falling back to defaults on missing/invalid fields.
  */
 function normalizeViewerConfig(rawViewer) {
   const src = isPlainObject(rawViewer) ? rawViewer : {};
   const check = validateViewerRefreshIntervalSec(src.autoRefreshIntervalSec);
-  return {
+  const out = {
     autoRefreshIntervalSec: check.valid ? check.value : DEFAULT_VIEWER_REFRESH_SEC,
   };
+  for (const key of VIEWER_LIST_SIZE_KEYS) {
+    const sizeCheck = validateViewerListSize(key, src[key]);
+    out[key] = sizeCheck.valid ? sizeCheck.value : DEFAULT_VIEWER_LIST_SIZE;
+  }
+  return out;
 }
 
 /**
@@ -782,12 +820,17 @@ module.exports = {
   MIN_VIEWER_REFRESH_SEC,
   MAX_VIEWER_REFRESH_SEC,
   DEFAULT_VIEWER_REFRESH_SEC,
+  MIN_VIEWER_LIST_SIZE,
+  MAX_VIEWER_LIST_SIZE,
+  DEFAULT_VIEWER_LIST_SIZE,
+  VIEWER_LIST_SIZE_KEYS,
   MIN_MIRROR_MAX_HISTORY,
   MAX_MIRROR_MAX_HISTORY,
   DEFAULT_MIRROR_MAX_HISTORY,
   validateRetentionValue,
   normalizeRetentionConfig,
   validateViewerRefreshIntervalSec,
+  validateViewerListSize,
   normalizeViewerConfig,
   validateMirrorMaxHistory,
   validateMirrorDir,

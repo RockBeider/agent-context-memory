@@ -540,6 +540,103 @@ export function buildTaskDisplayGroups(
   return groups;
 }
 
+// 목록 초기 표시 건수·더보기 추가 건수 (config viewer.listInitialSize / viewer.listPageSize와 같은 범위)
+export const LIST_SIZE_MIN = 10;
+export const LIST_SIZE_MAX = 1000;
+export const LIST_SIZE_DEFAULT = 100;
+
+/**
+ * 표시 건수 설정 값을 [10, 1000] 정수로 정규화한다. 없거나 잘못된 값이면 기본값 100을 쓴다.
+ */
+export function normalizeListSize(value) {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < LIST_SIZE_MIN || num > LIST_SIZE_MAX) return LIST_SIZE_DEFAULT;
+  return num;
+}
+
+/**
+ * 목록 표시 범위(앞에서부터 그릴 레코드 수)를 계산한다.
+ * extraCount는 더보기로 늘어난 건수이며, 결과는 전체 건수를 넘지 않는다.
+ */
+export function computeListWindow(total, { initialSize, pageSize, extraCount = 0 } = {}) {
+  const all = Math.max(0, Number(total) || 0);
+  const limit = normalizeListSize(initialSize) + Math.max(0, Number(extraCount) || 0);
+  const shown = Math.min(all, limit);
+  const remaining = all - shown;
+  return {
+    total: all,
+    limit,
+    shown,
+    hasMore: remaining > 0,
+    nextCount: Math.min(remaining, normalizeListSize(pageSize)),
+  };
+}
+
+/**
+ * 순서 목록의 index 위치 레코드가 보이도록 필요한 최소 extraCount를 더보기 단위로 올려 계산한다.
+ * 이미 보이면 현재 값을 그대로 돌려준다.
+ */
+export function ensureIndexInListWindow(index, { initialSize, pageSize, extraCount = 0 } = {}) {
+  const current = Math.max(0, Number(extraCount) || 0);
+  const initial = normalizeListSize(initialSize);
+  const page = normalizeListSize(pageSize);
+  if (!Number.isInteger(index) || index < 0 || index < initial + current) return current;
+  return Math.ceil((index + 1 - initial) / page) * page;
+}
+
+/**
+ * 표시 그룹(상태 버킷 → 부모·이름 그룹·단일 태스크 엔트리)의 레코드를 그리는 순서대로 나열한다.
+ * 접힘 상태와 무관하게 모든 레코드를 포함한다.
+ */
+export function flattenDisplayGroupUids(displayGroups = []) {
+  const uids = [];
+  for (const grp of displayGroups || []) {
+    for (const entry of grp.entries || []) {
+      if (entry.type === 'parent') {
+        uids.push(entry.item.uid);
+        for (const c of entry.children) uids.push(c.uid);
+      } else if (entry.type === 'group') {
+        for (const c of entry.children) uids.push(c.uid);
+      } else if (entry.item) {
+        uids.push(entry.item.uid);
+      }
+    }
+  }
+  return uids;
+}
+
+/**
+ * 표시 그룹을 그리는 순서대로 레코드 limit건까지만 남긴다(접힌 그룹의 하위 레코드도 건수에 포함해
+ * 접기·펼치기로 표시 대상이 바뀌지 않게 한다). 부모·이름 그룹은 하위 레코드 일부만 남을 수 있으며,
+ * 그룹 헤더 건수(items)와 진행률(summary)은 전체 기준을 유지한다.
+ */
+export function limitDisplayGroups(displayGroups = [], limit = Infinity) {
+  let remaining = Math.max(0, Number(limit));
+  if (Number.isNaN(remaining)) remaining = 0;
+  const out = [];
+  for (const grp of displayGroups || []) {
+    if (remaining <= 0) break;
+    const entries = [];
+    for (const entry of grp.entries || []) {
+      if (remaining <= 0) break;
+      if (entry.type === 'parent') {
+        const take = Math.min(entry.children.length, remaining - 1);
+        remaining -= 1 + take;
+        entries.push(take < entry.children.length ? { ...entry, children: entry.children.slice(0, take) } : entry);
+      } else if (entry.type === 'group') {
+        const take = Math.min(entry.children.length, remaining);
+        remaining -= take;
+        entries.push(take < entry.children.length ? { ...entry, children: entry.children.slice(0, take) } : entry);
+      } else {
+        remaining -= 1;
+        entries.push(entry);
+      }
+    }
+    if (entries.length > 0) out.push(entries.length === (grp.entries || []).length && entries.every((e, i) => e === grp.entries[i]) ? grp : { ...grp, entries });
+  }
+  return out;
+}
+
 export function isGroupCollapsed(entry, collapsedMap = {}, selectedUid = null) {
   if (!entry || (entry.type !== 'parent' && entry.type !== 'group')) return false;
   if (selectedUid && Array.isArray(entry.children) && entry.children.some((c) => c.uid === selectedUid)) {

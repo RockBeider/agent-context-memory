@@ -5,6 +5,8 @@ The extension version follows the [agent-context-memory](https://github.com/rock
 
 ## [Unreleased]
 
+- Lists and search results show the first 100 records and add 100 more with **Show more** at the bottom (`viewer.listInitialSize` / `viewer.listPageSize`). Lists, sorting, filters, and archive search now cover every record instead of the first 200 (or the 1,000 most recent archived records).
+
 ## [0.8.0] - 2026-12-18
 
 - `ACM: New ACM Task` (`+` icon in the view title, trusted workspaces only) opens the new task dialog where Claude Code opens: `claudeCode.preferredLocation` `sidebar` uses the sidebar and `panel` uses the editor tab (opening the tab if needed). When the setting is unavailable, it uses the editor tab if open, otherwise the sidebar. The chosen location is written to the **ACM Memory** output channel. The sidebar no longer shows its own new task button, and other surfaces show it as an icon in narrow layouts.

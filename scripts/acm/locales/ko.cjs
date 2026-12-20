@@ -991,7 +991,8 @@ ACM 메모리 DB CLI
                               retention.stalePatternDays, retention.tombstoneRetentionDays,
                               storage.dbPath, storage.markdownProjection, sync.autoScrub,
                               mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-                              viewer.autoRefreshIntervalSec
+                              viewer.autoRefreshIntervalSec, viewer.listInitialSize,
+                              viewer.listPageSize
   set language <en|ko>        언어 전환: 수정되지 않은 ACM 규칙 블록, meta.json, task.md 투영만
                               다시 동기화 (메모리 데이터는 번역·변경하지 않음)
   --dry-run                   (set language) 파일을 쓰지 않고 변경/유지 대상만 미리 보기

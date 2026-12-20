@@ -28,11 +28,16 @@ import {
   buildTaskRunPrompt,
   compareSubtasksDesc,
   copyToClipboard,
+  computeListWindow,
   createAutoRefreshController,
+  ensureIndexInListWindow,
+  flattenDisplayGroupUids,
   flattenVisibleTaskUids,
   fmt,
   fmtBytes,
   isSameWorkspacePath,
+  limitDisplayGroups,
+  normalizeListSize,
   normalizeRecordSortKey,
   sortRecordsByTime,
 } from './utils.js';
@@ -318,6 +323,10 @@ export function App({ initialConfig }) {
       ? rawViewerIntervalSec
       : DEFAULT_AUTO_REFRESH_INTERVAL_SEC;
   const autoRefreshIntervalMs = autoRefreshIntervalSec * 1000;
+  // 목록은 전체 결과를 받아 두고 초기 표시 건수 + 더보기로 늘린 건수(listExtraCount)만 그린다.
+  const listInitialSize = normalizeListSize(overview && overview.viewer && overview.viewer.listInitialSize);
+  const listPageSize = normalizeListSize(overview && overview.viewer && overview.viewer.listPageSize);
+  const [listExtraCount, setListExtraCount] = useState(0);
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
@@ -862,6 +871,11 @@ export function App({ initialConfig }) {
     }
   }, [groupFilter, listItems, selectedUid]);
 
+  // 보기 조건이 바뀌면 표시 범위를 초기 건수로 되돌린다. 자동 갱신 등 같은 조건의 재조회는 범위를 유지한다.
+  useEffect(() => {
+    setListExtraCount(0);
+  }, [tab, statusFilter, groupFilter, query, sortKey, patternScope, searchScope, rootDir]);
+
   const rawSelectedItem = useMemo(
     () => listItems.find((x) => x.uid === selectedUid) || listItems[0] || null,
     [listItems, selectedUid]
@@ -952,12 +966,44 @@ export function App({ initialConfig }) {
     });
   }, [tab, query, listItems, taskViewMode, statusFilter, copy, sortKey]);
 
+  // 표시 순서(트리 보기는 그룹 배치 순서) 기준의 전체 레코드 UID. 정렬·필터는 이미 전체에 적용되어 있다.
+  const orderedListUids = useMemo(
+    () => (displayGroups ? flattenDisplayGroupUids(displayGroups) : listItems.map((x) => x.uid)),
+    [displayGroups, listItems]
+  );
+  const listWindow = useMemo(
+    () => computeListWindow(orderedListUids.length, {
+      initialSize: listInitialSize, pageSize: listPageSize, extraCount: listExtraCount,
+    }),
+    [orderedListUids, listInitialSize, listPageSize, listExtraCount]
+  );
+  const visibleDisplayGroups = useMemo(
+    () => (displayGroups ? limitDisplayGroups(displayGroups, listWindow.shown) : null),
+    [displayGroups, listWindow.shown]
+  );
+
+  // 연관 기록 이동 등으로 표시 범위 밖의 항목이 선택되면 그 위치까지 더보기 단위로 범위를 넓힌다.
+  // 함수형 갱신을 써서 같은 렌더의 범위 초기화(보기 조건 변경) 뒤에 적용되게 한다.
+  useEffect(() => {
+    if (!selectedUid) return;
+    const index = orderedListUids.indexOf(selectedUid);
+    if (index < 0) return;
+    setListExtraCount((prev) => ensureIndexInListWindow(index, {
+      initialSize: listInitialSize, pageSize: listPageSize, extraCount: prev,
+    }));
+  }, [selectedUid, orderedListUids, listInitialSize, listPageSize]);
+
+  const handleLoadMore = useCallback(() => {
+    setListExtraCount((prev) => prev + listPageSize);
+  }, [listPageSize]);
+
+  // 키보드 이동과 이전·다음 탐색은 화면에 표시된 범위 안에서만 한다.
   const visibleNavUids = useMemo(() => {
-    if (displayGroups) {
-      return flattenVisibleTaskUids(displayGroups, collapsedGroups, selectedUid);
+    if (visibleDisplayGroups) {
+      return flattenVisibleTaskUids(visibleDisplayGroups, collapsedGroups, selectedUid);
     }
-    return listItems.map((x) => x.uid);
-  }, [displayGroups, collapsedGroups, selectedUid, listItems]);
+    return listItems.slice(0, listWindow.shown).map((x) => x.uid);
+  }, [visibleDisplayGroups, collapsedGroups, selectedUid, listItems, listWindow.shown]);
 
   const parentCandidates = useMemo(() => {
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
@@ -2207,7 +2253,9 @@ export function App({ initialConfig }) {
           statusFilter={statusFilter}
           taskViewMode={taskViewMode}
           sortKey={sortKey}
-          displayGroups={displayGroups}
+          displayGroups={visibleDisplayGroups}
+          listWindow={listWindow}
+          onLoadMore={handleLoadMore}
           collapsedGroups={collapsedGroups}
           query={query}
           copy={copy}

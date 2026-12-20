@@ -695,7 +695,7 @@ class MarkdownProvider {
     return item;
   }
 
-  search(query, { kind = 'all', limit = 10, tokenBudget = 0 } = {}) {
+  search(query, { kind = 'all', limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     const raw = String(query || '').trim().toLowerCase();
     if (!raw) return [];
     const tokens = raw.split(/\s+/).filter(Boolean);
@@ -725,7 +725,7 @@ class MarkdownProvider {
     }
 
     candidates.sort((a, b) => a.score - b.score);
-    const sliced = candidates.slice(0, Math.max(1, Number(limit) || 10));
+    const sliced = unlimited ? candidates : candidates.slice(0, Math.max(1, Number(limit) || 10));
     if (!tokenBudget || tokenBudget <= 0) return sliced;
 
     const packed = [];

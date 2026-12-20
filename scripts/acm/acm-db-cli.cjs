@@ -24,6 +24,8 @@ const {
   RETENTION_KEYS,
   validateRetentionValue,
   validateViewerRefreshIntervalSec,
+  validateViewerListSize,
+  DEFAULT_VIEWER_LIST_SIZE,
   validateMirrorMaxHistory,
   validateMirrorDir,
   resolveMirrorBaseDir,
@@ -2157,6 +2159,8 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  mirror.maxHistory          : ${(cfg.mirror && cfg.mirror.maxHistory) || 3}`,
       `  mirror.dir                 : ${(cfg.mirror && cfg.mirror.dir) || resolveMirrorBaseDir(cfg)}`,
       `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
+      `  viewer.listInitialSize     : ${(cfg.viewer && cfg.viewer.listInitialSize) || DEFAULT_VIEWER_LIST_SIZE}`,
+      `  viewer.listPageSize        : ${(cfg.viewer && cfg.viewer.listPageSize) || DEFAULT_VIEWER_LIST_SIZE}`,
       ...formatRuleLanguageDrift(languageDrift, lang),
     ];
     emitOutput(flags, cfg, lines);
@@ -2318,6 +2322,28 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       viewer: {
         ...(cfg.viewer || {}),
         autoRefreshIntervalSec: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(check.value) })
+    );
+    return 0;
+  }
+
+  if (key === 'viewer.listInitialSize' || key === 'viewer.listPageSize') {
+    const sizeKey = key.slice('viewer.'.length);
+    const check = validateViewerListSize(sizeKey, rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      viewer: {
+        ...(cfg.viewer || {}),
+        [sizeKey]: check.value,
       },
     });
     emitOutput(

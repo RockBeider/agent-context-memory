@@ -85,6 +85,17 @@ function safeReconcilePushState(rootDir, store, lang) {
   }
 }
 
+/**
+ * 뷰어 목록·검색의 결과 상한을 해석한다. 0 또는 'all'은 상한 없음(Infinity)이고,
+ * 그 외 값은 [1, cap] 범위로 제한하며 숫자가 아니면 fallback을 쓴다.
+ * 뷰어 UI는 전체 결과를 받아 초기 표시·더보기 건수로 나눠 그리므로 0을 보낸다.
+ */
+function resolveViewerLimit(limit, fallback, cap) {
+  const raw = typeof limit === 'string' ? limit.trim().toLowerCase() : limit;
+  if (raw === 0 || raw === '0' || raw === 'all') return Infinity;
+  return Math.max(1, Math.min(cap, Number(raw) || fallback));
+}
+
 function normalizeViewerScope(rawScope, lang = 'en') {
   if (rawScope === undefined || rawScope === null || String(rawScope).trim() === '') {
     return 'project';
@@ -734,6 +745,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
       retention,
       viewer: {
         autoRefreshIntervalSec: viewerCfg.autoRefreshIntervalSec,
+        listInitialSize: viewerCfg.listInitialSize,
+        listPageSize: viewerCfg.listPageSize,
       },
       mirror: mirrorSummary,
       globalStore: globalStoreSummary,
@@ -810,7 +823,7 @@ function listViewerItems(
   }
 
   const normScope = normalizeViewerScope(scope, effLang);
-  const maxLimit = Math.max(1, Math.min(1000, Number(limit) || 200));
+  const maxLimit = resolveViewerLimit(limit, 200, 1000);
   const config = loadConfig(resolvedRoot);
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
@@ -939,14 +952,16 @@ function searchViewerItems(
   const cleaned = String(query || '').trim();
   const normKind = String(kind || 'all').trim().toLowerCase();
   const normScope = normalizeViewerScope(scope, effLang);
-  const maxLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  const maxLimit = resolveViewerLimit(limit, 50, 200);
+  const unlimited = maxLimit === Infinity;
 
   if (!cleaned) {
     return { query: '', kind: normKind, scope: normScope, total: 0, items: [] };
   }
 
   if (normKind === 'archive') {
-    const archiveList = listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang });
+    // 보관 기록 전체를 대상으로 찾는다(최근 일부만 불러와 찾으면 그 밖의 기록이 누락된다).
+    const archiveList = listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang });
     const tokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
     const matched = archiveList.items.filter((item) => {
       const hay = [
@@ -986,7 +1001,7 @@ function searchViewerItems(
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     if (normScope === 'project') {
-      const hits = store.search(cleaned, { kind: storeKind, limit: maxLimit });
+      const hits = store.search(cleaned, { kind: storeKind, limit: unlimited ? 0 : maxLimit, unlimited });
       const items = hits
         .map((hit) => {
           const normalized = normalizeRecordForViewer(hit.kind, hit.record, effLang);
@@ -1018,7 +1033,8 @@ function searchViewerItems(
     const res = searchAcrossScopes(resolvedRoot, cleaned, {
       config,
       kind: storeKind,
-      limit: maxLimit,
+      limit: unlimited ? 0 : maxLimit,
+      unlimited,
       searchScope: mappedSearchScope,
       includeGlobal: true,
       projectFilter: projectFilter ? String(projectFilter).trim() : null,
@@ -1273,14 +1289,14 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
   const effLang = resolveLanguage(resolvedRoot, lang);
   const overview = getViewerOverview(resolvedRoot, { lang: effLang });
   const rawTabs = {
-    tasks: listViewerItems(resolvedRoot, { tab: 'tasks', status: 'all', limit: 1000, lang: effLang }).items,
-    patterns: listViewerItems(resolvedRoot, { tab: 'patterns', limit: 1000, lang: effLang }).items,
-    adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 1000, lang: effLang }).items,
-    archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang }).items,
+    tasks: listViewerItems(resolvedRoot, { tab: 'tasks', status: 'all', limit: 0, lang: effLang }).items,
+    patterns: listViewerItems(resolvedRoot, { tab: 'patterns', limit: 0, lang: effLang }).items,
+    adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 0, lang: effLang }).items,
+    archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang }).items,
   };
   attachViewerRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
-    ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 1000, lang: effLang }).items
+    ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 0, lang: effLang }).items
     : [];
 
   if (scrubSecrets === false) {

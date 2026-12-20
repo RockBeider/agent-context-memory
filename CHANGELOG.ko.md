@@ -15,7 +15,11 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 - **`acm cloud logout --provider=google-drive --revoke`**: Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다. `--revoke` 없이 실행하면 지금처럼 이 PC의 토큰만 삭제하고, 접근 권한을 철회하는 방법을 안내합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, [myaccount.google.com/permissions](https://myaccount.google.com/permissions)를 안내하는 경고를 표시합니다. 다른 Provider에 `--revoke`를 쓰면 아무것도 삭제하지 않고 오류로 중단합니다.
 
+- **뷰어 목록 더보기**: 태스크·패턴·ADR·아카이브 목록과 검색 결과에 처음에는 `viewer.listInitialSize`건만 표시하고, 목록 하단의 **더보기**를 누를 때마다 `viewer.listPageSize`건씩 이어서 표시합니다. 마지막 기록까지 표시되면 버튼을 숨깁니다. 두 설정은 `acm config set`으로 각각 지정하며 기본값은 100건(10~1000)입니다. 하단에는 전체 건수 중 표시 중인 건수를 보여 줍니다.
+
 ### 변경
+
+- **뷰어 목록·검색 대상을 전체 기록으로 확대**: 목록은 200건까지만, 아카이브 검색은 최근 보관 기록 1,000건 안에서만 찾았습니다. 이제 뷰어는 조건에 맞는 기록을 모두 불러와 정렬·필터를 전체에 적용하고, 아카이브 검색은 보관 기록 전체를 대상으로 합니다. 뷰어 검색도 상위 50건이 아니라 일치하는 기록을 모두 보여 줍니다. 오프라인 HTML 스냅샷도 탭별 1,000건에서 자르지 않습니다. MCP `acm_viewer_data`의 `items`/`search`는 `limit: 0`으로 전체를 요청할 수 있으며, `acm_search`와 `acm view` 등 다른 호출의 기본 상한은 그대로입니다.
 
 - **npm 패키지에 기본 Google OAuth Client 포함**: npm에 게시하는 패키지에 ACM 기본 Google OAuth Client를 포함하므로, Google Cloud Client를 직접 만들지 않아도 `acm cloud setup --provider=google-drive`를 사용할 수 있습니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)가 여전히 우선합니다. Git `dist` 브랜치 설치본은 계속 Client를 직접 지정해야 합니다.
 

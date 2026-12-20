@@ -1570,13 +1570,14 @@ class SqliteProvider {
   // FTS5 Search & Token Budget Packing
   // =========================================================================
 
-  search(query, { kind = 'all', limit = 10, tokenBudget = 0 } = {}) {
+  search(query, { kind = 'all', limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     this.open();
     const raw = String(query || '').trim();
     if (!raw) return [];
 
     const normKind = normalizeSearchKind(kind);
-    const maxLimit = Math.max(1, Math.min(100, Number(limit) || 10));
+    // unlimited는 결과를 화면에서 나눠 보여 주는 뷰어 전용이다. SQLite의 LIMIT -1은 상한 없음이다.
+    const maxLimit = unlimited ? -1 : Math.max(1, Math.min(100, Number(limit) || 10));
     const budget = Math.max(0, Number(tokenBudget) || 0);
     const { andQuery, orQuery } = buildFtsQueries(raw);
 

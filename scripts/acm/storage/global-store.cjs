@@ -669,18 +669,18 @@ class GlobalStore {
     return deleted;
   }
 
-  search(query, { limit = 10, tokenBudget = 0 } = {}) {
+  search(query, { limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     const raw = String(query || '').trim();
     if (!raw || !this.exists()) return [];
 
     const sqliteProvider = this._openSqliteProviderReadOnlyIfExists();
     if (sqliteProvider) {
-      return sqliteProvider.search(raw, { kind: 'pattern', limit, tokenBudget });
+      return sqliteProvider.search(raw, { kind: 'pattern', limit, tokenBudget, unlimited });
     }
 
     const rawLower = raw.toLowerCase();
     const tokens = tokenizeSearchQuery(raw);
-    const maxLimit = Math.max(1, Math.min(100, Number(limit) || 10));
+    const maxLimit = unlimited ? Infinity : Math.max(1, Math.min(100, Number(limit) || 10));
     const budget = Math.max(0, Number(tokenBudget) || 0);
 
     const activePatterns = this.listPatterns({ includeSuperseded: false, includeArchived: false });
@@ -822,14 +822,14 @@ function matchesProjectFilter(projectFilter, projectId, projectName) {
 /**
  * 단일 프로젝트 미러 스냅샷에서 삭제·아카이브·구버전 대체 레코드를 제외하고 검색한다.
  */
-function searchMirrorSnapshot(snapshot, manifest, query, { kind = 'all', limit = 50 } = {}) {
+function searchMirrorSnapshot(snapshot, manifest, query, { kind = 'all', limit = 50, unlimited = false } = {}) {
   const raw = String(query || '').trim();
   if (!raw || !snapshot || typeof snapshot !== 'object') return [];
 
   const rawLower = raw.toLowerCase();
   const tokens = tokenizeSearchQuery(raw);
   const normKind = normalizeSearchKind(kind);
-  const maxLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  const maxLimit = unlimited ? Infinity : Math.max(1, Math.min(200, Number(limit) || 50));
 
   const projectId = (manifest && manifest.projectId) || snapshot.projectId || 'mirror';
   const projectName = (manifest && manifest.projectName) || projectId;
@@ -931,7 +931,9 @@ function searchAcrossScopes(rootDir, query, options = {}) {
   const env = options.env || process.env;
   const effConfig = options.config || loadConfig(resolvedRoot);
   const normKind = normalizeSearchKind(options.kind || 'all');
-  const maxLimit = Math.max(1, Math.min(100, Number(options.limit) || 10));
+  // options.unlimited: 뷰어처럼 결과를 화면에서 나눠 보여 주는 호출만 상한 없이 모든 일치 결과를 받는다.
+  const unlimited = Boolean(options.unlimited);
+  const maxLimit = unlimited ? Infinity : Math.max(1, Math.min(100, Number(options.limit) || 10));
   const budget = Math.max(0, Number(options.tokenBudget) || 0);
   const searchScope = options.searchScope || 'project';
   const includeGlobal = searchScope !== 'project' || Boolean(options.includeGlobal);
@@ -969,6 +971,7 @@ function searchAcrossScopes(rootDir, query, options = {}) {
         kind: normKind,
         limit: maxLimit,
         tokenBudget: budget,
+        unlimited,
       });
       return {
         provider: store.providerName,
@@ -1018,7 +1021,7 @@ function searchAcrossScopes(rootDir, query, options = {}) {
           },
         };
       }
-      const rawResults = gs.search(rawQuery, { limit: maxLimit, tokenBudget: budget });
+      const rawResults = gs.search(rawQuery, { limit: maxLimit, tokenBudget: budget, unlimited });
       const results = rawResults.map((item) => ({
         ...item,
         source: 'global',
@@ -1077,6 +1080,7 @@ function searchAcrossScopes(rootDir, query, options = {}) {
           kind: normKind,
           limit: perSourceLimit,
           tokenBudget: 0,
+          unlimited,
         });
         for (const hit of projHits) {
           const unified = scoreSearchRecord(tokens, rawLower, hit.kind, hit.record);
@@ -1114,7 +1118,7 @@ function searchAcrossScopes(rootDir, query, options = {}) {
     const ownGlobal = !options.globalStore;
     try {
       sources.searchedGlobal = true;
-      const globalHits = gs.search(rawQuery, { limit: perSourceLimit, tokenBudget: 0 });
+      const globalHits = gs.search(rawQuery, { limit: perSourceLimit, tokenBudget: 0, unlimited });
       for (const hit of globalHits) {
         const unified = scoreSearchRecord(tokens, rawLower, 'pattern', hit.record);
         candidates.push({
@@ -1160,6 +1164,7 @@ function searchAcrossScopes(rootDir, query, options = {}) {
       const mirrorHits = searchMirrorSnapshot(mirrorEntry.snapshot, mirrorEntry.manifest, rawQuery, {
         kind: normKind,
         limit: perSourceLimit,
+        unlimited,
       });
       candidates.push(...mirrorHits);
     }

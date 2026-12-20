@@ -3740,6 +3740,247 @@ async function runTests() {
       console.log('[PASS] Phase 7 remote commit links (normalization, upstream remote, overview, short-SHA search, bridges) verified.');
     }
 
+    // Phase 8. List initial/page sizes, load-more windowing, unbounded viewer lists and full archive/FTS search
+    {
+      const {
+        normalizeViewerConfig,
+        validateViewerListSize,
+        DEFAULT_CONFIG,
+      } = require('../scripts/acm/storage/config.cjs');
+      assert.deepStrictEqual(
+        { i: DEFAULT_CONFIG.viewer.listInitialSize, p: DEFAULT_CONFIG.viewer.listPageSize },
+        { i: 100, p: 100 },
+        'Default list sizes must be 100/100'
+      );
+      const normDefault = normalizeViewerConfig({});
+      assert.strictEqual(normDefault.listInitialSize, 100);
+      assert.strictEqual(normDefault.listPageSize, 100);
+      const normCustom = normalizeViewerConfig({ listInitialSize: 30, listPageSize: '250' });
+      assert.strictEqual(normCustom.listInitialSize, 30, 'listInitialSize is independent');
+      assert.strictEqual(normCustom.listPageSize, 250, 'listPageSize is independent');
+      const normBad = normalizeViewerConfig({ listInitialSize: 5, listPageSize: 1001 });
+      assert.strictEqual(normBad.listInitialSize, 100, 'Below-range value falls back to 100');
+      assert.strictEqual(normBad.listPageSize, 100, 'Above-range value falls back to 100');
+      for (const bad of [9, 1001, '1.5', 'abc', null, undefined, true, -10]) {
+        assert.strictEqual(validateViewerListSize('listInitialSize', bad).valid, false, `reject ${bad}`);
+      }
+      for (const ok of [10, 100, '1000']) {
+        assert.strictEqual(validateViewerListSize('listPageSize', ok).valid, true, `accept ${ok}`);
+      }
+      assert.strictEqual(validateViewerListSize('unknownKey', 100).valid, false);
+
+      const pDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-paging-'));
+      try {
+        saveConfig(pDir, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'en',
+          viewer: { listInitialSize: 40, listPageSize: 70 },
+        });
+        const ov = getViewerOverview(pDir, { lang: 'en' });
+        assert.strictEqual(ov.viewer.listInitialSize, 40, 'overview.viewer exposes listInitialSize');
+        assert.strictEqual(ov.viewer.listPageSize, 70, 'overview.viewer exposes listPageSize');
+
+        // CLI config set/get/show와 범위 검증
+        const cliPath = path.join(ROOT_DIR, 'scripts', 'acm', 'acm-db-cli.cjs');
+        const cli = (args) => spawnSync(process.execPath, [cliPath, ...args], { cwd: pDir, encoding: 'utf-8' });
+        const setRes = cli(['config', 'set', 'viewer.listPageSize', '250', '--json']);
+        assert.strictEqual(setRes.status, 0, setRes.stderr);
+        assert.strictEqual(JSON.parse(setRes.stdout).value, 250);
+        assert.strictEqual(loadConfig(pDir).viewer.listPageSize, 250);
+        assert.strictEqual(loadConfig(pDir).viewer.listInitialSize, 40, 'Setting one size keeps the other');
+        assert.notStrictEqual(cli(['config', 'set', 'viewer.listInitialSize', '5']).status, 0, 'Out-of-range CLI value rejected');
+        assert.ok(cli(['config', 'show']).stdout.includes('viewer.listInitialSize'), 'config show lists listInitialSize');
+
+        // 1,150 활성 태스크 + 1,150 보관 태스크
+        const ps = createMemoryStore(pDir, { lang: 'en', skipProjection: true });
+        const base = Date.UTC(2026, 0, 1);
+        let lateTask = null;
+        let oldestArchived = null;
+        try {
+          for (let i = 0; i < 1150; i += 1) {
+            const t = ps.upsertTask({
+              title: i === 0 ? 'Paging task first lateprobe' : `Paging task ${i}${i <= 130 ? ' bulkprobe' : ''}`,
+              status: i % 3 === 0 ? 'done' : 'todo',
+              purpose: `paging purpose ${i}`,
+            });
+            if (i === 0) lateTask = t;
+          }
+          for (let i = 0; i < 1150; i += 1) {
+            const t = ps.upsertTask({
+              title: i === 0 ? 'Archived oldest oldarchiveprobe' : `Archived paging ${i}`,
+              status: 'done',
+              purpose: `archived purpose ${i}`,
+              archivedAt: new Date(base + i * 60000).toISOString(),
+            });
+            if (i === 0) oldestArchived = t;
+          }
+        } finally {
+          ps.close();
+        }
+
+        // 서버 목록: 외부 호출 기본 상한은 유지하고 limit=0만 전체를 돌려준다.
+        const defList = listViewerItems(pDir, { tab: 'tasks', status: 'all', lang: 'en' });
+        assert.strictEqual(defList.items.length, 200, 'Default list limit stays 200');
+        assert.strictEqual(defList.total, 1150);
+        assert.strictEqual(listViewerItems(pDir, { tab: 'tasks', limit: 5000, lang: 'en' }).items.length, 1000, 'Explicit limit cap stays 1000');
+        const allList = listViewerItems(pDir, { tab: 'tasks', status: 'all', limit: 0, lang: 'en' });
+        assert.strictEqual(allList.items.length, 1150, 'limit=0 returns every task');
+        assert.strictEqual(new Set(allList.items.map((x) => x.uid)).size, 1150, 'No duplicate tasks');
+        assert.strictEqual(listViewerItems(pDir, { tab: 'tasks', status: 'all', limit: 'all', lang: 'en' }).items.length, 1150);
+        const allArchive = listViewerItems(pDir, { tab: 'archive', limit: 0, lang: 'en' });
+        assert.strictEqual(allArchive.items.length, 1150, 'limit=0 returns every archived record');
+        assert.strictEqual(allArchive.items[allArchive.items.length - 1].uid, oldestArchived.uid, 'Oldest archive is last (beyond 1,000)');
+
+        // 아카이브 검색: 먼저 불러온 1,000건 밖의 기록도 찾고, limit=0이면 일치 결과 전체를 준다.
+        const oldHit = searchViewerItems(pDir, { query: 'oldarchiveprobe', kind: 'archive', lang: 'en' });
+        assert.strictEqual(oldHit.total, 1, 'Archive search finds a record beyond the first 1,000');
+        assert.strictEqual(oldHit.items[0].uid, oldestArchived.uid);
+        const archDefault = searchViewerItems(pDir, { query: 'archived paging', kind: 'archive', lang: 'en' });
+        assert.strictEqual(archDefault.items.length, 50, 'External archive search default stays 50');
+        assert.strictEqual(archDefault.total, 1149);
+        const archAll = searchViewerItems(pDir, { query: 'archived paging', kind: 'archive', limit: 0, lang: 'en' });
+        assert.strictEqual(archAll.items.length, 1149, 'Viewer archive search returns every match');
+        assert.strictEqual(new Set(archAll.items.map((x) => x.uid)).size, 1149);
+
+        // 일반(FTS) 검색: 뷰어 요청(limit=0)만 100건 상한을 해제한다. acm_search 경로(store.search)는 유지.
+        const ftsDefault = searchViewerItems(pDir, { query: 'bulkprobe', lang: 'en' });
+        assert.strictEqual(ftsDefault.items.length, 50, 'External viewer search default stays 50');
+        const ftsAll = searchViewerItems(pDir, { query: 'bulkprobe', limit: 0, lang: 'en' });
+        assert.strictEqual(ftsAll.items.length, 130, 'Viewer FTS search returns all 130 matches (over 100)');
+        const ftsAllScope = searchViewerItems(pDir, { query: 'bulkprobe', scope: 'all', limit: 0, lang: 'en' });
+        assert.ok(ftsAllScope.items.length >= 130, 'Cross-scope viewer search is unbounded too');
+        const capStore = createMemoryStore(pDir, { lang: 'en', skipProjection: true });
+        try {
+          assert.strictEqual(capStore.search('bulkprobe', { kind: 'task', limit: 500 }).length, 100, 'store.search cap stays 100');
+          assert.strictEqual(capStore.search('bulkprobe', { kind: 'task', unlimited: true }).length, 130);
+        } finally {
+          capStore.close();
+        }
+
+        // 클라이언트 표시 범위: 정렬 후 초기 40 + 더보기 70씩 이어 붙이면 중복·누락이 없고 끝에서 버튼이 숨는다.
+        const utils = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const sorted = utils.sortRecordsByTime(allList.items, 'created');
+        const lateIndex = sorted.findIndex((x) => x.uid === lateTask.uid);
+        assert.ok(lateIndex >= 40, 'Earliest-created task sits outside the initial window');
+        const seen = [];
+        let extra = 0;
+        let win = utils.computeListWindow(sorted.length, { initialSize: 40, pageSize: 70, extraCount: extra });
+        assert.strictEqual(win.shown, 40);
+        assert.strictEqual(win.nextCount, 70);
+        seen.push(...sorted.slice(0, win.shown));
+        let clicks = 0;
+        while (win.hasMore) {
+          const before = win.shown;
+          extra += 70;
+          clicks += 1;
+          win = utils.computeListWindow(sorted.length, { initialSize: 40, pageSize: 70, extraCount: extra });
+          const page = sorted.slice(before, win.shown);
+          assert.ok(page.length > 0 && page.length <= 70);
+          seen.push(...page);
+        }
+        assert.strictEqual(clicks, Math.ceil((1150 - 40) / 70));
+        assert.strictEqual(win.shown, 1150);
+        assert.strictEqual(win.nextCount, 0, 'No more records after the last page');
+        assert.deepStrictEqual(seen.map((x) => x.uid), sorted.map((x) => x.uid), 'Pages concatenate to the full sorted list');
+        assert.strictEqual(new Set(seen.map((x) => x.uid)).size, 1150, 'No duplicates across pages');
+
+        assert.strictEqual(utils.normalizeListSize(undefined), 100);
+        assert.strictEqual(utils.normalizeListSize(9), 100);
+        assert.strictEqual(utils.normalizeListSize(250), 250);
+        // 선택 항목 위치까지 더보기 단위로 범위 확장
+        assert.strictEqual(utils.ensureIndexInListWindow(10, { initialSize: 40, pageSize: 70, extraCount: 0 }), 0);
+        assert.strictEqual(utils.ensureIndexInListWindow(40, { initialSize: 40, pageSize: 70, extraCount: 0 }), 70);
+        assert.strictEqual(utils.ensureIndexInListWindow(lateIndex, { initialSize: 40, pageSize: 70, extraCount: 0 }) + 40 > lateIndex, true);
+        assert.strictEqual(utils.ensureIndexInListWindow(200, { initialSize: 40, pageSize: 70, extraCount: 280 }), 280, 'Already visible keeps range');
+
+        // 필터는 전체 대상에 적용된 뒤 범위가 정해진다(상태 필터 결과가 표시 범위 밖 기록까지 포함).
+        const doneAll = listViewerItems(pDir, { tab: 'tasks', status: 'done', limit: 0, lang: 'en' });
+        assert.strictEqual(doneAll.items.length, Math.ceil(1150 / 3), 'Status filter covers the whole set');
+        assert.ok(doneAll.items.some((x) => x.uid === lateTask.uid), 'Filter includes a record outside the initial window');
+
+        // 트리 보기 잘라내기: 그리는 순서의 앞부분과 정확히 일치하고 그룹 헤더 건수는 전체 기준을 유지한다.
+        const treeItems = [
+          { uid: 'p1', code: 'TSK-P1', title: 'Parent', status: 'in_progress', createdAt: '2026-01-01T00:00:00Z' },
+          ...Array.from({ length: 5 }, (_, k) => ({
+            uid: `c${k}`, code: `TSK-C${k}`, title: `Child ${k}`, status: 'todo', parentUid: 'p1',
+            createdAt: `2026-01-01T00:0${k + 1}:00Z`,
+          })),
+          ...Array.from({ length: 3 }, (_, k) => ({
+            uid: `g${k}`, code: `TSK-G${k}`, title: `Grouped ${k}`, status: 'todo', groupName: 'Bucket',
+            createdAt: `2026-01-02T00:0${k}:00Z`,
+          })),
+          ...Array.from({ length: 4 }, (_, k) => ({
+            uid: `s${k}`, code: `TSK-S${k}`, title: `Solo ${k}`, status: k % 2 ? 'done' : 'todo',
+            createdAt: `2026-01-03T00:0${k}:00Z`,
+          })),
+        ];
+        const groups = utils.buildTaskDisplayGroups(treeItems, { viewMode: 'grouped', statusFilter: 'all', sortKey: 'created' });
+        const fullOrder = utils.flattenDisplayGroupUids(groups);
+        assert.strictEqual(fullOrder.length, treeItems.length, 'Each record appears exactly once in display order');
+        for (let n = 0; n <= treeItems.length + 2; n += 1) {
+          const limited = utils.limitDisplayGroups(groups, n);
+          assert.deepStrictEqual(
+            utils.flattenDisplayGroupUids(limited),
+            fullOrder.slice(0, n),
+            `limitDisplayGroups(${n}) keeps the display-order prefix`
+          );
+          for (const grp of limited) {
+            const orig = groups.find((g) => g.status === grp.status);
+            assert.strictEqual(grp.items.length, orig.items.length, 'Group header count stays full');
+          }
+        }
+        assert.strictEqual(utils.limitDisplayGroups(groups, Infinity)[0], groups[0], 'Untrimmed groups are reused');
+
+        // HTTP: 뷰어가 보내는 limit=0이 기본값(200)으로 바뀌지 않는다.
+        const pSrv = await startViewerServer(pDir, { port: 0, lang: 'en' });
+        try {
+          const httpItems = await requestHttp(`${pSrv.url}/api/items?tab=tasks&status=all&limit=0`);
+          assert.strictEqual(httpItems.json.items.length, 1150, 'HTTP items limit=0 returns all');
+          const httpDefault = await requestHttp(`${pSrv.url}/api/items?tab=tasks&status=all`);
+          assert.strictEqual(httpDefault.json.items.length, 200);
+          const httpArch = await requestHttp(`${pSrv.url}/api/search?q=archived%20paging&kind=archive&scope=project&limit=0`);
+          assert.strictEqual(httpArch.json.items.length, 1149, 'HTTP archive search limit=0 returns all');
+        } finally {
+          await pSrv.close();
+        }
+
+        // 스냅샷 내보내기도 탭별 1,000건에서 자르지 않는다.
+        const snap = buildViewerSnapshot(pDir, { lang: 'en' });
+        assert.strictEqual(snap.tabs.tasks.length, 1150, 'Snapshot keeps every task');
+        assert.strictEqual(snap.tabs.archive.length, 1150, 'Snapshot keeps every archived record');
+        assert.strictEqual(snap.overview.viewer.listInitialSize, 40);
+      } finally {
+        try {
+          fs.rmSync(pDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+
+      // Markdown 저장소도 unlimited 옵션을 따른다.
+      const mdPagingStore = createMemoryStore(mdDir, { lang: 'en' });
+      try {
+        for (let i = 0; i < 12; i += 1) mdPagingStore.upsertTask({ title: `md paging mdprobe ${i}`, status: 'todo', purpose: 'p' });
+        assert.strictEqual(mdPagingStore.search('mdprobe', { kind: 'task' }).length, 10, 'Markdown default limit stays 10');
+        assert.strictEqual(mdPagingStore.search('mdprobe', { kind: 'task', unlimited: true }).length, 12);
+      } finally {
+        mdPagingStore.close();
+      }
+
+      // UI 소스·번들·문구
+      const transportSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'transport.js'), 'utf-8');
+      assert.ok((transportSrc.match(/&limit=0/g) || []).length >= 2, 'HTTP transport requests unbounded items/search');
+      assert.ok((transportSrc.match(/limit: 0,/g) || []).length >= 2, 'Host bridge requests unbounded items/search');
+      const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
+      assert.ok(appSrc.includes('overview.viewer.listInitialSize') && appSrc.includes('overview.viewer.listPageSize'));
+      const listSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'RecordList.jsx'), 'utf-8');
+      assert.ok(listSrc.includes('list-load-more') && listSrc.includes('onLoadMore'), 'RecordList renders the load-more button');
+      const { BUNDLE_JS: pagingBundle } = require('../scripts/acm/viewer/ui-bundle.cjs');
+      assert.ok(pagingBundle.includes('list-load-more'), 'Bundle includes load-more button');
+      for (const key of ['loadMore', 'itemsShownOfTotal']) {
+        assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `UI_COPY.${key} exists in en/ko`);
+      }
+      console.log('[PASS] Phase 8 list initial/page sizes, load-more windowing, full archive and unbounded viewer search verified.');
+    }
+
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
     try {

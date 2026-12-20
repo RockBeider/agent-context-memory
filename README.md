@@ -1064,7 +1064,9 @@ npx agent-context-memory config set language ko                     # switch lan
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-# viewer.autoRefreshIntervalSec
+# viewer.autoRefreshIntervalSec, viewer.listInitialSize, viewer.listPageSize
+npx agent-context-memory config set viewer.listInitialSize 50       # viewer list: records shown first (10-1000, default 100)
+npx agent-context-memory config set viewer.listPageSize 200         # records added per "Show more" click (10-1000, default 100)
 
 # External shadow mirror management (~/.acm/mirrors/)
 npx agent-context-memory mirror status

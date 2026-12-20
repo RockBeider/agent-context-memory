@@ -6,7 +6,8 @@
  * - Tasks 탭 Ready 일괄 커밋 바
  * - 부모-서브태스크 1단계 아코디언 트리 및 groupName 보조 그룹 표시
  * - 분리형 3줄 스캔 카드(1줄 코드+상태, 2줄 제목, 3줄 그룹·타겟·담당자 요약 + 정렬 기준 일시)
- * - 하단 건수 및 단축키 푸터
+ * - 초기 표시 건수만큼 그리고 하단 더보기 버튼으로 다음 기록을 이어 붙임(마지막 기록까지 표시되면 숨김)
+ * - 하단 건수(표시/전체) 및 단축키 푸터
  */
 
 import { ChevronDown, ChevronRight, FolderTree, GitCommitHorizontal } from 'lucide-preact';
@@ -180,6 +181,8 @@ export function RecordList({
   taskViewMode = 'grouped',
   sortKey = 'updated',
   displayGroups = null,
+  listWindow = null,
+  onLoadMore = null,
   collapsedGroups = {},
   query,
   copy,
@@ -200,8 +203,16 @@ export function RecordList({
       buildTaskDisplayGroups(items, { viewMode: taskViewMode, statusFilter, copy, sortKey })
     : null;
 
+  // listWindow가 없으면(단독 사용) 전체를 그린다. 트리 보기는 displayGroups가 이미 표시 범위로 잘려 있다.
+  const shownCount = listWindow ? listWindow.shown : items.length;
+  const totalCount = listWindow ? listWindow.total : items.length;
+  const flatItems = shownCount < items.length ? items.slice(0, shownCount) : items;
+  const showLoadMore = Boolean(listWindow && listWindow.hasMore && onLoadMore);
+
   const footerText = [
-    fmt(copy.itemsShown, { count: items.length }),
+    shownCount < totalCount
+      ? fmt(copy.itemsShownOfTotal || '{shown} of {total} shown', { shown: shownCount, total: totalCount })
+      : fmt(copy.itemsShown, { count: totalCount }),
     copy.keyboardHint || '',
   ]
     .filter(Boolean)
@@ -353,7 +364,7 @@ export function RecordList({
           ))
         ) : (
           <div class="list-group-items">
-            {items.map((item) => (
+            {flatItems.map((item) => (
               <RecordRow
                 timeKey={cardTimeKey}
                 key={item.uid}
@@ -364,6 +375,13 @@ export function RecordList({
                 showParentBadge
               />
             ))}
+          </div>
+        )}
+        {showLoadMore && (
+          <div class="list-load-more">
+            <button type="button" class="btn btn-sm list-load-more-btn" onClick={onLoadMore}>
+              {fmt(copy.loadMore || 'Show {count} more', { count: listWindow.nextCount })}
+            </button>
           </div>
         )}
       </div>

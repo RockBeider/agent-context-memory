@@ -688,13 +688,13 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           const kindParam = tab === 'archive' ? 'archive' : 'all';
           const scopeParam = tab === 'archive' ? 'project' : normScope;
           return apiGet(
-            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}`
+            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}&limit=0`
           );
         }
         const groupQuery = tab === 'tasks' && groupName ? '&group=' + encodeURIComponent(groupName) : '';
         const scopeQuery = tab === 'patterns' ? `&scope=${encodeURIComponent(normScope)}` : '';
         return apiGet(
-          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}${groupQuery}`
+          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}${groupQuery}&limit=0`
         );
       }
 
@@ -706,6 +706,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             query: q,
             kind: tab === 'archive' ? 'archive' : 'all',
             scope: tab === 'archive' ? 'project' : normScope,
+            limit: 0,
             rootDir: getRootDir() || undefined,
           });
         }
@@ -715,6 +716,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           tab,
           status: statusFilter,
           scope: tab === 'patterns' ? normScope : 'project',
+          limit: 0,
           rootDir: getRootDir() || undefined,
         });
       }

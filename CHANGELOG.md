@@ -15,7 +15,11 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - **`acm cloud logout --provider=google-drive --revoke`**: also revokes ACM's access in your Google account. Google revokes the whole grant, so every PC that uses the same Google account must run `acm cloud setup --provider=google-drive` again. Without `--revoke`, logout still removes only this machine's token and now tells you how to revoke access. If the revoke request fails (for example, while offline), the local token is still removed and a warning points to [myaccount.google.com/permissions](https://myaccount.google.com/permissions). `--revoke` with any other provider fails without removing anything.
 
+- **Viewer list "Show more"**: task, pattern, ADR, and archive lists, and their search results, show the first `viewer.listInitialSize` records and add `viewer.listPageSize` records each time you click **Show more** at the bottom. The button hides once the last record is shown. Both default to 100 (10 to 1000) and are set separately with `acm config set`. The footer shows how many records are displayed out of the total.
+
 ### Changed
+
+- **Viewer lists and search include every record**: lists used to stop at 200 records, and archive search only looked through the 1,000 most recent archived records. The viewer now loads every matching record, so sorting and filters cover all of them, and archive search covers the whole archive. Viewer search also returns every match instead of the top 50. Offline HTML snapshots no longer stop at 1,000 records per tab. MCP `acm_viewer_data` `items`/`search` accept `limit: 0` for all records, and the default limits for other callers (`acm_search` and `acm view` included) are unchanged.
 
 - **Default Google OAuth client in the npm package**: packages published to npm now include ACM's default Google OAuth client, so `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.
 
