@@ -809,7 +809,7 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     const doneBaseT = delSqlStore.upsertTask({ title: 'Refactor storage token index', status: 'todo' });
     delSqlStore.completeTask(doneBaseT.code, '1af644c1234567');
     const dupPausedT = delSqlStore.upsertTask({
-      title: `Follow-up duplicate of ${doneBaseT.code}`,
+      title: 'REFACTOR storage-token index',
       status: 'paused',
       purpose: 'Refactor storage token index follow-up',
     });
@@ -823,7 +823,31 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     const emptySug = suggestions.find((s) => s.code === pausedT.code);
     assert.ok(dupSug && dupSug.reasonCode === 'duplicate_or_superseded', 'Expected duplicate suggestion');
     assert.strictEqual(dupSug.deletable, true);
-    assert.strictEqual(dupSug.suggestedCommitSha, '1af644c1234567');
+    assert.strictEqual(dupSug.suggestedCommitSha, null);
+    assert.strictEqual(dupSug.relatedUid, doneBaseT.uid);
+    assert.deepStrictEqual(dupSug.recommendedActions, ['compare']);
+    assert.doesNotMatch(dupSug.reason, /1af644c|delete|pause/i);
+    const done = { ...doneBaseT, status: 'done', commitSha: '1af644c1234567' };
+    const check = (overrides, options = {}) => detectTaskCleanupSuggestions(
+      [done, { ...todoT, status: 'todo', title: '별도 작업', updatedAt: '2026-01-01T00:00:00Z', ...overrides }],
+      { now: '2026-01-02T00:00:00Z', lang: 'ko', ...options }
+    );
+    assert.deepStrictEqual(check({ title: done.code + ' 후속' }), []);
+    assert.deepStrictEqual(check({ purpose: done.code + ' 구현을 참고', commitSha: done.commitSha }), []);
+    assert.deepStrictEqual(check({ title: done.title + ' 개선' }), []);
+    assert.deepStrictEqual(check({ title: done.title, parentUid: done.uid }), []);
+    assert.match(check({ title: done.title, status: 'in_progress' })[0].reason, /동일한 제목/);
+    for (const status of ['ready', 'done']) {
+      assert.deepStrictEqual(check({ title: done.title, status }, { staleDays: 0 }), []);
+    }
+    for (const status of ['todo', 'paused', 'in_progress']) {
+      const days = status === 'in_progress' ? 14 : 30;
+      const task = { status, results: ['진행 기록'] };
+      const boundary = Date.UTC(2026, 0, 1 + days);
+      assert.deepStrictEqual(check(task, { now: new Date(boundary - 1) }), []);
+      assert.strictEqual(check(task, { now: new Date(boundary) })[0].reasonCode, 'stale_task');
+      assert.strictEqual(check(task, { staleDays: 1 })[0].reasonCode, 'stale_task');
+    }
     assert.ok(emptySug && emptySug.reasonCode === 'empty_paused', 'Expected empty_paused suggestion');
     assert.strictEqual(suggestions.some((s) => s.code === doneBaseT.code), false);
 

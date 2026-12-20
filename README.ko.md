@@ -603,7 +603,7 @@ acm task list --parent=K7M2
 
 - **명시적 재확인 게이트**: CLI `task delete`는 `-y` / `--yes`가 없으면 대화형 확인을 거치고, MCP `acm_task_delete`는 `confirm: true`를 넘기지 않으면 `requiresConfirmation` 미리보기만 반환합니다. 뷰어에서는 전용 `삭제` 및 `완료 처리` 확인 모달을 제공합니다.
 
-- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료된 태스크와 중복/대체된 것으로 보이는 항목, 결과·대상 없는 빈 `paused` 태스크, 14일 이상 미갱신 미완료 태스크를 자동 탐지합니다.
+- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료 태스크와 정규화한 제목이 같은 작업은 비교만 권합니다. 코드 참조나 제목 유사도만으로는 제안하지 않습니다. 결과와 대상이 모두 없는 `paused` 작업과 미갱신 작업(`in_progress` 14일, `todo`·`paused` 30일)도 표시합니다. `ready`와 `done`은 정리 대상에서 제외합니다.
 
 - **불일치 없는 SQLite 기본값**: `storage.markdownProjection: false` 기본값으로 DB와 Markdown의 이중 기록 불일치를 방지합니다. `acm export --format=md`로 언제든 Markdown을 생성하거나 `--markdown-projection` / `acm config set storage.markdownProjection true`, 레거시 `--storage=markdown`, `registerProvider()` 커스텀 어댑터를 선택할 수 있습니다.
 

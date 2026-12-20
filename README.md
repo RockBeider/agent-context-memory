@@ -603,7 +603,7 @@ acm task list --parent=K7M2
 
 - **Explicit Confirmation Gates**: CLI `task delete` prompts interactively unless `-y` / `--yes` is passed; MCP `acm_task_delete` returns a `requiresConfirmation` preview unless `confirm: true` is provided; the viewer displays dedicated `Delete` and `Mark Done` confirmation modals.
 
-- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner flag tasks that appear duplicated or superseded by a completed task, empty `paused` tasks without results/targets, or unfinished tasks inactive for 14+ days.
+- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner suggest comparing tasks with identical normalized titles to completed work. References and similar titles alone do not trigger a match. Suggestions also cover empty `paused` tasks without results or targets and inactive tasks (14 days for `in_progress`, 30 for `todo` or `paused`). `ready` and `done` tasks are excluded from cleanup.
 
 - **Zero-Drift SQLite Default**: With `storage.markdownProjection: false`, ACM avoids duplicate Markdown drift. Export Markdown anytime via `acm export --format=md`, opt into live projection via `--markdown-projection` or `acm config set storage.markdownProjection true`, or use `--storage=markdown` / custom `registerProvider()` adapters.
 

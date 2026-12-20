@@ -777,6 +777,14 @@ async function runTests() {
       )
     ).result.structuredContent;
     assert.ok(dataItemsAdr.items.length >= 1);
+    for (const [idOrCode, target] of [[taskCode, adrPayload.adr.code], [adrPayload.adr.code, taskCode]]) {
+      const detail = await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'detail', idOrCode } },
+        idOrCode === taskCode ? 3701 : 3702
+      );
+      assert.ok(detail.result.structuredContent.item.relatedRecords.some((ref) => ref.code === target));
+    }
 
     const dataSearch = (
       await client.sendRequest(
@@ -871,7 +879,7 @@ async function runTests() {
         'tools/call',
         {
           name: 'acm_task_upsert',
-          arguments: { title: `Duplicate of ${mcpDoneRef.code}`, status: 'paused' },
+          arguments: { title: mcpDoneRef.title, status: 'paused' },
         },
         47
       )
@@ -942,7 +950,8 @@ async function runTests() {
         (s) =>
           s.code === mcpDupPaused.code &&
           s.reasonCode === 'duplicate_or_superseded' &&
-          s.suggestedCommitSha === 'cafebabe123456'
+          s.suggestedCommitSha === null &&
+          s.recommendedActions.includes('compare') && s.relatedCode === mcpDoneRef.code
       )
     );
 

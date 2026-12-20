@@ -9,9 +9,10 @@
  * - VS Code 웹뷰: IDE 에이전트(Claude Code / VS Code 기본 채팅) 새 세션 버튼 + 프롬프트 복사 폴백
  */
 
+import { RelatedRecords } from './RelatedRecords.jsx';
+import { DetailHeader } from './DetailHeader.jsx';
 import { useState } from 'preact/hooks';
 import {
-  ArrowLeft,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -19,7 +20,6 @@ import {
   ExternalLink,
   FolderTree,
   GitCommitHorizontal,
-  Pencil,
   Play,
   Plus,
   MessageSquarePlus,
@@ -53,6 +53,15 @@ function MarkdownSection({ title, content }) {
   );
 }
 
+export function RelatedTitleButton({ suggestion, onSelectTask, copy }) {
+  if (!suggestion.relatedUid || !onSelectTask) return null;
+  return (
+    <button type="button" class="btn btn-sm" onClick={() => onSelectTask(suggestion.relatedUid)}>
+      {suggestion.relatedCode} {copy.viewTask}
+    </button>
+  );
+}
+
 export function DetailPane({
   item,
   config,
@@ -68,6 +77,8 @@ export function DetailPane({
   dispatching,
   suggestion,
   onBack,
+  navigation,
+  detailScrollRef,
   onEditTask,
   onQuickStatusChange,
   onRunTask,
@@ -75,6 +86,7 @@ export function DetailPane({
   onRequestDelete,
   onRequestComplete,
   onSelectTask,
+  onSelectRelated,
   onAddSubtask,
   onOpenWorkspaceFile,
   canCommitTask = false,
@@ -83,7 +95,6 @@ export function DetailPane({
   canOpenCommitLink = false,
   onOpenCommitLink = null,
 }) {
-  const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
   const [copiedPromptCode, setCopiedPromptCode] = useState('');
 
@@ -109,7 +120,6 @@ export function DetailPane({
     !isExternalSource &&
     item.kind === 'task' &&
     !['in_progress', 'ready'].includes(item.status);
-  const tone = getStatusTone(item.kind === 'task' ? getTaskViewStatus(item) : item.status);
   const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
@@ -141,14 +151,6 @@ export function DetailPane({
     { id: 'paused', label: copy.groupPaused || copy.statusPaused || 'Paused' },
     { id: 'ready', label: copy.filterReady || copy.statusReady || 'Ready' },
   ];
-
-  async function handleCopyId() {
-    const ok = await copyText(item.code);
-    if (ok) {
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 1200);
-    }
-  }
 
   async function handleCopyPath(filePath) {
     const ok = await copyText(filePath);
@@ -219,7 +221,11 @@ export function DetailPane({
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
   if (item.kind === 'pattern') props.push({ k: copy.accessCount, v: String(item.accessCount || 0) });
-  if (item.relatedTaskCode) props.push({ k: copy.relatedTask || 'Related Task', v: item.relatedTaskCode });
+  const related = item.relatedRecords || [];
+  const linkedTasks = new Set(related.filter((ref) => ref.kind === 'task').map((ref) => ref.code.toUpperCase()));
+  const isLinked = (code) => linkedTasks.has(String(code).trim().toUpperCase());
+  const tags = (item.tags || []).filter((tag) => !isLinked(tag));
+  if (item.relatedTaskCode && !isLinked(item.relatedTaskCode)) props.push({ k: copy.relatedTask || 'Related Task', v: item.relatedTaskCode });
   if (item.branch) props.push({ k: copy.branch || 'Branch', v: item.branch });
   if (item.date) props.push({ k: copy.date || 'Date', v: item.date });
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
@@ -265,61 +271,19 @@ export function DetailPane({
 
   return (
     <section class="detail-pane" aria-label="Record Detail">
-      <div class="detail-topbar">
-        <div class="detail-topbar-left">
-          <button type="button" class="btn btn-sm btn-ghost back-btn" onClick={onBack}>
-            <ArrowLeft size={13} class="icon" />
-            <span>{copy.backToList || 'Back'}</span>
-          </button>
-          <span class="code-chip">{item.code}</span>
-          <span class={`status-pill tone-${tone}`}>
-            <span class={`status-dot tone-${tone}`} />
-            <span>{item.statusLabel || item.status}</span>
-          </span>
-          {item.source === 'global' && (
-            <span class="source-pill source-global">{copy.sourceGlobalBadge || 'Global'}</span>
-          )}
-          {item.source === 'mirror' && (
-            <span
-              class="source-pill source-mirror"
-              title={item.projectPath || item.projectId || ''}
-            >
-              {item.projectName || item.projectId || copy.sourceMirrorBadge || 'Mirror'}
-            </span>
-          )}
-          <button type="button" class="btn btn-sm btn-ghost copy-id-btn" onClick={handleCopyId} title={copy.copyId}>
-            {copiedId ? <Check size={12} class="icon" /> : <Copy size={12} class="icon" />}
-            <span>{copiedId ? copy.copied : copy.copyId}</span>
-          </button>
-        </div>
+      <DetailHeader
+        key={item.uid}
+        item={item}
+        copy={copy}
+        copyText={copyText}
+        onBack={onBack}
+        navigation={navigation}
+        onEdit={canEdit ? onEditTask : null}
+        onDelete={canDelete ? onRequestDelete : null}
+        onAdd={canAddSubtask && subtasks.length === 0 ? onAddSubtask : null}
+      />
 
-        <div class="detail-topbar-right">
-          {canAddSubtask && subtasks.length === 0 && (
-            <button type="button" class="btn btn-sm" onClick={() => onAddSubtask(item)}>
-              <Plus size={12} class="icon" />
-              <span>{copy.addSubtask || 'Add Subtask'}</span>
-            </button>
-          )}
-          {canEdit && (
-            <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
-              <Pencil size={12} class="icon" />
-              <span>{copy.editTask}</span>
-            </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              class="btn btn-sm btn-danger-outline"
-              onClick={() => onRequestDelete(item)}
-            >
-              <Trash2 size={12} class="icon" />
-              <span>{copy.deleteTask}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div class="detail-scroll">
+      <div class="detail-scroll" ref={detailScrollRef} key={item.uid}>
         <article class="detail-doc">
           {item.kind === 'task' && (item.groupName || item.parentTask || item.parentCode) && (
             <div class="parent-breadcrumb-wrap">
@@ -406,7 +370,9 @@ export function DetailPane({
               </div>
               <p class="cleanup-suggestion-reason">{suggestion.reason}</p>
               <div class="cleanup-suggestion-actions">
-                {suggestion.deletable ? (
+                {suggestion.reasonCode === 'duplicate_or_superseded' ? (
+                  <RelatedTitleButton suggestion={suggestion} onSelectTask={onSelectTask} copy={copy} />
+                ) : suggestion.deletable ? (
                   <button
                     type="button"
                     class="btn btn-sm btn-danger-outline"
@@ -505,11 +471,11 @@ export function DetailPane({
               <MarkdownSection title={copy.summary} content={item.summary} />
               <MarkdownSection title={copy.symptom} content={item.symptom} />
               <MarkdownSection title={copy.solution} content={item.solution} />
-              {item.tags && item.tags.length > 0 && (
+              {tags.length > 0 && (
                 <section class="doc-section">
                   <div class="doc-section-title">{copy.tags}</div>
                   <div class="tag-list">
-                    {item.tags.map((tg, i) => (
+                    {tags.map((tg, i) => (
                       <span class="tag-chip" key={i}>{tg}</span>
                     ))}
                   </div>
@@ -570,6 +536,8 @@ export function DetailPane({
               </div>
             </section>
           )}
+
+          <RelatedRecords records={related} copy={copy} onSelect={onSelectRelated} />
 
           {canEdit && (
             <section class="doc-section status-section">

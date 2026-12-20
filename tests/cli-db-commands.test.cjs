@@ -393,7 +393,7 @@ async function runTests() {
     ).task.code;
     assert.strictEqual((await runAcmInProcess(['task', 'complete', delDoneCode, '--sha=cafe1234', '--json'], workDir)).status, 0);
     const delDupCode = JSON.parse(
-      (await runAcmInProcess(['task', 'add', `--title=Duplicate of ${delDoneCode}`, '--status=paused', '--json'], workDir)).stdout
+      (await runAcmInProcess(['task', 'add', '--title=CLI Done Delete Target', '--status=paused', '--json'], workDir)).stdout
     ).task.code;
 
     const listSugRes = await runAcmInProcess(['task', 'list', '--json', '--lang=en'], workDir);
@@ -402,6 +402,12 @@ async function runTests() {
     assert.ok(Array.isArray(listSugJson.cleanupSuggestions));
     assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delPausedEmptyCode && s.reasonCode === 'empty_paused'));
     assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delDupCode && s.reasonCode === 'duplicate_or_superseded'));
+
+    const listText = await runAcmInProcess(['task', 'list', '--lang=en'], workDir);
+    assert.strictEqual(listText.status, 0);
+    assert.ok(listText.stdout.includes('task show ' + delDoneCode));
+    assert.ok(!listText.stdout.includes('--sha=cafe123'));
+    assert.ok(!listText.stdout.includes('task delete ' + delDupCode));
 
     const statsSugRes = await runAcmInProcess(['stats', '--json', '--lang=en'], workDir);
     assert.strictEqual(statsSugRes.status, 0);

@@ -4,11 +4,12 @@
  * ACM 로컬 뷰어 루트 애플리케이션 (Compact-First 1-Pane 드릴다운 / Wide 2-Pane Split).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { AlertTriangle, X } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
+import { popSource, pushSource, readNavigation, recordNeighbors, resolveSelection } from './navigation.js';
 import { RecordList } from './components/RecordList.jsx';
-import { DetailPane } from './components/DetailPane.jsx';
+import { DetailPane, RelatedTitleButton } from './components/DetailPane.jsx';
 import { CloudPanel } from './components/CloudPanel.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
@@ -45,9 +46,6 @@ const SORTABLE_TABS = ['tasks', 'patterns'];
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 // 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
 const BANNER_AUTO_DISMISS_MS = 4000;
-const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
-const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
-
 /**
  * 호스트별 설정 저장소(localStorage / VS Code webview state / 미저장)를 읽는다.
  */
@@ -63,8 +61,7 @@ function readPref(mode, key) {
   if (store === 'vscode') {
     const api = getVsCodeApi();
     try {
-      const st = api && typeof api.getState === 'function' ? api.getState() : null;
-      const val = st && st.prefs ? st.prefs[key] : undefined;
+      const val = api?.getState?.()?.prefs?.[key];
       return val === undefined || val === null ? null : String(val);
     } catch (_) {
       return null;
@@ -83,10 +80,9 @@ function writePref(mode, key, value) {
   }
   if (store === 'vscode') {
     const api = getVsCodeApi();
-    if (!api || typeof api.setState !== 'function') return;
     try {
-      const prev = (typeof api.getState === 'function' && api.getState()) || {};
-      api.setState({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
+      const prev = api?.getState?.() || {};
+      api?.setState?.({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
     } catch (_) {}
   }
 }
@@ -98,26 +94,10 @@ function readViewState(mode) {
   if (getHostFeatures(mode).prefStore !== 'vscode') return {};
   const api = getVsCodeApi();
   try {
-    const st = api && typeof api.getState === 'function' ? api.getState() : null;
-    const view = st && st.view && typeof st.view === 'object' ? st.view : {};
-    return {
-      tab: VALID_TABS.includes(view.tab) ? view.tab : undefined,
-      statusFilter: VALID_STATUS_FILTERS.includes(view.statusFilter) ? view.statusFilter : undefined,
-      selectedUid: typeof view.selectedUid === 'string' && view.selectedUid ? view.selectedUid : null,
-    };
+    return readNavigation(api?.getState?.()?.view);
   } catch (_) {
     return {};
   }
-}
-
-function writeViewState(mode, view) {
-  if (getHostFeatures(mode).prefStore !== 'vscode') return;
-  const api = getVsCodeApi();
-  if (!api || typeof api.setState !== 'function') return;
-  try {
-    const prev = (typeof api.getState === 'function' && api.getState()) || {};
-    api.setState({ ...prev, view });
-  } catch (_) {}
 }
 
 /**
@@ -212,7 +192,7 @@ export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
   const [hostLocale, setHostLocale] = useState('');
   const hostFeatures = useMemo(() => getHostFeatures(initialConfig.mode), [initialConfig.mode]);
-  const restoredView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
+  const storedView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
@@ -235,8 +215,8 @@ export function App({ initialConfig }) {
       document.title = copy.appTitle;
     }
   }, [activeLang, copy.appTitle]);
-  const [tab, setTab] = useState(restoredView.tab || config.initialTab || 'tasks');
-  const [statusFilter, setStatusFilter] = useState(restoredView.statusFilter || 'all');
+  const [tab, setTab] = useState(config.initialTab || 'tasks');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [taskViewMode, setTaskViewMode] = useState(() =>
     getInitialTaskViewMode(initialConfig.mode)
   );
@@ -250,7 +230,7 @@ export function App({ initialConfig }) {
   const [items, setItems] = useState([]);
   const [projectTasksCache, setProjectTasksCache] = useState([]);
   const [selectedDetail, setSelectedDetail] = useState(null);
-  const [selectedUid, setSelectedUid] = useState(restoredView.selectedUid || null);
+  const [selectedUid, setSelectedUid] = useState(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
@@ -326,7 +306,15 @@ export function App({ initialConfig }) {
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
-  const savedScrollTopRef = useRef(0);
+  const detailScrollRef = useRef(null);
+  const [returnPath, setReturnPath] = useState([]);
+  const revealSelection = useRef(false);
+  const positions = useRef({ listTop: 0, detailTop: 0 });
+  const pendingScroll = useRef(null);
+  const delayedDetail = useRef(null);
+  const restoreFromHost = useRef(null);
+  const incomingView = useRef(storedView.tab ? storedView : null);
+  const initialized = useRef(false);
   const rootDirRef = useRef(rootDir);
   rootDirRef.current = rootDir;
   const configRef = useRef(config);
@@ -448,6 +436,12 @@ export function App({ initialConfig }) {
           });
         },
         onHostContext: applyHostContext,
+        onRestoreView(value) {
+          const view = readNavigation(value);
+          if (!view.tab) return;
+          if (initialized.current) restoreFromHost.current(view);
+          else incomingView.current = view;
+        },
         onCommand(name) {
           if (hostCommandRef.current) hostCommandRef.current(name);
         },
@@ -478,6 +472,8 @@ export function App({ initialConfig }) {
         const isBlockedPluginOverview = Boolean(
           sc.overview && sc.overview.isPluginOrInternalDir && !sc.overview.initialized
         );
+        if (isBlockedPluginOverview || (sc.rootDir && rootDirRef.current &&
+            !isSameWorkspacePath(sc.rootDir, rootDirRef.current))) resetNavigation();
         if (isBlockedPluginOverview) {
           rootDirRef.current = '';
           setRootDir('');
@@ -532,8 +528,12 @@ export function App({ initialConfig }) {
     });
   }, [initialConfig, hostBridge]);
 
+  const listRequest = useRef(0);
+  const preloadedTab = useRef(null);
+
   const loadList = useCallback(
     async (targetTab, targetFilter, targetQuery, preserveSelectionUid, overrideScope) => {
+      const request = ++listRequest.current;
       try {
         const effScope =
           overrideScope ||
@@ -544,6 +544,7 @@ export function App({ initialConfig }) {
             searchScopeRef.current
           );
         const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
+        if (request !== listRequest.current) return;
         const list = res.items || [];
         setItems(list);
         if (
@@ -560,6 +561,7 @@ export function App({ initialConfig }) {
           return ordered[0] ? ordered[0].uid : null;
         });
       } catch (err) {
+        if (request !== listRequest.current) return;
         setBanner({ msg: err.message, isErr: true, actionItem: null });
       }
     },
@@ -570,10 +572,12 @@ export function App({ initialConfig }) {
     syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
+      let available;
       if (getHostFeatures(configRef.current.mode).bridge) {
         const wsRes = await transport.loadWorkspaces().catch(() => null);
         if (wsRes && Array.isArray(wsRes.workspaces)) {
-          setWorkspaces(wsRes.workspaces);
+          available = wsRes.workspaces;
+          setWorkspaces(available);
           if (!rootDirRef.current && wsRes.activeRootDir) {
             rootDirRef.current = wsRes.activeRootDir;
             setRootDir(wsRes.activeRootDir);
@@ -582,6 +586,13 @@ export function App({ initialConfig }) {
       }
       const ov = await transport.loadOverview();
       if (ov) applyOverview(ov);
+      initialized.current = true;
+      if (incomingView.current) {
+        const view = incomingView.current;
+        incomingView.current = null;
+        await restoreFromHost.current(view, available);
+        return;
+      }
       await loadList(
         tab,
         statusFilter,
@@ -603,14 +614,6 @@ export function App({ initialConfig }) {
           bridgeReadyRef.current = true;
           setBridgeReady(true);
           if (!hostBridge.hasInitialToolResult()) {
-            const wsRes = await transport.loadWorkspaces().catch(() => null);
-            if (wsRes && Array.isArray(wsRes.workspaces)) {
-              setWorkspaces(wsRes.workspaces);
-              if (wsRes.activeRootDir && !rootDirRef.current) {
-                rootDirRef.current = wsRes.activeRootDir;
-                setRootDir(wsRes.activeRootDir);
-              }
-            }
             await refreshAll();
           }
           return undefined;
@@ -655,10 +658,69 @@ export function App({ initialConfig }) {
     return () => observer.disconnect();
   }, [initialConfig.mode, initialConfig.surface]);
 
-  // VS Code 웹뷰: 숨김/재표시 시 복원할 화면 상태 저장
+  // 숨겨진 패널은 scrollTop이 0일 수 있으므로 마지막으로 보인 위치를 보존한다.
+  const captureView = useCallback(() => {
+    const list = listScrollRef.current;
+    const detail = detailScrollRef.current;
+    if (list?.clientHeight) positions.current.listTop = list.scrollTop;
+    if (detail?.clientHeight && delayedDetail.current?.uid !== selectedUid) positions.current.detailTop = detail.scrollTop;
+    return {
+      tab, statusFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+      mobileDetailOpen, sortKey, taskViewMode, collapsedGroups, revealSelection: revealSelection.current,
+      ...positions.current,
+    };
+  }, [tab, statusFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+    mobileDetailOpen, sortKey, taskViewMode, collapsedGroups]);
+
+  useLayoutEffect(() => {
+    const view = pendingScroll.current;
+    if (!view) return;
+    pendingScroll.current = null;
+    positions.current = { listTop: view.listTop, detailTop: view.detailTop };
+    const list = listScrollRef.current;
+    if (list) {
+      list.scrollTop = view.listTop;
+      if (!view.mobileDetailOpen) {
+        const card = list.querySelector('[aria-selected="true"]');
+        if (view.revealSelection) card?.scrollIntoView({ block: 'nearest' });
+        card?.focus({ preventScroll: true });
+      }
+    }
+    const detail = detailScrollRef.current;
+    if (detail) detail.scrollTop = view.detailTop;
+    // 연관 기록이 비동기로 붙기 전에는 상세 문서가 짧아 스크롤이 잘릴 수 있다.
+    delayedDetail.current = detail && detail.scrollTop < view.detailTop
+      ? items.find((item) => item.uid === view.selectedUid && item.source === 'project' &&
+          !Array.isArray(item.relatedRecords)) : null;
+  }, [items, returnPath]);
+
+  useLayoutEffect(() => {
+    if (!selectedDetail || selectedDetail.item !== delayedDetail.current) return;
+    delayedDetail.current = null;
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = positions.current.detailTop;
+  }, [selectedDetail]);
+
   useEffect(() => {
-    writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
-  }, [initialConfig.mode, tab, statusFilter, selectedUid]);
+    if (initialConfig.mode !== 'vscode' || !initialized.current) return;
+    const save = () => {
+      const view = { ...captureView(), returnPath, rootDir: rootDirRef.current };
+      hostBridge?.setState({ view });
+      if (initialConfig.surface !== 'editor') {
+        getVsCodeApi()?.postMessage({ jsonrpc: '2.0', method: 'acm/viewState', params: view });
+      }
+    };
+    save();
+    let frame;
+    const onScroll = (event) => {
+      if (event.target !== listScrollRef.current && event.target !== detailScrollRef.current) return;
+      if (!frame) frame = requestAnimationFrame(() => { frame = null; save(); });
+    };
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, [captureView, returnPath, initialConfig, items, hostBridge, selectedDetail]);
 
   // 정보성 알림 배너는 일정 시간 후 자동으로 닫는다(오류 배너는 유지, 마우스를 올린 동안은 일시정지).
   // setBanner는 매번 새 객체를 만들므로 새 알림이 뜰 때마다 타이머가 다시 시작된다.
@@ -748,8 +810,16 @@ export function App({ initialConfig }) {
       didMountRef.current = true;
       return undefined;
     }
+    if (preloadedTab.current) {
+      const loaded = preloadedTab.current;
+      preloadedTab.current = null;
+      if (loaded.tab === tab && loaded.query === query && loaded.statusFilter === statusFilter &&
+          loaded.patternScope === patternScope && loaded.searchScope === searchScope) return undefined;
+    }
+    const generation = ++listRequest.current;
     const timer = setTimeout(
       () => {
+        if (generation !== listRequest.current) return;
         loadList(
           tab,
           statusFilter,
@@ -776,7 +846,7 @@ export function App({ initialConfig }) {
   useEffect(() => {
     if (
       !rawSelectedItem ||
-      rawSelectedItem.kind !== 'task' ||
+      Array.isArray(rawSelectedItem.relatedRecords) ||
       config.mode === 'snapshot' ||
       rawSelectedItem.source === 'global' ||
       rawSelectedItem.source === 'mirror'
@@ -784,22 +854,20 @@ export function App({ initialConfig }) {
       setSelectedDetail(null);
       return undefined;
     }
-    const needsDetail =
-      Boolean(rawSelectedItem.parentUid) ||
-      Boolean(rawSelectedItem.subtaskSummary && rawSelectedItem.subtaskSummary.total > 0);
-    if (!needsDetail) {
-      setSelectedDetail(null);
-      return undefined;
-    }
     let cancelled = false;
     transport
-      .loadDetail('task', rawSelectedItem.uid || rawSelectedItem.code)
+      .loadDetail(rawSelectedItem.kind, rawSelectedItem.uid || rawSelectedItem.code)
       .then((detail) => {
-        if (!cancelled && detail) {
-          setSelectedDetail(detail);
+        if (!cancelled && detail && detail.uid === rawSelectedItem.uid && detail.kind === rawSelectedItem.kind) {
+          setSelectedDetail({ item: rawSelectedItem, detail });
+        } else if (delayedDetail.current === rawSelectedItem) {
+          delayedDetail.current = null;
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (delayedDetail.current === rawSelectedItem) delayedDetail.current = null;
+        if (!cancelled) setBanner({ msg: err.message, isErr: true, actionItem: null });
+      });
     return () => {
       cancelled = true;
     };
@@ -807,12 +875,11 @@ export function App({ initialConfig }) {
 
   const selectedItem = useMemo(() => {
     if (!rawSelectedItem) return null;
-    if (rawSelectedItem.kind !== 'task') return rawSelectedItem;
+    const detailMatches = selectedDetail?.item === rawSelectedItem ? selectedDetail.detail : null;
+    const relatedRecords = detailMatches?.relatedRecords || rawSelectedItem.relatedRecords || [];
+    if (rawSelectedItem.kind !== 'task') return { ...rawSelectedItem, relatedRecords };
 
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
-    const detailMatches =
-      selectedDetail && selectedDetail.uid === rawSelectedItem.uid ? selectedDetail : null;
-
     let parentTask = detailMatches && detailMatches.parentTask ? detailMatches.parentTask : null;
     if (!parentTask && rawSelectedItem.parentUid) {
       const p = pool.find((x) => x.uid === rawSelectedItem.parentUid);
@@ -837,6 +904,7 @@ export function App({ initialConfig }) {
 
     return {
       ...rawSelectedItem,
+      relatedRecords,
       parentTask,
       subtasks,
       subtaskSummary:
@@ -1020,38 +1088,159 @@ export function App({ initialConfig }) {
     };
   }, [activeSuggestion, items, copy]);
 
-  const handleSelectRecord = useCallback((uid) => {
-    if (listScrollRef.current) {
-      savedScrollTopRef.current = listScrollRef.current.scrollTop;
+  function resetNavigation() {
+    ++listRequest.current;
+    pendingScroll.current = null;
+    delayedDetail.current = null;
+    setItems([]);
+    setProjectTasksCache([]);
+    setCollapsedGroups({});
+    positions.current = { listTop: 0, detailTop: 0 };
+    revealSelection.current = false;
+    setReturnPath([]);
+  }
+
+  function changeList() {
+    delayedDetail.current = null;
+    revealSelection.current = false;
+    setReturnPath([]);
+    setSelectedUid(null);
+    setMobileDetailOpen(false);
+  }
+
+  function rememberSource() {
+    if (!selectedItem) return;
+    const source = {
+      ...captureView(), selectedUid: selectedItem.uid, code: selectedItem.code, mobileDetailOpen: true,
+    };
+    setReturnPath(pushSource(returnPath, source));
+  }
+
+  async function restoreView(view) {
+    if (!view) return;
+    const request = ++listRequest.current;
+    const root = rootDirRef.current;
+    const changed = view.tab !== tab || view.query !== query || view.statusFilter !== statusFilter ||
+      view.patternScope !== patternScope || view.searchScope !== searchScope;
+    try {
+      const scope = resolveEffectiveScope(view.tab, view.query, view.patternScope, view.searchScope);
+      const result = await transport.loadItems(view.tab, view.statusFilter, view.query, scope);
+      if (request !== listRequest.current || root !== rootDirRef.current || query !== queryRef.current) return;
+      const list = result.items || [];
+      const order = view.sortKey || sortKey;
+      const selected = resolveSelection(view, applyListSort(list, view.tab, view.query, order));
+      if (changed) preloadedTab.current = view;
+      revealSelection.current = selected.revealSelection;
+      pendingScroll.current = selected;
+      setReturnPath(selected.returnPath);
+      setTab(view.tab);
+      setStatusFilter(view.statusFilter);
+      setQuery(view.query);
+      setSearchOpen(view.searchOpen);
+      setPatternScope(view.patternScope);
+      setSearchScope(view.searchScope);
+      setTaskViewMode(view.taskViewMode || taskViewMode);
+      setSortKey(order);
+      setCollapsedGroups(view.collapsedGroups);
+      setItems(list);
+      if (view.tab === 'tasks' && !view.query && view.statusFilter === 'all') setProjectTasksCache(list);
+      setSelectedUid(selected.selectedUid);
+      setMobileDetailOpen(selected.mobileDetailOpen);
+    } catch (err) {
+      if (request === listRequest.current) setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
+  }
+  restoreFromHost.current = (view, available = workspaces) => {
+    if (!view.rootDir || isSameWorkspacePath(view.rootDir, rootDirRef.current)) return restoreView(view);
+    const workspace = available.find((entry) => isSameWorkspacePath(entry.path, view.rootDir));
+    if (!workspace) return loadList(tab, statusFilter, query);
+    incomingView.current = view;
+    return handleSwitchWorkspace(workspace.path);
+  };
+
+  const neighbors = useMemo(
+    () => recordNeighbors(visibleNavUids, listItems, selectedItem, tab, query),
+    [visibleNavUids, listItems, selectedItem, tab, query]
+  );
+  const navigation = {
+    sourceCode: returnPath[returnPath.length - 1]?.code,
+    previous: neighbors.previous ? () => moveToRecord(neighbors.previous) : null,
+    next: neighbors.next ? () => moveToRecord(neighbors.next) : null,
+    position: neighbors.position,
+  };
+
+  function moveToRecord(uid, reveal = true) {
+    const request = ++listRequest.current;
+    delayedDetail.current = null;
+    revealSelection.current = reveal;
+    positions.current.detailTop = 0;
     setSelectedUid(uid);
     setMobileDetailOpen(true);
-  }, []);
-
-  const handleSelectTaskFromDetail = useCallback(
-    (targetUid) => {
-      if (!targetUid) return;
-      if (items.some((x) => x.uid === targetUid)) {
-        handleSelectRecord(targetUid);
-        return;
-      }
-      setTab('tasks');
-      setStatusFilter('all');
-      setQuery('');
-      setSelectedUid(targetUid);
-      setMobileDetailOpen(true);
-    },
-    [items, handleSelectRecord]
-  );
-
-  const handleBackToList = useCallback(() => {
-    setMobileDetailOpen(false);
+    if (!reveal) return;
     requestAnimationFrame(() => {
-      if (listScrollRef.current) {
-        listScrollRef.current.scrollTop = savedScrollTopRef.current;
-      }
+      if (request !== listRequest.current) return;
+      const list = listScrollRef.current;
+      if (!list?.clientHeight) return;
+      list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+      positions.current.listTop = list.scrollTop;
     });
-  }, []);
+  }
+
+  function handleSelectRecord(uid) {
+    positions.current.listTop = listScrollRef.current?.scrollTop || 0;
+    setReturnPath([]);
+    moveToRecord(uid, false);
+  }
+
+  async function handleSelectRelated(record) {
+    const request = ++listRequest.current;
+    const root = rootDirRef.current;
+    const isCurrent = () =>
+      request === listRequest.current &&
+      root === rootDirRef.current && selectedUid === selectedUidRef.current &&
+      tab === tabRef.current && query === queryRef.current &&
+      statusFilter === statusFilterRef.current && patternScope === patternScopeRef.current;
+    try {
+      const result = await transport.loadRelated(record);
+      if (!isCurrent()) return;
+      if (!result) throw new Error(fmt(copy.relatedMissing, { code: record.code }));
+      if (tab !== result.tab || query || statusFilter !== 'all' || patternScope !== 'project') {
+        preloadedTab.current = {
+          tab: result.tab, query: '', statusFilter: 'all', patternScope: 'project', searchScope,
+        };
+      }
+      rememberSource();
+      setTab(result.tab);
+      setQuery('');
+      setSearchOpen(false);
+      setStatusFilter('all');
+      setPatternScope('project');
+      setItems(result.items);
+      if (result.tab === 'tasks') setProjectTasksCache(result.items);
+      moveToRecord(record.uid);
+    } catch (err) {
+      if (isCurrent()) setBanner({ msg: err.message, isErr: true, actionItem: null });
+    }
+  }
+
+  function handleSelectTaskFromDetail(targetUid) {
+    if (!targetUid) return;
+    if (items.some((item) => item.uid === targetUid)) {
+      rememberSource();
+      moveToRecord(targetUid);
+    } else {
+      handleSelectRelated({ uid: targetUid, kind: 'task', code: targetUid });
+    }
+  }
+
+  function handleBackToList() {
+    const source = popSource(returnPath);
+    if (source) return restoreView(source);
+    ++listRequest.current;
+    pendingScroll.current = { ...captureView(), mobileDetailOpen: false };
+    setReturnPath([]);
+    setMobileDetailOpen(false);
+  }
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -1098,7 +1287,7 @@ export function App({ initialConfig }) {
           e.target.blur();
           return;
         }
-        if (mobileDetailOpen) {
+        if (mobileDetailOpen || returnPath.length) {
           handleBackToList();
           return;
         }
@@ -1133,18 +1322,23 @@ export function App({ initialConfig }) {
       } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
         openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
-      } else if (e.key === 'j' || e.key === 'ArrowDown') {
+      } else if (['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
         if (visibleNavUids.length === 0) return;
         e.preventDefault();
+        if (mobileDetailOpen) {
+          const move = e.key === 'j' || e.key === 'ArrowDown' ? navigation.next : navigation.previous;
+          move?.();
+          return;
+        }
         const idx = visibleNavUids.indexOf(selectedUid);
-        const nextIdx = idx < 0 ? 0 : Math.min(visibleNavUids.length - 1, idx + 1);
-        setSelectedUid(visibleNavUids[nextIdx]);
-      } else if (e.key === 'k' || e.key === 'ArrowUp') {
-        if (visibleNavUids.length === 0) return;
-        e.preventDefault();
-        const idx = visibleNavUids.indexOf(selectedUid);
-        const nextIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedUid(visibleNavUids[nextIdx]);
+        const down = e.key === 'j' || e.key === 'ArrowDown';
+        const nextIdx = Math.max(0, Math.min(visibleNavUids.length - 1, idx + (down ? 1 : -1)));
+        const uid = visibleNavUids[nextIdx];
+        if (uid !== selectedUid) {
+          ++listRequest.current;
+          setReturnPath([]);
+          setSelectedUid(uid);
+        }
       } else if (e.key === 'Enter' && selectedItem && !mobileDetailOpen) {
         handleSelectRecord(selectedItem.uid);
       }
@@ -1184,12 +1378,6 @@ export function App({ initialConfig }) {
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid, 'project');
-    if (savedUid && rawSelectedItem && rawSelectedItem.uid === savedUid) {
-      transport
-        .loadDetail('task', savedUid)
-        .then((d) => d && setSelectedDetail(d))
-        .catch(() => {});
-    }
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
@@ -1274,22 +1462,6 @@ export function App({ initialConfig }) {
     },
     [hostBridge]
   );
-
-  async function handleOpenInEditor() {
-    if (!hostBridge || typeof hostBridge.openInEditor !== 'function') return;
-    const res = await hostBridge.openInEditor({
-      tab,
-      statusFilter,
-      selectedUid: selectedUid || null,
-      query,
-    });
-    if (res && res.ok) return;
-    setBanner({
-      msg: (res && res.error) || copy.openInEditorFailed || 'Could not open the viewer in an editor tab.',
-      isErr: true,
-      actionItem: null,
-    });
-  }
 
   /**
    * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
@@ -1431,7 +1603,7 @@ export function App({ initialConfig }) {
           errorMsg: '',
         });
         if (res.overview) applyOverview(res.overview);
-        setMobileDetailOpen(false);
+        changeList();
         await loadList(tab, statusFilter, query, null);
         setBanner({
           msg: fmt(copy.taskDeleted, { code: task.code }),
@@ -1582,6 +1754,7 @@ export function App({ initialConfig }) {
     if (autoRefreshCtrlRef.current) {
       autoRefreshCtrlRef.current.resetSignature();
     }
+    resetNavigation();
     rootDirRef.current = nextRootDir;
     setRootDir(nextRootDir);
     setSelectedUid(null);
@@ -1598,6 +1771,7 @@ export function App({ initialConfig }) {
     setWsPicker((prev) => ({ ...prev, loading: true, errorMsg: '' }));
     try {
       const res = await transport.openWorkspace(trimmed);
+      resetNavigation();
       syncEpochRef.current += 1;
       lastKnownSigRef.current = '';
       if (autoRefreshCtrlRef.current) {
@@ -1743,19 +1917,17 @@ export function App({ initialConfig }) {
         lastSyncedAt={lastSyncedAt}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
+          if (nextTab === tab) return;
+          changeList();
           setTab(nextTab);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
         }}
         onQueryChange={(val) => {
           setQuery(val);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onClearQuery={() => {
           setQuery('');
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
         onOpenNewTask={() => openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' })}
@@ -1776,11 +1948,6 @@ export function App({ initialConfig }) {
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
         hostFeatures={hostFeatures}
-        onOpenInEditor={
-          hostFeatures.openInEditor && config.surface !== 'editor' && bridgeReady
-            ? handleOpenInEditor
-            : null
-        }
         searchOpen={searchOpen}
         onOpenSearch={() => setSearchOpen(true)}
         onCloseSearch={() => setSearchOpen(false)}
@@ -1791,20 +1958,17 @@ export function App({ initialConfig }) {
         searchScope={searchScope}
         onSelectFilter={(nextFilter) => {
           setStatusFilter(nextFilter);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSelectSortKey={handleSelectSortKey}
         onSelectTaskViewMode={handleSelectTaskViewMode}
         onSelectPatternScope={(nextScope) => {
           setPatternScope(nextScope);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSelectSearchScope={(nextScope) => {
           setSearchScope(nextScope);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onClearPill={(pillId) => {
           if (pillId === 'status') setStatusFilter('all');
@@ -1814,8 +1978,7 @@ export function App({ initialConfig }) {
             setQuery('');
             setSearchOpen(false);
           }
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
       />
 
@@ -1930,7 +2093,9 @@ export function App({ initialConfig }) {
           </div>
           <p class="cleanup-banner-reason">{activeSuggestion.reason}</p>
           <div class="cleanup-banner-actions">
-            {activeSuggestion.deletable ? (
+            {activeSuggestion.reasonCode === 'duplicate_or_superseded' ? (
+              <RelatedTitleButton suggestion={activeSuggestion} onSelectTask={handleSelectTaskFromDetail} copy={copy} />
+            ) : activeSuggestion.deletable ? (
               <button
                 type="button"
                 class="btn btn-sm btn-danger-outline"
@@ -1958,7 +2123,7 @@ export function App({ initialConfig }) {
                 handleSelectRecord(activeSuggestion.uid);
               }}
             >
-              {copy.viewTask || 'View'}
+              {activeSuggestion.code} {copy.viewTask || 'View'}
             </button>
           </div>
         </div>
@@ -2019,6 +2184,8 @@ export function App({ initialConfig }) {
           dispatching={dispatching}
           suggestion={selectedSuggestion}
           onBack={handleBackToList}
+          navigation={navigation}
+          detailScrollRef={detailScrollRef}
           onEditTask={(t) => openTaskModalWithRefresh({ editingTask: t, defaultParentUid: '' })}
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
@@ -2033,6 +2200,7 @@ export function App({ initialConfig }) {
           }
           onOpenCommitLink={hostFeatures.bridge ? handleOpenCommitLink : null}
           onSelectTask={handleSelectTaskFromDetail}
+          onSelectRelated={handleSelectRelated}
           onAddSubtask={(parentItem) =>
             openTaskModalWithRefresh({
               editingTask: null,

@@ -383,11 +383,13 @@ function buildCleanupSuggestionLines(suggestions, lang, tr) {
         reason: s.reason,
       })
     );
-    const shaFlag = s.suggestedCommitSha ? ` --sha=${String(s.suggestedCommitSha).slice(0, 7)}` : '';
+    if (s.recommendedActions.includes('compare')) {
+      lines.push(tr('dbCli.cleanupSuggestionCompare', { code: s.code, relatedCode: s.relatedCode }));
+      continue;
+    }
     lines.push(
       tr(s.deletable ? 'dbCli.cleanupSuggestionActions' : 'dbCli.cleanupSuggestionPauseFirst', {
         code: s.code,
-        shaFlag,
       })
     );
   }
