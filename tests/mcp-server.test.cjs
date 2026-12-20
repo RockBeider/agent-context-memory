@@ -1144,8 +1144,13 @@ async function runTests() {
     const viewerMade = (await cloudCall('cloud_profile', { ...live, op: 'create', displayName: 'Lab' }, 633)).structuredContent;
     assert.strictEqual(viewerMade.ok, true);
     assert.strictEqual(viewerMade.profile.displayName, 'Lab');
+    // 목록(cloud_profiles)은 확인 창에서 다시 보낼 불투명한 stateId를 포함한다.
+    const madeListed = (await cloudCall('cloud_profiles', undefined, 6331)).structuredContent.profiles
+      .find((p) => p.id === viewerMade.profile.id);
+    assert.match(madeListed.stateId, /^[0-9a-f]{32}$/);
     const staleSwitch = await cloudCall('cloud_profile',
-      { ...live, currentId: viewerMade.profile.id, op: 'switch', profileId: viewerMade.profile.id, revision: 0 }, 634);
+      { ...live, currentId: viewerMade.profile.id, op: 'switch', profileId: viewerMade.profile.id, revision: 0,
+        stateId: madeListed.stateId }, 634);
     assert.strictEqual(staleSwitch.structuredContent.reason, 'PROFILE_STALE');
 
     const cloudTool = (args, id) => client.sendRequest('tools/call', {

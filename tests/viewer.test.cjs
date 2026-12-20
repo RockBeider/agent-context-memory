@@ -837,9 +837,10 @@ async function runTests() {
     assert.ok(cloudPanelSrc.includes("PROFILE_FORKED: 'cloudProfileForked'"));
     assert.ok(cloudPanelSrc.includes("PROFILE_OUTCOME_UNKNOWN: 'cloudProfileOutcomeUnknown'"));
     assert.ok(
-      cloudPanelSrc.includes('profileAction({ op, profileId: profile.id, revision: profile.revision }, profile)') &&
-        !cloudPanelSrc.includes("if (op === 'switch') input.revision"),
-      'Profile confirm (switch/reset/delete) must send the revision shown in the dialog'
+      cloudPanelSrc.includes(
+        'profileAction({ op, profileId: profile.id, revision: profile.revision, stateId: profile.stateId }, profile)'
+      ) && !cloudPanelSrc.includes("if (op === 'switch') input.revision"),
+      'Profile confirm (switch/reset/delete) must send the revision and stateId shown in the dialog'
     );
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
     assert.ok(
@@ -2020,13 +2021,21 @@ async function runTests() {
           assert.strictEqual(madeProfile.json.ok, true, JSON.stringify(madeProfile.json));
           const listed = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles;
           assert.ok(listed.some((p) => p.id === madeProfile.json.profile.id && p.displayName === 'HTTP'));
-          // reset·delete는 확인 당시 리비전이 필수이고, 리비전이 바뀌었으면 PROFILE_STALE로 거부해 대상을 보존한다.
+          // reset·delete는 확인 당시 리비전과 stateId가 필수이고, 리비전이나 stateId가 바뀌었으면(같은 리비전 번호로
+          // 다시 만들어진 ABA 포함) PROFILE_STALE(409)로 거부해 대상을 보존한다.
           const madeId = madeProfile.json.profile.id;
+          const madeStateId = listed.find((p) => p.id === madeId).stateId;
+          assert.match(madeStateId, /^[0-9a-f]{32}$/);
           for (const op of ['reset', 'delete']) {
             const invalid = await sync('profile', { ...liveProfile, op, profileId: madeId });
             assert.deepStrictEqual([invalid.status, invalid.json.reason], [200, 'INVALID']);
-            const staleRes = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 1 });
+            const noState = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 0 });
+            assert.deepStrictEqual([noState.status, noState.json.reason], [200, 'INVALID'], `${op} must require stateId`);
+            const staleRes = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 1, stateId: madeStateId });
             assert.deepStrictEqual([staleRes.status, staleRes.json.reason, staleRes.json.ok], [409, 'PROFILE_STALE', false]);
+            const abaRes = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 0, stateId: '0'.repeat(32) });
+            assert.deepStrictEqual([abaRes.status, abaRes.json.reason, abaRes.json.ok], [409, 'PROFILE_STALE', false],
+              `${op}: same revision with a different stateId must be rejected`);
           }
           assert.ok((await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.some((p) => p.id === madeId),
             'rejected reset/delete must keep the profile');
@@ -2034,7 +2043,8 @@ async function runTests() {
           {
             const cloudSync = require('../scripts/acm/cloud/cloud-sync.cjs');
             const { LocalFolderProvider } = require('../scripts/acm/cloud/providers/local-folder.cjs');
-            const defRev = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.find((p) => p.id === 'default').revision;
+            const defProfile = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.find((p) => p.id === 'default');
+            const defRev = defProfile.revision;
             const origClear = LocalFolderProvider.prototype.clearProfile;
             let injected = 0;
             LocalFolderProvider.prototype.clearProfile = async function (...args) {
@@ -2045,7 +2055,8 @@ async function runTests() {
             };
             let raced;
             try {
-              raced = await sync('profile', { ...liveProfile, op: 'reset', profileId: 'default', revision: defRev });
+              raced = await sync('profile', { ...liveProfile, op: 'reset', profileId: 'default', revision: defRev,
+                stateId: defProfile.stateId });
             } finally {
               LocalFolderProvider.prototype.clearProfile = origClear;
             }
@@ -2054,7 +2065,8 @@ async function runTests() {
             const after = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.find((p) => p.id === 'default');
             assert.strictEqual(after.revision, defRev + 1, 'the newer revision must survive the rejected reset');
           }
-          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeId, revision: 0 });
+          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeId, revision: 0,
+            stateId: madeStateId });
           assert.strictEqual(removed.json.deleted, true);
         } finally {
           await cloudSrv.close();

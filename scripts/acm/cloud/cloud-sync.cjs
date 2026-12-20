@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { loadConfig, saveConfig, normalizeOnlineConfig } = require('../storage/config.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
 const { t, normalizeLanguage } = require('../i18n.cjs');
@@ -1858,6 +1859,18 @@ function remoteResetError(lang, cause) {
   });
 }
 
+/**
+ * 내부 조건 검증용 식별자(GitHub 커밋 SHA, Local 계보·리비전, Drive 커밋 참조)의 불투명한 해시.
+ * 초기화 후 같은 리비전 번호가 다시 만들어져도(ABA) 값이 달라지므로, 뷰어는 확인 창을 연 시점의 값을 보내
+ * 그사이 대상이 바뀌었는지 서버가 판정하게 한다. 원래 식별자는 해시에서 복원할 수 없다.
+ */
+function profileStateId(identity) {
+  const canonical = identity && typeof identity === 'object'
+    ? Object.keys(identity).sort().map(key => [key, identity[key] === undefined ? null : identity[key]])
+    : null;
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 32);
+}
+
 // 관리 작업은 현재 연결에만 적용한다. 명령의 대상 ID가 현재 프로필 판정을 바꾸지 않도록 한다.
 async function profileContext(rootDir, options) {
   const root = path.resolve(rootDir);
@@ -1897,14 +1910,18 @@ async function profileContext(rootDir, options) {
       profiles.push({ ...p, current: p.id === active, isDefault: p.id === 'default' });
     }
   }
+  for (const p of profiles) p.stateId = profileStateId(identities.get(p.id) || null);
   // 뷰어 확인 이후 다른 PC·창에서 대상이 바뀌었으면 적용하지 않는다(목록을 읽은 직후 비교).
+  // 리비전 번호만으로는 초기화 후 같은 번호가 다시 만들어진 경우(ABA)를 구분하지 못하므로 stateId도 비교한다.
+  // 이 비교를 통과한 식별자로 Provider가 변경 직전까지 조건부 검증한다.
   const expect = options.expect;
   if (expect) {
     const currentId = profiles.find(p => p.current)?.id || null;
     const target = expect.profileId === undefined ? null : profiles.find(p => p.id === expect.profileId);
     if (expect.projectId !== projectId || expect.currentId !== currentId ||
         (expect.profileId !== undefined && !target) ||
-        (expect.revision !== undefined && target && target.revision !== expect.revision)) {
+        (expect.revision !== undefined && target && target.revision !== expect.revision) ||
+        (expect.stateId !== undefined && target && target.stateId !== expect.stateId)) {
       throw Object.assign(profileError('PROFILE_STALE', '프로필 상태가 변경되었습니다. 목록을 새로 고치세요.'),
         { statusCode: 409 });
     }
@@ -2126,19 +2143,21 @@ async function viewerCloudProfile(root, input, options = {}) {
   const invalid = { ok: false, reason: 'INVALID' };
   if (!input || typeof input !== 'object' || Array.isArray(input) || input.confirm !== true ||
       !VIEWER_PROFILE_OPS.has(input.op)) return invalid;
-  const { op, projectId, currentId, profileId, displayName, revision } = input;
+  const { op, projectId, currentId, profileId, displayName, revision, stateId } = input;
   const text = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
   const targeted = op !== 'create';
-  // 확인 창을 거치는 전환·초기화·삭제는 확인 당시 대상 리비전이 필수다. 그사이 바뀌면 PROFILE_STALE로 거부한다.
+  // 확인 창을 거치는 전환·초기화·삭제는 확인 당시 대상 리비전과 상태 식별자(stateId)가 필수다.
+  // 그사이 바뀌면(같은 리비전 번호로 다시 만들어진 경우 포함) PROFILE_STALE로 거부한다.
   const confirmed = op === 'switch' || op === 'reset' || op === 'delete';
   if (!text(projectId) || !(currentId === null || text(currentId)) ||
       (targeted ? !text(profileId) : profileId !== undefined) ||
       (displayName !== undefined && typeof displayName !== 'string') ||
       (op === 'rename' && displayName === undefined) ||
-      (confirmed ? !(Number.isInteger(revision) && revision >= 0) : revision !== undefined)) return invalid;
+      (confirmed ? !(Number.isInteger(revision) && revision >= 0) : revision !== undefined) ||
+      (confirmed ? !text(stateId) : stateId !== undefined)) return invalid;
   if (viewerProfileBusy) return { ok: false, reason: 'BUSY' };
   viewerProfileBusy = true;
-  const base = { lang: options.lang, expect: { projectId, currentId, profileId, revision } };
+  const base = { lang: options.lang, expect: { projectId, currentId, profileId, revision, stateId } };
   try {
     let result;
     if (op === 'create') result = await createCloudProfile(root, { ...base, displayName });

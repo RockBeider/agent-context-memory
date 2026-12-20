@@ -154,8 +154,9 @@ export function CloudPanel({ copy, transport, onBack, onSynced, copyText, unavai
 
   function confirmProfile() {
     const { op, profile } = profileRequest;
-    // 전환·초기화·삭제 모두 확인 창이 보여 준 리비전을 보내, 그사이 대상이 바뀌었으면 서버가 거부하게 한다.
-    profileAction({ op, profileId: profile.id, revision: profile.revision }, profile);
+    // 전환·초기화·삭제 모두 확인 창이 보여 준 리비전과 상태 식별자를 보내, 그사이 대상이 바뀌었으면
+    // (초기화 후 같은 리비전 번호가 다시 만들어진 경우 포함) 서버가 거부하게 한다.
+    profileAction({ op, profileId: profile.id, revision: profile.revision, stateId: profile.stateId }, profile);
   }
 
   const currentProfile = profiles?.profiles.find(p => p.current) || null;

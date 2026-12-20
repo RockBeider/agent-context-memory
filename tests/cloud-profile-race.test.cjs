@@ -7,6 +7,7 @@
  *   잠금 안 재검증, 계보(lineage)로 초기화 전후 같은 리비전 구분, 중간 실패 무결성
  * - GitHub Vault: GraphQL updateRefs 조건부 변경, 오류·타임아웃·응답 유실 판정, REST fallback 금지
  * - 공통: 초기화 직후 stale push 자동 재시도 중단과 명시적 새 push 저장, 공개 출력에 내부 식별자 미노출
+ * - ABA(TSK-D0P2RX): 확인 창 이후 초기화 + 같은 리비전 재생성은 stateId 불일치로 PROFILE_STALE(세 Provider, 뷰어 브리지)
  */
 
 const assert = require('assert');
@@ -322,6 +323,60 @@ function cloudStateOf(root) {
   try { return store.getSyncHistory ? store.getSyncHistory(20) : []; } finally { store.close(); }
 }
 
+// 뷰어 확인 창이 보낸 값과 같다: 목록에서 읽은 프로젝트·현재 프로필·대상 리비전·상태 식별자(stateId).
+async function confirmOf(root, opts, projectId, profileId) {
+  const list = await cloud.listCloudProfiles(root, opts);
+  const target = list.profiles.find(p => p.id === profileId);
+  assert.ok(target, `profile ${profileId} must be listed`);
+  return { projectId, currentId: list.currentId, profileId, revision: target.revision, stateId: target.stateId };
+}
+
+function hashTree(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const p = path.join(d, name);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else out.push([path.relative(dir, p), crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')]);
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  return out;
+}
+
+/**
+ * ABA(TSK-D0P2RX): A가 확인 창을 연 뒤 B가 같은 프로필을 초기화하고 같은 리비전까지 다시 저장한다.
+ * 리비전 번호가 같아도 A의 초기화·삭제는 PROFILE_STALE(409)이고 원격 데이터·이력·A의 로컬 동기화 상태는 그대로다.
+ * 목록을 새로 고쳐 다시 확인한 요청은 성공한다.
+ */
+async function assertProfileAba({ label, rootA, rootB, opts, projectId, profileId, op, snapshot }) {
+  await cloud.pullCloudSync(rootB, opts);
+  const confirmed = await confirmOf(rootA, opts, projectId, profileId);
+  assert.ok(confirmed.revision > 0, `${label}: target must hold data`);
+  assert.strictEqual(typeof confirmed.stateId, 'string', `${label}: stateId must be listed`);
+
+  await cloud.resetCloudProfile(rootB, { ...opts, profileId, expect: await confirmOf(rootB, opts, projectId, profileId) });
+  for (let r = 1; r <= confirmed.revision; r++) {
+    addTask(rootB, `${label} recreated ${r}`);
+    assert.strictEqual((await cloud.pushCloudSync(rootB, opts)).revision, r);
+  }
+  const recreated = await confirmOf(rootA, opts, projectId, profileId);
+  assert.strictEqual(recreated.revision, confirmed.revision, `${label}: same revision number recreated`);
+  assert.notStrictEqual(recreated.stateId, confirmed.stateId, `${label}: stateId must change across reset`);
+
+  const remoteBefore = await snapshot();
+  const localBefore = JSON.stringify(cloudStateOf(rootA));
+  const call = op === 'reset' ? cloud.resetCloudProfile : cloud.deleteCloudProfile;
+  await assert.rejects(call(rootA, { ...opts, profileId, expect: confirmed }),
+    e => e.code === 'PROFILE_STALE' && e.statusCode === 409, `${label}: stale ${op}`);
+  assert.deepStrictEqual(await snapshot(), remoteBefore, `${label}: remote data and history must be preserved`);
+  assert.strictEqual(JSON.stringify(cloudStateOf(rootA)), localBefore, `${label}: local sync state must be untouched`);
+
+  const applied = await call(rootA, { ...opts, profileId, expect: await confirmOf(rootA, opts, projectId, profileId) });
+  assert.strictEqual(applied.ok, true, `${label}: refreshed confirmation must succeed`);
+  assert.strictEqual(applied.deleted, op === 'delete');
+}
+
 async function testLocalCloud() {
   console.log('[C] cloud-sync + Local Folder: stale reset/delete, concurrency, dryRun, stale push and ABA');
   const vault = makeTempDir('acm-vault-');
@@ -359,11 +414,12 @@ async function testLocalCloud() {
 
   // C2. 같은 경쟁을 뷰어 브리지로 요청해도 PROFILE_STALE이다.
   addTask(pcB, 'B rev4');
+  const confirmedRev3 = await confirmOf(pcA, opts, 'race-local', 'default');
+  assert.strictEqual(confirmedRev3.revision, 3);
   interceptOnce(LocalFolderProvider.prototype, 'clearProfile', async () => {
     await cloud.pushCloudSync(pcB, opts);
   });
-  const viewerStale = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', projectId: 'race-local',
-    currentId: 'default', profileId: 'default', revision: 3 }, { lang: 'en' });
+  const viewerStale = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', ...confirmedRev3 }, { lang: 'en' });
   assert.strictEqual(viewerStale.reason, 'PROFILE_STALE');
   assert.strictEqual(await remoteRev(), 4);
 
@@ -385,9 +441,11 @@ async function testLocalCloud() {
   assert.ok(JSON.parse(mcpReset.content[0].text).error);
   assert.strictEqual(await remoteRev(), 5);
   addTask(pcB, 'B rev6');
+  const confirmedRev5 = await confirmOf(pcA, opts, 'race-local', 'default');
+  assert.strictEqual(confirmedRev5.revision, 5);
   interceptOnce(LocalFolderProvider.prototype, 'clearProfile', async () => { await cloud.pushCloudSync(pcB, opts); });
   const bridge = await callTool('acm_viewer_data', { action: 'cloud_profile', payload: { confirm: true, op: 'reset',
-    projectId: 'race-local', currentId: 'default', profileId: 'default', revision: 5 } }, 902);
+    ...confirmedRev5 } }, 902);
   assert.ok(!bridge.isError, JSON.stringify(bridge));
   assert.strictEqual(bridge.structuredContent.reason, 'PROFILE_STALE');
   assert.strictEqual(await remoteRev(), 6);
@@ -423,6 +481,49 @@ async function testLocalCloud() {
   assert.strictEqual(deleted.deleted, true);
   assert.ok(!fs.existsSync(workDir));
   assert.ok(fs.existsSync(manifestPath), 'deleting a profile must not touch the default profile');
+
+  // C7. ABA: 확인 뒤 초기화 + 같은 리비전 재생성(새 계보)이면 리비전이 같아도 PROFILE_STALE이다(TSK-D0P2RX).
+  const listedLocal = await cloud.listCloudProfiles(pcA, opts);
+  for (const p of listedLocal.profiles) {
+    assert.match(p.stateId, /^[0-9a-f]{32}$/, 'stateId must be an opaque hash');
+    assert.ok(!('identity' in p) && !('lineage' in p), 'internal identity must not be exposed');
+  }
+  const projectDir = path.join(vault, 'projects', 'race-local');
+  const localSnapshot = async () => hashTree(projectDir);
+  await assertProfileAba({ label: 'local reset', rootA: pcA, rootB: pcB, opts, projectId: 'race-local',
+    profileId: 'default', op: 'reset', snapshot: localSnapshot });
+  addTask(pcB, 'local default after aba');
+  await cloud.pushCloudSync(pcB, opts);
+  const abaWork = await cloud.createCloudProfile(pcA, { ...opts, displayName: 'ABA work' });
+  await cloud.switchCloudProfile(pcB, { ...opts, profileId: abaWork.profile.id });
+  addTask(pcB, 'aba work rev1');
+  await cloud.pushCloudSync(pcB, opts);
+  await assertProfileAba({ label: 'local delete', rootA: pcA, rootB: pcB, opts, projectId: 'race-local',
+    profileId: abaWork.profile.id, op: 'delete', snapshot: localSnapshot });
+  assert.ok(!fs.existsSync(path.join(projectDir, 'profiles', abaWork.profile.id)));
+  await cloud.switchCloudProfile(pcB, { ...opts, profileId: 'default' });
+
+  // C8. 뷰어 브리지: 같은 ABA는 PROFILE_STALE, 확인 창 작업(전환·초기화·삭제)은 stateId가 필수다.
+  const viewerConfirmed = await confirmOf(pcA, opts, 'race-local', 'default');
+  await cloud.resetCloudProfile(pcB, { ...opts, profileId: 'default', expect: await confirmOf(pcB, opts, 'race-local', 'default') });
+  for (let r = 1; r <= viewerConfirmed.revision; r++) {
+    addTask(pcB, `viewer aba ${r}`);
+    await cloud.pushCloudSync(pcB, opts);
+  }
+  const viewerBefore = hashTree(projectDir);
+  const viewerAba = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', ...viewerConfirmed }, { lang: 'en' });
+  assert.strictEqual(viewerAba.reason, 'PROFILE_STALE');
+  assert.deepStrictEqual(hashTree(projectDir), viewerBefore, 'viewer ABA must keep the recreated data');
+  for (const op of ['switch', 'reset', 'delete']) {
+    const { stateId, ...withoutState } = await confirmOf(pcA, opts, 'race-local', 'default');
+    const res = await cloud.viewerCloudProfile(pcA, { confirm: true, op, ...withoutState }, { lang: 'en' });
+    assert.strictEqual(res.reason, 'INVALID', `viewer ${op} must require stateId`);
+    assert.ok(stateId);
+  }
+  const viewerApplied = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset',
+    ...(await confirmOf(pcA, opts, 'race-local', 'default')) }, { lang: 'en' });
+  assert.strictEqual(viewerApplied.ok, true, JSON.stringify(viewerApplied));
+  assert.strictEqual(await remoteRev(), 0);
 }
 
 async function testStalePush() {
@@ -694,6 +795,18 @@ async function testGitHub() {
     await assert.rejects(cloud.pushCloudSync(ghA, base), e => e.code === 'REMOTE_RESET');
     assert.strictEqual((await cloud.getCloudStatus(ghA, base)).remoteRevision, 0);
     assert.strictEqual((await cloud.pushCloudSync(ghA, base)).revision, 1, 'an explicit new push after the reset is saved');
+
+    // D7. ABA: 확인 뒤 초기화 + 같은 리비전 재생성(새 커밋)이면 PROFILE_STALE, 브랜치와 커밋은 그대로다(TSK-D0P2RX).
+    const refsSnapshot = async () => JSON.stringify([...repoObj.refs.entries()].sort());
+    await assertProfileAba({ label: 'github reset', rootA: ghA, rootB: ghB, opts: base, projectId: 'race-gh',
+      profileId: 'default', op: 'reset', snapshot: refsSnapshot });
+    const ghAba = await cloud.createCloudProfile(ghA, { ...base, displayName: 'ABA work' });
+    await cloud.switchCloudProfile(ghB, { ...base, profileId: ghAba.profile.id });
+    addTask(ghB, 'gh aba work');
+    await cloud.pushCloudSync(ghB, base);
+    await assertProfileAba({ label: 'github delete', rootA: ghA, rootB: ghB, opts: base, projectId: 'race-gh',
+      profileId: ghAba.profile.id, op: 'delete', snapshot: refsSnapshot });
+    assert.ok(!repoObj.refs.has(ghAba.profile.branch));
   } finally {
     mock.state.graphqlHook = null;
     await mock.close();
@@ -1127,9 +1240,11 @@ async function runDriveCloud(drive) {
 
   // 뷰어 브리지, dryRun
   addTask(pcB, 'gd B4');
+  const gdConfirmed3 = await confirmOf(pcA, opts, 'race-gdc', 'default');
+  assert.strictEqual(gdConfirmed3.revision, 3);
   interceptOnce(GoogleDriveProvider.prototype, 'clearProfile', async () => { await cloud.pushCloudSync(pcB, opts); });
-  const viewerStale = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', projectId: 'race-gdc',
-    currentId: 'default', profileId: 'default', revision: 3 }, { lang: 'en', fetchImpl: drive.fetchImpl, retryBaseMs: 0 });
+  const viewerStale = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', ...gdConfirmed3 },
+    { lang: 'en', fetchImpl: drive.fetchImpl, retryBaseMs: 0 });
   assert.strictEqual(viewerStale.reason, 'PROFILE_STALE');
   assert.strictEqual(await remoteRev(), 4);
   const dry = await cloud.resetCloudProfile(pcA, { ...opts, profileId: 'default', dryRun: true, expect: await expectDefault() });
@@ -1178,8 +1293,8 @@ async function runDriveCloud(drive) {
   assert.deepStrictEqual([forkedStatus.driveSchema, forkedStatus.forks, forkedStatus.legacyDiverged], [2, 1, false]);
   await assert.rejects(cloud.resetCloudProfile(pcA, { ...opts, profileId: 'default', expect: await expectDefault() }),
     e => e.code === 'PROFILE_FORKED' && e.statusCode === 409);
-  const viewerForked = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset', projectId: 'race-gdc',
-    currentId: 'default', profileId: 'default', revision: (await expectDefault()).revision }, { lang: 'en', fetchImpl: drive.fetchImpl, retryBaseMs: 0 });
+  const viewerForked = await cloud.viewerCloudProfile(pcA, { confirm: true, op: 'reset',
+    ...(await confirmOf(pcA, opts, 'race-gdc', 'default')) }, { lang: 'en', fetchImpl: drive.fetchImpl, retryBaseMs: 0 });
   assert.strictEqual(viewerForked.reason, 'PROFILE_FORKED');
   await cloud.pushCloudSync(pcA, opts);
   assert.ok(hasTask(pcA, 'gd fork only'), 'push must merge fork records');
@@ -1208,6 +1323,21 @@ async function runDriveCloud(drive) {
   ]);
   assert.strictEqual(dels.filter(x => x.status === 'fulfilled').length, 1, JSON.stringify(dels.map(x => x.reason && x.reason.code)));
   assert.ok(['PROFILE_NOT_FOUND', 'PROFILE_STALE'].includes(dels.find(x => x.status === 'rejected').reason.code));
+
+  // ABA: 확인 뒤 초기화 + 같은 리비전 재생성(새 커밋 체인)이면 PROFILE_STALE, Drive 파일은 그대로다(TSK-D0P2RX).
+  const driveSnapshot = async () => JSON.stringify([...drive.state.files.values()]
+    .filter(f => f.appProperties.acmProjectId === 'race-gdc')
+    .map(f => [f.id, f.trashed, f.version, crypto.createHash('sha256').update(f.content == null ? '' : f.content).digest('hex')])
+    .sort());
+  await assertProfileAba({ label: 'drive reset', rootA: pcA, rootB: pcB, opts, projectId: 'race-gdc',
+    profileId: 'default', op: 'reset', snapshot: driveSnapshot });
+  const gdAba = await cloud.createCloudProfile(pcA, { ...opts, displayName: 'ABA work' });
+  await cloud.switchCloudProfile(pcB, { ...opts, profileId: gdAba.profile.id });
+  addTask(pcB, 'gd aba work');
+  await cloud.pushCloudSync(pcB, opts);
+  await assertProfileAba({ label: 'drive delete', rootA: pcA, rootB: pcB, opts, projectId: 'race-gdc',
+    profileId: gdAba.profile.id, op: 'delete', snapshot: driveSnapshot });
+  assert.ok(!(await cloud.listCloudProfiles(pcA, opts)).profiles.some(p => p.id === gdAba.profile.id));
 }
 
 async function main() {
