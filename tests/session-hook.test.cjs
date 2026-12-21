@@ -113,6 +113,22 @@ try {
     { cwd: root, input: JSON.stringify(input), encoding: 'utf8' });
   assert.equal(run(cli).stdout.trim(), '{}');
   assert.equal(store.listTaskSessions(first.code).length, 1);
+  const tool = (tool_name, file_path, agent = 'codex') => assert.ok(report(agent,
+    { ...cli, tool_name, tool_input: { file_path } }, root));
+  const history = () => getViewerItemDetail(root, { kind: 'task', idOrCode: first.code }).fileHistory;
+  const output = path.join(root, 'result.pdf');
+  fs.writeFileSync(output, 'private body');
+  fs.writeFileSync(path.join(root, '.env'), 'private secret');
+  tool('Write', output);
+  assert.equal(history()[0].artifact, 'output');
+  assert.equal(history()[0].confidence, 'confirmed');
+  tool('Read', output);
+  tool('Read', output);
+  assert.deepEqual(history().map(f => f.action), ['reference', 'create']);
+  fs.unlinkSync(output);
+  tool('delete_file', output);
+  assert.equal(history()[0].action, 'delete');
+  assert.ok(!JSON.stringify(history()).includes('private body'));
   store.signalActivity(activity, first.uid);
   assert.equal(store.listActivity([first.uid]).size, 0);
   assert.ok(report('codex', cli, root));
@@ -125,6 +141,10 @@ try {
   assert.ok(store.listTaskSessions(first.uid)[0].endedAt);
   assert.ok(report('codex', cli, root));
   assert.ok(report('claude-code', mcp(first.code), root));
+  fs.writeFileSync(output, 'shared');
+  tool('Write', output);
+  tool('Write', output, 'claude-code');
+  assert.ok(history().slice(0, 2).every(f => f.overlap && f.confidence === 'unknown'));
   assert.ok(report('gemini-cli', { ...cli, hook_event_name: 'AfterTool', tool_name: 'run_shell_command' }, root));
   assert.equal(store.listTaskSessions(first.uid).length, 4);
   store.upsertTask({ code: first.code, status: 'paused' });
@@ -228,6 +248,33 @@ try {
   const bound = issue();
   assert.equal(report('codex', { ...submit(bound), cwd: anotherRoot }, anotherRoot), false);
   assert.ok(report('codex', submit(bound), root));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  const source = path.join(root, 'source.txt');
+  fs.writeFileSync(source, 'original\n2\n3\n4\n');
+  git('add', 'source.txt');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', '기준');
+  fs.writeFileSync(source, 'existing\n2\n3\n4\n');
+  const track = (tool_name, tool_input) => assert.ok(report('codex',
+    { ...cli, session_id: 'git-files', tool_name, tool_input }, root));
+  store.upsertTask({ code: first.code, status: 'in_progress' });
+  track('Bash', cli.tool_input);
+  fs.writeFileSync(source, 'existing\n2\n3\nnew\n');
+  track('Edit', { file_path: source });
+  assert.equal(history()[0].confidence, 'estimated');
+  assert.equal(history()[0].overlap, 0);
+  assert.deepEqual(JSON.parse(store.db.prepare('SELECT ranges FROM session_files WHERE path=?').get('source.txt').ranges)
+    .map(h => h.start), [4]);
+  fs.writeFileSync(source, 'changed\n2\n3\nnew\n');
+  track('Edit', { file_path: source });
+  assert.equal(history()[0].confidence, 'unknown');
+  const change = store.db.prepare('SELECT revision,ranges FROM session_files JOIN session_events ON event=id WHERE path=? ORDER BY event DESC').get('source.txt');
+  assert.match(change.revision, /^[a-f0-9]{40,64}$/);
+  assert.equal(JSON.parse(change.ranges)[0].start, 1);
+  assert.ok(!change.ranges.includes('changed'));
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {
   store?.close();

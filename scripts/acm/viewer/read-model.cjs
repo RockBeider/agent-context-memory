@@ -30,6 +30,8 @@ const {
   normalizePushState,
   isTaskPushPending,
   toTaskDisplayStatus,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
 } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment, resolveCommitUrlTemplate } = require('../check-git.cjs');
 const { reconcilePushState } = require('../push-state.cjs');
@@ -274,15 +276,21 @@ function buildTaskHierarchyContext(tasks = []) {
 
   const summaryByParentUid = new Map();
   for (const [pUid, children] of childrenByParentUid.entries()) {
-    children.sort((a, b) => {
-      const ca = parseTimestampMs(a && a.createdAt);
-      const cb = parseTimestampMs(b && b.createdAt);
-      if (cb !== ca) return cb - ca;
-      const ua = String((a && a.uid) || '');
-      const ub = String((b && b.uid) || '');
-      if (ub !== ua) return ub.localeCompare(ua);
-      return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
-    });
+    const hasCustomOrder = hasCustomSubtaskOrder(children);
+    if (hasCustomOrder) {
+      // 뷰어는 최신/상위 순번이 위에 오도록 내림차순(DESC: #N -> #1)으로 표시한다.
+      children.sort((a, b) => compareSubtasksByOrder(a, b, true));
+    } else {
+      children.sort((a, b) => {
+        const ca = parseTimestampMs(a && a.createdAt);
+        const cb = parseTimestampMs(b && b.createdAt);
+        if (cb !== ca) return cb - ca;
+        const ua = String((a && a.uid) || '');
+        const ub = String((b && b.uid) || '');
+        if (ub !== ua) return ub.localeCompare(ua);
+        return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+      });
+    }
 
     const summary = {
       total: children.length,
@@ -293,6 +301,7 @@ function buildTaskHierarchyContext(tasks = []) {
       paused: 0,
       pushPending: 0,
       allDone: false,
+      hasCustomOrder,
     };
     for (const c of children) {
       const st = normalizeTaskStatus(c.status);
@@ -349,6 +358,7 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       parentUid,
       parentCode: record.parentCode || (parentRec ? parentRec.code : null),
       parentTitle: record.parentTitle || (parentRec ? parentRec.title : null),
+      sortOrder: Number.isInteger(record.sortOrder) ? record.sortOrder : null,
       subtaskSummary: summary,
       isGroupContext: Boolean(record.isGroupContext),
       leaseOwner: record.leaseOwner || null,
@@ -1169,6 +1179,7 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
   return {
     ...dto,
     sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
+    fileHistory: require('../session-files.cjs').history(store, task.uid),
     mcpActivity: store.listActivity?.([task.uid]).get(task.uid),
     parentTask,
     subtasks,
@@ -1800,6 +1811,59 @@ function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null }
   };
 }
 
+/**
+ * Reorders subtasks of a parent task in the viewer write layer (canonical ASC logical order).
+ */
+function reorderViewerSubtasks(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const parentId = String(
+    payload.parentIdOrCode || payload.parentUid || payload.parentCode || payload.idOrCode || ''
+  ).trim();
+  if (!parentId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'parentIdOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let reordered;
+  try {
+    if (typeof store.reorderSubtasks !== 'function') {
+      throw new Error(tr('storage.subtaskReorderUnsupported'));
+    }
+    const spec = {
+      ...(payload.orderedIds !== undefined ? { orderedIds: payload.orderedIds } : {}),
+      ...(payload.moveId !== undefined ? { moveId: payload.moveId } : {}),
+      ...(payload.beforeId !== undefined ? { beforeId: payload.beforeId } : {}),
+      ...(payload.afterId !== undefined ? { afterId: payload.afterId } : {}),
+      ...(payload.index !== undefined ? { index: payload.index } : {}),
+      ...(payload.reset !== undefined ? { reset: Boolean(payload.reset) } : {}),
+    };
+    reordered = store.reorderSubtasks(parentId, spec, { lang: effLang });
+  } finally {
+    store.close();
+  }
+
+  const item = getViewerItemDetail(resolvedRoot, {
+    kind: 'task',
+    idOrCode: reordered.parent.uid,
+    lang: effLang,
+  });
+  return {
+    ok: true,
+    item,
+    subtasks: item && Array.isArray(item.subtasks) ? item.subtasks : [],
+    reset: Boolean(reordered.reset),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
 module.exports = {
   ALLOWED_VIEWER_TABS,
   ALLOWED_TASK_FILTERS,
@@ -1820,6 +1884,7 @@ module.exports = {
   deleteViewerTask,
   completeViewerTask,
   archiveViewerTask,
+  reorderViewerSubtasks,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,

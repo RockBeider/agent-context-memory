@@ -572,6 +572,10 @@ ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemi
 
 When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. Switching tasks or ending the session closes the work interval. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
 
+SQLite sessions with post-tool hooks track files from the time they are linked. **File history** in task details shows the latest 100 creations, edits, deletions, reads and inferred artifacts. Direct edits matching observed changes are confirmed, indirect evidence such as shell activity is estimated, and ambiguous or overlapping changes are marked unknown. Review **Targets candidates** before use. ACM does not stage them automatically. MCP-only activity is temporary and cannot be resumed.
+
+ACM compares Git status and HEAD-relative hunks at repository roots, or file hashes outside Git. The local database stores relative paths, times, evidence, hashes and ranges without file contents or diffs. Hidden paths and common secret and temporary filenames are excluded. Ordinary filenames can still disclose sensitive information. Each project retains the latest 2,048 events and up to 32 active baselines of 256 KiB each. Each observation checks up to 512 files and 8 MiB total, with a 1 MiB per-file limit, 64 events and detailed ranges for up to eight files with 32 hunks each. Limits, HEAD changes, nested workspaces and missed hooks can leave gaps.
+
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 
 L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:

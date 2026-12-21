@@ -53,9 +53,10 @@ function selectedProducts(root, options) {
   return [...products].filter(name => adapters.has(name));
 }
 
-function sessionGroup(name, spec, event, launcher) {
+function sessionGroup(name, spec, event, launcher, files = true) {
   const group = { hooks: [{ type: 'command', command: launcher + ' hook ' + name }] };
-  if (event === spec.post) group.matcher = '^(' + spec.shell + '|.*acm_task_upsert)$';
+  if (event === spec.post) group.matcher = '^(' + spec.shell +
+    (files ? '|Read|Write|Edit|MultiEdit|read_file|write_file|replace|delete_file|apply_patch' : '') + '|.*acm_task_upsert)$';
   return group;
 }
 
@@ -87,6 +88,15 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
         const entry = owned.events[event];
         const groups = config.hooks[event] === undefined ? [] : config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
+        if (entry && event === spec.post && !entry.files) {
+          const command = entry.npx ? 'npx --offline -y agent-context-memory' : 'acm';
+          const legacy = sessionGroup(name, spec, event, command, false);
+          const matches = groups.filter(group => require('node:util').isDeepStrictEqual(group, legacy));
+          if (matches.length !== 1) continue;
+          groups[groups.indexOf(matches[0])] = sessionGroup(name, spec, event, command);
+          owned.events[event] = { ...entry, files: true };
+          changed = true;
+        }
         if (remove) {
           if (!entry) continue;
           const expected = sessionGroup(name, spec, event, entry.npx ? 'npx --offline -y agent-context-memory' : 'acm');
@@ -102,6 +112,7 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
         if (groups.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
           h.command === 'npx --offline -y agent-context-memory hook ' + name))) continue;
         owned.events[event] = { created: config.hooks[event] === undefined, npx: launcher !== 'acm' };
+        if (event === spec.post) owned.events[event].files = true;
         config.hooks[event] = groups;
         groups.push(sessionGroup(name, spec, event, launcher));
         changed = true;

@@ -27,7 +27,11 @@ function report(agent, payload, dir = process.cwd()) {
   const { createMemoryStore } = require('./storage/memory-store.cjs');
   const store = createMemoryStore(root, { skipProjection: true, skipMirror: true, skipWorkspaceRegistry: true });
   try {
-    return store.reportSession({ ...event, cwd });
+    const files = require('./session-files.cjs');
+    if (event.ended) files.observe(store, event, cwd, payload);
+    const accepted = store.reportSession({ ...event, cwd });
+    if (accepted && !event.ended) files.observe(store, event, cwd, payload);
+    return accepted;
   } finally {
     store.close();
   }

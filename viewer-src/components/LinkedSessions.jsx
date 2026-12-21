@@ -16,6 +16,10 @@ export function McpActivity({ activity, copy }) {
 export function LinkedSessions({ task, copy, canResume, busy, onAction }) {
   const activity = <McpActivity activity={task.mcpActivity} copy={copy} />;
   if (!task.sessions?.length || !onAction) return activity;
+  const files = task.fileHistory || [];
+  const labels = copy.fileLabels;
+  const candidates = [...new Set(files.filter(f => f.action !== 'reference' && f.confidence === 'confirmed' &&
+    !files.some(other => other.path === f.path && other.confidence !== 'confirmed')).map(f => f.path))];
   return (
     <section class="doc-section linked-sessions">
       {activity}
@@ -56,6 +60,17 @@ export function LinkedSessions({ task, copy, canResume, busy, onAction }) {
           </div>
         </div>
       ))}
+      {files.length > 0 && <details>
+        <summary>{copy.fileHistory} ({files.length})</summary>
+        {candidates.length > 0 && <p><strong>{copy.targetCandidates}</strong> <code>{candidates.join(', ')}</code></p>}
+        {files.map(f => <div class="linked-session" style={{overflowWrap: 'anywhere'}}>
+          <div class="linked-session-info">
+            <strong>{labels[f.action]} · {f.path}</strong>
+            <span>{f.agent} · {f.sessionId} · {new Date(f.observed).toLocaleString()}</span>
+            <span>{labels[f.confidence]} · {f.evidence}{f.overlap ? ' · ' + labels.overlap : ''}{f.artifact && ' · ' + labels.output}</span>
+          </div>
+        </div>)}
+      </details>}
     </section>
   );
 }

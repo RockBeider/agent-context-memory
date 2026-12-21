@@ -14,6 +14,9 @@ const {
   parseCode,
   normalizeCodeInput,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   parseCodeNumber,
   normalizeTaskStatus,
   toDisplayStatus,
@@ -169,6 +172,8 @@ function hydrateTask(row) {
     owner: row.owner || '',
     groupName: row.group_name || '',
     parentUid: row.parent_uid || null,
+    sortOrder:
+      row.sort_order !== null && row.sort_order !== undefined ? normalizeSortOrder(row.sort_order) : null,
     leaseOwner: row.lease_owner || null,
     leaseExpiresAt: row.lease_expires_at || null,
     commitSha: row.commit_sha || null,
@@ -307,6 +312,7 @@ class SqliteProvider {
         owner TEXT DEFAULT '',
         group_name TEXT DEFAULT '',
         parent_uid TEXT DEFAULT NULL,
+        sort_order INTEGER DEFAULT NULL,
         lease_owner TEXT DEFAULT NULL,
         lease_expires_at TEXT DEFAULT NULL,
         commit_sha TEXT DEFAULT NULL,
@@ -402,6 +408,30 @@ class SqliteProvider {
       CREATE UNIQUE INDEX IF NOT EXISTS task_session_current ON task_sessions(session_key)
         WHERE ended_at IS NULL;
 
+      CREATE TABLE IF NOT EXISTS session_baselines (
+        link INTEGER PRIMARY KEY REFERENCES task_sessions(id) ON DELETE CASCADE,
+        state TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_events (
+        id INTEGER PRIMARY KEY, link INTEGER NOT NULL REFERENCES task_sessions(id) ON DELETE CASCADE,
+        observed TEXT NOT NULL, evidence TEXT NOT NULL, revision TEXT
+      );
+      CREATE INDEX IF NOT EXISTS session_events_link ON session_events(link);
+      CREATE TABLE IF NOT EXISTS session_files (
+        event INTEGER PRIMARY KEY REFERENCES session_events(id) ON DELETE CASCADE,
+        path TEXT NOT NULL, action TEXT NOT NULL, confidence TEXT NOT NULL,
+        previous TEXT, current TEXT, ranges TEXT NOT NULL, overlap INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_files_path ON session_files(path);
+      CREATE TABLE IF NOT EXISTS session_artifacts (
+        event INTEGER PRIMARY KEY REFERENCES session_files(event) ON DELETE CASCADE,
+        kind TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS session_close_baseline AFTER UPDATE OF ended_at ON task_sessions
+        WHEN NEW.ended_at IS NOT NULL BEGIN
+          DELETE FROM session_baselines WHERE link=NEW.id;
+        END;
+
       CREATE TABLE IF NOT EXISTS sync_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         direction TEXT NOT NULL,
@@ -463,6 +493,7 @@ class SqliteProvider {
     this._ensureColumn('sync_log', 'target', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'sort_order', 'INTEGER DEFAULT NULL');
     // 커밋 SHA의 원격 반영 여부(NULL: 해당 없음·레거시, 'pending': 푸시 대기, 'pushed': 원격 확인).
     // 기존 레코드는 채우지 않아 동기화 지문과 레거시 완료 표시를 그대로 유지한다.
     this._ensureColumn('tasks', 'push_state', 'TEXT DEFAULT NULL');
@@ -688,7 +719,12 @@ class SqliteProvider {
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM tasks ${whereSql}`).all(...params);
-    const hydrated = rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    const hydrated = rows.map(hydrateTask);
+    if (parentRef && hasCustomSubtaskOrder(hydrated)) {
+      hydrated.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else {
+      hydrated.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
     return this._attachParentCodes(hydrated);
   }
 
@@ -949,6 +985,24 @@ class SqliteProvider {
         parentCodeForFts = existingParent ? existingParent.code : '';
       }
 
+      let sortOrder = null;
+      if (parentUid) {
+        if (input.sortOrder !== undefined) {
+          sortOrder = normalizeSortOrder(input.sortOrder);
+        } else if (existing && existing.parentUid === parentUid) {
+          sortOrder = normalizeSortOrder(existing.sortOrder);
+        } else if (!options.skipParentValidation) {
+          const maxRow = this.db
+            .prepare(
+              'SELECT MAX(sort_order) AS max_order FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL AND sort_order IS NOT NULL'
+            )
+            .get(parentUid);
+          if (maxRow && maxRow.max_order !== null && maxRow.max_order !== undefined) {
+            sortOrder = Number(maxRow.max_order) + 1;
+          }
+        }
+      }
+
       const leaseOwner =
         input.leaseOwner !== undefined ? input.leaseOwner : existing ? existing.leaseOwner : null;
       const leaseExpiresAt =
@@ -1030,10 +1084,10 @@ class SqliteProvider {
         .prepare(
           `INSERT INTO tasks (
             uid, code, title, status, purpose, results_json, targets_json,
-            owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
+            owner, group_name, parent_uid, sort_order, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
             completion_type, completion_reason,
             completed_at, archived_at, scope, provenance, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
             code = excluded.code,
             title = excluded.title,
@@ -1044,6 +1098,7 @@ class SqliteProvider {
             owner = excluded.owner,
             group_name = excluded.group_name,
             parent_uid = excluded.parent_uid,
+            sort_order = excluded.sort_order,
             lease_owner = excluded.lease_owner,
             lease_expires_at = excluded.lease_expires_at,
             commit_sha = excluded.commit_sha,
@@ -1069,6 +1124,7 @@ class SqliteProvider {
           owner,
           groupName,
           parentUid,
+          sortOrder,
           leaseOwner,
           leaseExpiresAt,
           commitSha,
@@ -1292,6 +1348,152 @@ class SqliteProvider {
     });
   }
 
+  /**
+   * Reorders subtasks belonging to a parent task using 0-based logical step order (ASC: #1 -> #N).
+   * Supports full/partial orderedIds, single-item moveId + (beforeId | afterId | index 1-based), or reset: true.
+   */
+  reorderSubtasks(parentIdOrCode, spec = {}, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    const makeErr = (msg) => {
+      const err = new Error(msg);
+      err.code = 'INVALID_SUBTASK_ORDER';
+      return err;
+    };
+
+    return this._runInTx(() => {
+      const parentTask = this.getTask(parentIdOrCode);
+      if (!parentTask || parentTask.deletedAt) {
+        throw new Error(t('storage.parentTaskNotFound', { id: parentIdOrCode }, lang));
+      }
+      if (parentTask.parentUid) {
+        throw makeErr(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+      }
+
+      const rawChildren = this.db
+        .prepare('SELECT * FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL')
+        .all(parentTask.uid)
+        .map(hydrateTask);
+      const currentChildren = rawChildren.slice();
+      if (hasCustomSubtaskOrder(currentChildren)) {
+        currentChildren.sort((a, b) => compareSubtasksByOrder(a, b, false));
+      } else {
+        currentChildren.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+      }
+
+      const normSpec = Array.isArray(spec) ? { orderedIds: spec } : spec && typeof spec === 'object' ? spec : {};
+      const hasReset = normSpec.reset === true;
+      const hasOrderedIds = normSpec.orderedIds !== undefined && normSpec.orderedIds !== null;
+      const hasMoveId =
+        normSpec.moveId !== undefined && normSpec.moveId !== null && String(normSpec.moveId).trim() !== '';
+
+      const now = options.updatedAt || new Date().toISOString();
+
+      if (hasReset) {
+        if (hasOrderedIds || hasMoveId) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const resetStmt = this.db.prepare(
+          'UPDATE tasks SET sort_order = NULL, updated_at = ? WHERE uid = ? AND deleted_at IS NULL'
+        );
+        for (const child of currentChildren) {
+          resetStmt.run(now, child.uid);
+        }
+        return {
+          parent: this.getTask(parentTask.uid),
+          subtasks: this.listTasks({ includeDone: true, includeArchived: true, parentUid: parentTask.uid }),
+          reset: true,
+        };
+      }
+
+      if (currentChildren.length === 0) {
+        throw makeErr(t('storage.subtaskReorderNoChildren', { code: parentTask.code }, lang));
+      }
+      if ((hasOrderedIds && hasMoveId) || (!hasOrderedIds && !hasMoveId)) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+
+      const childByUid = new Map(currentChildren.map((c) => [c.uid, c]));
+      const resolveChild = (rawId) => {
+        const key = String(rawId === undefined || rawId === null ? '' : rawId).trim();
+        if (!key) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const found = this._findByIdOrCode('tasks', 'TSK', key, hydrateTask, { includeDeleted: false });
+        if (!found || found.deletedAt || !childByUid.has(found.uid)) {
+          throw makeErr(t('storage.subtaskReorderNotChild', { id: key, parent: parentTask.code }, lang));
+        }
+        return childByUid.get(found.uid);
+      };
+
+      let finalOrder = [];
+      if (hasOrderedIds) {
+        if (!Array.isArray(normSpec.orderedIds) || normSpec.orderedIds.length === 0) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const seen = new Set();
+        for (const rawId of normSpec.orderedIds) {
+          const child = resolveChild(rawId);
+          if (seen.has(child.uid)) {
+            throw makeErr(t('storage.subtaskReorderDuplicate', { code: child.code }, lang));
+          }
+          seen.add(child.uid);
+          finalOrder.push(child);
+        }
+        for (const child of currentChildren) {
+          if (!seen.has(child.uid)) {
+            finalOrder.push(child);
+          }
+        }
+      } else {
+        const hasBefore =
+          normSpec.beforeId !== undefined && normSpec.beforeId !== null && String(normSpec.beforeId).trim() !== '';
+        const hasAfter =
+          normSpec.afterId !== undefined && normSpec.afterId !== null && String(normSpec.afterId).trim() !== '';
+        const hasIndex =
+          normSpec.index !== undefined && normSpec.index !== null && String(normSpec.index).trim() !== '';
+        const modeCount = (hasBefore ? 1 : 0) + (hasAfter ? 1 : 0) + (hasIndex ? 1 : 0);
+        if (modeCount !== 1) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+
+        const movingChild = resolveChild(normSpec.moveId);
+        const rest = currentChildren.filter((c) => c.uid !== movingChild.uid);
+        if (hasBefore || hasAfter) {
+          const targetChild = resolveChild(hasBefore ? normSpec.beforeId : normSpec.afterId);
+          if (targetChild.uid === movingChild.uid) {
+            throw makeErr(t('storage.subtaskReorderSelfTarget', { code: movingChild.code }, lang));
+          }
+          const targetIdx = rest.findIndex((c) => c.uid === targetChild.uid);
+          const insertIdx = hasBefore ? targetIdx : targetIdx + 1;
+          rest.splice(insertIdx, 0, movingChild);
+          finalOrder = rest;
+        } else {
+          const idx = Number(normSpec.index);
+          if (!Number.isInteger(idx) || idx < 1 || idx > currentChildren.length) {
+            throw makeErr(
+              t('storage.subtaskReorderIndexRange', { index: normSpec.index, max: currentChildren.length }, lang)
+            );
+          }
+          rest.splice(idx - 1, 0, movingChild);
+          finalOrder = rest;
+        }
+      }
+
+      const updateStmt = this.db.prepare(
+        'UPDATE tasks SET sort_order = ?, updated_at = ? WHERE uid = ? AND deleted_at IS NULL'
+      );
+      finalOrder.forEach((child, idx) => {
+        updateStmt.run(idx, now, child.uid);
+      });
+
+      return {
+        parent: this.getTask(parentTask.uid),
+        subtasks: this.listTasks({ includeDone: true, includeArchived: true, parentUid: parentTask.uid }),
+        reset: false,
+      };
+    });
+  }
+
   deleteTask(idOrCode, options = {}) {
     const lang = resolveLanguage(this.rootDir, options.lang);
     return this._runInTx(() => {
@@ -1326,7 +1528,9 @@ class SqliteProvider {
       const now = options.deletedAt || new Date().toISOString();
       if (childRows.length > 0) {
         this.db
-          .prepare('UPDATE tasks SET parent_uid = NULL, updated_at = ? WHERE parent_uid = ? AND deleted_at IS NULL')
+          .prepare(
+            'UPDATE tasks SET parent_uid = NULL, sort_order = NULL, updated_at = ? WHERE parent_uid = ? AND deleted_at IS NULL'
+          )
           .run(now, task.uid);
       }
       this.db
