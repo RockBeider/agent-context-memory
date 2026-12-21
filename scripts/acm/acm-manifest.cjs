@@ -69,6 +69,7 @@ const RUNTIME_RELATIVE_FILES = [
   'acm-db-cli.cjs',
   'token-stats.cjs',
   'knowledge-advisor.cjs',
+  'task-relations.cjs',
   'mcp-server.cjs',
   'ide-plugin-sync.cjs',
   'cli-viewer.cjs',
@@ -359,6 +360,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 연관 기록 안내 추가 전 영문·한글 본문
+  'b6bc312ff3ea43184185b2b2a083c874aafea49609f1543c841cf9e9e9049946',
+  '68b9ffb13a490f341557000e8a29ba68bd2673796275e9bb3531c3bb8f1013d2',
   // 비Git 수동 완료의 사유·승인 요건(§2.4) 명시 전 영문·한글 본문 (2574add)
   '11be33647848b12432dd2bd6809efab22ae90feb0ff6d2e3fec0d5281b037a00',
   '86acf51d23fe3bbf820b83581beedd6a505ac9088b82f44180c2ae5cc364fc96',

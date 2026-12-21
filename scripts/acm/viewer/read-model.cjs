@@ -1091,56 +1091,7 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
-function viewerTaskRefs(item) {
-  if (item.kind === 'pattern') return item.tags;
-  if (item.kind === 'adr') return [item.relatedTaskCode];
-  const text = [item.title, item.purpose, ...item.results].join('\n');
-  return text.match(/\bTSK-[A-Z0-9]+\b/gi) || [];
-}
-
-function relationKey(code) {
-  return String(code || '').trim().toUpperCase();
-}
-
-// 현재 프로젝트의 기록만 사용한다. 상세 조회는 한 건, 스냅샷은 수록된 기록 전체에 연결을 붙인다.
-function attachViewerRelations(records, targets = records) {
-  const project = records.filter((item) => item && item.source === 'project' && !item.deletedAt);
-  const tasks = new Map(project.filter((item) => item.kind === 'task').map((item) => [relationKey(item.code), item]));
-  const selected = new Map();
-  for (const item of targets) {
-    item.relatedRecords = [];
-    if (item.source === 'project') selected.set(relationKey(item.code), new Map());
-  }
-
-  function add(from, to, relation) {
-    const links = selected.get(relationKey(from.code));
-    if (!links) return;
-    const id = relationKey(to.code);
-    if (!links.has(id)) {
-      const { uid, code, kind, title, status, statusLabel, archivedAt } = to;
-      links.set(id, {
-        uid, code, kind, title, status, statusLabel, archivedAt: archivedAt || null,
-        pushPending: Boolean(to.pushPending), relations: [],
-      });
-    }
-    const { relations } = links.get(id);
-    if (!relations.includes(relation)) relations.push(relation);
-  }
-
-  for (const item of project) {
-    const isTask = item.kind === 'task';
-    for (const ref of viewerTaskRefs(item)) {
-      const task = tasks.get(relationKey(ref));
-      if (!task || item.uid === task.uid) continue;
-      add(item, task, isTask ? 'references' : 'linked');
-      add(task, item, isTask ? 'referenced_by' : 'linked');
-    }
-  }
-  for (const item of targets) {
-    const links = selected.get(relationKey(item.code));
-    if (links) item.relatedRecords = [...links.values()].sort((a, b) => a.code.localeCompare(b.code));
-  }
-}
+const { taskRefs, relationKey, attachRelations } = require('../task-relations.cjs');
 
 function buildProjectDetail(store, kind, record, lang) {
   if (!record || record.deletedAt) return null;
@@ -1160,11 +1111,11 @@ function buildProjectDetail(store, kind, record, lang) {
     collect('adr', store.listAdrs({}));
   } else {
     // 패턴과 ADR은 명시한 태스크만 필요하다. 다른 지식 기록은 읽지 않는다.
-    const refs = new Set(viewerTaskRefs(detail).map(relationKey));
+    const refs = new Set(taskRefs(detail).map(relationKey));
     collect('task', tasks.filter((task) => refs.has(relationKey(task.code))));
     records.push(detail);
   }
-  attachViewerRelations(records, [detail]);
+  attachRelations(records, [detail]);
   return detail;
 }
 
@@ -1331,7 +1282,7 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     delete task.sessionSummary;
     delete task.mcpActivity;
   }
-  attachViewerRelations(Object.values(rawTabs).flat());
+  attachRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
     ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 0, lang: effLang }).items
     : [];

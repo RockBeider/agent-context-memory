@@ -410,11 +410,14 @@ function assessTaskWithKnowledge(task, knowledge) {
  * 조회가 실패하면 failures와 status(partial | failed)를 함께 돌려준다. 정상 조회에서 보여줄 것이 없으면 null.
  * 예외를 다시 던지지 않으므로 상태 전환을 막지 않는다.
  */
-function buildTransitionHints(store, task, previousStatus = null) {
+function buildTransitionHints(store, task, previousStatus = null, links = []) {
   if (!store || !task || task.status === previousStatus) return null;
   try {
     if (task.status === 'in_progress') {
-      const { related, failures, status } = searchRelatedKnowledge(store, task);
+      // 명시적 연결을 우선하고 추천을 포함해 다섯 건까지만 표시한다.
+      if (links.length >= 5) return null;
+      const { related: matches, failures, status } = searchRelatedKnowledge(store, task);
+      const related = matches.filter(row => !links.some(link => link.code === row.code)).slice(0, 5 - links.length);
       if (related.length === 0 && failures.length === 0) return null;
       return failures.length > 0 ? { related, failures, status } : { related };
     }

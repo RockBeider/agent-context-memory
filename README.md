@@ -576,6 +576,7 @@ When an agent marks an existing task `in_progress` through `acm task update` or 
 
 L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:
 
+- **Direct links** — On start/resume, SQLite and Markdown show up to five direct links (task codes in titles, purposes or results in either direction, pattern tags and ADR task links) plus an overflow count. If needed, use `acm task show <code>` or `acm_task_list` with `idOrCode` for one task. Direct links take priority, with at most five records including suggestions. JSON/MCP separates `relatedRecords` (code, title, relations only) from keyword-based `knowledgeHints`.
 - **Task start**: when a task switches to `in_progress` (`acm task add/update`, MCP `acm_task_upsert`), ACM searches patterns and ADRs with the task title keywords and prints up to 3 related records. Nothing is printed when nothing matches.
 - **Completion and commit**: when a task switches to `ready` and after `acm commit`, ACM reads the task's Purpose, Results, and Targets and flags pattern or ADR candidates together with the signals it found. The agent judges the flag, proposes a draft record to you, and records it only after you approve, linked to the task (`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
 - **Stalled knowledge**: `acm stats` (and MCP `acm_status`) warns when 20 or more tasks were completed since the last pattern or ADR, and lists recent completed tasks that look worth recording.

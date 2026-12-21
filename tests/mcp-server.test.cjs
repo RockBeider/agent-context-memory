@@ -516,7 +516,7 @@ async function runTests() {
     const hintStartPayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',
-        { name: 'acm_task_upsert', arguments: { title: 'Stdio JSON-RPC hygiene follow-up', status: 'in_progress' } },
+        { name: 'acm_task_upsert', arguments: { title: 'Stdio JSON-RPC hygiene follow-up', purpose: taskCode, status: 'in_progress' } },
         901
       )
     );
@@ -526,6 +526,11 @@ async function runTests() {
         hintStartPayload.knowledgeHints.message.includes('[Related Knowledge]'),
       `in_progress upsert must return related knowledge hints: ${JSON.stringify(hintStartPayload.knowledgeHints)}`
     );
+    assert.deepStrictEqual(hintStartPayload.relatedRecords[0].relations, ['references']);
+    const linkedTaskDetail = parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_list', arguments: { idOrCode: taskCode } }, 9011));
+    assert.strictEqual(linkedTaskDetail.count, 1);
+    assert.ok(linkedTaskDetail.tasks[0].relatedRecords.some(r => r.code === hintStartPayload.task.code));
     const hintReadyPayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',

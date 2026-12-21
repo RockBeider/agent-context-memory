@@ -675,6 +675,9 @@ async function runTests() {
             assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
             assert.match(body, /파일·함수별 변경 순서.*기대 결과|file\/function changes in order.*expected results/);
             assert.match(body, /--group/);
+            const beforeLinks = composeGovernanceRule(profile, { legacyLinks: true });
+            assert.ok(beforeLinks !== body && validBodies.has(beforeLinks), tag);
+            assert.ok(body.includes(lang === 'ko' ? '최대 5건' : 'max 5'), tag);
             const beforeGroups = composeGovernanceRule(profile, { legacyBeforeGroups: true });
             assert.ok(!beforeGroups.includes('--group') && validBodies.has(beforeGroups), tag);
             const brief = composeGovernanceRule(profile, { legacyBriefPlan: true });

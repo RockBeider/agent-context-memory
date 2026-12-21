@@ -103,6 +103,7 @@ const {
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
+const { taskRelations, relationLines } = require('./task-relations.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
@@ -414,11 +415,13 @@ function promptDeleteConfirm(tr) {
 /**
  * 상태 전환 시 지식 힌트를 텍스트 줄과 JSON 필드로 만든다(in_progress: 관련 지식, ready: L2 후보).
  */
-function buildTaskHintOutput(store, task, previousStatus, tr) {
-  const hints = buildTransitionHints(store, task, previousStatus);
-  if (!hints) return { lines: [], json: {} };
+function buildTaskHintOutput(store, task, previousStatus, tr, lang) {
+  const json = task.status === 'in_progress' && previousStatus !== task.status ? taskRelations(store, task) : {};
+  const lines = relationLines(json, lang);
+  const hints = buildTransitionHints(store, task, previousStatus, json.relatedRecords);
+  if (!hints) return { lines, json };
   // 조회 실패가 있으면 관련 지식·후보 줄 뒤에 실패 경고 줄이 붙는다.
-  return { lines: formatHintLines(hints, tr), json: { knowledgeHints: serializeHints(hints) } };
+  return { lines: [...lines, ...formatHintLines(hints, tr)], json: { ...json, knowledgeHints: serializeHints(hints) } };
 }
 
 function buildCleanupSuggestionLines(suggestions, lang, tr) {
@@ -615,7 +618,8 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           lines.push(`    - [${toTaskDisplayStatus(s, lang)}] ${s.code}: ${s.title}`);
         }
       }
-      emitOutput(flags, jsonPayload, lines);
+      const summary = taskRelations(store, task);
+      emitOutput(flags, { ...jsonPayload, ...summary }, [...lines, ...relationLines(summary, lang)]);
       return 0;
     }
 
@@ -652,7 +656,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         enforceLifecycleGuard: true,
         lang,
       });
-      const createdHints = buildTaskHintOutput(store, created, null, tr);
+      const createdHints = buildTaskHintOutput(store, created, null, tr, lang);
       const createdWarnings = buildTaskWarningOutput(store, created, lang, { rootDir, previousStatus: null, changed: true });
       emitOutput(
         flags,
@@ -704,7 +708,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         enforceLifecycleGuard: true,
         lang,
       });
-      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
+      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr, lang);
       const updatedWarnings = buildTaskWarningOutput(store, updated, lang, {
         rootDir,
         previousStatus: existing.status,

@@ -20,6 +20,26 @@ const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 
 console.log('=== Starting Knowledge Advisor (L2 pattern/ADR judgment) Tests ===');
 
+function checkRelations(store) {
+  const { taskRelations, relationLines } = require('../scripts/acm/task-relations.cjs');
+  const a = store.upsertTask({ title: '출발' });
+  assert.deepStrictEqual(taskRelations(store, a), {});
+  const b = store.upsertTask({ title: '연결', purpose: a.code, results: [a.code] });
+  const c = store.upsertTask({ title: '간접 ' + b.code });
+  const p = store.upsertPattern({ title: '연결 패턴', category: 'Test', tags: [a.code], summary: '요약', symptom: '증상', solution: '해결' });
+  const d = store.upsertAdr({ title: '연결 결정', summary: '요약', decision: '결정', relatedTaskCode: a.code });
+  const summary = taskRelations(store, store.getTask(a.code));
+  assert.deepStrictEqual(summary.relatedRecords.map(r => r.code).sort(), [p.code, d.code, b.code].sort());
+  assert.deepStrictEqual(summary.relatedRecords.find(r => r.code === b.code).relations, ['referenced_by']);
+  assert.ok(summary.relatedRecords.every(r => Object.keys(r).length === 3));
+  assert.ok(!JSON.stringify(summary).includes(c.code));
+  for (let i = 0; i < 4; i++) store.upsertTask({ title: a.code + ' 후속 ' + i });
+  const many = taskRelations(store, a);
+  assert.strictEqual(many.relatedRecords.length, 5);
+  assert.strictEqual(many.remainingRelatedRecords, 2);
+  assert.ok(relationLines(many, 'ko')[0].includes('외 2건'));
+}
+
 async function runTests() {
   // -------------------------------------------------------------------------
   // 1. assessTask
@@ -226,6 +246,7 @@ async function runTests() {
       assert.ok(healthLines.length >= 4 && healthLines.every((l) => !l.includes('{{')), `${lang} health lines`);
       assert.strictEqual(ka.formatHealthLines(afterLink, tr).length, 1, `${lang} healthy state prints only the summary line`);
     }
+    checkRelations(store);
   } finally {
     if (store) store.close();
     fs.rmSync(storeDir, { recursive: true, force: true });
@@ -249,6 +270,8 @@ async function runTests() {
     const mdTask = mdStore.upsertTask({ title: 'Git pager freeze during commit', status: 'in_progress' });
     const mdHints = ka.buildTransitionHints(mdStore, mdTask, 'todo');
     assert.ok(mdHints && mdHints.related.some((r) => r.code === mdPattern.code), 'markdown related knowledge must be found');
+    assert.strictEqual(ka.buildTransitionHints(mdStore, mdTask, 'paused', [mdPattern]), null);
+    assert.strictEqual(ka.buildTransitionHints(mdStore, mdTask, 'paused', Array(5).fill({})), null);
     const mdReady = mdStore.upsertTask({
       uid: mdTask.uid,
       code: mdTask.code,
@@ -262,6 +285,7 @@ async function runTests() {
     const mdHealth = ka.summarizeKnowledgeHealth(mdStore);
     assert.strictEqual(mdHealth.patterns, 1);
     assert.strictEqual(mdHealth.stale, false);
+    checkRelations(mdStore);
   } finally {
     if (mdStore) mdStore.close();
     fs.rmSync(mdDir, { recursive: true, force: true });
@@ -292,7 +316,9 @@ async function runTests() {
     assert.ok(added.knowledgeHints && added.knowledgeHints.related.length >= 1, `task add must return related hints: ${addRes.stdout}`);
     const code = added.task.code;
 
-    const plainAdd = await runAcmInProcess(['task', 'add', 'Viewer card sort order', '--json'], workDir);
+    const plainAdd = await runAcmInProcess(['task', 'add', 'Viewer card sort order', '--purpose=' + code, '--json'], workDir);
+    const shown = await runAcmInProcess(['task', 'show', code, '--json'], workDir);
+    assert.deepStrictEqual(JSON.parse(shown.stdout).relatedRecords[0].relations, ['referenced_by']);
     assert.ok(!('knowledgeHints' in JSON.parse(plainAdd.stdout)), 'todo tasks get no hints');
 
     fs.writeFileSync(

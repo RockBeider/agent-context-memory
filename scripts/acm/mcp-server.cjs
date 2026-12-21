@@ -43,6 +43,7 @@ const {
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
+const { taskRelations } = require('./task-relations.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -175,10 +176,11 @@ const TOOLS = [
   },
   {
     name: 'acm_task_list',
-    description: 'List working memory tasks from the configured ACM MemoryStore.',
+    description: 'List tasks or pass idOrCode for one task with up to 5 direct links (other filters ignored).',
     inputSchema: {
       type: 'object',
       properties: {
+        idOrCode: { type: 'string', minLength: 1 },
         status: {
           type: 'string',
           enum: ['todo', 'in_progress', 'ready', 'done', 'paused'],
@@ -204,7 +206,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Status "done" cannot be set here (even with skipValidation): Git work is completed by acm commit, other completions use acm_task_complete. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Status "done" cannot be set here (even with skipValidation): Git work is completed by acm commit, other completions use acm_task_complete. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). On starting or resuming, review relatedRecords (up to 5 direct links) and fetch only needed details. The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (read only relevant details), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1787,6 +1789,12 @@ function executeToolCall(name, rawArgs, ctx) {
       }
 
       case 'acm_task_list': {
+        if (args.idOrCode !== undefined) {
+          const id = String(args.idOrCode).trim();
+          const task = id && store.getTask(id);
+          if (!task || task.deletedAt) throw new Error(effectiveTr('dbCli.notFound', { id }));
+          return { provider: config.storage.provider, count: 1, tasks: [{ ...task, ...taskRelations(store, task) }] };
+        }
         const tasks = store.listTasks({
           status: args.status,
           includeDone: Boolean(args.includeDone),
@@ -1854,7 +1862,10 @@ function executeToolCall(name, rawArgs, ctx) {
           result.warnings = warnings;
         }
         // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
-        const hints = buildTransitionHints(store, task, existing ? existing.status : null);
+        if (task.status === 'in_progress' && existing?.status !== task.status) {
+          Object.assign(result, taskRelations(store, task));
+        }
+        const hints = buildTransitionHints(store, task, existing?.status, result.relatedRecords);
         if (hints) {
           // 조회 실패는 status(partial | failed)·failures와 경고 문구로 함께 전달한다.
           const lines = formatHintLines(hints, effectiveTr);

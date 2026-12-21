@@ -425,7 +425,9 @@ function buildCompactEnglishLines(profile, options = {}) {
 
   if (withKnowledge) {
     lines.push(
-      '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+      options.legacyLinks || options.legacyBeforeGroups || options.legacyBriefPlan || options.legacyReporting
+        ? '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+        : '6. [L2 Knowledge] On start/resume review links (max 5) and suggestions. Read relevant details only, skip unchanged rereads and recursion. For `ready`/commit L2 candidates apply §3/§4, propose a draft and link it to the task only after approval.'
     );
   }
 
@@ -489,7 +491,9 @@ function buildCompactKoreanLines(profile, options = {}) {
 
   if (withKnowledge) {
     lines.push(
-      '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+      options.legacyLinks || options.legacyBeforeGroups || options.legacyBriefPlan || options.legacyReporting
+        ? '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+        : '6. [L2 지식] 착수·재개 시 연관(최대 5건)·추천 목록 검토. 필요한 본문만 읽고 재귀·미변경 재조회 생략. `ready`·커밋 L2 후보는 3·4절로 판단해 초안 제안 후 승인 시만 태스크에 연결·기록.'
     );
   }
 
@@ -526,12 +530,7 @@ function composeGovernanceRule(rawProfile = {}, options = {}) {
     : buildCompactEnglishLines(profile, options);
 }
 
-/**
- * Returns all valid governance bodies across pointers, current/legacy profile combinations,
- * and legacy v0.3-v0.5.1 canonical bodies so drift checks never false-positive.
- */
-function getAllValidGovernanceBodies() {
-  const bodies = new Set();
+function* governanceProfiles() {
   const langs = ['en', 'ko'];
   const storageModes = [
     ['sqlite', false],
@@ -543,36 +542,50 @@ function getAllValidGovernanceBodies() {
   const runtimeRoots = ['global', '.agents/acm/runtime', 'scripts/acm'];
 
   for (const lang of langs) {
-    bodies.add(composeGovernancePointer(lang));
-    bodies.add(composeGovernancePointer(lang, { legacyPointer: true }));
     for (const [storageProvider, markdownProjection] of storageModes) {
       for (const hasGit of gitModes) {
         for (const cloudEnabled of cloudModes) {
           for (const runtimeRoot of runtimeRoots) {
-            const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
-            // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
-            bodies.add(composeGovernanceRule(profile));
-            bodies.add(composeGovernanceRule(profile, { legacyBeforeGroups: true }));
-            bodies.add(composeGovernanceRule(profile, { legacyBriefPlan: true }));
-            bodies.add(composeGovernanceRule(profile, { legacyReporting: true }));
-            bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
-            // Pre-v0.9 long marker block and its historical wording variants.
-            for (const legacyIdeRuleRef of [false, true]) {
-              for (const legacyReadyLine of [false, true]) {
-                // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
-                for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
-                  bodies.add(
-                    composeGovernanceRule(profile, {
-                      legacyComposition: true,
-                      legacyIdeRuleRef,
-                      legacyReadyLine,
-                      legacyCloudLine,
-                    })
-                  );
-                }
-              }
-            }
+            yield { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
           }
+        }
+      }
+    }
+  }
+
+}
+
+/**
+ * Returns all valid governance bodies across pointers, current/legacy profile combinations,
+ * and legacy v0.3-v0.5.1 canonical bodies so drift checks never false-positive.
+ */
+function getAllValidGovernanceBodies() {
+  const bodies = new Set();
+  for (const lang of ['en', 'ko']) {
+    bodies.add(composeGovernancePointer(lang));
+    bodies.add(composeGovernancePointer(lang, { legacyPointer: true }));
+  }
+  for (const profile of governanceProfiles()) {
+    const { cloudEnabled } = profile;
+    // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
+    bodies.add(composeGovernanceRule(profile));
+    bodies.add(composeGovernanceRule(profile, { legacyBeforeGroups: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyBriefPlan: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyReporting: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
+    // Pre-v0.9 long marker block and its historical wording variants.
+    for (const legacyIdeRuleRef of [false, true]) {
+      for (const legacyReadyLine of [false, true]) {
+        // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
+        for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
+          bodies.add(
+            composeGovernanceRule(profile, {
+              legacyComposition: true,
+              legacyIdeRuleRef,
+              legacyReadyLine,
+              legacyCloudLine,
+            })
+          );
         }
       }
     }
@@ -594,6 +607,11 @@ function composeMcpInstructions() {
     'Only call ACM tools when ".agents/acm/config.json" exists in the active workspace; otherwise ignore ACM, do not create ".agents/acm/" files, and never auto-install without explicit user consent.',
     'When installed, read only the top marker block of ".agents/acm/ACM_GOVERNANCE.md" (its Canonical Spec below only on the triggers the block lists) and use acm_status / acm_search / acm_task_* for three-tier memory and task-centric commits.',
   ].join(' ');
+}
+
+// 연관 기록 규칙 도입 직전 배포된 모든 프로필을 보존한다.
+for (const profile of governanceProfiles()) {
+  LEGACY_GOVERNANCE_BODIES.push(composeGovernanceRule(profile, { legacyLinks: true }));
 }
 
 module.exports = {
