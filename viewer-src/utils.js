@@ -293,6 +293,22 @@ export function compareSubtasksAsc(a, b) {
   return compareSubtasksDesc(a, b);
 }
 
+export function hasCustomSubtaskOrder(children) {
+  return Array.isArray(children) && children.some((c) => c && Number.isInteger(c.sortOrder));
+}
+
+/**
+ * 수동 순서가 지정된 서브태스크를 뷰어 내림차순(DESC: #N -> #1)으로 비교한다.
+ * 수동 순서가 없는(null) 신규 항목은 가장 위에 둔다.
+ */
+export function compareSubtasksManualDesc(a, b) {
+  const aHas = Boolean(a && Number.isInteger(a.sortOrder));
+  const bHas = Boolean(b && Number.isInteger(b.sortOrder));
+  if (aHas !== bHas) return aHas ? 1 : -1;
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) return b.sortOrder - a.sortOrder;
+  return compareSubtasksDesc(a, b);
+}
+
 export const RECORD_SORT_KEYS = ['updated', 'created'];
 
 export function normalizeRecordSortKey(raw) {
@@ -358,10 +374,11 @@ export function sortRecordsByTime(items = [], sortKey = 'updated') {
 }
 
 /**
- * 서브태스크 번호(#N)는 정렬 기준과 무관하게 생성 순서를 유지하도록 uid별 번호를 계산한다.
+ * 서브태스크 번호(#N)는 수동 순서가 있으면 그 순서에 맞춰 재계산하고, 없으면 생성 순서를 유지한다.
  */
 function buildCreationIndexMap(children = []) {
-  const ordered = children.slice().sort(compareSubtasksDesc);
+  const comparator = hasCustomSubtaskOrder(children) ? compareSubtasksManualDesc : compareSubtasksDesc;
+  const ordered = children.slice().sort(comparator);
   const map = {};
   ordered.forEach((child, idx) => {
     if (child && child.uid) map[child.uid] = ordered.length - idx;
@@ -445,7 +462,11 @@ export function buildTaskDisplayGroups(
     }
   }
   for (const subs of childrenByParentUid.values()) {
-    subs.sort(compareChildren);
+    if (hasCustomSubtaskOrder(subs)) {
+      subs.sort(compareSubtasksManualDesc);
+    } else {
+      subs.sort(compareChildren);
+    }
   }
 
   const groupNameBuckets = new Map();

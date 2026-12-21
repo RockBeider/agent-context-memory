@@ -792,6 +792,14 @@ Examples:
       'Cannot nest under {{code}} because it is already a subtask (only 1-level parent-subtask hierarchy is allowed).',
     parentHasChildrenCannotNest:
       'Cannot set a parent on {{code}} because it already has active subtasks.',
+    subtaskReorderUnsupported: 'Reordering subtasks is not supported by this storage provider.',
+    subtaskReorderInvalidInput:
+      'Provide orderedIds, moveId with exactly one of beforeId/afterId/index, or reset: true.',
+    subtaskReorderNotChild: 'Task {{id}} is not a subtask of {{parent}}.',
+    subtaskReorderDuplicate: 'Duplicate subtask {{code}} in reorder list.',
+    subtaskReorderSelfTarget: 'Cannot move subtask {{code}} relative to itself.',
+    subtaskReorderIndexRange: 'Invalid position index "{{index}}". Expected an integer between 1 and {{max}}.',
+    subtaskReorderNoChildren: 'Parent task {{code}} has no subtasks to reorder.',
     taskDeleteActiveSubtasksBlocked:
       'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
     commitTaskNotFound: 'Task {{id}} was not found (deleted or missing); it cannot be committed.',
@@ -870,6 +878,7 @@ Subcommands:
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (mark a committed (push pending) task as pushed)
+  reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -972,6 +981,8 @@ Options:
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
     taskPushed: '[Push Confirmed] {{code}}: {{title}} (Commit: {{sha}})',
     taskPushedUnsupported: 'Marking tasks as pushed is supported only with the SQLite store.',
+    taskReordered: '[Subtasks Reordered] {{parent}}: {{count}} subtask(s) updated.',
+    taskReorderReset: '[Subtask Order Reset] {{parent}}: {{count}} subtask(s) reset to default order.',
     taskDeleted:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',

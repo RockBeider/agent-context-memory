@@ -1570,6 +1570,30 @@ export function App({ initialConfig }) {
     [hostBridge]
   );
 
+  const handleReorderSubtasks = async (parentItem, reorderSpec) => {
+    if (!parentItem || config.readOnly) return;
+    try {
+      const res = await transport.reorderSubtasks({
+        parentIdOrCode: parentItem.uid,
+        ...(reorderSpec || {}),
+      });
+      if (res && res.overview) applyOverview(res.overview);
+      if (res && res.item) setSelectedItem(res.item);
+      await loadList(tab, statusFilter, query, parentItem.uid);
+      setBanner({
+        msg: res && res.reset ? copy.subtaskOrderReset : copy.subtasksReordered,
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      setBanner({
+        msg: err && err.message ? err.message : String(err),
+        isErr: true,
+        actionItem: null,
+      });
+    }
+  };
+
   /**
    * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
    * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
@@ -2393,6 +2417,7 @@ export function App({ initialConfig }) {
               defaultParentUid: parentItem ? parentItem.uid : '',
             })
           }
+          onReorderSubtasks={handleReorderSubtasks}
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>

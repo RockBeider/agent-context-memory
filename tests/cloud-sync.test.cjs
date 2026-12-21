@@ -1966,6 +1966,36 @@ async function main() {
     }
 
     // ------------------------------------------------------------------
+    // F-2. Subtask sortOrder fingerprint compatibility & LWW sync propagation
+    // ------------------------------------------------------------------
+    {
+      const { recordContentFingerprint } = require('../scripts/acm/cloud/merge-engine.cjs');
+      const fpNull = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+        sortOrder: null,
+      });
+      const fpUndef = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+      });
+      const fpZero = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+        sortOrder: 0,
+      });
+      assert.strictEqual(fpNull, fpUndef, 'null sortOrder must match legacy fingerprint without sortOrder');
+      assert.notStrictEqual(fpZero, fpUndef, 'explicit sortOrder=0 must change fingerprint for sync propagation');
+      console.log('[PASS] F-2. Subtask sortOrder fingerprint compatibility verified.');
+    }
+
+    // ------------------------------------------------------------------
     // G. google-drive Provider (appDataFolder, OAuth PKCE, fetchImpl mock) + archive limits
     // ------------------------------------------------------------------
     await runGoogleDriveScenarios(tempRoots);

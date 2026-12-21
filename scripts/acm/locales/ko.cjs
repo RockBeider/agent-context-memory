@@ -790,6 +790,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
       '{{code}}는 이미 서브태스크이므로 하위에 다시 중첩할 수 없습니다 (1단계 부모-서브태스크 계층만 지원).',
     parentHasChildrenCannotNest:
       '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
+    subtaskReorderUnsupported: '현재 저장소는 서브태스크 순서 변경을 지원하지 않습니다.',
+    subtaskReorderInvalidInput:
+      'orderedIds, moveId와 beforeId/afterId/index 중 정확히 하나, 또는 reset: true를 지정하십시오.',
+    subtaskReorderNotChild: '태스크 {{id}}는 {{parent}}의 서브태스크가 아닙니다.',
+    subtaskReorderDuplicate: '순서 목록에 중복된 서브태스크({{code}})가 포함되어 있습니다.',
+    subtaskReorderSelfTarget: '서브태스크 {{code}}를 자기 자신을 기준으로 이동할 수 없습니다.',
+    subtaskReorderIndexRange: '유효하지 않은 위치 번호 "{{index}}"입니다. 1 이상 {{max}} 이하의 정수를 지정하십시오.',
+    subtaskReorderNoChildren: '상위 태스크 {{code}}에 순서를 변경할 서브태스크가 없습니다.',
     taskDeleteActiveSubtasksBlocked:
       '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
     commitTaskNotFound: '태스크 {{id}}를 찾을 수 없어(삭제 또는 누락) 커밋할 수 없습니다.',
@@ -868,6 +876,7 @@ ACM 메모리 DB CLI
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (커밋 완료(푸시 대기) 태스크를 원격 반영 확인 처리)
+  reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
 
@@ -970,6 +979,8 @@ ACM 메모리 DB CLI
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
     taskPushed: '[푸시 확인] {{code}}: {{title}} (커밋: {{sha}})',
     taskPushedUnsupported: '푸시 확인 처리는 SQLite 저장소에서만 지원합니다.',
+    taskReordered: '[서브태스크 순서 변경] {{parent}}: {{count}}건 갱신됨.',
+    taskReorderReset: '[서브태스크 순서 초기화] {{parent}}: {{count}}건 기본 순서로 복원됨.',
     taskDeleted:
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',

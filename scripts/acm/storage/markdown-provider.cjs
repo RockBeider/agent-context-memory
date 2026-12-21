@@ -12,6 +12,9 @@ const {
   parseCode,
   normalizeCodeInput,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   parseCodeNumber,
   isSampleCode,
   normalizeTaskStatus,
@@ -182,6 +185,7 @@ class MarkdownProvider {
         ...task,
         parentCode: task.parentCode || null,
         parentUid: task.parentCode || null,
+        sortOrder: normalizeSortOrder(task.sortOrder),
         owner: task.owner || '',
         leaseOwner: lease ? lease.owner : null,
         leaseExpiresAt: lease ? lease.expiresAt : null,
@@ -199,6 +203,7 @@ class MarkdownProvider {
       ...task,
       parentCode: task.parentCode || null,
       parentUid: task.parentCode || null,
+      sortOrder: normalizeSortOrder(task.sortOrder),
       owner: task.owner || '',
       leaseOwner: null,
       leaseExpiresAt: null,
@@ -247,6 +252,9 @@ class MarkdownProvider {
       tasks = tasks.filter(
         (item) => item.parentCode && item.parentCode.toUpperCase() === targetCode
       );
+      if (hasCustomSubtaskOrder(tasks)) {
+        tasks.sort((a, b) => compareSubtasksByOrder(a, b, false));
+      }
     }
     if (groupName !== undefined && groupName !== null && String(groupName).trim()) {
       const targetGroup = String(groupName).trim().toLowerCase();
@@ -359,6 +367,26 @@ class MarkdownProvider {
 
     const now = new Date().toISOString();
 
+    let sortOrder = null;
+    if (parentCode) {
+      if (input.sortOrder !== undefined) {
+        sortOrder = normalizeSortOrder(input.sortOrder);
+      } else if (existing && existing.parentCode && existing.parentCode.toUpperCase() === parentCode.toUpperCase()) {
+        sortOrder = normalizeSortOrder(existing.sortOrder);
+      } else if (!options.skipParentValidation) {
+        const siblings = all.filter(
+          (item) =>
+            !item.deletedAt &&
+            item.parentCode &&
+            item.parentCode.toUpperCase() === parentCode.toUpperCase() &&
+            Number.isInteger(item.sortOrder)
+        );
+        if (siblings.length > 0) {
+          sortOrder = Math.max(...siblings.map((s) => s.sortOrder)) + 1;
+        }
+      }
+    }
+
     const updated = {
       uid: existing ? existing.uid : code,
       code,
@@ -372,6 +400,7 @@ class MarkdownProvider {
         input.groupName !== undefined ? input.groupName : existing ? existing.groupName : '',
       parentCode,
       parentUid: parentCode,
+      sortOrder,
       leaseOwner: null,
       leaseExpiresAt: null,
       commitSha:
@@ -474,6 +503,152 @@ class MarkdownProvider {
     return this.upsertTask(input, { skipValidation: true, lang: options.lang });
   }
 
+  /**
+   * Reorders subtasks belonging to a parent task in Markdown storage using 0-based logical step order (ASC).
+   */
+  reorderSubtasks(parentIdOrCode, spec = {}, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
+    const makeErr = (msg) => {
+      const err = new Error(msg);
+      err.code = 'INVALID_SUBTASK_ORDER';
+      return err;
+    };
+    const all = this._loadAllTasks();
+    const parentTask = findRecordByIdOrCode(all, 'TSK', parentIdOrCode);
+    if (!parentTask || parentTask.deletedAt) {
+      throw new Error(t('storage.parentTaskNotFound', { id: parentIdOrCode }, lang));
+    }
+    if (parentTask.parentCode || parentTask.parentUid) {
+      throw makeErr(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+    }
+    const targetParentCode = parentTask.code.toUpperCase();
+    const currentChildren = all
+      .filter((item) => !item.deletedAt && item.parentCode && item.parentCode.toUpperCase() === targetParentCode)
+      .slice();
+    if (hasCustomSubtaskOrder(currentChildren)) {
+      currentChildren.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else {
+      currentChildren.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
+
+    const normSpec = Array.isArray(spec) ? { orderedIds: spec } : spec && typeof spec === 'object' ? spec : {};
+    const hasReset = normSpec.reset === true;
+    const hasOrderedIds = normSpec.orderedIds !== undefined && normSpec.orderedIds !== null;
+    const hasMoveId =
+      normSpec.moveId !== undefined && normSpec.moveId !== null && String(normSpec.moveId).trim() !== '';
+
+    const writeAll = (nextAll) => {
+      const viewStore = {
+        providerName: 'markdown',
+        listTasks: () => nextAll,
+        listPatterns: () => this.listPatterns(),
+        listAdrs: () => this.listAdrs(),
+        getStats: () => ({
+          sequences: {
+            tsk: nextAll.reduce((acc, item) => Math.max(acc, parseCodeNumber(item.code, 'TSK') || 0), 0) + 1,
+          },
+        }),
+      };
+      projectTasksToMarkdown(this.rootDir, viewStore, { lang, fullExport: true });
+    };
+
+    if (hasReset) {
+      if (hasOrderedIds || hasMoveId) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+      const nextAll = all.map((item) =>
+        item.parentCode && item.parentCode.toUpperCase() === targetParentCode ? { ...item, sortOrder: null } : item
+      );
+      writeAll(nextAll);
+      return {
+        parent: this.getTask(parentTask.code),
+        subtasks: this.listTasks({ includeDone: true, parentCode: parentTask.code }),
+        reset: true,
+      };
+    }
+
+    if (currentChildren.length === 0) {
+      throw makeErr(t('storage.subtaskReorderNoChildren', { code: parentTask.code }, lang));
+    }
+    if ((hasOrderedIds && hasMoveId) || (!hasOrderedIds && !hasMoveId)) {
+      throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+    }
+
+    const childByCode = new Map(currentChildren.map((c) => [c.code.toUpperCase(), c]));
+    const resolveChild = (rawId) => {
+      const key = String(rawId === undefined || rawId === null ? '' : rawId).trim();
+      if (!key) throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      const found = findRecordByIdOrCode(all, 'TSK', key);
+      if (!found || found.deletedAt || !childByCode.has(found.code.toUpperCase())) {
+        throw makeErr(t('storage.subtaskReorderNotChild', { id: key, parent: parentTask.code }, lang));
+      }
+      return childByCode.get(found.code.toUpperCase());
+    };
+
+    let finalOrder = [];
+    if (hasOrderedIds) {
+      if (!Array.isArray(normSpec.orderedIds) || normSpec.orderedIds.length === 0) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+      const seen = new Set();
+      for (const rawId of normSpec.orderedIds) {
+        const child = resolveChild(rawId);
+        if (seen.has(child.code.toUpperCase())) {
+          throw makeErr(t('storage.subtaskReorderDuplicate', { code: child.code }, lang));
+        }
+        seen.add(child.code.toUpperCase());
+        finalOrder.push(child);
+      }
+      for (const child of currentChildren) {
+        if (!seen.has(child.code.toUpperCase())) {
+          finalOrder.push(child);
+        }
+      }
+    } else {
+      const hasBefore =
+        normSpec.beforeId !== undefined && normSpec.beforeId !== null && String(normSpec.beforeId).trim() !== '';
+      const hasAfter =
+        normSpec.afterId !== undefined && normSpec.afterId !== null && String(normSpec.afterId).trim() !== '';
+      const hasIndex =
+        normSpec.index !== undefined && normSpec.index !== null && String(normSpec.index).trim() !== '';
+      const modeCount = (hasBefore ? 1 : 0) + (hasAfter ? 1 : 0) + (hasIndex ? 1 : 0);
+      if (modeCount !== 1) throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+
+      const movingChild = resolveChild(normSpec.moveId);
+      const rest = currentChildren.filter((c) => c.code.toUpperCase() !== movingChild.code.toUpperCase());
+      if (hasBefore || hasAfter) {
+        const targetChild = resolveChild(hasBefore ? normSpec.beforeId : normSpec.afterId);
+        if (targetChild.code.toUpperCase() === movingChild.code.toUpperCase()) {
+          throw makeErr(t('storage.subtaskReorderSelfTarget', { code: movingChild.code }, lang));
+        }
+        const targetIdx = rest.findIndex((c) => c.code.toUpperCase() === targetChild.code.toUpperCase());
+        rest.splice(hasBefore ? targetIdx : targetIdx + 1, 0, movingChild);
+        finalOrder = rest;
+      } else {
+        const idx = Number(normSpec.index);
+        if (!Number.isInteger(idx) || idx < 1 || idx > currentChildren.length) {
+          throw makeErr(
+            t('storage.subtaskReorderIndexRange', { index: normSpec.index, max: currentChildren.length }, lang)
+          );
+        }
+        rest.splice(idx - 1, 0, movingChild);
+        finalOrder = rest;
+      }
+    }
+
+    const orderMap = new Map(finalOrder.map((c, idx) => [c.code.toUpperCase(), idx]));
+    const nextAll = all.map((item) => {
+      const key = item.code.toUpperCase();
+      return orderMap.has(key) ? { ...item, sortOrder: orderMap.get(key) } : item;
+    });
+    writeAll(nextAll);
+    return {
+      parent: this.getTask(parentTask.code),
+      subtasks: this.listTasks({ includeDone: true, parentCode: parentTask.code }),
+      reset: false,
+    };
+  }
+
   deleteTask(idOrCode, options = {}) {
     const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
     const task = this.getTask(idOrCode);
@@ -511,7 +686,7 @@ class MarkdownProvider {
       .filter((item) => item.code !== task.code)
       .map((item) =>
         item.parentCode && item.parentCode.toUpperCase() === targetUpper
-          ? { ...item, parentCode: null, parentUid: null }
+          ? { ...item, parentCode: null, parentUid: null, sortOrder: null }
           : item
       );
     const viewStore = {
@@ -943,6 +1118,7 @@ class MarkdownProvider {
         groupName: rawTask.groupName || '',
         parentCode: rawParentCode,
         parentUid: rawParentCode,
+        sortOrder: rawParentCode ? normalizeSortOrder(rawTask.sortOrder) : null,
         leaseOwner: null,
         leaseExpiresAt: null,
         commitSha: rawTask.commitSha || null,

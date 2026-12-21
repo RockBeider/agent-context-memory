@@ -91,6 +91,17 @@ function attachMarkdownProjection(rootDir, provider, defaultOptions = {}) {
     };
   }
 
+  if (typeof provider.reorderSubtasks === 'function') {
+    const origReorderSubtasks = provider.reorderSubtasks.bind(provider);
+    provider.reorderSubtasks = (parentIdOrCode, spec, opts = {}) => {
+      const result = origReorderSubtasks(parentIdOrCode, spec, opts);
+      if (!opts.skipProjection) {
+        projectTasksToMarkdown(rootDir, provider, { lang: opts.lang || defaultOptions.lang });
+      }
+      return result;
+    };
+  }
+
   return provider;
 }
 
@@ -181,6 +192,14 @@ function attachShadowMirror(rootDir, provider, config, defaultOptions = {}) {
     const origArchiveTasks = provider.archiveTasks.bind(provider);
     provider.archiveTasks = (idsOrCodes, opts = {}) =>
       runWithMirror(origArchiveTasks, [idsOrCodes, opts], {
+        checkSkip: () => Boolean(opts && opts.skipMirror),
+      });
+  }
+
+  if (typeof provider.reorderSubtasks === 'function') {
+    const origReorderSubtasks = provider.reorderSubtasks.bind(provider);
+    provider.reorderSubtasks = (parentIdOrCode, spec, opts = {}) =>
+      runWithMirror(origReorderSubtasks, [parentIdOrCode, spec, opts], {
         checkSkip: () => Boolean(opts && opts.skipMirror),
       });
   }

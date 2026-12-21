@@ -839,6 +839,21 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Read-only mode');
     },
 
+    async reorderSubtasks(payload) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/reorder', payload, getSessionToken());
+      }
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
+          action: 'task_reorder',
+          payload,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
     async runCompact(opts) {
       if (isReadOnly()) throw new Error('Read-only mode');
       if (config.mode === 'http') {

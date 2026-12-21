@@ -75,6 +75,8 @@ function recordContentFingerprint(kind, rec) {
       owner: rec.owner || '',
       groupName: rec.groupName || '',
       parentUid: rec.parentUid || null,
+      // 수동 순서(sortOrder)도 값이 지정된 경우에만 지문에 포함해 레거시(null) 레코드의 지문을 유지한다.
+      ...(Number.isInteger(rec.sortOrder) ? { sortOrder: rec.sortOrder } : {}),
       commitSha: rec.commitSha || null,
       // 푸시 상태는 값이 있을 때만 지문에 포함해 기존(레거시) 레코드의 지문을 바꾸지 않는다.
       ...(rec.pushState ? { pushState: rec.pushState } : {}),

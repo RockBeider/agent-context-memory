@@ -17,12 +17,16 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   FolderTree,
   GitCommitHorizontal,
+  GripVertical,
   Play,
   Plus,
+  RotateCcw,
   MessageSquarePlus,
   Trash2,
   AlertTriangle,
@@ -93,6 +97,7 @@ export function DetailPane({
   onSelectGroup,
   groupCount,
   onAddSubtask,
+  onReorderSubtasks = null,
   onOpenWorkspaceFile,
   canCommitTask = false,
   onRequestCommit = null,
@@ -102,6 +107,9 @@ export function DetailPane({
 }) {
   const [copiedFile, setCopiedFile] = useState('');
   const [copiedPromptCode, setCopiedPromptCode] = useState('');
+  const [dragSubtaskUid, setDragSubtaskUid] = useState('');
+  const [dragOverSubtaskUid, setDragOverSubtaskUid] = useState('');
+  const [reorderingSubtasks, setReorderingSubtasks] = useState(false);
 
   if (!item) {
     return (
@@ -273,6 +281,41 @@ export function DetailPane({
       }
     : null);
   const canAddSubtask = Boolean(canEdit && !item.parentUid && onAddSubtask);
+  const canReorderSubtasks = Boolean(canEdit && !item.parentUid && subtasks.length > 1 && onReorderSubtasks);
+  const hasManualSubtaskOrder = subtasks.some((s) => s && Number.isInteger(s.sortOrder));
+
+  const submitVisualSubtaskOrder = async (nextVisual) => {
+    if (!canReorderSubtasks || reorderingSubtasks) return;
+    // 뷰어 목록은 DESC(#N -> #1)이므로 저장소 논리 단계 순서(ASC: #1 -> #N)로 뒤집어 전송한다.
+    const orderedIds = nextVisual.slice().reverse().map((s) => s.uid);
+    setReorderingSubtasks(true);
+    try {
+      await onReorderSubtasks(item, { orderedIds });
+    } finally {
+      setReorderingSubtasks(false);
+    }
+  };
+
+  const handleMoveSubtask = (fromIdx, toIdx) => {
+    if (!canReorderSubtasks || reorderingSubtasks) return;
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= subtasks.length || toIdx >= subtasks.length || fromIdx === toIdx) {
+      return;
+    }
+    const nextVisual = subtasks.slice();
+    const [moved] = nextVisual.splice(fromIdx, 1);
+    nextVisual.splice(toIdx, 0, moved);
+    submitVisualSubtaskOrder(nextVisual);
+  };
+
+  const handleResetSubtaskOrder = async () => {
+    if (!canReorderSubtasks || !hasManualSubtaskOrder || reorderingSubtasks) return;
+    setReorderingSubtasks(true);
+    try {
+      await onReorderSubtasks(item, { reset: true });
+    } finally {
+      setReorderingSubtasks(false);
+    }
+  };
   const showAllSubtasksDoneCard = Boolean(
     item.kind === 'task' &&
       !config.readOnly &&
@@ -444,16 +487,30 @@ export function DetailPane({
                         {subtaskSummary ? `${subtaskSummary.done}/${subtaskSummary.total}` : subtasks.length}
                       </span>
                     </div>
-                    {canAddSubtask && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => onAddSubtask(item)}
-                      >
-                        <Plus size={12} class="icon" />
-                        <span>{copy.addSubtask || 'Add Subtask'}</span>
-                      </button>
-                    )}
+                    <div class="subtask-section-actions">
+                      {canReorderSubtasks && hasManualSubtaskOrder && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={reorderingSubtasks}
+                          onClick={handleResetSubtaskOrder}
+                          title={copy.resetSubtaskOrder || 'Reset Order'}
+                        >
+                          <RotateCcw size={12} class="icon" />
+                          <span>{copy.resetSubtaskOrder || 'Reset Order'}</span>
+                        </button>
+                      )}
+                      {canAddSubtask && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onClick={() => onAddSubtask(item)}
+                        >
+                          <Plus size={12} class="icon" />
+                          <span>{copy.addSubtask || 'Add Subtask'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div class="progress-track" aria-hidden="true">
                     <div
@@ -464,21 +521,98 @@ export function DetailPane({
                   <div class="subtask-list">
                     {subtasks.map((sub, idx) => {
                       const subTone = getStatusTone(getTaskViewStatus(sub));
+                      const isDragging = dragSubtaskUid === sub.uid;
+                      const isDragOver = dragOverSubtaskUid === sub.uid && dragSubtaskUid !== sub.uid;
                       return (
-                        <button
+                        <div
                           key={sub.uid}
-                          type="button"
-                          class="subtask-row"
-                          onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                          class={`subtask-row ${isDragging ? 'is-dragging' : ''} ${isDragOver ? 'is-drag-over' : ''}`}
+                          draggable={canReorderSubtasks && !reorderingSubtasks}
+                          onDragStart={(e) => {
+                            if (!canReorderSubtasks || reorderingSubtasks) return;
+                            setDragSubtaskUid(sub.uid);
+                            try {
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', sub.uid);
+                            } catch (_) {}
+                          }}
+                          onDragOver={(e) => {
+                            if (!canReorderSubtasks || !dragSubtaskUid) return;
+                            e.preventDefault();
+                            if (dragOverSubtaskUid !== sub.uid) setDragOverSubtaskUid(sub.uid);
+                            try {
+                              e.dataTransfer.dropEffect = 'move';
+                            } catch (_) {}
+                          }}
+                          onDrop={(e) => {
+                            if (!canReorderSubtasks) return;
+                            e.preventDefault();
+                            const sourceUid = dragSubtaskUid || (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+                            const fromIdx = subtasks.findIndex((s) => s.uid === sourceUid);
+                            setDragSubtaskUid('');
+                            setDragOverSubtaskUid('');
+                            if (fromIdx !== -1 && fromIdx !== idx) {
+                              handleMoveSubtask(fromIdx, idx);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDragSubtaskUid('');
+                            setDragOverSubtaskUid('');
+                          }}
                         >
-                          <span class="subtask-index-pill">#{subtasks.length - idx}</span>
-                          <span class="code-chip">{sub.code}</span>
-                          <span class="subtask-row-title">{sub.title}</span>
-                          <span class={`status-pill tone-${subTone}`}>
-                            <span class={`status-dot tone-${subTone}`} />
-                            <span>{sub.statusLabel || sub.status}</span>
-                          </span>
-                        </button>
+                          {canReorderSubtasks && (
+                            <span
+                              class="subtask-drag-handle"
+                              title={copy.dragSubtaskHint || 'Drag to reorder'}
+                              aria-hidden="true"
+                            >
+                              <GripVertical size={13} class="icon" />
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            class="subtask-row-main"
+                            onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                          >
+                            <span class="subtask-index-pill">#{subtasks.length - idx}</span>
+                            <span class="code-chip">{sub.code}</span>
+                            <span class="subtask-row-title">{sub.title}</span>
+                            <span class={`status-pill tone-${subTone}`}>
+                              <span class={`status-dot tone-${subTone}`} />
+                              <span>{sub.statusLabel || sub.status}</span>
+                            </span>
+                          </button>
+                          {canReorderSubtasks && (
+                            <div class="subtask-reorder-btns">
+                              <button
+                                type="button"
+                                class="subtask-move-btn"
+                                disabled={idx === 0 || reorderingSubtasks}
+                                aria-label={copy.moveSubtaskUp || 'Move up'}
+                                title={copy.moveSubtaskUp || 'Move up'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveSubtask(idx, idx - 1);
+                                }}
+                              >
+                                <ChevronUp size={13} class="icon" />
+                              </button>
+                              <button
+                                type="button"
+                                class="subtask-move-btn"
+                                disabled={idx === subtasks.length - 1 || reorderingSubtasks}
+                                aria-label={copy.moveSubtaskDown || 'Move down'}
+                                title={copy.moveSubtaskDown || 'Move down'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveSubtask(idx, idx + 1);
+                                }}
+                              >
+                                <ChevronDown size={13} class="icon" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

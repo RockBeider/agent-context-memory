@@ -4088,6 +4088,85 @@ async function runTests() {
       console.log('[PASS] Phase 8 list initial/page sizes, load-more windowing, full archive and unbounded viewer search verified.');
     }
 
+    // -----------------------------------------------------------------------
+    // 23. Phase 9: Subtask manual sortOrder DESC display & POST /api/tasks/reorder
+    // -----------------------------------------------------------------------
+    {
+      const roStore = createMemoryStore(sqliteDir, { lang: 'en' });
+      let roParent;
+      let roA;
+      let roB;
+      let roC;
+      try {
+        roParent = roStore.upsertTask({ title: 'Viewer Reorder Parent', status: 'in_progress' });
+        roA = roStore.upsertTask({ title: 'VR A', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T01:00:00.000Z' });
+        roB = roStore.upsertTask({ title: 'VR B', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T02:00:00.000Z' });
+        roC = roStore.upsertTask({ title: 'VR C', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T03:00:00.000Z' });
+      } finally {
+        roStore.close();
+      }
+
+      const roSrv = await startViewerServer(sqliteDir, { port: 0, noOpen: true, lang: 'en' });
+      try {
+        // Logical ASC: [C(#1), A(#2), B(#3)] -> Viewer DESC: [B(#3), A(#2), C(#1)]
+        const postRes = await requestHttp(`${roSrv.url}/api/tasks/reorder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ACM-Token': roSrv.sessionToken,
+          },
+          body: JSON.stringify({ parentIdOrCode: roParent.uid, orderedIds: [roC.uid, roA.uid, roB.uid] }),
+        });
+        assert.strictEqual(postRes.status, 200);
+        assert.strictEqual(postRes.json.ok, true);
+        assert.deepStrictEqual(
+          postRes.json.subtasks.map((s) => s.code),
+          [roB.code, roA.code, roC.code],
+          'Viewer detail subtasks must display in sortOrder DESC (#N -> #1)'
+        );
+        assert.deepStrictEqual(
+          postRes.json.subtasks.map((s) => s.sortOrder),
+          [2, 1, 0]
+        );
+
+        // Left tree buildTaskDisplayGroups also honors sortOrder DESC and re-numbers #N
+        const { buildTaskDisplayGroups } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const listed = listViewerItems(sqliteDir, { tab: 'tasks', status: 'all', limit: 0, lang: 'en' }).items;
+        const treeGroups = buildTaskDisplayGroups(listed, { viewMode: 'grouped', statusFilter: 'all', sortKey: 'updated' });
+        const parentEntry = treeGroups.flatMap((g) => g.entries).find((e) => e.type === 'parent' && e.item.uid === roParent.uid);
+        assert.ok(parentEntry, 'Parent entry must exist in grouped tree');
+        assert.strictEqual(
+          parentEntry.children.map((c) => c.code).join(','),
+          [roB.code, roA.code, roC.code].join(',')
+        );
+        assert.strictEqual(parentEntry.childIndex[roB.uid], 3);
+        assert.strictEqual(parentEntry.childIndex[roA.uid], 2);
+        assert.strictEqual(parentEntry.childIndex[roC.uid], 1);
+
+        // Reset restores default ordering
+        const resetRes = await requestHttp(`${roSrv.url}/api/tasks/reorder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ACM-Token': roSrv.sessionToken,
+          },
+          body: JSON.stringify({ parentIdOrCode: roParent.uid, reset: true }),
+        });
+        assert.strictEqual(resetRes.status, 200);
+        assert.strictEqual(resetRes.json.reset, true);
+        assert.ok(resetRes.json.subtasks.every((s) => s.sortOrder === null));
+
+        const { BUNDLE_JS: roBundle, BUNDLE_CSS: roCss } = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(roBundle.includes('subtask-reorder-btns') && roCss.includes('subtask-drag-handle'));
+        for (const key of ['moveSubtaskUp', 'moveSubtaskDown', 'resetSubtaskOrder', 'subtasksReordered']) {
+          assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `UI_COPY.${key} exists in en/ko`);
+        }
+      } finally {
+        await roSrv.close();
+      }
+      console.log('[PASS] Phase 9 subtask manual sortOrder DESC display, re-numbering, POST /api/tasks/reorder and bundle verified.');
+    }
+
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');
   } finally {
     try {

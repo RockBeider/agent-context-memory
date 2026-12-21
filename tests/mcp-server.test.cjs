@@ -339,6 +339,7 @@ async function runTests() {
       'acm_task_list',
       'acm_task_upsert',
       'acm_task_complete',
+      'acm_task_reorder',
       'acm_task_delete',
       'acm_pattern_save',
       'acm_pattern_get',
@@ -1380,6 +1381,63 @@ async function runTests() {
     assert.ok(
       viewerSearchCross.items.some((i) => i.code === taskBCode && i.source === 'mirror'),
       'acm_viewer_data search scope=all_projects must surface cross-project mirror task'
+    );
+
+    // 3-11b. acm_task_reorder & acm_viewer_data(action: task_reorder)
+    const mcpParent = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Reorder Parent', status: 'in_progress' } },
+        77
+      )
+    ).task;
+    const mcpSub1 = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Sub 1', parentCode: mcpParent.code } },
+        78
+      )
+    ).task;
+    const mcpSub2 = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Sub 2', parentCode: mcpParent.code } },
+        79
+      )
+    ).task;
+    const mcpReordered = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_reorder',
+          arguments: { parentIdOrCode: mcpParent.code, orderedIds: [mcpSub2.code, mcpSub1.code] },
+        },
+        80
+      )
+    );
+    assert.strictEqual(mcpReordered.ok, true);
+    assert.deepStrictEqual(
+      mcpReordered.subtasks.map((s) => s.code),
+      [mcpSub2.code, mcpSub1.code]
+    );
+    const viewerReordered = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: {
+            action: 'task_reorder',
+            payload: { parentIdOrCode: mcpParent.code, moveId: mcpSub1.code, index: 1 },
+          },
+        },
+        81
+      )
+    );
+    assert.strictEqual(viewerReordered.ok, true);
+    // 뷰어 응답은 DESC(#N -> #1)이므로 logical #1(mcpSub1)이 뒤(index 1)에 위치한다.
+    assert.deepStrictEqual(
+      viewerReordered.subtasks.map((s) => s.code),
+      [mcpSub2.code, mcpSub1.code]
     );
 
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping

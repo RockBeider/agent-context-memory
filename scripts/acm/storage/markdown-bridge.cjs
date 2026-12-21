@@ -14,6 +14,9 @@ const {
   parseCode,
   parseCodeNumber,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   normalizeTaskStatus,
   toMarkdownCheckbox,
 } = require('./id-utils.cjs');
@@ -53,6 +56,7 @@ function extractOwnerFromStatus(statusText) {
 }
 
 const PARENT_PROP_RE = /^\s*-\s*\*\*(?:Parent(?:\s*Task)?|상위(?:\s*태스크)?)\*\*:\s*(.+)$/i;
+const ORDER_PROP_RE = /^\s*-\s*\*\*(?:Order|Sort\s*Order|순서)\*\*:\s*([0-9]+)\s*$/i;
 // 완료 유형(commit | manual | parent)과 수동 완료 사유. 기록이 없는 레거시 완료 항목에는 나타나지 않는다.
 const COMPLETION_TYPE_PROP_RE = /^\s*-\s*\*\*(?:Completion(?:\s*Type)?|완료\s*유형)\*\*:\s*`?(commit|manual|parent)`?\s*$/i;
 const COMPLETION_REASON_PROP_RE = /^\s*-\s*\*\*(?:Completion\s*Reason|완료\s*사유)\*\*:\s*(.+)$/i;
@@ -76,8 +80,10 @@ function orderTasksParentAdjacent(taskList, { sortChildren = false } = {}) {
       childrenByParentCode.get(pCode).push(t);
     }
   }
-  if (sortChildren) {
-    for (const children of childrenByParentCode.values()) {
+  for (const children of childrenByParentCode.values()) {
+    if (hasCustomSubtaskOrder(children)) {
+      children.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else if (sortChildren) {
       children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
     }
   }
@@ -239,6 +245,7 @@ function parseTaskMdFile(filePath) {
         owner: extractOwnerFromStatus(statusRaw),
         groupName: pendingGroupName,
         parentCode: null,
+        sortOrder: null,
         registeredDate: '',
       };
       continue;
@@ -278,6 +285,15 @@ function parseTaskMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
+
+    const orderMatch = line.match(ORDER_PROP_RE);
+    if (orderMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      const parsedOrder = parseInt(orderMatch[1], 10);
+      currentTask.sortOrder = Number.isInteger(parsedOrder) && parsedOrder >= 1 ? parsedOrder - 1 : null;
       continue;
     }
 
@@ -435,6 +451,7 @@ function parseTaskCompletedMdFile(filePath) {
         targets: [],
         groupName: currentGroupName,
         parentCode: null,
+        sortOrder: null,
         commitSha: commitMatch ? commitMatch[1].trim() : null,
         completedAt: `${completedDate}T00:00:00.000Z`,
       };
@@ -448,6 +465,15 @@ function parseTaskCompletedMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
+
+    const orderMatch = line.match(ORDER_PROP_RE);
+    if (orderMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      const parsedOrder = parseInt(orderMatch[1], 10);
+      currentTask.sortOrder = Number.isInteger(parsedOrder) && parsedOrder >= 1 ? parsedOrder - 1 : null;
       continue;
     }
 
@@ -869,6 +895,7 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
   const resultsLabel = isKo ? '수행결과' : 'Results';
   const targetsLabel = isKo ? '대상영역' : 'Targets';
   const parentLabel = isKo ? '상위 태스크' : 'Parent';
+  const orderLabel = isKo ? '순서' : 'Order';
   const completionTypeLabel = isKo ? '완료 유형' : 'Completion';
   const completionReasonLabel = isKo ? '완료 사유' : 'Completion Reason';
 
@@ -887,6 +914,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       taskLines.push(`- [${headerCheckbox}] **${t.code}. ${t.title}**`);
       if (t.parentCode) {
         taskLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+      }
+      if (t.parentCode && Number.isInteger(normalizeSortOrder(t.sortOrder))) {
+        taskLines.push(`  - **${orderLabel}**: ${normalizeSortOrder(t.sortOrder) + 1}`);
       }
       if (t.purpose) {
         taskLines.push(`  - **${purposeLabel}**: ${t.purpose}`);
@@ -971,6 +1001,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
         compLines.push(`- [x] **${t.code}. ${t.title}** ${suffix}`);
         if (t.parentCode) {
           compLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+        }
+        if (t.parentCode && Number.isInteger(normalizeSortOrder(t.sortOrder))) {
+          compLines.push(`  - **${orderLabel}**: ${normalizeSortOrder(t.sortOrder) + 1}`);
         }
         if (t.completionType) {
           compLines.push(`  - **${completionTypeLabel}**: ${t.completionType}`);

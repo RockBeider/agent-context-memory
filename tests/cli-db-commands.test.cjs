@@ -874,6 +874,50 @@ async function runTests() {
     console.log('[PASS] 8. Language switch (show/get/set, round trip, dry-run, MODIFIED, projection, update) verified.');
   }
 
+  // 9. acm task reorder (positional, --order, --move --before/--after/--index, --reset, --json)
+  {
+    const reorderDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-cli-reorder-'));
+    try {
+      const noEnv = { ACM_GLOBAL_HOME: path.join(reorderDir, '.global') };
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en', '--storage=sqlite'], reorderDir, noEnv)).status, 0);
+      const p = JSON.parse((await runAcmInProcess(['task', 'add', 'CLI Parent', '--status=in_progress', '--json'], reorderDir, noEnv)).stdout).task;
+      const a = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub A', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+      const b = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub B', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+      const c = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub C', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+
+      const r1 = await runAcmInProcess(['task', 'reorder', p.code, c.code, a.code, b.code, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r1.status, 0);
+      assert.deepStrictEqual(JSON.parse(r1.stdout).subtasks.map((s) => s.code), [c.code, a.code, b.code]);
+
+      const r2 = await runAcmInProcess(['task', 'reorder', p.code, `--order=${b.code},${c.code},${a.code}`, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r2.status, 0);
+      assert.deepStrictEqual(JSON.parse(r2.stdout).subtasks.map((s) => s.code), [b.code, c.code, a.code]);
+
+      const r3 = await runAcmInProcess(['task', 'reorder', p.code, `--move=${a.code}`, '--index=1', '--json'], reorderDir, noEnv);
+      assert.strictEqual(r3.status, 0);
+      assert.deepStrictEqual(JSON.parse(r3.stdout).subtasks.map((s) => s.code), [a.code, b.code, c.code]);
+
+      const r4 = await runAcmInProcess(['task', 'reorder', p.code, `--move=${c.code}`, `--before=${b.code}`, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r4.status, 0);
+      assert.deepStrictEqual(JSON.parse(r4.stdout).subtasks.map((s) => s.code), [a.code, c.code, b.code]);
+
+      const showJson = JSON.parse((await runAcmInProcess(['task', 'show', p.code, '--json'], reorderDir, noEnv)).stdout);
+      assert.deepStrictEqual(showJson.subtasks.map((s) => s.code), [a.code, c.code, b.code]);
+
+      const listText = (await runAcmInProcess(['task', 'list'], reorderDir, noEnv)).stdout;
+      assert.ok(listText.indexOf(a.code) < listText.indexOf(c.code) && listText.indexOf(c.code) < listText.indexOf(b.code));
+
+      const rReset = await runAcmInProcess(['task', 'reorder', p.code, '--reset', '--json'], reorderDir, noEnv);
+      assert.strictEqual(rReset.status, 0);
+      const resetPayload = JSON.parse(rReset.stdout);
+      assert.strictEqual(resetPayload.reset, true);
+      assert.ok(resetPayload.subtasks.every((s) => s.sortOrder === null));
+      console.log('[PASS] 9. acm task reorder CLI subcommand and list/show order verified.');
+    } finally {
+      fs.rmSync(reorderDir, { recursive: true, force: true });
+    }
+  }
+
   console.log('=== All Phase 2 DB CLI & Installer Storage UI Tests Passed (0 errors) ===\n');
 }
 

@@ -1287,6 +1287,99 @@ async function runMarkdownOrderTests() {
 
 runMarkdownOrderTests()
   .then(() => {
+    // 13. Subtask manual sortOrder / reorderSubtasks (SQLite + Markdown + snapshot)
+    const dirSql = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-reorder-sql-'));
+    const dirRestore = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-reorder-restore-'));
+    const dirMd = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-reorder-md-'));
+    let s1;
+    let s2;
+    let md;
+    try {
+      const { MarkdownProvider } = require('../scripts/acm/storage/markdown-provider.cjs');
+      s1 = new SqliteProvider(dirSql, { lang: 'en' }).open();
+      const parent = s1.upsertTask({ title: 'Parent Reorder', status: 'in_progress' });
+      const other = s1.upsertTask({ title: 'Other Parent', status: 'todo' });
+      const c1 = s1.upsertTask({ title: 'Step 1', status: 'todo', parentUid: parent.uid, createdAt: '2026-01-01T01:00:00.000Z' });
+      const c2 = s1.upsertTask({ title: 'Step 2', status: 'todo', parentUid: parent.uid, createdAt: '2026-01-01T02:00:00.000Z' });
+      const c3 = s1.upsertTask({ title: 'Step 3', status: 'todo', parentUid: parent.uid, createdAt: '2026-01-01T03:00:00.000Z' });
+      const foreign = s1.upsertTask({ title: 'Foreign', status: 'todo', parentUid: other.uid });
+
+      assert.strictEqual(c1.sortOrder, null);
+      // Full orderedIds
+      const r1 = s1.reorderSubtasks(parent.code, { orderedIds: [c3.code, c1.code, c2.code] });
+      assert.deepStrictEqual(r1.subtasks.map((t) => t.code), [c3.code, c1.code, c2.code]);
+      assert.deepStrictEqual(r1.subtasks.map((t) => t.sortOrder), [0, 1, 2]);
+      // listTasks by parent honors sortOrder ASC
+      assert.deepStrictEqual(
+        s1.listTasks({ parentUid: parent.uid }).map((t) => t.code),
+        [c3.code, c1.code, c2.code]
+      );
+      // Partial orderedIds keeps omitted siblings after
+      const r2 = s1.reorderSubtasks(parent.uid, { orderedIds: [c2.code] });
+      assert.deepStrictEqual(r2.subtasks.map((t) => t.code), [c2.code, c3.code, c1.code]);
+      // moveId with afterId / beforeId / index (1-based)
+      assert.deepStrictEqual(
+        s1.reorderSubtasks(parent.uid, { moveId: c1.code, beforeId: c3.code }).subtasks.map((t) => t.code),
+        [c2.code, c1.code, c3.code]
+      );
+      assert.deepStrictEqual(
+        s1.reorderSubtasks(parent.uid, { moveId: c2.code, afterId: c1.code }).subtasks.map((t) => t.code),
+        [c1.code, c2.code, c3.code]
+      );
+      assert.deepStrictEqual(
+        s1.reorderSubtasks(parent.uid, { moveId: c3.code, index: 1 }).subtasks.map((t) => t.code),
+        [c3.code, c1.code, c2.code]
+      );
+      // Adding a new subtask to manually ordered parent appends at MAX+1
+      const c4 = s1.upsertTask({ title: 'Step 4', status: 'todo', parentUid: parent.uid });
+      assert.strictEqual(c4.sortOrder, 3);
+      // Validation errors
+      assert.throws(() => s1.reorderSubtasks(parent.uid, { orderedIds: [c1.code, c1.code] }), { code: 'INVALID_SUBTASK_ORDER' });
+      assert.throws(() => s1.reorderSubtasks(parent.uid, { orderedIds: [foreign.code] }), { code: 'INVALID_SUBTASK_ORDER' });
+      assert.throws(() => s1.reorderSubtasks(parent.uid, { moveId: c1.code, index: 99 }), { code: 'INVALID_SUBTASK_ORDER' });
+      assert.throws(() => s1.reorderSubtasks(parent.uid, { moveId: c1.code, beforeId: c1.code }), { code: 'INVALID_SUBTASK_ORDER' });
+      assert.throws(() => s1.reorderSubtasks(c1.uid, { reset: true }), { code: 'INVALID_SUBTASK_ORDER' });
+      // Snapshot round-trip preserves sortOrder
+      const snap = s1.exportSnapshot({ includeDeleted: false });
+      s2 = new SqliteProvider(dirRestore, { lang: 'en' }).open();
+      s2.importSnapshot(snap, 'replace');
+      assert.deepStrictEqual(
+        s2.listTasks({ parentCode: parent.code }).map((t) => [t.code, t.sortOrder]),
+        [
+          [c3.code, 0],
+          [c1.code, 1],
+          [c2.code, 2],
+          [c4.code, 3],
+        ]
+      );
+      // MarkdownProvider supports import + reorder + reset
+      md = new MarkdownProvider(dirMd, { lang: 'en' }).open();
+      md.importSnapshot(snap, 'replace');
+      assert.deepStrictEqual(
+        md.listTasks({ parentCode: parent.code }).map((t) => t.code),
+        [c3.code, c1.code, c2.code, c4.code]
+      );
+      const mdMoved = md.reorderSubtasks(parent.code, { moveId: c4.code, index: 2 });
+      assert.deepStrictEqual(mdMoved.subtasks.map((t) => t.code), [c3.code, c4.code, c1.code, c2.code]);
+      const mdReset = md.reorderSubtasks(parent.code, { reset: true });
+      assert.strictEqual(mdReset.reset, true);
+      assert.ok(mdReset.subtasks.every((t) => t.sortOrder === null));
+      // Detach clears sortOrder
+      const detached = s1.upsertTask({ uid: c3.uid, parentUid: null });
+      assert.strictEqual(detached.sortOrder, null);
+      // Reset clears sortOrder
+      const rReset = s1.reorderSubtasks(parent.uid, { reset: true });
+      assert.strictEqual(rReset.reset, true);
+      assert.ok(rReset.subtasks.every((t) => t.sortOrder === null));
+      console.log('[PASS] 13. Subtask manual sortOrder & reorderSubtasks verified (SQLite, Markdown, snapshot).');
+    } finally {
+      if (s1) s1.close();
+      if (s2) s2.close();
+      if (md) md.close();
+      fs.rmSync(dirSql, { recursive: true, force: true });
+      fs.rmSync(dirRestore, { recursive: true, force: true });
+      fs.rmSync(dirMd, { recursive: true, force: true });
+    }
     console.log('=== All SQLite storage unit & integration tests passed (0 errors) ===\n');
   })
   .catch((err) => {

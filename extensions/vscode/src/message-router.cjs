@@ -30,7 +30,7 @@ const READ_ACTIONS = new Set([
   'task_commit_preview',
 ]);
 const WRITE_ACTIONS = new Set([
-  'task_upsert', 'task_delete', 'task_complete', 'task_archive', 'compact', 'task_commit',
+  'task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_reorder', 'compact', 'task_commit',
   'cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_profile',
 ]);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;

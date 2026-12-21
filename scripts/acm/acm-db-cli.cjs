@@ -54,6 +54,8 @@ const {
   toDisplayStatus,
   toTaskDisplayStatus,
   isTaskPushPending,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
 } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
@@ -155,6 +157,11 @@ const VALUE_FLAGS = new Set([
   'last',
   'top',
   'weights',
+  'order',
+  'move',
+  'before',
+  'after',
+  'index',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -180,6 +187,7 @@ const BOOLEAN_FLAGS = new Set([
   'global',
   'include-global',
   'all-projects',
+  'reset',
   'force',
   'f',
   'yes',
@@ -462,6 +470,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
     'update',
     'complete',
     'pushed',
+    'reorder',
     'delete',
     'rm',
     'remove',
@@ -545,6 +554,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
           console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
           const subs = childrenByParent.get(task.uid) || [];
+          if (hasCustomSubtaskOrder(subs)) {
+            subs.sort((a, b) => compareSubtasksByOrder(a, b, false));
+          }
           for (const subTask of subs) {
             const subStatus = toTaskDisplayStatus(subTask, lang);
             console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
@@ -764,6 +776,70 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           title: pushed.title,
           sha: pushed.commitSha ? String(pushed.commitSha).slice(0, 7) : '-',
         })
+      );
+      return 0;
+    }
+
+    if (sub === 'reorder') {
+      const parentId = positionals[1] || flags.parent || flags.id;
+      if (!parentId) {
+        emitError(flags, tr('dbCli.missingArg', { arg: '<parentIdOrCode>' }));
+        return 1;
+      }
+      if (typeof store.reorderSubtasks !== 'function') {
+        emitError(flags, tr('storage.subtaskReorderUnsupported'));
+        return 1;
+      }
+      const stdinData = flags.stdin ? readJsonFromStdin(tr) : {};
+      const orderFromFlag =
+        flags.order !== undefined
+          ? String(flags.order)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : null;
+      const orderFromPos = positionals.slice(2).map((s) => String(s).trim()).filter(Boolean);
+      const spec = {};
+      if (flags.reset || stdinData.reset === true) {
+        spec.reset = true;
+      }
+      if (orderFromFlag && orderFromFlag.length > 0) {
+        spec.orderedIds = orderFromFlag;
+      } else if (orderFromPos.length > 0) {
+        spec.orderedIds = orderFromPos;
+      } else if (Array.isArray(stdinData.orderedIds)) {
+        spec.orderedIds = stdinData.orderedIds;
+      }
+      const moveId = flags.move !== undefined ? String(flags.move).trim() : stdinData.moveId;
+      if (moveId) {
+        spec.moveId = moveId;
+      }
+      if (flags.before !== undefined) spec.beforeId = String(flags.before).trim();
+      else if (stdinData.beforeId !== undefined) spec.beforeId = stdinData.beforeId;
+      if (flags.after !== undefined) spec.afterId = String(flags.after).trim();
+      else if (stdinData.afterId !== undefined) spec.afterId = stdinData.afterId;
+      if (flags.index !== undefined) spec.index = Number(flags.index);
+      else if (stdinData.index !== undefined) spec.index = Number(stdinData.index);
+
+      const reordered = store.reorderSubtasks(parentId, spec, { lang });
+      const header = reordered.reset
+        ? tr('dbCli.taskReorderReset', { parent: reordered.parent.code, count: reordered.subtasks.length })
+        : tr('dbCli.taskReordered', { parent: reordered.parent.code, count: reordered.subtasks.length });
+      const lines = [
+        header,
+        ...reordered.subtasks.map(
+          (s, idx) => `  #${idx + 1} [${toTaskDisplayStatus(s, lang)}] ${s.code}: ${s.title}`
+        ),
+      ];
+      emitOutput(
+        flags,
+        {
+          ok: true,
+          parent: reordered.parent,
+          subtasks: reordered.subtasks,
+          reset: Boolean(reordered.reset),
+        },
+        lines
       );
       return 0;
     }

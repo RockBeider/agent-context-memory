@@ -53,6 +53,7 @@ const {
   deleteViewerTask,
   completeViewerTask,
   archiveViewerTask,
+  reorderViewerSubtasks,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,
@@ -299,6 +300,49 @@ const TOOLS = [
         rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_reorder',
+    description:
+      'Reorder subtasks under a parent task using 0-based logical step order (ASC: #1 -> #N). Pass orderedIds (full or partial array; omitted siblings stay after in current order), moveId with exactly one of beforeId/afterId/index (1-based), or reset: true to restore default creation order. Note: the viewer displays subtasks in descending order (#N -> #1) while CLI/MCP use ascending logical step order (#1 -> #N).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parentIdOrCode: {
+          type: 'string',
+          description: 'Parent task UID, code (e.g. TSK-K7M29A), or unambiguous prefix.',
+        },
+        orderedIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Subtask UIDs/codes in ascending logical step order (#1 first).',
+        },
+        moveId: {
+          type: 'string',
+          description: 'Single subtask UID/code to move relative to a sibling or 1-based index.',
+        },
+        beforeId: {
+          type: 'string',
+          description: 'Target sibling UID/code to place moveId immediately before (in logical ASC order).',
+        },
+        afterId: {
+          type: 'string',
+          description: 'Target sibling UID/code to place moveId immediately after (in logical ASC order).',
+        },
+        index: {
+          type: 'integer',
+          minimum: 1,
+          description: '1-based target logical step position for moveId.',
+        },
+        reset: {
+          type: 'boolean',
+          description: 'Set true to clear manual sortOrder and restore default ordering.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['parentIdOrCode'],
       additionalProperties: false,
     },
   },
@@ -615,6 +659,7 @@ const TOOLS = [
             'task_delete',
             'task_complete',
             'task_archive',
+            'task_reorder',
             'task_commit_preview',
             'task_commit',
             'compact',
@@ -1547,6 +1592,9 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'task_archive':
         data = archiveViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
+      case 'task_reorder':
+        data = reorderViewerSubtasks(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
       case 'task_commit_preview':
         if (payload.readOnly === true) {
           throw new Error(effectiveTr('viewer.readOnlyBlocked'));
@@ -1653,6 +1701,7 @@ function executeToolCall(name, rawArgs, ctx) {
   const skipProjForCall =
     name !== 'acm_task_upsert' &&
     name !== 'acm_task_complete' &&
+    name !== 'acm_task_reorder' &&
     name !== 'acm_task_delete' &&
     name !== 'acm_compact';
   const store = createMemoryStore(effectiveRootDir, {
@@ -1896,6 +1945,24 @@ function executeToolCall(name, rawArgs, ctx) {
           completed: true,
           completionType: task.completionType || null,
           task,
+        };
+      }
+
+      case 'acm_task_reorder': {
+        const parentIdOrCode = typeof args.parentIdOrCode === 'string' ? args.parentIdOrCode.trim() : '';
+        if (!parentIdOrCode) {
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'parentIdOrCode' }));
+        }
+        if (typeof store.reorderSubtasks !== 'function') {
+          throw new Error(effectiveTr('storage.subtaskReorderUnsupported'));
+        }
+        const spec = pickDefined(args, ['orderedIds', 'moveId', 'beforeId', 'afterId', 'index', 'reset']);
+        const res = store.reorderSubtasks(parentIdOrCode, spec, { lang: effectiveLang });
+        return {
+          ok: true,
+          parent: res.parent,
+          subtasks: res.subtasks,
+          reset: Boolean(res.reset),
         };
       }
 
