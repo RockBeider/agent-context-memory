@@ -1057,4 +1057,239 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
   }
 }
 
-console.log('=== All SQLite storage unit & integration tests passed (0 errors) ===\n');
+// ---------------------------------------------------------------------------
+// 12. MarkdownProvider reload order preservation (tasks, subtasks, CLI/MCP, snapshot, reopen, Registered)
+// ---------------------------------------------------------------------------
+async function runMarkdownOrderTests() {
+  const { spawnSync } = require('child_process');
+  const { MarkdownProvider } = require('../scripts/acm/storage/markdown-provider.cjs');
+  const mcp = require('../scripts/acm/mcp-server.cjs');
+  const cliPath = path.join(ROOT_DIR, 'scripts', 'acm', 'acm-db-cli.cjs');
+
+  const runCli = (cwd, args) => {
+    const res = spawnSync(process.execPath, [cliPath, ...args], {
+      cwd,
+      encoding: 'utf-8',
+      env: { ...process.env, ACM_ROOT_DIR: cwd },
+    });
+    assert.strictEqual(res.status, 0, `CLI failed (${args.join(' ')}): ${res.stdout}\n${res.stderr}`);
+    return res.stdout;
+  };
+
+  const mdDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-md-order-'));
+  const snapReplaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-md-order-replace-'));
+  const snapMergeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-md-order-merge-'));
+  let mdStore = null;
+  let replaceStore = null;
+  let mergeStore = null;
+  try {
+    saveConfig(mdDir, { language: 'en', storage: { provider: 'markdown' } });
+    const { taskFile } = resolveTaskFiles(mdDir);
+
+    // 12-1. 역순 코드 생성 -> 재로드 -> 중간 태스크 상태 수정 -> 신규 태스크 추가 -> 재로드
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    mdStore.upsertTask({ code: 'TSK-ZZZZ01', title: 'First reversed', status: 'todo' });
+    mdStore.upsertTask({ code: 'TSK-MMMM02', title: 'Second reversed', status: 'in_progress' });
+    mdStore.upsertTask({ code: 'TSK-AAAA03', title: 'Third reversed', status: 'todo' });
+    mdStore.close();
+
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    assert.deepStrictEqual(
+      parseTaskMdFile(taskFile).map((t) => t.code),
+      ['TSK-ZZZZ01', 'TSK-MMMM02', 'TSK-AAAA03'],
+      'task.md must keep creation order after reload with reversed codes'
+    );
+    assert.deepStrictEqual(
+      mdStore.listTasks().map((t) => t.code),
+      ['TSK-ZZZZ01', 'TSK-MMMM02', 'TSK-AAAA03'],
+      'listTasks must keep task.md order after reload'
+    );
+
+    mdStore.upsertTask({
+      code: 'TSK-MMMM02',
+      status: 'ready',
+      purpose: 'Middle task ready transition',
+      results: ['Updated middle task'],
+      targets: ['scripts/acm/storage/markdown-provider.cjs'],
+    });
+    mdStore.upsertTask({ code: 'TSK-BBBB04', title: 'Fourth appended', status: 'todo' });
+    mdStore.close();
+
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    const expectedMain = ['TSK-ZZZZ01', 'TSK-MMMM02', 'TSK-AAAA03', 'TSK-BBBB04'];
+    assert.deepStrictEqual(parseTaskMdFile(taskFile).map((t) => t.code), expectedMain);
+    assert.deepStrictEqual(mdStore.listTasks().map((t) => t.code), expectedMain);
+
+    // 12-2. 부모 아래 역순 코드 하위 태스크 생성 -> 재로드 -> 다른 태스크 수정 -> 재로드 -> CLI/MCP 검증
+    mdStore.upsertTask({
+      code: 'TSK-YYYY11',
+      title: 'Subtask first',
+      status: 'todo',
+      parentCode: 'TSK-ZZZZ01',
+    });
+    mdStore.upsertTask({
+      code: 'TSK-AAAA12',
+      title: 'Subtask second',
+      status: 'in_progress',
+      parentCode: 'TSK-ZZZZ01',
+    });
+    mdStore.close();
+
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    mdStore.upsertTask({ code: 'TSK-BBBB04', title: 'Fourth updated', status: 'in_progress' });
+    mdStore.close();
+
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    const expectedAllActive = [
+      'TSK-ZZZZ01',
+      'TSK-YYYY11',
+      'TSK-AAAA12',
+      'TSK-MMMM02',
+      'TSK-AAAA03',
+      'TSK-BBBB04',
+    ];
+    const expectedSubs = ['TSK-YYYY11', 'TSK-AAAA12'];
+    assert.deepStrictEqual(parseTaskMdFile(taskFile).map((t) => t.code), expectedAllActive);
+    assert.deepStrictEqual(
+      mdStore.listTasks({ parentCode: 'TSK-ZZZZ01' }).map((t) => t.code),
+      expectedSubs
+    );
+
+    const listJson = JSON.parse(runCli(mdDir, ['task', 'list', '--json']));
+    assert.deepStrictEqual(listJson.tasks.map((t) => t.code), expectedAllActive);
+    const listText = runCli(mdDir, ['task', 'list']);
+    const listTextCodes = Array.from(listText.matchAll(/\b(TSK-[A-Z0-9]+):/g)).map((m) => m[1]);
+    assert.deepStrictEqual(listTextCodes, expectedAllActive, `CLI list text order mismatch:\n${listText}`);
+
+    const showJson = JSON.parse(runCli(mdDir, ['task', 'show', 'TSK-ZZZZ01', '--json']));
+    assert.deepStrictEqual(showJson.subtasks.map((t) => t.code), expectedSubs);
+    const showText = runCli(mdDir, ['task', 'show', 'TSK-ZZZZ01']);
+    const subIdx1 = showText.indexOf('TSK-YYYY11');
+    const subIdx2 = showText.indexOf('TSK-AAAA12');
+    assert.ok(subIdx1 !== -1 && subIdx2 !== -1 && subIdx1 < subIdx2, `CLI show subtask order mismatch:\n${showText}`);
+
+    const mcpResp = await mcp.handleJsonRpcMessage(
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'acm_task_list', arguments: { rootDir: mdDir } },
+      },
+      mcp.createToolContext({ rootDir: mdDir })
+    );
+    const mcpBody = JSON.parse(mcpResp.result.content[0].text);
+    assert.deepStrictEqual(mcpBody.tasks.map((t) => t.code), expectedAllActive);
+
+    // 12-3. exportSnapshot -> importSnapshot('replace' / 'merge') 왕복 순서 유지
+    const snap = mdStore.exportSnapshot();
+    saveConfig(snapReplaceDir, { language: 'en', storage: { provider: 'markdown' } });
+    replaceStore = new MarkdownProvider(snapReplaceDir, { lang: 'en' }).open();
+    replaceStore.importSnapshot(snap, 'replace');
+    assert.deepStrictEqual(
+      parseTaskMdFile(resolveTaskFiles(snapReplaceDir).taskFile).map((t) => t.code),
+      expectedAllActive,
+      'importSnapshot(replace) must preserve active task order'
+    );
+    assert.deepStrictEqual(replaceStore.listTasks().map((t) => t.code), expectedAllActive);
+
+    saveConfig(snapMergeDir, { language: 'en', storage: { provider: 'markdown' } });
+    mergeStore = new MarkdownProvider(snapMergeDir, { lang: 'en' }).open();
+    mergeStore.upsertTask({ code: 'TSK-WWWW99', title: 'Local existing', status: 'todo' });
+    mergeStore.close();
+    mergeStore = new MarkdownProvider(snapMergeDir, { lang: 'en' }).open();
+    const localCreatedAt = mergeStore.getTask('TSK-WWWW99').createdAt;
+    const sameTsSnap = {
+      ...snap,
+      tasks: snap.tasks.map((task) =>
+        task.status !== 'done' ? { ...task, createdAt: localCreatedAt } : task
+      ),
+    };
+    mergeStore.importSnapshot(sameTsSnap, 'merge');
+    const expectedMerged = ['TSK-WWWW99', ...expectedAllActive];
+    assert.deepStrictEqual(
+      parseTaskMdFile(resolveTaskFiles(snapMergeDir).taskFile).map((t) => t.code),
+      expectedMerged,
+      'importSnapshot(merge) must preserve local and snapshot active order when timestamps match'
+    );
+    assert.deepStrictEqual(mergeStore.listTasks().map((t) => t.code), expectedMerged);
+
+    // 서로 다른 시각이면 생성 시각 오름차순으로 정렬한다(동일 코드 재정렬 없음).
+    const earlierIso = new Date(Date.parse(localCreatedAt) - 60000).toISOString();
+    const earlierDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-md-order-earlier-'));
+    try {
+      saveConfig(earlierDir, { language: 'en', storage: { provider: 'markdown' } });
+      const earlierStore = new MarkdownProvider(earlierDir, { lang: 'en' }).open();
+      earlierStore.upsertTask({ code: 'TSK-WWWW99', title: 'Local newer', status: 'todo' });
+      earlierStore.close();
+      const earlierStore2 = new MarkdownProvider(earlierDir, { lang: 'en' }).open();
+      earlierStore2.importSnapshot(
+        {
+          ...snap,
+          tasks: snap.tasks.map((task) =>
+            task.status !== 'done' ? { ...task, createdAt: earlierIso } : task
+          ),
+        },
+        'merge'
+      );
+      assert.deepStrictEqual(
+        earlierStore2.listTasks().map((t) => t.code),
+        [...expectedAllActive, 'TSK-WWWW99'],
+        'importSnapshot(merge) must order older active tasks before newer ones'
+      );
+      earlierStore2.close();
+    } finally {
+      fs.rmSync(earlierDir, { recursive: true, force: true });
+    }
+
+    // 12-4. done -> in_progress 재오픈 태스크는 기존 활성 태스크 끝에 배치된다
+    mdStore.upsertTask({ code: 'TSK-DDDD05', title: 'Reopen target', status: 'todo' });
+    mdStore.completeTask('TSK-DDDD05', 'deadbeef');
+    mdStore.upsertTask({ code: 'TSK-DDDD05', status: 'in_progress' });
+    mdStore.close();
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    assert.deepStrictEqual(
+      mdStore.listTasks().map((t) => t.code),
+      [...expectedAllActive, 'TSK-DDDD05'],
+      'reopened task must be placed at the end of active tasks'
+    );
+
+    // 12-5. task.md에 Registered 날짜가 섞여 있어도 기록 순서를 유지한다
+    const mixedDateContent = [
+      '# Agent Context Memory Task Master (Single Source of Truth)',
+      '',
+      '## 1. Active Tasks',
+      '- [ ] **TSK-ZZZZ91. Newer registered first**',
+      '  - **Registered**: 2026-12-21',
+      '- [ ] **TSK-AAAA92. Older registered second**',
+      '  - **Registered**: 2026-11-01',
+      '- [ ] **TSK-MMMM93. No registered date third**',
+      '',
+    ].join('\n');
+    fs.writeFileSync(taskFile, mixedDateContent, 'utf-8');
+    mdStore.close();
+    mdStore = new MarkdownProvider(mdDir, { lang: 'en' }).open();
+    assert.deepStrictEqual(
+      mdStore.listTasks().map((t) => t.code),
+      ['TSK-ZZZZ91', 'TSK-AAAA92', 'TSK-MMMM93'],
+      'mixed Registered dates must still preserve task.md record order'
+    );
+
+    console.log('[PASS] 12. MarkdownProvider reload order preservation verified (tasks, subtasks, CLI/MCP, snapshot, reopen, Registered).');
+  } finally {
+    if (mdStore) mdStore.close();
+    if (replaceStore) replaceStore.close();
+    if (mergeStore) mergeStore.close();
+    fs.rmSync(mdDir, { recursive: true, force: true });
+    fs.rmSync(snapReplaceDir, { recursive: true, force: true });
+    fs.rmSync(snapMergeDir, { recursive: true, force: true });
+  }
+}
+
+runMarkdownOrderTests()
+  .then(() => {
+    console.log('=== All SQLite storage unit & integration tests passed (0 errors) ===\n');
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });

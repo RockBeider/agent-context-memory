@@ -209,13 +209,21 @@ class MarkdownProvider {
       deletedAt: null,
     }));
 
-    const byCode = new Map();
-    for (const item of [...done, ...active]) {
-      byCode.set(item.code, item);
+    const activeByCode = new Map();
+    for (const item of active) {
+      activeByCode.set(item.code.toUpperCase(), item);
     }
-    return Array.from(byCode.values()).sort((a, b) =>
+    const doneByCode = new Map();
+    for (const item of done) {
+      const key = item.code.toUpperCase();
+      if (!activeByCode.has(key)) {
+        doneByCode.set(key, item);
+      }
+    }
+    const orderedDone = Array.from(doneByCode.values()).sort((a, b) =>
       compareRecordsByTimeAndCode(a, b, 'TSK', false)
     );
+    return [...orderedDone, ...activeByCode.values()];
   }
 
   listTasks({ status, includeDone = false, parentUid, parentCode, groupName } = {}) {
@@ -400,8 +408,17 @@ class MarkdownProvider {
       deletedAt: null,
     };
 
-    if (existingIdx !== -1) all[existingIdx] = updated;
-    else all.push(updated);
+    if (existingIdx !== -1) {
+      if (existing && existing.status === 'done' && status !== 'done') {
+        // 완료 상태에서 활성으로 재오픈하면 완료 구간에 남지 않도록 활성 목록 끝에 둔다.
+        all.splice(existingIdx, 1);
+        all.push(updated);
+      } else {
+        all[existingIdx] = updated;
+      }
+    } else {
+      all.push(updated);
+    }
 
     const viewStore = {
       providerName: 'markdown',
@@ -1018,9 +1035,18 @@ class MarkdownProvider {
       counts.adrs += 1;
     }
 
-    const finalTasks = Array.from(taskMap.values()).sort((a, b) =>
-      compareRecordsByTimeAndCode(a, b, 'TSK', false)
-    );
+    const allMergedTasks = Array.from(taskMap.values());
+    const finalDoneTasks = allMergedTasks
+      .filter((item) => item.status === 'done')
+      .sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    const finalActiveTasks = allMergedTasks
+      .filter((item) => item.status !== 'done')
+      .sort((a, b) => {
+        const ta = Date.parse((a && a.createdAt) || '') || 0;
+        const tb = Date.parse((b && b.createdAt) || '') || 0;
+        return ta !== tb ? ta - tb : 0;
+      });
+    const finalTasks = [...finalDoneTasks, ...finalActiveTasks];
     const finalPatterns = Array.from(patMap.values()).sort((a, b) =>
       compareRecordsByTimeAndCode(a, b, 'P', false)
     );

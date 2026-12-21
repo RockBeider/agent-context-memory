@@ -65,7 +65,7 @@ function parseParentCodeProp(rawVal) {
   return parsed ? parsed.code : null;
 }
 
-function orderTasksParentAdjacent(taskList) {
+function orderTasksParentAdjacent(taskList, { sortChildren = false } = {}) {
   if (!Array.isArray(taskList) || taskList.length <= 1) return taskList || [];
   const presentCodes = new Set(taskList.map((t) => String(t.code || '').toUpperCase()).filter(Boolean));
   const childrenByParentCode = new Map();
@@ -76,8 +76,10 @@ function orderTasksParentAdjacent(taskList) {
       childrenByParentCode.get(pCode).push(t);
     }
   }
-  for (const children of childrenByParentCode.values()) {
-    children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+  if (sortChildren) {
+    for (const children of childrenByParentCode.values()) {
+      children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
   }
 
   const ordered = [];
@@ -958,7 +960,7 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       }
       compLines.push('', `## ${dateKey}`);
       let lastGroup = '';
-      for (const t of orderTasksParentAdjacent(byDate.get(dateKey))) {
+      for (const t of orderTasksParentAdjacent(byDate.get(dateKey), { sortChildren: true })) {
         if (t.groupName && t.groupName !== lastGroup) {
           compLines.push('', `### [${t.groupName}]`);
           lastGroup = t.groupName;

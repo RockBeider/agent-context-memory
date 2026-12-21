@@ -536,14 +536,6 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             childrenByParent.get(t.parentUid).push(t);
           }
         }
-        for (const list of childrenByParent.values()) {
-          list.sort((a, b) => {
-            const ta = Date.parse(a.createdAt || '') || 0;
-            const tb = Date.parse(b.createdAt || '') || 0;
-            if (ta !== tb) return ta - tb;
-            return String(a.code || '').localeCompare(String(b.code || ''));
-          });
-        }
         for (const task of tasks) {
           if (task.parentUid && presentUids.has(task.parentUid)) continue;
           const displayStatus = toTaskDisplayStatus(task, lang);
@@ -582,14 +574,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
-      const subtasks = store
-        .listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid })
-        .sort((a, b) => {
-          const ta = Date.parse(a.createdAt || '') || 0;
-          const tb = Date.parse(b.createdAt || '') || 0;
-          if (ta !== tb) return ta - tb;
-          return String(a.code || '').localeCompare(String(b.code || ''));
-        });
+      const subtasks = store.listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid });
       const doneSubCount = subtasks.filter((s) => s.status === 'done').length;
       const subtaskSummary =
         subtasks.length > 0 ? { total: subtasks.length, done: doneSubCount } : null;

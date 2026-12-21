@@ -180,13 +180,8 @@ function postJson(srv, route, body) {
  * 실행 중 실패 시나리오: A(a.txt) → B(b.txt 부분 스테이징, old.txt 삭제, b-new.txt 새 파일) → C(c.txt).
  * 무관한 u.txt가 스테이징되어 있고, pre-commit 훅이 b.txt를 거부한다.
  */
-// Markdown 저장소는 task.md에 생성 시각을 남기지 않아, 다시 읽을 때 기존 태스크끼리는 코드 순으로 정렬된다.
-// 무작위 코드면 일괄 커밋 순서가 실행마다 달라지므로 Markdown 시나리오는 오름차순 코드로 A → B → C 순서를 고정한다.
-const MARKDOWN_ORDERED_CODES = ['TSK-AAAA01', 'TSK-BBBB02', 'TSK-CCCC03'];
-
-function setupRuntimeFailure(prefix, provider = 'sqlite') {
+function setupRuntimeFailure(prefix, provider = 'sqlite', codes = []) {
   const dir = makeRepo(prefix, provider);
-  const codes = provider === 'markdown' ? MARKDOWN_ORDERED_CODES : [];
   const A = addReady(dir, 'Task A', ['a.txt'], codes[0]);
   const B = addReady(dir, 'Task B', ['b.txt', 'old.txt', 'b-new.txt'], codes[1]);
   const C = addReady(dir, 'Task C', ['c.txt'], codes[2]);
@@ -400,16 +395,53 @@ async function run() {
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Markdown 저장소에서도 같은 보존·보고가 이뤄진다
+  // 5. Markdown 저장소에서도 역순·무작위 코드와 무관하게 생성 순서로 커밋·보존·보고된다
   // ---------------------------------------------------------------------------
   {
-    const ctx = setupRuntimeFailure('runtime-md', 'markdown');
-    const { dir, B, C } = ctx;
+    const reversedCodes = ['TSK-ZZZZ01', 'TSK-MMMM02', 'TSK-AAAA03'];
+    const ctx = setupRuntimeFailure('runtime-md', 'markdown', reversedCodes);
+    const { dir, A, B, C } = ctx;
     const cli = runGroupStatusDirect(['--all'], dir);
     assert.strictEqual(cli.status, 1, cli.stdout + cli.stderr);
     assert.ok(cli.stderr.includes(`(remaining: ${B.code}, ${C.code})`), cli.stderr);
     assertRuntimeFailureState(ctx, 'markdown CLI --all runtime failure');
-    console.log('[PASS] markdown provider keeps the first commit and restores the failed task staging');
+
+    // 훅 제거 후 재실행하면 남은 B -> C 순으로 커밋되어 최종 이력이 생성 순서(A -> B -> C)와 일치한다.
+    fs.unlinkSync(path.join(dir, '.git', 'hooks', 'pre-commit'));
+    const retry = runGroupStatusDirect(['--all'], dir);
+    assert.strictEqual(retry.status, 0, retry.stdout + retry.stderr);
+    const subjects = runGitFast(dir, ['log', '--reverse', '--format=%s', `${ctx.initHead}..HEAD`])
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assert.strictEqual(subjects.length, 3, `expected 3 commits: ${subjects.join(' | ')}`);
+    assert.ok(subjects[0].includes(`[${A.code}]`), `first commit should be A (${A.code}): ${subjects[0]}`);
+    assert.ok(subjects[1].includes(`[${B.code}]`), `second commit should be B (${B.code}): ${subjects[1]}`);
+    assert.ok(subjects[2].includes(`[${C.code}]`), `third commit should be C (${C.code}): ${subjects[2]}`);
+
+    // 무작위 단축 코드에서도 previewTaskCommit / executeTaskCommit이 생성 순서를 따른다.
+    const randDir = makeRepo('runtime-md-random', 'markdown');
+    const rA = addReady(randDir, 'Random A', ['a.txt']);
+    const rB = addReady(randDir, 'Random B', ['b.txt']);
+    const rC = addReady(randDir, 'Random C', ['c.txt']);
+    writeFile(randDir, 'a.txt', 'a v1\n');
+    writeFile(randDir, 'b.txt', 'b v1\n');
+    writeFile(randDir, 'c.txt', 'c v1\n');
+    const expectedOrder = [rA.code, rB.code, rC.code];
+    const preview = previewTaskCommit(randDir, { mode: 'all', lang: 'en' });
+    assert.strictEqual(preview.canCommit, true);
+    assert.deepStrictEqual(
+      preview.readyGroups.map((g) => g.code),
+      expectedOrder,
+      'markdown previewTaskCommit must preserve creation order for random codes'
+    );
+    const execRes = executeTaskCommit(randDir, { mode: 'all', lang: 'en' });
+    assert.strictEqual(execRes.ok, true);
+    assert.deepStrictEqual(
+      execRes.committed.map((c) => c.code),
+      expectedOrder,
+      'markdown executeTaskCommit must commit in creation order for random codes'
+    );
+    console.log('[PASS] markdown provider preserves creation order for reversed and random codes during batch commit and recovery');
   }
 }
 
