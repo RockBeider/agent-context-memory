@@ -5,10 +5,14 @@ const { detectAgentSignals } = require('./agent-profiles.cjs');
 
 // 규칙 파일 프로필과 세션 제품을 분리한다. AGENTS.md 자체는 제품 근거가 아니다.
 const adapters = new Map([
+  ['vscode-chat', { file: '.github/hooks/acm.json', profile: 'standard' }],
   ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', shell: 'Bash', profile: 'claude' }],
   ['codex', { file: '.codex/hooks.json', post: 'PostToolUse', shell: 'Bash', profile: 'standard' }],
   ['gemini-cli', { file: '.gemini/settings.json', post: 'AfterTool', shell: 'run_shell_command', profile: 'gemini' }],
 ]);
+for (const [name, spec] of adapters) {
+  spec.prompt = name === 'gemini-cli' ? 'BeforeAgent' : 'UserPromptSubmit';
+}
 
 function detectSessionProducts(root, options = {}) {
   const { project, runtime, host } = detectAgentSignals(root, options);
@@ -21,7 +25,7 @@ function detectSessionProducts(root, options = {}) {
       for (const reason of reasons) {
         const value = reason === 'AI_AGENT' ? (options.env || process.env).AI_AGENT : reason;
         const product = /codex|cursor|antigravity|windsurf|copilot/i.exec(value)?.[0];
-        if (product) products.add(product.toLowerCase());
+        if (product) products.add(product.toLowerCase() === 'copilot' ? 'vscode-chat' : product.toLowerCase());
       }
     }
     return products;
@@ -37,7 +41,8 @@ function selectedProducts(root, options) {
   if (options.agent) {
     products.clear();
     for (const name of String(options.agent).toLowerCase().split(',').map(s => s.trim())) {
-      products.add(name === 'claude' ? 'claude-code' : name === 'gemini' ? 'gemini-cli' : name);
+      products.add(name === 'claude' ? 'claude-code' : name === 'gemini' ? 'gemini-cli' :
+        name === 'copilot' ? 'vscode-chat' : name);
     }
   } else if (options.selectionSource === 'prompt') {
     for (const [name, spec] of adapters) {
@@ -57,7 +62,8 @@ function installSessionHooks(root, products) {
     const dir = path.dirname(file);
     try {
       // 사용자가 관리하는 링크, JSONC, 형식이 다른 설정은 덮어쓰지 않는다.
-      if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error();
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink() ||
+          fs.lstatSync(path.join(root, spec.file.split('/')[0]), { throwIfNoEntry: false })?.isSymbolicLink()) throw Error();
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error();
       const config = stat ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
@@ -68,7 +74,7 @@ function installSessionHooks(root, products) {
       const launcher = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx --offline -y agent-context-memory' : 'acm';
       const command = launcher + ' hook ' + name;
       let changed = false;
-      for (const event of [spec.post, 'SessionEnd']) {
+      for (const event of [spec.post, 'SessionEnd', spec.prompt].filter(Boolean)) {
         if (config.hooks[event] === undefined) config.hooks[event] = [];
         const groups = config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
@@ -104,10 +110,18 @@ function installSessionHooks(root, products) {
 
 function normalizeSessionEvent(agent, payload) {
   const spec = adapters.get(agent);
-  const id = payload?.session_id;
+  const copilot = agent === 'vscode-chat';
+  const id = payload?.session_id ?? (copilot && payload?.sessionId);
   if (!spec || typeof id !== 'string' || !/^[\w.-]{1,200}$/.test(id)) return null;
-  const ended = payload.hook_event_name === 'SessionEnd';
-  if (!ended && payload.hook_event_name !== spec.post) return null;
+  const name = payload.hook_event_name;
+  if (name === spec.prompt || (copilot && (name === 'userPromptSubmitted' ||
+      (!name && payload.sessionId && typeof payload.prompt === 'string')))) {
+    const launch = require('./session-launch.cjs').parseLaunch(payload.prompt);
+    if (!launch || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return null;
+    return { agent, sessionId: id, launch };
+  }
+  const ended = name === 'SessionEnd' || (copilot && name === 'sessionEnd');
+  if (!ended && (!spec.post || name !== spec.post)) return null;
   const event = { agent, sessionId: id, ended };
   if (ended) return event;
   const input = payload.tool_input;
@@ -140,22 +154,28 @@ const resumeSpecs = new Map([
 ]);
 
 // 상대 PATH 항목이나 현재 프로젝트의 동명 파일로 실행 가능 여부를 판단하지 않는다.
-function executableAvailable(program, env = process.env) {
+function findExecutable(program, env = process.env) {
   const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
-  return (env.PATH || '').split(path.delimiter).some(entry => {
+  for (const entry of (env.PATH || '').split(path.delimiter)) {
     const dir = entry.replace(/^"|"$/g, '');
-    if (!path.isAbsolute(dir)) return false;
-    return extensions.some(ext => {
+    if (!path.isAbsolute(dir)) continue;
+    for (const ext of extensions) {
       try {
         const file = path.join(dir, program + ext);
         fs.accessSync(file, fs.constants.X_OK);
-        return fs.statSync(file).isFile();
-      } catch { return false; }
-    });
-  });
+        if (fs.statSync(file).isFile()) return file;
+      } catch { /* 다음 후보 확인 */ }
+    }
+  }
+  return null;
+}
+
+function executableAvailable(program, env) {
+  return Boolean(findExecutable(program, env));
 }
 
 function sessionLabel(agent) {
+  if (agent === 'vscode-chat') return 'VS Code Chat';
   return resumeSpecs.get(agent)?.label || agent;
 }
 
@@ -188,5 +208,5 @@ function describeSessions(rows, available = executableAvailable) {
 
 module.exports = {
   detectSessionProducts, selectedProducts, installSessionHooks, normalizeSessionEvent,
-  describeSessions, sessionLabel,
+  describeSessions, sessionLabel, findExecutable, sessionProducts: [...adapters.keys()],
 };

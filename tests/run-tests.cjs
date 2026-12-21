@@ -353,6 +353,7 @@ const SUITES = [
     tier: 'fast',
     matches: [
       'scripts/acm/session-hook.cjs',
+      'scripts/acm/session-launch.cjs',
       'scripts/acm/session-adapters.cjs',
       'scripts/acm/storage/sqlite-provider.cjs',
       'scripts/acm/agent-profiles.cjs',

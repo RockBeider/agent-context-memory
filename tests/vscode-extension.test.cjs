@@ -78,7 +78,7 @@ function seedSqliteWorkspace(dir, title) {
   saveConfig(dir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
   const store = createMemoryStore(dir, { lang: 'en', skipProjection: true });
   try {
-    store.upsertTask({ title, status: 'todo', purpose: 'VS Code extension backend smoke test' });
+    return store.upsertTask({ title, status: 'todo', purpose: 'VS Code extension backend smoke test' });
   } finally {
     if (typeof store.close === 'function') store.close();
   }
@@ -232,7 +232,7 @@ async function testMessageRouter(tmpBase) {
     async callTool(name, args) {
       calls.push({ name, args });
       if (args.action === 'detail' && args.idOrCode === 'linked') {
-        return { structuredContent: { item: { uid: 'linked', sessions: [
+        return { structuredContent: { item: { uid: 'linked', status: 'todo', code: 'TSK-1', sessions: [
           { agent: 'codex', sessionId: 's1', available: true },
         ] } } };
       }
@@ -380,6 +380,22 @@ async function testMessageRouter(tmpBase) {
     reason: 'not_installed',
   });
   assert.deepStrictEqual(agentOpened.map((a) => a.agent), ['vscode-chat', 'claude-code']);
+  const launchCalls = [];
+  backend.launchRequest = args => {
+    launchCalls.push(args);
+    return { token: 'private-token', hash: 'private-hash' };
+  };
+  const launch = { agent: 'codex', text: 'Run TSK-1', taskUid: 'linked', rootDir: ws };
+  assert.equal((await agentRpc({ ...launch, taskUid: 'unknown' })).ok, false);
+  assert.equal((await agentRpc({ ...launch, text: 'Run TSK-2' })).ok, false);
+  assert.ok((await rpc('acm/openAgentSession', { ...launch, rootDir: outside })).error);
+  assert.equal(launchCalls.length, 0);
+  const openedResult = await agentRpc(launch);
+  assert.equal(openedResult.ok, true);
+  assert.doesNotMatch(JSON.stringify(openedResult), /private/);
+  assert.equal(agentOpened.at(-1).text, 'Run TSK-1\nprivate-token');
+  assert.equal((await agentRpc({ ...launch, agent: 'claude-code' })).ok, false);
+  assert.equal(launchCalls.at(-1).revoke, 'private-hash');
   const request = { agent: 'codex', sessionId: 's1', taskUid: 'linked', rootDir: ws };
   const resume = async params => (await rpc('acm/resumeAgentSession', params)).result;
   trusted = false;
@@ -468,6 +484,25 @@ function createFakeVscode({
 }
 
 async function testAgentSession() {
+  {
+    const { api } = createFakeVscode();
+    api.workspace.isTrusted = true;
+    const sent = [];
+    api.window = {
+      createTerminal(options) {
+        assert.ok(!JSON.stringify(options).includes('private'));
+        return { show() {}, sendText: (...args) => sent.push(args) };
+      },
+      showInformationMessage: async (_, fill) => fill,
+    };
+    const launcher = createAgentSessionLauncher(api, { locate: program => path.resolve(program) });
+    assert.deepEqual((await launcher.listAgents()).map(a => a.id).sort(),
+      require('../scripts/acm/session-adapters.cjs').sessionProducts.slice().sort());
+    for (const agent of ['codex', 'gemini-cli']) {
+      assert.ok((await launcher.open(agent, 'private\r\ntext\x1b', ROOT_DIR)).ok);
+      assert.deepEqual(sent.at(-1), ['private text ', false]);
+    }
+  }
   const commands = [];
   const launcher = createAgentSessionLauncher({
     workspace: { isTrusted: true },
@@ -575,7 +610,7 @@ async function testAgentSession() {
     assert.match(out.text, /opened via URI handler/);
 
     out = await runWithLog({ claudeLocation: 'sidebar', failCommand: CLAUDE_SIDEBAR_COMMAND }, 'claude-code');
-    assert.match(out.text, /unavailable \(command_failed: claude-vscode\.sidebar\.open failed\); falling back to URI handler/);
+    assert.match(out.text, /unavailable \(command_failed\); falling back to URI handler/);
 
     out = await runWithLog({}, 'claude-code', (api) => {
       api.env.openExternal = async () => false;
@@ -631,8 +666,25 @@ async function testAgentSession() {
 async function testBackends(tmpBase) {
   const ws = path.join(tmpBase, 'backend-ws');
   fs.mkdirSync(ws, { recursive: true });
-  seedSqliteWorkspace(ws, 'VSIX Backend Probe Task');
+  const task = seedSqliteWorkspace(ws, 'VSIX Backend Probe Task');
   const getWorkspaceFolders = () => [ws];
+  async function checkLaunch(backend) {
+    let delivered;
+    const router = createMessageRouter({
+      getBackend: async () => backend,
+      host: { isTrusted: () => true, getWorkspaceFolders, openAgentSession(agent, text) {
+        delivered = text;
+        return { ok: true };
+      } },
+    });
+    const response = await router.handle({ jsonrpc: '2.0', id: 1, method: 'acm/openAgentSession',
+      params: { rootDir: ws, agent: 'codex', taskUid: task.uid, text: '실행 ' + task.code } });
+    assert.ok(response.result?.ok, JSON.stringify(response));
+    const launch = require('../scripts/acm/session-launch.cjs').parseLaunch(delivered);
+    assert.equal(launch.code, task.code);
+    assert.ok(await backend.launchRequest({ rootDir: ws, revoke: launch.hash }));
+    assert.equal(await backend.launchRequest({ rootDir: ws, revoke: launch.hash }), false);
+  }
 
   const fakeExt = path.join(tmpBase, 'fake-ext');
   fs.mkdirSync(path.join(fakeExt, 'dist', 'acm'), { recursive: true });
@@ -662,6 +714,7 @@ async function testBackends(tmpBase) {
   const inProc = createInProcessBackend({ runtimeDir: RUNTIME_SRC, defaultRoot: ws, getWorkspaceFolders });
   try {
     assert.strictEqual(inProc.kind, 'inProcess');
+    await checkLaunch(inProc);
     assertItems(await inProc.callTool('acm_viewer_data', { action: 'items', tab: 'tasks', rootDir: ws }), 'inProcess');
     const overview = await inProc.callTool('acm_viewer_data', { action: 'overview', rootDir: ws });
     assert.strictEqual(overview.structuredContent.provider, 'sqlite');
@@ -678,6 +731,7 @@ async function testBackends(tmpBase) {
   });
   try {
     assert.strictEqual(worker.kind, 'worker');
+    await checkLaunch(worker);
     assertItems(await worker.callTool('acm_viewer_data', { action: 'items', tab: 'tasks', rootDir: ws }), 'worker');
   } finally {
     worker.dispose();

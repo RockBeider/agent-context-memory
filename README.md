@@ -562,9 +562,13 @@ flowchart TD
 
 Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to review work intervals and copy a resume command. In trusted VS Code workspaces, **Resume in terminal** runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
 
-For SQLite projects, `acm init` adds session hooks for Claude Code, Codex and Gemini CLI detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation.
+For SQLite projects, `acm init` adds session hooks for Claude Code, Codex, Gemini CLI and VS Code Chat (Copilot) detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini,copilot`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation. VS Code Chat uses `.github/hooks/acm.json`.
 
-ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json` and `.gemini/settings.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache.
+New sessions from the VS Code viewer include `[acm-launch:TSK-X:nonce]` in the prompt. For Codex and Gemini CLI on PATH, wait for the dedicated terminal to be ready and choose **Fill prompt**. Review and submit within **10 minutes**. Linking requires an enabled submission hook with a session ID and working directory. Claude Code and Codex use `UserPromptSubmit`, Gemini CLI uses `BeforeAgent`, and VS Code Chat requires a compatible submission event. Unsupported runtimes, manual copies and resumed sessions have no guarantee of a new link.
+
+ACM stores a single-use token hash locally with its workspace, task, product and expiry. It removes consumed entries immediately and clears expired entries on the next issue. Linking leaves task status unchanged. Agent history and URI handlers may retain the token. Keep the prompt private until submission because another session of the same product in the same workspace could use it first.
+
+ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json` and `.github/hooks/acm.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache.
 
 When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. Switching tasks or ending the session closes the work interval. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
 

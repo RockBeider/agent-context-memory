@@ -27,6 +27,9 @@ function createInProcessBackend({ runtimeDir, defaultRoot, getWorkspaceFolders }
 
   return {
     kind: 'inProcess',
+    launchRequest(args) {
+      return require(path.join(runtimeDir, 'session-launch.cjs')).launchRequest(args);
+    },
     async callTool(name, args) {
       seq += 1;
       const resp = await mcp.handleJsonRpcMessage(

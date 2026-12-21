@@ -1693,6 +1693,9 @@ async function runTests() {
       assert.strictEqual((await vsBridge.openAgentSession('claude-code', 'Run TSK-1')).ok, true);
       const agentReq = hostCalls.find((m) => m.method === 'acm/openAgentSession');
       assert.deepStrictEqual(plain(agentReq.params), { agent: 'claude-code', text: 'Run TSK-1' });
+      await vsBridge.openAgentSession('codex', 'Run TSK-1', '/project', 'task-uid');
+      assert.deepStrictEqual(plain(hostCalls.at(-1).params),
+        { agent: 'codex', text: 'Run TSK-1', rootDir: '/project', taskUid: 'task-uid' });
       assert.deepStrictEqual(plain(await vsBridge.openAgentSession('vscode-chat', 'Run TSK-1')), {
         ok: false,
         reason: 'not_installed',

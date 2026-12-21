@@ -8,7 +8,8 @@
  *                   (URI 핸들러는 위치 설정과 무관하게 항상 에디터 탭으로 연다)
  *   - vscode-chat : VS Code 기본 채팅(GitHub Copilot Chat) 명령
  *                   workbench.action.chat.newChat → workbench.action.chat.open({ mode:'agent', query, isPartialQuery:true })
- * 두 경로 모두 자동 전송하지 않고 입력창만 채운다. vscode API는 주입받아 단위 테스트가 가능하다.
+ *   - codex / gemini-cli : 전용 터미널에서 사용자가 입력 준비를 확인한 뒤 채운다.
+ * 전송은 모든 경로에서 사용자가 직접 한다.
  * 선택 경로·위치 설정값·사이드바 명령 실패 사유·URI 폴백 여부는 주입받은 log('ACM Memory' 출력 채널)에 남긴다
  * (프롬프트 본문은 남기지 않고 길이만 기록한다).
  */
@@ -18,8 +19,13 @@ const CLAUDE_SIDEBAR_COMMAND = 'claude-vscode.sidebar.open';
 const CHAT_OPEN_COMMAND = 'workbench.action.chat.open';
 const CHAT_NEW_COMMAND = 'workbench.action.chat.newChat';
 
-const AGENT_SESSION_IDS = Object.freeze(['claude-code', 'vscode-chat']);
-const AGENT_LABELS = Object.freeze({ 'claude-code': 'Claude Code', 'vscode-chat': 'VS Code Chat' });
+const path = require('node:path');
+const runtime = require('./backend/index.cjs').resolveRuntimeDir(path.join(__dirname, '..'));
+const { containsLaunch } = require(path.join(runtime, 'session-launch.cjs'));
+const { findExecutable, sessionProducts, sessionLabel } = require(path.join(runtime, 'session-adapters.cjs'));
+const AGENT_SESSION_IDS = Object.freeze(sessionProducts);
+const AGENT_LABELS = Object.freeze(Object.fromEntries(sessionProducts.map(id => [id, sessionLabel(id)])));
+const programs = new Map([['codex', 'codex'], ['gemini-cli', 'gemini']]);
 
 /**
  * Claude Code URI 구성요소를 만든다. query는 1회 percent-encoding된 형태로 둔다
@@ -50,7 +56,7 @@ function describeError(err) {
  * @param {object} vscodeApi `require('vscode')` 또는 동일 형태의 테스트 더블
  * @param {{ log?: (msg: string) => void }} [options] log: 진단 로그 출력 함수(기본: 기록 안 함)
  */
-function createAgentSessionLauncher(vscodeApi, { log } = {}) {
+function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } = {}) {
   const api = vscodeApi;
   const trace = (msg) => {
     if (typeof log !== 'function') return;
@@ -113,7 +119,7 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
       await api.commands.executeCommand(CLAUDE_SIDEBAR_COMMAND, { prompt: String(text || '') });
       return { ok: true };
     } catch (err) {
-      return { ok: false, reason: `command_failed: ${describeError(err)}` };
+      return { ok: false, reason: 'command_failed' };
     }
   }
 
@@ -123,8 +129,8 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
     try {
       opened = await api.env.openExternal(uri);
     } catch (err) {
-      trace(`claude-code: URI handler failed (${uri.scheme}://${CLAUDE_CODE_EXTENSION_ID}/open): ${describeError(err)}`);
-      throw err;
+      trace('claude-code: URI handler failed');
+      return { ok: false, reason: 'host_failed' };
     }
     if (opened === false) {
       trace(`claude-code: URI handler declined by host (${uri.scheme}://${CLAUDE_CODE_EXTENSION_ID}/open)`);
@@ -159,13 +165,41 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
     if (await hasVsCodeChat()) {
       agents.push({ id: 'vscode-chat', label: AGENT_LABELS['vscode-chat'], available: true });
     }
+    if (api.window?.createTerminal && api.window?.showInformationMessage) {
+      for (const [id, program] of programs) {
+        if (locate(program)) agents.push({ id, label: AGENT_LABELS[id], available: true });
+      }
+    }
     return agents;
   }
 
   /**
    * @returns {Promise<{ ok: true } | { ok: false, reason: string, error?: string }>}
    */
-  async function open(agent, text) {
+  async function open(agent, text, rootDir) {
+    if (programs.has(agent)) {
+      if (!rootDir || !api.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
+      const file = locate(programs.get(agent));
+      if (!file) return { ok: false, reason: 'not_installed' };
+      // 전용 프로세스가 끝나면 셸로 복귀하지 않는다. 프롬프트는 실행 인자에 넣지 않는다.
+      const options = { name: 'ACM · ' + AGENT_LABELS[agent], cwd: rootDir, shellPath: file, shellArgs: [] };
+      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+        if (/["%!\r\n&|<>^]/.test(file)) return { ok: false, reason: 'unsupported_path' };
+        options.shellPath = path.join(process.env.SystemRoot, 'System32', 'cmd.exe');
+        options.shellArgs = ['/d', '/c', '"' + file + '"'];
+      }
+      const terminal = api.window.createTerminal(options);
+      terminal.show();
+      const ko = api.env.language?.startsWith('ko');
+      const fill = ko ? '프롬프트 채우기' : 'Fill prompt';
+      const message = ko ? '터미널에서 에이전트 입력창이 준비되면 프롬프트를 채우세요.' :
+        'Wait for the agent input in the terminal before filling the prompt.';
+      if (await api.window.showInformationMessage(message, fill) !== fill ||
+          !api.workspace.isTrusted || terminal.exitStatus) return { ok: false, reason: 'cancelled' };
+      terminal.show();
+      terminal.sendText(text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' '), false);
+      return { ok: true };
+    }
     const promptLength = String(text || '').length;
     if (agent === 'claude-code') {
       if (!hasClaudeCode()) {
@@ -203,8 +237,8 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
           isPartialQuery: true,
         });
       } catch (err) {
-        trace(`vscode-chat: chat command failed: ${describeError(err)}`);
-        throw err;
+        trace('vscode-chat: chat command failed');
+        return { ok: false, reason: 'host_failed' };
       }
       trace('vscode-chat: opened new chat session');
       return { ok: true };
@@ -234,6 +268,7 @@ function createAgentSessionLauncher(vscodeApi, { log } = {}) {
 }
 
 module.exports = {
+  containsLaunch,
   AGENT_SESSION_IDS,
   AGENT_LABELS,
   CLAUDE_CODE_EXTENSION_ID,

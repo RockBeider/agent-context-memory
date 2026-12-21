@@ -1607,7 +1607,7 @@ export function App({ initialConfig }) {
       const prompt = buildTaskRunPrompt(task, activeLang);
       let res;
       try {
-        res = await hostBridge.openAgentSession(agent.id, prompt);
+        res = await hostBridge.openAgentSession(agent.id, prompt, rootDirRef.current, task.uid);
       } catch (err) {
         res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
       }

@@ -562,9 +562,13 @@ flowchart TD
 
 뷰어의 태스크 카드에는 최근 활동한 에이전트와 시각이 표시됩니다. 상세 화면의 **연결된 세션**에서 작업 구간을 확인하고 재개 명령을 복사할 수 있습니다. 신뢰된 VS Code 작업 공간에서는 CLI가 PATH에 있으면 **터미널에서 재개**를 선택할 수 있습니다. 현재 프로젝트 폴더에서 실행하므로 이전 작업 폴더가 이동했거나 원문이 삭제되었다면 재개에 실패할 수 있습니다.
 
-SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini`로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
+SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI, VS Code Chat(Copilot)에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini,copilot`으로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
 
-설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다.
+설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다.
+
+VS Code 뷰어의 새 세션 버튼은 프롬프트에 `[acm-launch:TSK-X:nonce]`를 추가합니다. Codex와 Gemini CLI는 PATH에서 찾은 전용 터미널을 열며, 입력창이 준비되면 프롬프트 채우기를 선택하세요. 내용을 검토하고 **10분 안에 직접 전송**하세요. Claude Code와 Codex는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`, VS Code Chat은 호환 제출 이벤트를 사용합니다. 제출 hook이 활성화되어 세션 ID와 작업 경로를 제공해야 연결됩니다. 미지원 런타임, 수동 복사, 기존 세션 재개에는 새 연결을 보장하지 않습니다.
+
+ACM은 워크스페이스·태스크·제품에 묶인 일회용 토큰의 해시와 만료 정보만 로컬 DB에 저장합니다. 소비 시 삭제하고 만료분은 다음 발급 때 정리합니다. 연결 자체는 태스크 상태를 변경하지 않습니다. 에이전트의 대화 기록이나 URI 처리 과정에는 토큰이 남을 수 있습니다. 같은 프로젝트와 제품의 다른 세션에서 먼저 사용할 수 있으므로 제출 전 프롬프트를 공유하지 마세요.
 
 에이전트가 `acm task update` 또는 MCP `acm_task_upsert`로 기존 태스크를 `in_progress`로 전환하면 `acm hook <agent>`가 표준 입력에서 이벤트를 읽습니다. 다른 태스크로 전환하거나 세션이 끝나면 작업 구간을 닫습니다. 세션 ID, 작업 경로, 제공된 원문 경로와 시각만 로컬 DB에 기록하며 대화 본문과 도구 출력은 복사하지 않습니다. 태스크 스냅샷에는 세션 정보가 포함되지 않습니다. DB 파일 자체를 백업하면 세션 정보도 포함됩니다.
 

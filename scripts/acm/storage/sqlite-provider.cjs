@@ -6,6 +6,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const launchable = task => task && !task.deletedAt && !task.archivedAt &&
+  ['todo', 'paused', 'in_progress'].includes(task.status);
 const {
   generateUlid,
   generateShortCode,
@@ -370,6 +372,10 @@ class SqliteProvider {
         UNIQUE(agent, session_id)
       );
       -- replace 복원 시 tasks가 일시적으로 비므로 복원 완료 시 연결을 정리한다.
+      CREATE TABLE IF NOT EXISTS session_launches (
+        hash TEXT PRIMARY KEY, root TEXT NOT NULL, task_uid TEXT NOT NULL,
+        agent TEXT NOT NULL, expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS task_sessions (
         id INTEGER PRIMARY KEY,
         task_uid TEXT NOT NULL,
@@ -671,11 +677,41 @@ class SqliteProvider {
     return this._attachParentCodes(hydrated);
   }
 
-  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended }) {
+  issueLaunch(taskUid, agent, hash) {
+    return this._runInTx(() => {
+      const task = this.getTask(taskUid);
+      if (!launchable(task) || task.uid !== taskUid) return null;
+      const now = Date.now();
+      this.db.prepare('DELETE FROM session_launches WHERE expires_at<=?').run(now);
+      this.db.prepare('INSERT INTO session_launches(hash, root, task_uid, agent, expires_at) VALUES(?,?,?,?,?)')
+        .run(hash, fs.realpathSync(this.rootDir), task.uid, agent, now + 600000);
+      return task.code;
+    });
+  }
+
+  revokeLaunch(hash) {
+    this.open();
+    return this.db.prepare('DELETE FROM session_launches WHERE hash=?').run(hash).changes === 1;
+  }
+
+  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended, launch }) {
     return this._runInTx(() => {
       const now = new Date().toISOString();
-      const task = taskId ? this.getTask(taskId) : null;
-      if (taskId && task?.status !== 'in_progress') return false;
+      let task;
+      if (launch) {
+        const row = this.db.prepare('SELECT task_uid FROM session_launches WHERE hash=? AND root=? AND agent=? AND expires_at>?')
+          .get(launch.hash, fs.realpathSync(this.rootDir), agent, Date.now());
+        if (!row || ended) return false;
+        task = this.getTask(row.task_uid);
+        if (!launchable(task) || task.uid !== row.task_uid || task.code !== launch.code) return false;
+        if (this.db.prepare('SELECT 1 FROM sessions s JOIN task_sessions t ON s.id=t.session_key ' +
+          'WHERE s.agent=? AND s.session_id=? AND t.ended_at IS NULL AND t.task_uid<>?')
+          .get(agent, sessionId, task.uid)) return false;
+        source = 'launch';
+      } else {
+        task = taskId ? this.getTask(taskId) : null;
+        if (taskId && task?.status !== 'in_progress') return false;
+      }
       if (task) {
         this.db.prepare(`INSERT INTO sessions(agent, session_id, cwd, transcript_path, started_at, last_seen_at)
           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(agent, session_id) DO UPDATE SET
@@ -697,6 +733,7 @@ class SqliteProvider {
       }
       this.db.prepare('UPDATE task_sessions SET last_seen_at=?, ended_at=? WHERE session_key=? AND ended_at IS NULL')
         .run(now, ended ? now : null, row.id);
+      if (launch && !this.revokeLaunch(launch.hash)) throw new Error('세션 연결을 완료하지 못했습니다.');
       return true;
     });
   }
@@ -965,7 +1002,7 @@ class SqliteProvider {
           deletedAt
         );
 
-      if (status !== 'in_progress' || deletedAt) {
+      if ((status !== 'in_progress' && existing?.status !== status) || deletedAt) {
         this.db.prepare('UPDATE task_sessions SET ended_at=? WHERE task_uid=? AND ended_at IS NULL')
           .run(new Date().toISOString(), uid);
       }
@@ -2094,7 +2131,7 @@ class SqliteProvider {
     return this._runInTx(() => {
       if (strategy === 'replace') {
         if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
-          this.db.exec('DELETE FROM task_sessions; DELETE FROM sessions;');
+          this.db.exec('DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches;');
         }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');

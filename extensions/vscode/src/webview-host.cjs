@@ -133,7 +133,7 @@ function createViewerHost(services) {
         openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url, true)),
         openInEditor: (viewState) => services.openInEditor(viewState),
         listAgentSessions: () => agentSessions.listAgents(),
-        openAgentSession: (agent, text) => agentSessions.open(agent, text),
+        openAgentSession: (agent, text, rootDir) => agentSessions.open(agent, text, rootDir),
         resumeAgentSession: (rootDir, session) => agentSessions.resume(rootDir, session),
       },
     });

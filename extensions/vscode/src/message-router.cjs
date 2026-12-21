@@ -36,7 +36,8 @@ const WRITE_ACTIONS = new Set([
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
 const MAX_EXTERNAL_URL_LENGTH = 2048;
 const MAX_AGENT_PROMPT_LENGTH = 32 * 1024;
-const AGENT_SESSION_IDS = new Set(['claude-code', 'vscode-chat']);
+const { AGENT_SESSION_IDS, containsLaunch } = require('./agent-session.cjs');
+const allowedAgents = new Set(AGENT_SESSION_IDS);
 
 class RpcError extends Error {
   constructor(code, message) {
@@ -72,7 +73,7 @@ function isWriteAction(action, args) {
  * @param {(url: string) => Promise<boolean>} deps.host.openExternal
  * @param {(viewState: object) => Promise<void>} deps.host.openInEditor
  * @param {() => Promise<Array<{ id: string, label: string, available: boolean }>>} [deps.host.listAgentSessions]
- * @param {(agent: string, text: string) => Promise<object>} [deps.host.openAgentSession]
+ * @param {(agent: string, text: string, rootDir?: string) => Promise<object>} [deps.host.openAgentSession]
  * @param {(msg: string) => void} [deps.log]
  */
 function createMessageRouter({ getBackend, host, log = () => {} }) {
@@ -179,7 +180,7 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
       const list = await host.listAgentSessions();
       return Array.isArray(list)
         ? list
-            .filter((a) => isPlainObject(a) && AGENT_SESSION_IDS.has(a.id))
+            .filter((a) => isPlainObject(a) && allowedAgents.has(a.id))
             .map((a) => ({ id: a.id, label: String(a.label || a.id), available: a.available === true }))
         : [];
     } catch (err) {
@@ -189,20 +190,47 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
   }
 
   /**
-   * 태스크 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
+   * 태스크 실행 프롬프트를 선택한 에이전트의 새 세션으로 연다.
    * 대상 에이전트는 허용 목록으로 고정하고, 실제 열기 대상(URI·명령)은 호스트가 결정한다.
    */
   async function handleOpenAgentSession(params) {
     const p = isPlainObject(params) ? params : {};
     const agent = typeof p.agent === 'string' ? p.agent : '';
-    if (!AGENT_SESSION_IDS.has(agent)) return { ok: false, reason: 'unsupported_agent' };
+    if (!allowedAgents.has(agent)) return { ok: false, reason: 'unsupported_agent' };
     const text = typeof p.text === 'string' ? p.text : '';
     if (!text.trim()) return { ok: false, reason: 'empty' };
     if (text.length > MAX_AGENT_PROMPT_LENGTH) return { ok: false, reason: 'too_large' };
     if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
     if (typeof host.openAgentSession !== 'function') return { ok: false, reason: 'unsupported' };
-    const res = await host.openAgentSession(agent, text);
-    return isPlainObject(res) ? res : { ok: true };
+    if (containsLaunch(text)) return { ok: false, reason: 'invalid_prompt' };
+    // 구버전 뷰어에는 발급하지 않는다.
+    if (p.taskUid === undefined && p.rootDir === undefined) return host.openAgentSession(agent, text);
+    const rootDir = requireRoot(p.rootDir);
+    if (typeof p.taskUid !== 'string' || !p.taskUid) return { ok: false, reason: 'invalid_task' };
+    const backend = await getBackend();
+    const result = await backend.callTool(VIEWER_TOOL, {
+      action: 'detail', scope: 'project', kind: 'task', idOrCode: p.taskUid, rootDir,
+    });
+    const task = result?.structuredContent?.item;
+    if (task?.uid !== p.taskUid || !['todo', 'paused', 'in_progress'].includes(task.status) ||
+        text.match(/\bTSK-[A-Z0-9]+\b/)?.[0] !== task.code) return { ok: false, reason: 'invalid_task' };
+    const args = { rootDir, taskUid: task.uid, agent };
+    let ticket;
+    let opened = false;
+    try {
+      if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
+      ticket = await backend.launchRequest(args);
+      if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
+      const res = await host.openAgentSession(agent, ticket ? text + '\n' + ticket.token : text, rootDir);
+      opened = res?.ok === true;
+      return { ok: opened, reason: opened ? undefined : 'launch_failed' };
+    } catch {
+      return { ok: false, reason: 'launch_failed' };
+    } finally {
+      if (ticket && !opened) {
+        try { await backend.launchRequest({ ...args, revoke: ticket.hash }); } catch { /* 만료 시 정리 */ }
+      }
+    }
   }
 
   async function dispatch(method, params) {

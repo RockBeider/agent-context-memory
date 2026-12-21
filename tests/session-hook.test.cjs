@@ -8,6 +8,7 @@ const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs')
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { selectedProducts, detectSessionProducts, installSessionHooks } = require('../scripts/acm/session-adapters.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
+const { launchRequest, parseLaunch } = require('../scripts/acm/session-launch.cjs');
 const { describeSessions } = require('../scripts/acm/session-adapters.cjs');
 const { getViewerItemDetail, listViewerItems, buildViewerSnapshot, searchViewerItems } = require('../scripts/acm/viewer/read-model.cjs');
 
@@ -23,6 +24,7 @@ try {
   const hooks = JSON.parse(fs.readFileSync(path.join(installed, '.codex/hooks.json'))).hooks;
   assert.match(hooks.PostToolUse[0].hooks[0].command, /hook codex$/);
   assert.ok(hooks.SessionEnd);
+  assert.ok(hooks.UserPromptSubmit);
   assert.ok(!fs.existsSync(path.join(installed, '.gemini/settings.json')));
   fs.mkdirSync(root);
   fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true });
@@ -107,6 +109,74 @@ try {
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
   store.importSnapshot({ ...snapshot, workspaceId: 'another' }, 'replace');
   assert.deepEqual(store.listTaskSessions(second.code), []);
+  const task = store.upsertTask({ title: '제출 전 대기' });
+  const other = store.upsertTask({ title: '연결 충돌' });
+  const issue = (agent = 'codex', taskUid = task.uid) => launchRequest({ agent, taskUid, rootDir: root });
+  const submit = (ticket, session_id = 'fresh') => ({
+    session_id, cwd: root, hook_event_name: 'UserPromptSubmit', prompt: '실행\n' + ticket.token,
+  });
+  const ticket = issue();
+  assert.equal(ticket.hash, parseLaunch(ticket.token).hash);
+  assert.equal(parseLaunch(ticket.token + ' ' + ticket.token), null);
+  assert.equal(parseLaunch('형식 [acm-launch:TSK-X:nonce]\n' + ticket.token).hash, ticket.hash);
+  assert.equal(parseLaunch('일반 프롬프트'), null);
+  assert.equal(parseLaunch(ticket.token.slice(0, -2) + ']'), null);
+  assert.equal(report('codex', submit(ticket), installed), false);
+  assert.equal(report('claude-code', submit(ticket), root), false);
+  assert.equal(report('codex', submit({ token: ticket.token.replace(task.code, other.code) }), root), false);
+  assert.equal(JSON.stringify(store.exportSnapshot()).includes(ticket.hash), false);
+  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM session_launches').all()).includes(ticket.token.split(':')[2].slice(0,-1)), false);
+  assert.ok(report('codex', submit(ticket), root));
+  assert.equal(store.getTask(task.uid).status, 'todo');
+  store.upsertTask({ code: task.code, title: '제출 후 대기' });
+  assert.equal(store.listTaskSessions(task.uid)[0].endedAt, null);
+  assert.equal(report('codex', submit(ticket, 'replay'), root), false);
+  assert.equal(report('codex', submit(issue('codex', other.uid)), root), false);
+  assert.ok(report('codex', submit(issue()), root));
+  store.upsertTask({ code: task.code, status: 'in_progress' });
+  assert.ok(report('codex', { ...mcp(task.code), session_id: 'fresh' }, root));
+  assert.equal(store.listTaskSessions(task.uid).length, 1);
+  const expired = issue();
+  store.db.prepare('UPDATE session_launches SET expires_at=0 WHERE hash=?').run(expired.hash);
+  assert.equal(report('codex', submit(expired), root), false);
+  const revoked = issue();
+  assert.ok(launchRequest({ rootDir: root, revoke: revoked.hash }));
+  assert.equal(report('codex', submit(revoked), root), false);
+  assert.ok(report('claude-code', submit(issue('claude-code')), root));
+  assert.ok(report('gemini-cli', { ...submit(issue('gemini-cli')), hook_event_name: 'BeforeAgent' }, root));
+  assert.ok(report('vscode-chat', submit(issue('vscode-chat')), root));
+  assert.ok(report('vscode-chat', { sessionId: 'copilot', cwd: root, prompt: issue('vscode-chat').token }, root));
+  assert.deepEqual(installSessionHooks(root, ['vscode-chat']).changed, ['.github/hooks/acm.json']);
+  assert.deepEqual(installSessionHooks(root, ['vscode-chat']).changed, []);
+  const retry = issue();
+  store.db.exec("CREATE TRIGGER fail_launch BEFORE DELETE ON session_launches BEGIN SELECT RAISE(ABORT,'rollback'); END;");
+  assert.throws(() => report('codex', submit(retry, 'retry'), root), /rollback/);
+  assert.ok(!store.listTaskSessions(task.uid).some(s => s.sessionId === 'retry'));
+  store.db.exec('DROP TRIGGER fail_launch');
+  assert.ok(report('codex', submit(retry, 'retry'), root));
+  // 두 개의 실제 hook 프로세스에 같은 토큰을 동시에 제출한다.
+  const race = spawnSync(process.execPath, ['-e', [
+    "const payload=JSON.parse(require('fs').readFileSync(0,'utf8'));",
+    "for(const session_id of ['race1','race2']){",
+    "const child=require('child_process').spawn(process.execPath,[process.argv[1],'hook','codex']);",
+    "child.stdin.end(JSON.stringify({...payload,session_id}));",
+    "child.on('exit',code=>{if(code)process.exitCode=1});}",
+  ].join(''), path.join(ROOT_DIR, 'bin/agent-context-memory.js')], { cwd: root, input: JSON.stringify(submit(issue())) });
+  assert.equal(race.status, 0);
+  assert.equal(store.listTaskSessions(task.uid).filter(s => s.sessionId.startsWith('race')).length, 1);
+  store.upsertTask({ code: other.code, status: 'paused' });
+  assert.ok(report('codex', submit(issue('codex', other.uid), 'paused'), root));
+  assert.equal(store.getTask(other.uid).status, 'paused');
+  const stale = issue('codex', other.uid);
+  store.upsertTask({ code: other.code, status: 'ready', purpose: '상태 검증', results: ['확인'], targets: ['test'] });
+  assert.equal(report('codex', submit(stale, 'stale'), root), false);
+  assert.equal(issue('codex', other.uid), null);
+  const anotherRoot = path.join(tmp, 'another');
+  fs.mkdirSync(anotherRoot);
+  saveConfig(anotherRoot, { storage: { provider: 'sqlite', dbPath: store.dbPath } });
+  const bound = issue();
+  assert.equal(report('codex', { ...submit(bound), cwd: anotherRoot }, anotherRoot), false);
+  assert.ok(report('codex', submit(bound), root));
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {
   store?.close();

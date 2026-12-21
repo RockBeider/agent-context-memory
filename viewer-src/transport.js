@@ -511,15 +511,15 @@ export function createVsCodeBridge({
       }
     },
     /**
-     * 실행 프롬프트를 IDE 에이전트(claude-code / vscode-chat)의 새 세션으로 연다.
+     * 실행 프롬프트를 선택한 에이전트의 새 세션으로 연다.
      * 프롬프트는 입력창에만 채워지며 전송은 사용자가 한다.
      */
-    async openAgentSession(agent, text) {
+    async openAgentSession(agent, text, rootDir, taskUid) {
       const value = String(text || '');
       if (!value) return { ok: false, reason: 'empty' };
       try {
         return normalizeHostAck(
-          await request('acm/openAgentSession', { agent: String(agent || ''), text: value })
+          await request('acm/openAgentSession', { agent: String(agent || ''), text: value, rootDir, taskUid })
         );
       } catch (err) {
         return errorAck(err);
