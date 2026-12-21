@@ -24,7 +24,7 @@ const checkGitMod = require('./check-git.cjs');
 const { resolveInitialPushState, reconcilePushState } = require('./push-state.cjs');
 const { loadConfig } = require('./storage/config.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
-const { findOpenSubtasks, OPEN_SUBTASKS_ERROR_CODE } = require('./storage/task-hygiene.cjs');
+const { OPEN_SUBTASKS_ERROR_CODE, evaluateCommitEligibility } = require('./storage/task-hygiene.cjs');
 const { assessTaskInStore, formatCandidateLines, serializeHints } = require('./knowledge-advisor.cjs');
 const { resolveTaskFiles, resolveMemoryFiles } = require('./storage/markdown-bridge.cjs');
 const {
@@ -1232,7 +1232,7 @@ function autoCompleteTask(group, sha) {
       store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
       // 원격이 있으면 '커밋 완료(푸시 대기)'로 기록하고, 원격 반영은 조회 시점(viewer·status)에 확인한다.
       const pushState = resolveInitialPushState(ROOT_DIR);
-      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState });
+      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState, completion: { type: 'commit' } });
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
       out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
@@ -1340,12 +1340,18 @@ function autoCompleteTask(group, sha) {
       if (/^\s*-\s*\*\*(?:Status|상태)\*\*:/i.test(lines[i])) {
         continue;
       }
+      // 이전 완료 기록(재오픈 전 값)은 버리고 이번 커밋 완료로 다시 기록한다.
+      if (/^\s*-\s*\*\*(?:Completion(?:\s*(?:Type|Reason))?|완료\s*(?:유형|사유))\*\*:/i.test(lines[i])) {
+        continue;
+      }
       bodyLines.push(lines[i]);
     }
 
     const completedLines = [];
     if (subHeaderLine) completedLines.push(subHeaderLine);
     completedLines.push(`- [x] **${group.tskId}. ${cleanTitle}** (Commit: \`${sha}\`)`);
+    // SQLite 경로(completeTask의 commit 유형)와 같이 acm commit 완료임을 기록한다.
+    completedLines.push(`  - **${isKoreanTaskDoc ? '완료 유형' : 'Completion'}**: commit`);
     completedLines.push(...bodyLines);
     const completedEntry = completedLines.join('\n');
 
@@ -1504,22 +1510,366 @@ function autoCompleteTask(group, sha) {
   }
 }
 
+const UNLINKED_GROUP_ERROR_CODE = 'TASK_UNLINKED_GROUP';
+const COMMIT_PRECHECK_ERROR_CODE = 'COMMIT_PRECHECK_FAILED';
+const COMMIT_CONFLICT_MARKERS_ERROR_CODE = 'COMMIT_CONFLICT_MARKERS';
+const COMMIT_CHECK_FAILED_ERROR_CODE = 'COMMIT_CHECK_FAILED';
+const COMMIT_GIT_FAILED_ERROR_CODE = 'COMMIT_GIT_FAILED';
+const COMMIT_NO_CHANGES_ERROR_CODE = 'COMMIT_NO_CHANGES';
+const COMMIT_BATCH_INCOMPLETE_ERROR_CODE = 'COMMIT_BATCH_INCOMPLETE';
+
+// 커밋에 실패한 작업의 대상 경로가 실패 후 어떤 상태인지:
+// 인덱스를 바꾸기 전에 멈춤 / 커밋 직전 상태로 복구함 / 복구하지 못함
+const INDEX_STATE = Object.freeze({
+  UNCHANGED: 'unchanged',
+  RESTORED: 'restored',
+  RESTORE_FAILED: 'restore_failed',
+});
+
 /**
- * 커밋 직전 저장소에서 미완료 하위 태스크를 다시 조회한다(같은 배치에서 먼저 커밋된 하위 태스크 반영).
- * SQLite 저장소에서만 부모-하위 관계를 추적하므로 그 외에는 빈 배열을 반환한다.
+ * 커밋 대상 파일을 git add 대상과 인덱스 제거 대상(삭제, 이름 변경 전 경로)으로 나눈다.
  */
-function readOpenSubtaskCodes(tskId) {
-  if (!tskId) return [];
-  const cfg = loadConfig(ROOT_DIR);
-  if (!cfg.storage || cfg.storage.provider !== 'sqlite') return [];
-  const store = createMemoryStore(ROOT_DIR, { config: cfg, skipProjection: true });
-  try {
-    const task = store.getTask(tskId);
-    if (!task || task.deletedAt || normalizeTaskStatus(task.status) === 'done') return [];
-    return findOpenSubtasks(store, task).map((child) => child.code);
-  } finally {
-    store.close();
+function splitCommitPaths(targetFiles) {
+  const filesToAdd = [];
+  const filesToRemove = [];
+  for (const f of targetFiles || []) {
+    const fullPath = path.join(GIT_TOPLEVEL, f.file);
+    const isStagedDeletion = f.rawCode ? f.rawCode[0] === 'D' : f.code === 'D';
+    if (isStagedDeletion || !fs.existsSync(fullPath)) {
+      filesToRemove.push(f.file);
+    } else {
+      filesToAdd.push(f.file);
+    }
+    if (f.isRename && f.oldFile && !fs.existsSync(path.join(GIT_TOPLEVEL, f.oldFile))) {
+      filesToRemove.push(f.oldFile);
+    }
   }
+  return { filesToAdd: Array.from(new Set(filesToAdd)), filesToRemove: Array.from(new Set(filesToRemove)) };
+}
+
+function resolveGitDirPath() {
+  const fastDirs =
+    !process.env.GIT_DIR && typeof checkGitMod.resolveGitDirsFast === 'function'
+      ? checkGitMod.resolveGitDirsFast(GIT_TOPLEVEL)
+      : null;
+  if (fastDirs && fastDirs.gitDir) return fastDirs.gitDir;
+  const gitDirRes = spawnSync(getGitBin(), ['rev-parse', '--git-dir'], {
+    cwd: GIT_TOPLEVEL,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return path.resolve(GIT_TOPLEVEL, String(gitDirRes.stdout || '').trim());
+}
+
+// 충돌 마커 검사에서 끄는 공백 규칙 전체. 줄 끝 공백(Markdown 줄바꿈 포함)은 커밋을 막지 않는다.
+const CONFLICT_CHECK_WHITESPACE_OFF =
+  'core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,-cr-at-eol';
+const CONFLICT_MARKER_PROBLEM = 'leftover conflict marker';
+// git diff --check 종료 코드: 0 문제 없음, 2 문제 발견. 그 밖의 값(128·129 등)은 명령 실패다.
+const DIFF_CHECK_PROBLEMS_STATUS = 2;
+
+const defaultConflictCheckRunner = (args, options) => spawnSync(getGitBin(), args, options);
+let conflictCheckRunner = defaultConflictCheckRunner;
+
+/**
+ * 테스트 전용: 충돌 마커 검사 명령 실행기를 바꾼다. null이면 기본 실행기로 되돌린다. 이전 실행기를 돌려준다.
+ * @param {null | ((args: string[], options: object) => { status: number|null, stdout?: string, stderr?: string, error?: Error })} runner
+ */
+function setConflictCheckRunnerForTest(runner) {
+  const previous = conflictCheckRunner;
+  conflictCheckRunner = typeof runner === 'function' ? runner : defaultConflictCheckRunner;
+  return previous;
+}
+
+/**
+ * 스테이징된 내용에서 미해소 충돌 마커를 찾는다. env로 임시 인덱스(GIT_INDEX_FILE)를 지정할 수 있다.
+ * 일반·임시 인덱스 커밋 경로와 일괄 사전 검사가 모두 이 판정을 쓴다.
+ * - 공백 규칙은 끈다(.gitattributes의 whitespace 속성이 다시 켜더라도 공백 문제는 판정에 쓰지 않는다).
+ * - Git 진단 중 "<요청 경로>:<줄>: leftover conflict marker" 줄만 충돌로 센다. "+"로 시작하는 줄은
+ *   공백 문제가 난 파일 내용이므로 같은 문자열이 들어 있어도 무시한다.
+ * - 명령을 실행하지 못했거나 예상 밖 종료 코드·출력이면 판정 불가(status 'error')로 돌려준다.
+ * @returns {{ status: 'clean'|'conflict'|'error', found: boolean, failed: boolean, detail: string }}
+ */
+function checkStagedConflictMarkers(files, env = null) {
+  const result = (status, detail = '') => ({
+    status,
+    found: status === 'conflict',
+    failed: status === 'error',
+    detail,
+  });
+  const requested = Array.from(new Set((files || []).filter(Boolean)));
+  if (requested.length === 0) return result('clean');
+
+  let res;
+  try {
+    res = conflictCheckRunner(
+      [
+        '-c',
+        CONFLICT_CHECK_WHITESPACE_OFF,
+        '--literal-pathspecs',
+        '--no-pager',
+        'diff',
+        '--cached',
+        '--check',
+        '--no-color',
+        '--',
+        ...requested,
+      ],
+      {
+        cwd: GIT_TOPLEVEL,
+        encoding: 'utf-8',
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat', ...(env || {}) },
+      }
+    );
+  } catch (err) {
+    return result('error', err && err.message ? err.message : String(err));
+  }
+  const stdout = String((res && res.stdout) || '');
+  const stderr = String((res && res.stderr) || '');
+  const failureDetail = () =>
+    [stderr.trim(), stdout.trim(), res && res.error ? res.error.message : '', `exit ${res ? res.status : 'none'}`]
+      .filter(Boolean)
+      .join('\n');
+
+  if (!res || res.error || res.status === null || res.status === undefined) return result('error', failureDetail());
+  if (res.status === 0) return result('clean');
+  if (res.status !== DIFF_CHECK_PROBLEMS_STATUS) return result('error', failureDetail());
+
+  // 문제 발견(2): 요청 경로의 진단 줄만 본다.
+  const lines = stdout.split(/\r?\n/).filter((line) => line.length > 0 && !line.startsWith('+'));
+  const diagnosticOf = (line) => {
+    for (const file of requested) {
+      if (!line.startsWith(`${file}:`)) continue;
+      const rest = line.slice(file.length + 1);
+      const match = /^(\d+): (.*)$/.exec(rest);
+      if (match) return { file, problem: match[2] };
+    }
+    return null;
+  };
+  const conflictLines = [];
+  let recognized = 0;
+  for (const line of lines) {
+    const diag = diagnosticOf(line);
+    if (!diag) continue;
+    recognized += 1;
+    if (diag.problem === CONFLICT_MARKER_PROBLEM) conflictLines.push(line);
+  }
+  if (conflictLines.length > 0) return result('conflict', conflictLines.join('\n'));
+  // 문제가 있다는데 요청 경로의 진단을 하나도 읽지 못하면 판정할 수 없다.
+  if (recognized === 0) return result('error', failureDetail());
+  return result('clean');
+}
+
+/**
+ * 커밋 대상 경로의 현재 인덱스 항목(모드·blob·스테이지)을 기록한다. 기록하지 못하면 null.
+ */
+function snapshotIndexEntries(paths) {
+  const list = Array.from(new Set((paths || []).filter(Boolean)));
+  if (list.length === 0) return { paths: [], entries: '' };
+  const res = spawnSync(getGitBin(), ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...list], {
+    cwd: GIT_TOPLEVEL,
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error || res.status !== 0) return null;
+  return { paths: list, entries: String(res.stdout || '') };
+}
+
+/**
+ * snapshotIndexEntries로 기록한 경로만 기록 당시의 인덱스 항목으로 되돌린다(부분 스테이징 포함).
+ * 기록 당시 인덱스에 없던 경로는 인덱스에서 뺀다. 다른 경로의 스테이징은 건드리지 않는다. 성공하면 true.
+ */
+function restoreIndexEntries(snapshot) {
+  if (!snapshot || snapshot.paths.length === 0) return true;
+  const removeRes = spawnSync(getGitBin(), ['update-index', '-z', '--force-remove', '--stdin'], {
+    cwd: GIT_TOPLEVEL,
+    input: `${snapshot.paths.join('\0')}\0`,
+    encoding: 'utf-8',
+    shell: false,
+  });
+  if (removeRes.error || removeRes.status !== 0) return false;
+  if (!snapshot.entries) return true;
+  const infoRes = spawnSync(getGitBin(), ['update-index', '-z', '--index-info'], {
+    cwd: GIT_TOPLEVEL,
+    input: snapshot.entries,
+    encoding: 'utf-8',
+    shell: false,
+  });
+  return !infoRes.error && infoRes.status === 0;
+}
+
+/** 사전 검사에서 볼 작업의 커밋 대상: 자기 파일, 없으면 sharedOnly 공유 파일. */
+function precheckTargetFiles(group) {
+  if (group.files && group.files.length > 0) return group.files;
+  return group.sharedOnly ? group.sharedFiles || [] : [];
+}
+
+/**
+ * 충돌 마커 사전 검사: 실제 인덱스는 건드리지 않고 HEAD에서 만든 임시 인덱스에 각 작업의 추가 대상을 올려
+ * 첫 커밋 전에 전체 후보를 검사한다. 걸린 작업(검사 자체가 실패한 작업 포함)을 blocked 항목으로 돌려준다.
+ */
+function preflightConflictMarkers(groups) {
+  const plans = groups
+    .map((group) => ({ group, files: splitCommitPaths(precheckTargetFiles(group)).filesToAdd }))
+    .filter((plan) => plan.files.length > 0);
+  if (plans.length === 0) return [];
+
+  const tempIndexPath = path.resolve(resolveGitDirPath(), 'temp-acm-precheck-index');
+  const indexEnv = { GIT_INDEX_FILE: tempIndexPath };
+  const gitEnv = { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat', ...indexEnv };
+  const gitFailed = (plan, detail) => ({
+    code: plan.group.tskId,
+    reason: COMMIT_GIT_FAILED_ERROR_CODE,
+    message: tr('groupStatus.precheckGitFailed', { code: plan.group.tskId, detail: String(detail || '').trim() }),
+  });
+  const blocked = [];
+  try {
+    if (fs.existsSync(tempIndexPath)) fs.unlinkSync(tempIndexPath);
+    if (getHeadSha()) {
+      const readTreeRes = spawnSync(getGitBin(), ['read-tree', 'HEAD'], {
+        cwd: GIT_TOPLEVEL,
+        env: gitEnv,
+        encoding: 'utf-8',
+      });
+      if (readTreeRes.status !== 0) {
+        return plans.map((plan) => gitFailed(plan, readTreeRes.stderr || readTreeRes.stdout));
+      }
+    }
+    for (const plan of plans) {
+      const addRes = spawnSync(getGitBin(), ['add', '--', ...plan.files], {
+        cwd: GIT_TOPLEVEL,
+        env: gitEnv,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (addRes.error || addRes.status !== 0) {
+        blocked.push(gitFailed(plan, addRes.stderr || addRes.stdout || (addRes.error && addRes.error.message)));
+        continue;
+      }
+      const check = checkStagedConflictMarkers(plan.files, indexEnv);
+      if (check.failed) {
+        blocked.push({
+          code: plan.group.tskId,
+          reason: COMMIT_CHECK_FAILED_ERROR_CODE,
+          message: tr('groupStatus.precheckConflictCheckFailed', { code: plan.group.tskId, detail: check.detail.trim() }),
+          files: plan.files,
+        });
+        continue;
+      }
+      if (check.found) {
+        const detail = check.detail
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => `      ${line}`)
+          .join('\n');
+        blocked.push({
+          code: plan.group.tskId,
+          reason: COMMIT_CONFLICT_MARKERS_ERROR_CODE,
+          message: tr('groupStatus.precheckConflictMarkers', { code: plan.group.tskId, detail }),
+          files: plan.files,
+        });
+      }
+    }
+  } finally {
+    if (fs.existsSync(tempIndexPath)) {
+      try {
+        fs.unlinkSync(tempIndexPath);
+      } catch (_) {}
+    }
+  }
+  return blocked;
+}
+
+/**
+ * 커밋(인덱스 변경·sharedOnly 자동 완료) 직전에 원본에서 태스크를 다시 읽어 커밋 자격을 판정한다.
+ * SQLite는 저장소를, Markdown은 task.md를 다시 읽는다(분류 이후의 상태 변경과 같은 배치에서 먼저 커밋된 하위 태스크 반영).
+ * 미완료 하위 태스크는 부모-하위 관계를 추적하는 SQLite 저장소에서만 판정한다.
+ *
+ * @param {string[]} codes
+ * @param {{ skipSubtasks?: boolean }} [options]
+ * @returns {Map<string, object>} 대문자 코드 -> evaluateCommitEligibility 결과
+ */
+function readCommitEligibilities(codes, { skipSubtasks = false } = {}) {
+  const results = new Map();
+  const list = Array.from(new Set((codes || []).map((c) => String(c || '').trim()).filter(Boolean)));
+  if (list.length === 0) return results;
+  const cfg = loadConfig(ROOT_DIR);
+  if (cfg.storage && cfg.storage.provider === 'sqlite') {
+    const store = createMemoryStore(ROOT_DIR, { config: cfg, skipProjection: true });
+    try {
+      for (const code of list) {
+        results.set(
+          code.toUpperCase(),
+          evaluateCommitEligibility(store, store.getTask(code), { lang: ACTIVE_LANG, id: code, skipSubtasks })
+        );
+      }
+    } finally {
+      store.close();
+    }
+    return results;
+  }
+  const mdTasks = parseTaskMd();
+  for (const code of list) {
+    const item = mdTasks.find((tItem) => tItem.tskId && tItem.tskId.toUpperCase() === code.toUpperCase());
+    const task = item
+      ? {
+          code: item.tskId,
+          status: item.canonicalStatus,
+          purpose: item.purpose,
+          results: item.details,
+          targets: item.targetPatterns,
+        }
+      : null;
+    results.set(
+      code.toUpperCase(),
+      evaluateCommitEligibility(null, task, { lang: ACTIVE_LANG, id: code, skipSubtasks: true })
+    );
+  }
+  return results;
+}
+
+function readCommitEligibility(tskId) {
+  return readCommitEligibilities([tskId]).get(String(tskId || '').trim().toUpperCase()) || null;
+}
+
+/**
+ * 일괄 커밋 사전 검사: 첫 커밋 전에 전체 후보의 상태와 Ready 3요소를 원본에서 다시 확인한다.
+ * 같은 배치 안의 미완료 하위 태스크는 planReadyBatch가 순서로 처리하므로 여기서는 판정하지 않는다.
+ * 하나라도 실패하면 호출자는 아무것도 커밋하지 않는다.
+ */
+function preflightReadyBatch(groups) {
+  const eligibilities = readCommitEligibilities(
+    groups.map((g) => g.tskId),
+    { skipSubtasks: true }
+  );
+  const blocked = [];
+  for (const g of groups) {
+    const res = eligibilities.get(String(g.tskId || '').toUpperCase());
+    if (res && !res.ok) {
+      blocked.push({
+        code: g.tskId,
+        reason: res.code,
+        message: res.message,
+        ...(res.missing ? { missing: res.missing } : {}),
+      });
+    }
+  }
+  return blocked;
+}
+
+const ELIGIBILITY_PREVIEW_REASONS = Object.freeze({
+  [OPEN_SUBTASKS_ERROR_CODE]: 'open_subtasks',
+  TASK_READY_INCOMPLETE: 'ready_incomplete',
+  TASK_NOT_READY: 'not_ready',
+  TASK_NOT_FOUND: 'not_found',
+});
+
+function formatPrecheckBlocked(blocked) {
+  return blocked.map((b) => `  - ${b.message}`).join('\n');
 }
 
 function formatOpenSubtasksBlocked(code, openSubtasks) {
@@ -1548,23 +1898,156 @@ function formatBlockedBatch(blocked) {
 }
 
 /**
+ * 일괄 커밋 사전 검사 전체: 커밋 자격(상태·Ready 3요소)을 확인하고, 통과한 후보의 충돌 마커를 임시 인덱스에서 검사한다.
+ */
+function preflightBatch(groups) {
+  const blocked = preflightReadyBatch(groups);
+  const blockedCodes = new Set(blocked.map((b) => String(b.code || '').toUpperCase()));
+  const rest = groups.filter((g) => !blockedCodes.has(String(g.tskId || '').toUpperCase()));
+  return [...blocked, ...preflightConflictMarkers(rest)];
+}
+
+function serializeCommittedGroup(g, sha) {
+  return {
+    code: g.tskId,
+    title: g.rawTitle || g.title,
+    sha,
+    header: g.message.header,
+    fileCount: (g.sharedOnly ? g.sharedFiles || [] : g.files || []).length,
+    ...(g.knowledgeHints ? { knowledgeHints: g.knowledgeHints } : {}),
+  };
+}
+
+/**
+ * Ready 일괄 커밋 실행기(CLI --all, 대화형 all, 뷰어·MCP 앱 공통).
+ * 1) 계획: 같은 배치의 하위 태스크를 먼저 두고, 배치 밖에 미완료 하위 태스크가 있으면 멈춘다(stage 'subtasks').
+ * 2) 사전 검사: 첫 커밋 전에 전체 후보의 커밋 자격과 충돌 마커를 확인하고, 하나라도 걸리면 아무것도 커밋하지 않는다
+ *    (stage 'precheck').
+ * 3) 순차 커밋: 실행 중 실패하면(pre-commit 훅 등) executeCommitGroup이 그 작업의 스테이징을 복구하고 여기서 멈춘다.
+ *    앞서 성공한 커밋은 유지하고, 성공 SHA·실패·미처리 작업과 재시도 범위를 돌려준다(stage 'run').
+ * @param {object[]} groups classifyChanges() 결과 전체
+ * @param {{ onStart?: (count: number) => void }} [options] 사전 검사를 통과해 첫 커밋을 시작하기 직전에 호출
+ */
+function runReadyBatch(groups, { onStart } = {}) {
+  const { ordered, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
+  if (ordered.length === 0) return { ok: false, stage: 'empty', committed: [] };
+  if (blocked.length > 0) {
+    return { ok: false, stage: 'subtasks', code: OPEN_SUBTASKS_ERROR_CODE, blocked, committed: [] };
+  }
+  const precheckBlocked = preflightBatch(ordered);
+  if (precheckBlocked.length > 0) {
+    return { ok: false, stage: 'precheck', code: COMMIT_PRECHECK_ERROR_CODE, blocked: precheckBlocked, committed: [] };
+  }
+  if (typeof onStart === 'function') onStart(ordered.length);
+
+  const committed = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const g = ordered[i];
+    const sha = executeCommitGroup(g);
+    if (!sha) {
+      const err = g.lastError || {};
+      const pending = ordered.slice(i + 1).map((p) => ({ code: p.tskId, title: p.rawTitle || p.title }));
+      return {
+        ok: false,
+        stage: 'run',
+        code: COMMIT_BATCH_INCOMPLETE_ERROR_CODE,
+        committed,
+        failed: {
+          code: g.tskId,
+          title: g.rawTitle || g.title,
+          reason: err.code || COMMIT_GIT_FAILED_ERROR_CODE,
+          message: err.message || '',
+          indexState: err.indexState || INDEX_STATE.UNCHANGED,
+          step: i + 1,
+          total: ordered.length,
+        },
+        pending,
+        retry: { mode: 'all', codes: [g.tskId, ...pending.map((p) => p.code)] },
+      };
+    }
+    committed.push(serializeCommittedGroup(g, sha));
+  }
+  return { ok: true, stage: 'done', committed };
+}
+
+const BATCH_INDEX_STATE_KEYS = Object.freeze({
+  [INDEX_STATE.UNCHANGED]: 'groupStatus.batchIndexUnchanged',
+  [INDEX_STATE.RESTORED]: 'groupStatus.batchIndexRestored',
+  [INDEX_STATE.RESTORE_FAILED]: 'groupStatus.batchIndexRestoreFailed',
+});
+
+/**
+ * 실행 중 멈춘 일괄 커밋 결과(stage 'run')를 사람이 읽는 요약으로 만든다.
+ * includeDetail이면 실패 원인 본문(훅 출력 등)을 넣는다. CLI는 실행 중에 이미 출력했으므로 생략한다.
+ */
+function formatBatchIncomplete(result, { includeDetail = true } = {}) {
+  const { failed, committed, pending, retry } = result;
+  const lines = [tr('groupStatus.batchStopped', { code: failed.code, step: failed.step, total: failed.total })];
+  if (committed.length > 0) {
+    lines.push(tr('groupStatus.batchCommittedTitle', { count: committed.length }));
+    for (const c of committed) {
+      lines.push(tr('groupStatus.batchCommittedRow', { code: c.code, sha: c.sha, header: c.header }));
+    }
+  } else {
+    lines.push(tr('groupStatus.batchCommittedNone'));
+  }
+  lines.push(tr('groupStatus.batchFailedRow', { code: failed.code, reason: failed.reason }));
+  if (includeDetail && failed.message) {
+    lines.push(
+      ...String(failed.message)
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => `      ${line}`)
+    );
+  }
+  lines.push(tr(BATCH_INDEX_STATE_KEYS[failed.indexState] || BATCH_INDEX_STATE_KEYS.unchanged, { code: failed.code }));
+  lines.push(
+    pending.length > 0
+      ? tr('groupStatus.batchPendingRow', { count: pending.length, codes: pending.map((p) => p.code).join(', ') })
+      : tr('groupStatus.batchPendingNone')
+  );
+  lines.push(tr('groupStatus.batchRetryHint', { code: failed.code, codes: retry.codes.join(', ') }));
+  return lines.join('\n');
+}
+
+/**
  * 8-2. Commits a single task group safely and auto-archives on success.
- * Blocks (no git commit) when the task still has subtasks that are not done.
+ * Blocks (no index change, no git commit, no auto-complete) unless the group is linked to a task that,
+ * re-read from the canonical store, is `ready` with non-blank Purpose/Results/Targets and no open subtasks.
+ * On failure it returns false and records group.lastError = { code, message, indexState }: a failure after
+ * staging (conflict markers, git add/rm, git commit incl. pre-commit hooks) restores the index entries of the
+ * commit targets to their state before this call, leaving unrelated staging and earlier commits untouched.
  */
 function executeCommitGroup(group, { customMessage } = {}) {
-  if (isTaskGroup(group) && group.tskId) {
-    const openSubtasks = readOpenSubtaskCodes(group.tskId);
-    if (openSubtasks.length > 0) {
-      out.error(tr('groupStatus.openSubtasksCommitBlocked', { message: formatOpenSubtasksBlocked(group.tskId, openSubtasks) }));
-      return false;
-    }
+  // 인덱스를 바꾸기 전에 멈추는 실패: 오류를 남기고 인덱스는 그대로다.
+  const fail = (code, message, extra = {}) => {
+    out.error(message);
+    if (group) group.lastError = { code, message, indexState: INDEX_STATE.UNCHANGED, ...extra };
+    return false;
+  };
+  // Ready Gate: 태스크에 연결된 그룹만, 원본에서 다시 읽은 자격(ready·3요소·하위 태스크)을 통과할 때만
+  // 인덱스를 바꾸거나 sharedOnly 자동 완료를 진행한다.
+  if (!isTaskGroup(group) || !group.tskId) {
+    return fail(UNLINKED_GROUP_ERROR_CODE, tr('groupStatus.unlinkedGroupCommitBlocked', { title: group ? group.title : '' }));
+  }
+  const eligibility = readCommitEligibility(group.tskId);
+  if (!eligibility || !eligibility.ok) {
+    return fail(
+      eligibility ? eligibility.code : 'TASK_NOT_FOUND',
+      tr('groupStatus.commitEligibilityBlocked', { message: eligibility ? eligibility.message : group.tskId }),
+      eligibility
+        ? {
+            ...(eligibility.missing ? { missing: eligibility.missing } : {}),
+            ...(eligibility.openSubtasks ? { openSubtasks: eligibility.openSubtasks } : {}),
+          }
+        : {}
+    );
   }
   let msg = group.message;
   if (customMessage !== undefined && customMessage !== null) {
     const normalized = normalizeCustomCommitMessage(customMessage);
     if (!normalized) {
-      out.error(tr('viewer.commitEmptyMessage'));
-      return false;
+      return fail('COMMIT_MESSAGE_EMPTY', tr('viewer.commitEmptyMessage'));
     }
     msg = normalized;
   }
@@ -1580,8 +2063,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
       const fullSha = getHeadSha();
       const sha = shortSha(fullSha);
       if (!sha) {
-        out.error(tr('groupStatus.sharedMissingSha', { title: group.title }));
-        return false;
+        return fail(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.sharedMissingSha', { title: group.title }));
       }
       out.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
       autoCompleteTask(group, fullSha);
@@ -1594,25 +2076,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
 
   out.log(tr('groupStatus.commitExecLog', { title: group.title, count: targetFiles.length }));
 
-  const filesToAdd = [];
-  const filesToRemove = [];
-
-  for (const f of targetFiles) {
-    const fullPath = path.join(GIT_TOPLEVEL, f.file);
-    const isStagedDeletion = f.rawCode ? f.rawCode[0] === 'D' : f.code === 'D';
-    if (isStagedDeletion || !fs.existsSync(fullPath)) {
-      filesToRemove.push(f.file);
-    } else {
-      filesToAdd.push(f.file);
-    }
-
-    if (f.isRename && f.oldFile && !fs.existsSync(path.join(GIT_TOPLEVEL, f.oldFile))) {
-      filesToRemove.push(f.oldFile);
-    }
-  }
-
-  const uniqueFilesToAdd = Array.from(new Set(filesToAdd));
-  const uniqueFilesToRemove = Array.from(new Set(filesToRemove));
+  const { filesToAdd: uniqueFilesToAdd, filesToRemove: uniqueFilesToRemove } = splitCommitPaths(targetFiles);
   let headFullSha =
     typeof checkGitMod.resolveGitRefFast === 'function'
       ? checkGitMod.resolveGitRefFast(GIT_TOPLEVEL, 'HEAD')
@@ -1638,21 +2102,8 @@ function executeCommitGroup(group, { customMessage } = {}) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
     let tempIndexPath = '';
     try {
-      const fastDirs =
-        !process.env.GIT_DIR && typeof checkGitMod.resolveGitDirsFast === 'function'
-          ? checkGitMod.resolveGitDirsFast(GIT_TOPLEVEL)
-          : null;
-      let gitDirResolved = fastDirs ? fastDirs.gitDir : '';
-      if (!gitDirResolved) {
-        const gitDirRes = spawnSync(getGitBin(), ['rev-parse', '--git-dir'], {
-          cwd: GIT_TOPLEVEL,
-          encoding: 'utf-8',
-          shell: false,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        gitDirResolved = path.resolve(GIT_TOPLEVEL, String(gitDirRes.stdout || '').trim());
-      }
-      tempIndexPath = path.resolve(gitDirResolved, 'temp-acm-commit-index');
+      // 임시 인덱스에서만 작업하므로 실패해도 실제 인덱스는 바뀌지 않는다(실패 시 indexState: unchanged).
+      tempIndexPath = path.resolve(resolveGitDirPath(), 'temp-acm-commit-index');
       if (fs.existsSync(tempIndexPath)) {
         fs.unlinkSync(tempIndexPath);
       }
@@ -1675,8 +2126,10 @@ function executeCommitGroup(group, { customMessage } = {}) {
           encoding: 'utf-8',
         });
         if (readTreeRes.status !== 0) {
-          out.error(tr('groupStatus.errTempIndexInit', { detail: readTreeRes.stderr || readTreeRes.stdout }));
-          return false;
+          return fail(
+            COMMIT_GIT_FAILED_ERROR_CODE,
+            tr('groupStatus.errTempIndexInit', { detail: readTreeRes.stderr || readTreeRes.stdout })
+          );
         }
       }
 
@@ -1688,8 +2141,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
           encoding: 'utf-8',
         });
         if (rmRes.status !== 0) {
-          out.error(tr('groupStatus.errTempIndexRm', { title: group.title }) + spawnDetail(rmRes));
-          return false;
+          return fail(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.errTempIndexRm', { title: group.title }) + spawnDetail(rmRes));
         }
       }
 
@@ -1701,19 +2153,15 @@ function executeCommitGroup(group, { customMessage } = {}) {
           encoding: 'utf-8',
         });
         if (addRes.status !== 0) {
-          out.error(tr('groupStatus.errTempIndexAdd', { title: group.title }) + spawnDetail(addRes));
-          return false;
+          return fail(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.errTempIndexAdd', { title: group.title }) + spawnDetail(addRes));
         }
 
-        const checkRes = spawnSync(getGitBin(), ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
-          cwd: GIT_TOPLEVEL,
-          env: tempEnv,
-          encoding: 'utf-8',
-        });
-        const checkOut = `${checkRes.stdout || ''}${checkRes.stderr || ''}`;
-        if (checkOut.includes('leftover conflict marker')) {
-          out.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
-          return false;
+        const conflict = checkStagedConflictMarkers(uniqueFilesToAdd, { GIT_INDEX_FILE: tempIndexPath });
+        if (conflict.failed) {
+          return fail(COMMIT_CHECK_FAILED_ERROR_CODE, tr('groupStatus.errConflictCheckFailed', { detail: conflict.detail }));
+        }
+        if (conflict.found) {
+          return fail(COMMIT_CONFLICT_MARKERS_ERROR_CODE, tr('groupStatus.errConflictMarkers', { detail: conflict.detail }));
         }
       }
 
@@ -1723,8 +2171,10 @@ function executeCommitGroup(group, { customMessage } = {}) {
         encoding: 'utf-8',
       });
       if (writeTreeRes.status !== 0) {
-        out.error(tr('groupStatus.errWriteTree', { detail: writeTreeRes.stderr || writeTreeRes.stdout }));
-        return false;
+        return fail(
+          COMMIT_GIT_FAILED_ERROR_CODE,
+          tr('groupStatus.errWriteTree', { detail: writeTreeRes.stderr || writeTreeRes.stdout })
+        );
       }
       const treeHash = writeTreeRes.stdout.trim();
 
@@ -1732,8 +2182,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
         const headTreeRes = spawnSync(getGitBin(), ['rev-parse', 'HEAD^{tree}'], { cwd: GIT_TOPLEVEL, encoding: 'utf-8' });
         const headTree = (headTreeRes.stdout || '').trim();
         if (headTreeRes.status === 0 && treeHash === headTree) {
-          out.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
-          return false;
+          return fail(COMMIT_NO_CHANGES_ERROR_CODE, tr('groupStatus.errNoActualChanges', { title: group.title }));
         }
       }
 
@@ -1745,8 +2194,10 @@ function executeCommitGroup(group, { customMessage } = {}) {
         encoding: 'utf-8',
       });
       if (commitTreeRes.status !== 0) {
-        out.error(tr('groupStatus.errCommitTree', { detail: commitTreeRes.stderr || commitTreeRes.stdout }));
-        return false;
+        return fail(
+          COMMIT_GIT_FAILED_ERROR_CODE,
+          tr('groupStatus.errCommitTree', { detail: commitTreeRes.stderr || commitTreeRes.stdout })
+        );
       }
       const newCommitHash = commitTreeRes.stdout.trim();
 
@@ -1755,8 +2206,10 @@ function executeCommitGroup(group, { customMessage } = {}) {
         encoding: 'utf-8',
       });
       if (updateRefRes.status !== 0) {
-        out.error(tr('groupStatus.errUpdateRef', { detail: updateRefRes.stderr || updateRefRes.stdout }));
-        return false;
+        return fail(
+          COMMIT_GIT_FAILED_ERROR_CODE,
+          tr('groupStatus.errUpdateRef', { detail: updateRefRes.stderr || updateRefRes.stdout })
+        );
       }
 
       // Sync real .git/index for committed paths without touching other staged files
@@ -1782,15 +2235,36 @@ function executeCommitGroup(group, { customMessage } = {}) {
       }
     }
   } else {
+    // 실제 인덱스를 바꾸기 전에 대상 경로의 인덱스 항목을 기록하고, 이후 실패하면(충돌 마커, git add·rm,
+    // pre-commit 훅을 포함한 git commit) 그 경로만 기록 당시로 되돌린다. 무관한 스테이징은 건드리지 않는다.
+    const indexSnapshot = snapshotIndexEntries([...uniqueFilesToAdd, ...uniqueFilesToRemove]);
+    if (!indexSnapshot) {
+      return fail(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.errIndexSnapshot', { title: group.title }));
+    }
+    const failStaged = (code, message) => {
+      out.error(message);
+      const restored = restoreIndexEntries(indexSnapshot);
+      out.error(
+        restored
+          ? tr('groupStatus.indexRestored')
+          : tr('groupStatus.indexRestoreFailed', { files: indexSnapshot.paths.join(', ') })
+      );
+      group.lastError = {
+        code,
+        message,
+        indexState: restored ? INDEX_STATE.RESTORED : INDEX_STATE.RESTORE_FAILED,
+      };
+      return false;
+    };
+
     if (uniqueFilesToRemove.length > 0) {
       const rmRes = spawnSync(getGitBin(), ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...uniqueFilesToRemove], {
         cwd: GIT_TOPLEVEL,
         stdio: gitStdio(),
-          encoding: 'utf-8',
+        encoding: 'utf-8',
       });
       if (rmRes.status !== 0) {
-        out.error(tr('groupStatus.errGitRm', { title: group.title }) + spawnDetail(rmRes));
-        return false;
+        return failStaged(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.errGitRm', { title: group.title }) + spawnDetail(rmRes));
       }
     }
 
@@ -1798,22 +2272,18 @@ function executeCommitGroup(group, { customMessage } = {}) {
       const addRes = spawnSync(getGitBin(), ['add', '--', ...uniqueFilesToAdd], {
         cwd: GIT_TOPLEVEL,
         stdio: gitStdio(),
-          encoding: 'utf-8',
+        encoding: 'utf-8',
       });
       if (addRes.status !== 0) {
-        out.error(tr('groupStatus.errGitAdd', { title: group.title }) + spawnDetail(addRes));
-        return false;
+        return failStaged(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.errGitAdd', { title: group.title }) + spawnDetail(addRes));
       }
 
-      const checkRes = spawnSync(getGitBin(), ['--no-pager', 'diff', '--cached', '--check', '--', ...uniqueFilesToAdd], {
-        cwd: GIT_TOPLEVEL,
-        encoding: 'utf-8',
-        env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' },
-      });
-      const checkOut = `${checkRes.stdout || ''}${checkRes.stderr || ''}`;
-      if (checkOut.includes('leftover conflict marker')) {
-        out.error(tr('groupStatus.errConflictMarkers', { detail: checkOut }));
-        return false;
+      const conflict = checkStagedConflictMarkers(uniqueFilesToAdd);
+      if (conflict.failed) {
+        return failStaged(COMMIT_CHECK_FAILED_ERROR_CODE, tr('groupStatus.errConflictCheckFailed', { detail: conflict.detail }));
+      }
+      if (conflict.found) {
+        return failStaged(COMMIT_CONFLICT_MARKERS_ERROR_CODE, tr('groupStatus.errConflictMarkers', { detail: conflict.detail }));
       }
     }
 
@@ -1853,8 +2323,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
 
     const commitPaths = Array.from(new Set([...uniqueFilesToAdd, ...trackedRemovals]));
     if (commitPaths.length === 0) {
-      out.error(tr('groupStatus.errNoActualChanges', { title: group.title }));
-      return false;
+      return failStaged(COMMIT_NO_CHANGES_ERROR_CODE, tr('groupStatus.errNoActualChanges', { title: group.title }));
     }
 
     const commitRes = spawnSync(getGitBin(), ['commit', '-F', '-', '--', ...commitPaths], {
@@ -1864,8 +2333,11 @@ function executeCommitGroup(group, { customMessage } = {}) {
     });
 
     if (commitRes.status !== 0) {
-      out.error(tr('groupStatus.errGitCommit', { detail: commitRes.stderr || commitRes.stdout }));
-      return false;
+      // pre-commit·commit-msg 훅 실패도 여기서 처리한다(훅은 우회하지 않는다).
+      return failStaged(
+        COMMIT_GIT_FAILED_ERROR_CODE,
+        tr('groupStatus.errGitCommit', { detail: commitRes.stderr || commitRes.stdout })
+      );
     }
 
     fullSha = getHeadSha();
@@ -2110,19 +2582,24 @@ function main() {
 
   // 3) --all sequential commit for [Ready] tasks only
   if (isAll) {
-    const readyBatch = planReadyBatch(groups.filter((g) => isTaskGroup(g) && g.canonicalStatus === 'ready'));
-    const commitReadyGroups = readyBatch.ordered;
-    const skippedGroups = groups.filter((g) => !(isTaskGroup(g) && g.canonicalStatus === 'ready'));
+    const skippedGroups = groups.filter((g) => !isReadyTaskGroup(g));
+    const batch = runReadyBatch(groups, {
+      onStart: (count) => {
+        console.log('=======================================================');
+        console.log(tr('groupStatus.allStart', { count }));
+        console.log('=======================================================\n');
+      },
+    });
 
-    if (readyBatch.blocked.length > 0) {
+    if (batch.stage === 'subtasks') {
       console.error('=======================================================');
       console.error(tr('groupStatus.allOpenSubtasksAbort'));
-      console.error(formatBlockedBatch(readyBatch.blocked));
+      console.error(formatBlockedBatch(batch.blocked));
       console.error('=======================================================\n');
       process.exit(1);
     }
 
-    if (commitReadyGroups.length === 0) {
+    if (batch.stage === 'empty') {
       console.error('=======================================================');
       console.error(tr('groupStatus.errNoReadyAll'));
       console.error(tr('groupStatus.errNoReadyAllHint1'));
@@ -2131,26 +2608,27 @@ function main() {
       process.exit(1);
     }
 
-    console.log('=======================================================');
-    console.log(tr('groupStatus.allStart', { count: commitReadyGroups.length }));
-    console.log('=======================================================\n');
+    if (batch.stage === 'precheck') {
+      console.error('=======================================================');
+      console.error(tr('groupStatus.precheckAbort'));
+      console.error(formatPrecheckBlocked(batch.blocked));
+      console.error('=======================================================\n');
+      process.exit(1);
+    }
 
-    const results = [];
-    for (let i = 0; i < commitReadyGroups.length; i++) {
-      const g = commitReadyGroups[i];
-      const sha = executeCommitGroup(g);
-      if (!sha) {
-        console.error(tr('groupStatus.allStepError', { idx: i + 1 }));
-        process.exit(1);
-      }
-      results.push({ idx: i + 1, title: g.title, sha, header: g.message.header });
+    if (batch.stage === 'run') {
+      // 실패 원인 본문은 실행 중에 이미 출력했으므로 요약만 낸다.
+      console.error('=======================================================');
+      console.error(formatBatchIncomplete(batch, { includeDetail: false }));
+      console.error('=======================================================\n');
+      process.exit(1);
     }
 
     console.log('=======================================================');
-    console.log(tr('groupStatus.allDone', { count: results.length }));
+    console.log(tr('groupStatus.allDone', { count: batch.committed.length }));
     console.log('=======================================================');
-    results.forEach((r) => {
-      console.log(tr('groupStatus.allDoneRow', { idx: r.idx, sha: r.sha, header: r.header }));
+    batch.committed.forEach((r, i) => {
+      console.log(tr('groupStatus.allDoneRow', { idx: i + 1, sha: r.sha, header: r.header }));
     });
     if (skippedGroups.length > 0) {
       const skippedFiles = skippedGroups.flatMap((g) => g.files.map((f) => f.file));
@@ -2256,18 +2734,26 @@ function main() {
     }
 
     if (trimmed === 'all') {
-      const readyGroups = groups.filter((g) => isTaskGroup(g) && g.canonicalStatus === 'ready');
-      if (readyGroups.length === 0) {
+      const batch = runReadyBatch(groups, {
+        onStart: (count) => console.log(tr('groupStatus.promptAllStart', { count })),
+      });
+      if (batch.stage === 'empty') {
         console.error(tr('groupStatus.promptNoReady'));
         process.exit(1);
       }
-      console.log(tr('groupStatus.promptAllStart', { count: readyGroups.length }));
-      for (const g of readyGroups) {
-        const sha = executeCommitGroup(g);
-        if (!sha) {
-          console.error(tr('groupStatus.promptAbortedError'));
-          process.exit(1);
-        }
+      if (batch.stage === 'subtasks') {
+        console.error(tr('groupStatus.allOpenSubtasksAbort'));
+        console.error(formatBlockedBatch(batch.blocked));
+        process.exit(1);
+      }
+      if (batch.stage === 'precheck') {
+        console.error(tr('groupStatus.precheckAbort'));
+        console.error(formatPrecheckBlocked(batch.blocked));
+        process.exit(1);
+      }
+      if (batch.stage === 'run') {
+        console.error(formatBatchIncomplete(batch, { includeDetail: false }));
+        process.exit(1);
       }
       process.exit(0);
     }
@@ -2349,7 +2835,9 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
         .filter((g) => !isReadyTaskGroup(g))
         .flatMap((g) => (g.files || []).map((f) => f.file));
       const isBlocked = blocked.length > 0;
-      const canCommit = readyGroups.length > 0 && !isBlocked;
+      const precheckBlocked = !isBlocked && readyGroups.length > 0 ? preflightBatch(readyGroups) : [];
+      const isPrecheckBlocked = precheckBlocked.length > 0;
+      const canCommit = readyGroups.length > 0 && !isBlocked && !isPrecheckBlocked;
       return {
         ok: true,
         mode: 'all',
@@ -2359,13 +2847,21 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
           ? null
           : isBlocked
             ? 'open_subtasks'
-            : totalFiles === 0
-              ? 'clean_working_tree'
-              : 'no_ready_changes',
+            : isPrecheckBlocked
+              ? 'precheck_failed'
+              : totalFiles === 0
+                ? 'clean_working_tree'
+                : 'no_ready_changes',
         totalDirtyFiles: totalFiles,
         readyGroups: readyGroups.map(serializeGroupPreview),
         preservedFiles,
         ...(isBlocked ? { blocked, blockedMessage: formatBlockedBatch(blocked) } : {}),
+        ...(isPrecheckBlocked
+          ? {
+              precheckBlocked,
+              blockedMessage: `${tr('groupStatus.precheckAbort').trim()}\n${formatPrecheckBlocked(precheckBlocked)}`,
+            }
+          : {}),
       };
     }
     const matched = findReadyGroup(groups, idOrCode);
@@ -2373,15 +2869,17 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
       .filter((g) => g !== matched)
       .flatMap((g) => (g.files || []).map((f) => f.file));
     const group = matched ? serializeGroupPreview(matched) : null;
-    const openSubtasks = matched ? matched.openSubtasks || [] : [];
-    const isBlocked = openSubtasks.length > 0;
+    const eligibility = matched ? readCommitEligibility(matched.tskId) : null;
+    const ineligible = Boolean(eligibility && !eligibility.ok);
+    const openSubtasks =
+      ineligible && eligibility.code === OPEN_SUBTASKS_ERROR_CODE ? eligibility.openSubtasks || [] : [];
     return {
       ok: true,
       mode: 'single',
       isNonGit: false,
-      canCommit: Boolean(matched) && !isBlocked,
-      reason: isBlocked
-        ? 'open_subtasks'
+      canCommit: Boolean(matched) && !ineligible,
+      reason: ineligible
+        ? ELIGIBILITY_PREVIEW_REASONS[eligibility.code] || 'not_eligible'
         : matched
           ? null
           : totalFiles === 0
@@ -2393,8 +2891,12 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
       sharedOnly: group ? group.sharedOnly : false,
       message: group ? group.message : null,
       preservedFiles,
-      ...(isBlocked
-        ? { openSubtasks, blockedMessage: formatOpenSubtasksBlocked(matched.tskId, openSubtasks) }
+      ...(ineligible
+        ? {
+            ...(openSubtasks.length > 0 ? { openSubtasks } : {}),
+            ...(eligibility.missing ? { missing: eligibility.missing } : {}),
+            blockedMessage: eligibility.message,
+          }
         : {}),
     };
   });
@@ -2413,40 +2915,49 @@ function executeTaskCommit(
       return { ok: false, committed: [], error: tr('groupStatus.nonGitCommitBlocked') };
     }
     const errorText = (fallback) => out.errors.join('\n').trim() || fallback;
-    const { ordered: readyGroups, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
     const preservedFiles = groups
-      .filter((g) => !readyGroups.includes(g))
+      .filter((g) => !isReadyTaskGroup(g))
       .flatMap((g) => (g.files || []).map((f) => f.file));
     const committed = [];
 
     if (mode === 'all') {
-      if (readyGroups.length === 0) {
+      const batch = runReadyBatch(groups);
+      if (batch.stage === 'empty') {
         return { ok: false, committed, error: tr('groupStatus.errNoReadyAll') };
       }
-      if (blocked.length > 0) {
+      if (batch.stage === 'subtasks') {
         return {
           ok: false,
           committed,
-          code: OPEN_SUBTASKS_ERROR_CODE,
-          blocked,
-          error: `${tr('groupStatus.allOpenSubtasksAbort')}\n${formatBlockedBatch(blocked)}`,
+          code: batch.code,
+          blocked: batch.blocked,
+          error: `${tr('groupStatus.allOpenSubtasksAbort')}\n${formatBlockedBatch(batch.blocked)}`,
         };
       }
-      for (const g of readyGroups) {
-        const sha = executeCommitGroup(g);
-        if (!sha) {
-          return { ok: false, committed, error: errorText(tr('viewer.commitFailed', { detail: g.title })) };
-        }
-        committed.push({
-          code: g.tskId,
-          title: g.rawTitle || g.title,
-          sha,
-          header: g.message.header,
-          fileCount: (g.sharedOnly ? g.sharedFiles || [] : g.files || []).length,
-          ...(g.knowledgeHints ? { knowledgeHints: g.knowledgeHints } : {}),
-        });
+      if (batch.stage === 'precheck') {
+        return {
+          ok: false,
+          committed,
+          code: batch.code,
+          blocked: batch.blocked,
+          error: `${tr('groupStatus.precheckAbort').trim()}\n${formatPrecheckBlocked(batch.blocked)}`,
+        };
       }
-      return { ok: true, mode: 'all', committed, preservedFiles };
+      if (batch.stage === 'run') {
+        // 앞서 성공한 커밋(SHA), 실패 작업과 원인·인덱스 상태, 미처리 작업, 재시도 범위를 함께 돌려준다.
+        return {
+          ok: false,
+          mode: 'all',
+          code: batch.code,
+          committed: batch.committed,
+          failed: batch.failed,
+          pending: batch.pending,
+          retry: batch.retry,
+          preservedFiles,
+          error: formatBatchIncomplete(batch),
+        };
+      }
+      return { ok: true, mode: 'all', committed: batch.committed, preservedFiles };
     }
 
     const target = findReadyGroup(groups, idOrCode);
@@ -2472,7 +2983,15 @@ function executeTaskCommit(
     }
     const sha = executeCommitGroup(target, { customMessage });
     if (!sha) {
-      return { ok: false, committed, error: errorText(tr('viewer.commitFailed', { detail: target.title })) };
+      return {
+        ok: false,
+        committed,
+        ...(target.lastError ? { code: target.lastError.code } : {}),
+        ...(target.lastError && target.lastError.missing ? { missing: target.lastError.missing } : {}),
+        ...(target.lastError && target.lastError.openSubtasks ? { openSubtasks: target.lastError.openSubtasks } : {}),
+        ...(target.lastError && target.lastError.indexState ? { indexState: target.lastError.indexState } : {}),
+        error: errorText(tr('viewer.commitFailed', { detail: target.title })),
+      };
     }
     committed.push({
       code: target.tskId,
@@ -2486,6 +3005,99 @@ function executeTaskCommit(
   });
 }
 
+// Ready 비차단 경고: 파일당 Results 한도와 Git 변경에 맞는 Target 부재
+const READY_RESULTS_PER_FILE_LIMIT = 5;
+const READY_RESULTS_PER_FILE_WARNING_CODE = 'READY_RESULTS_PER_FILE';
+const READY_TARGETS_NO_GIT_CHANGE_WARNING_CODE = 'READY_TARGETS_NO_GIT_CHANGE';
+// Results 항목이 "<경로>: 설명"(경로는 백틱 허용) 형식일 때만 그 경로를 후보로 읽는다.
+const RESULT_PATH_PREFIX_RE = /^\s*`?([^\s`:]+)`?\s*:(?:\s|$)/;
+
+/**
+ * Results 항목이 귀속된 파일. 맨 앞 경로가 태스크의 Targets(파일·디렉터리·glob)에 해당할 때만 귀속으로 보고,
+ * 그 밖의 자유 텍스트는 어느 파일 것인지 추정하지 않는다(null).
+ */
+function resultAttributedFile(result, targets) {
+  const match = RESULT_PATH_PREFIX_RE.exec(String(result || ''));
+  if (!match) return null;
+  const file = match[1].replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!file) return null;
+  return targets.some((target) => isFileMatch(file, target)) ? file : null;
+}
+
+/**
+ * Ready 태스크의 비차단 경고를 판정한다(전환은 막지 않는다).
+ * - 파일 귀속이 명확한 Results가 한 파일에 READY_RESULTS_PER_FILE_LIMIT개를 넘으면 파일별로 경고한다.
+ * - Targets 중 Git 변경(삭제, 이름 변경 전후 경로 포함)과 맞는 것이 하나도 없으면 경고한다. 디렉터리·glob과
+ *   다른 태스크와 공유한 파일은 일치로 보고, 이미 커밋된 경로는 변경이 없으므로 일치하지 않는다. 비Git이면 생략한다.
+ * @returns {Array<{ code: string, taskCode: string, message: string }>}
+ */
+function assessReadyWarnings(rootDir, task, { lang = null } = {}) {
+  if (!task || normalizeTaskStatus(task.status) !== 'ready') return [];
+  return withContext(rootDir, { lang, silent: true }, () => {
+    const warnings = [];
+    const targets = (Array.isArray(task.targets) ? task.targets : [])
+      .map((t) => String(t || '').replace(/^`|`$/g, '').trim())
+      .filter(Boolean);
+    const results = (Array.isArray(task.results) ? task.results : []).map((r) => String(r || '').trim()).filter(Boolean);
+
+    const perFile = new Map();
+    for (const result of results) {
+      const file = resultAttributedFile(result, targets);
+      if (file) perFile.set(file, (perFile.get(file) || 0) + 1);
+    }
+    for (const [file, count] of perFile) {
+      if (count <= READY_RESULTS_PER_FILE_LIMIT) continue;
+      warnings.push({
+        code: READY_RESULTS_PER_FILE_WARNING_CODE,
+        taskCode: task.code,
+        file,
+        count,
+        limit: READY_RESULTS_PER_FILE_LIMIT,
+        message: tr('groupStatus.readyResultsPerFileWarning', {
+          code: task.code,
+          file,
+          count,
+          limit: READY_RESULTS_PER_FILE_LIMIT,
+        }),
+      });
+    }
+
+    const gitFiles = targets.length > 0 ? getGitStatus() : null;
+    if (gitFiles) {
+      const changedPaths = new Set();
+      for (const item of gitFiles) {
+        changedPaths.add(item.file);
+        if (item.oldFile) changedPaths.add(item.oldFile);
+      }
+      const matched = targets.some((target) => Array.from(changedPaths).some((p) => isFileMatch(p, target)));
+      if (!matched) {
+        warnings.push({
+          code: READY_TARGETS_NO_GIT_CHANGE_WARNING_CODE,
+          taskCode: task.code,
+          targets,
+          message: tr('groupStatus.readyTargetsNoGitChangeWarning', { code: task.code, targets: targets.join(', ') }),
+        });
+      }
+    }
+    return warnings;
+  });
+}
+
+/**
+ * 태스크 저장 직후의 Ready 경고. ready로 전환했거나 ready 상태에서 Results·Targets를 바꿨을 때만 판정한다.
+ * 경고는 보조 정보이므로 판정 중 오류는 저장 결과에 영향을 주지 않는다(빈 배열).
+ * @param {{ previousStatus?: string|null, changed?: boolean, lang?: string|null }} [options]
+ */
+function buildReadyTaskWarnings(rootDir, task, { previousStatus = null, changed = false, lang = null } = {}) {
+  if (!task || normalizeTaskStatus(task.status) !== 'ready') return [];
+  if (previousStatus && normalizeTaskStatus(previousStatus) === 'ready' && !changed) return [];
+  try {
+    return assessReadyWarnings(rootDir, task, { lang });
+  } catch (_) {
+    return [];
+  }
+}
+
 if (require.main === module) {
   main();
 }
@@ -2495,4 +3107,10 @@ module.exports = {
   normalizeCustomCommitMessage,
   previewTaskCommit,
   executeTaskCommit,
+  assessReadyWarnings,
+  buildReadyTaskWarnings,
+  READY_RESULTS_PER_FILE_LIMIT,
+  READY_RESULTS_PER_FILE_WARNING_CODE,
+  READY_TARGETS_NO_GIT_CHANGE_WARNING_CODE,
+  setConflictCheckRunnerForTest,
 };

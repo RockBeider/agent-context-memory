@@ -19,7 +19,14 @@ const {
 } = require('./id-utils.cjs');
 const { loadConfig, resolveDefaultAuthor } = require('./config.cjs');
 const { validateReadyTask } = require('./sqlite-provider.cjs');
-const { isTaskDeletable, assertNoOpenSubtasks, shouldEnforceSubtaskGuard } = require('./task-hygiene.cjs');
+const {
+  isTaskDeletable,
+  assertNoOpenSubtasks,
+  shouldEnforceSubtaskGuard,
+  assertDoneTransitionAllowed,
+  normalizeCompletionType,
+  resolveCompletionRequest,
+} = require('./task-hygiene.cjs');
 const {
   resolveTaskFiles,
   resolveMemoryFiles,
@@ -291,6 +298,8 @@ class MarkdownProvider {
     if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
       assertNoOpenSubtasks(this, existing, lang);
     }
+    // 일반 등록·수정으로 done을 지정할 수 없다(완료는 acm commit 또는 completeTask의 승인된 수동 완료로만).
+    assertDoneTransitionAllowed(existing, status, options, lang, lookupCode || `"${title}"`);
 
     const code = existing
       ? existing.code
@@ -359,6 +368,25 @@ class MarkdownProvider {
       leaseExpiresAt: null,
       commitSha:
         input.commitSha !== undefined ? input.commitSha : existing ? existing.commitSha : null,
+      // 완료 유형·사유는 done일 때만 유지한다(재오픈 시 초기화, 미지정 시 기존 값 유지).
+      completionType:
+        status !== 'done'
+          ? null
+          : input.completionType !== undefined
+            ? normalizeCompletionType(input.completionType)
+            : existing
+              ? existing.completionType || null
+              : null,
+      completionReason:
+        status !== 'done'
+          ? null
+          : input.completionReason !== undefined
+            ? input.completionReason
+              ? String(input.completionReason).trim() || null
+              : null
+            : existing
+              ? existing.completionReason || null
+              : null,
       completedAt:
         input.completedAt !== undefined
           ? input.completedAt
@@ -390,25 +418,43 @@ class MarkdownProvider {
     return updated;
   }
 
+  /**
+   * Marks a task done. See SqliteProvider#completeTask for options.enforceCompletionPolicy / options.completion.
+   */
   completeTask(idOrCode, commitSha, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
     const task = this.getTask(idOrCode);
     if (!task) {
-      throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+      throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }, lang));
+    }
+    const request = options.completion || {};
+    let resolved = null;
+    if (options.enforceCompletionPolicy) {
+      resolved = resolveCompletionRequest(this, task, { ...request, commitSha }, {
+        lang,
+        rootDir: this.rootDir,
+        verifier: options.verifier,
+      });
     }
     if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
-      assertNoOpenSubtasks(this, task, resolveLanguage(this.rootDir, options.lang || this.options.lang));
+      assertNoOpenSubtasks(this, task, lang);
     }
     this._clearTaskLease(task.code);
-    return this.upsertTask(
-      {
-        uid: task.uid,
-        code: task.code,
-        status: 'done',
-        commitSha: commitSha || task.commitSha || null,
-        completedAt: options.completedAt || new Date().toISOString(),
-      },
-      { skipValidation: true, lang: options.lang }
-    );
+    const input = {
+      uid: task.uid,
+      code: task.code,
+      status: 'done',
+      commitSha: resolved ? resolved.commitSha || task.commitSha || null : commitSha || task.commitSha || null,
+      completedAt: options.completedAt || new Date().toISOString(),
+    };
+    if (resolved) {
+      input.completionType = resolved.type;
+      input.completionReason = resolved.reason;
+    } else {
+      if (request.type !== undefined) input.completionType = normalizeCompletionType(request.type);
+      if (request.reason !== undefined) input.completionReason = request.reason;
+    }
+    return this.upsertTask(input, { skipValidation: true, lang: options.lang });
   }
 
   deleteTask(idOrCode, options = {}) {
@@ -883,6 +929,8 @@ class MarkdownProvider {
         leaseOwner: null,
         leaseExpiresAt: null,
         commitSha: rawTask.commitSha || null,
+        completionType: status === 'done' ? normalizeCompletionType(rawTask.completionType) : null,
+        completionReason: status === 'done' && rawTask.completionReason ? String(rawTask.completionReason).trim() || null : null,
         completedAt: status === 'done' ? rawTask.completedAt || rawTask.updatedAt || now : null,
         scope: rawTask.scope || 'local',
         provenance: rawTask.provenance || 'import',

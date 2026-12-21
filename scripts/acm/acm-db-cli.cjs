@@ -73,6 +73,9 @@ const {
   buildOpenSubtasksWarning,
   OPEN_SUBTASKS_ERROR_CODE,
 } = require('./storage/task-hygiene.cjs');
+
+// --json 오류 출력에 코드(·관련 태스크·누락 항목)를 함께 내보내는 태스크 상태 규칙 오류.
+const STRUCTURED_TASK_ERROR_CODE_RE = /^TASK_(?:DONE_TRANSITION_BLOCKED|ALREADY_DONE|COMPLETION_[A-Z_]+)$/;
 const {
   isInteractiveTerminal,
   syncRulesFromCurrentConfig,
@@ -90,19 +93,21 @@ const {
 } = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
+const { buildReadyTaskWarnings } = require('./group-status.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const { runTokenStats, buildTokenReportLines } = require('./token-stats.cjs');
 const {
   buildTransitionHints,
-  formatRelatedLines,
-  formatCandidateLines,
   formatHealthLines,
+  formatHintLines,
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
 
 const VALUE_FLAGS = new Set([
   'lang',
+  'reason',
+  'type',
   'l',
   'status',
   'title',
@@ -163,6 +168,7 @@ const BOOLEAN_FLAGS = new Set([
   'dry-run',
   'stdin',
   'skip-validation',
+  'approved',
   'release',
   'pull',
   'push',
@@ -351,16 +357,36 @@ function structuredErrorFields(err) {
   if (err && err.code === OPEN_SUBTASKS_ERROR_CODE) {
     return { code: err.code, taskCode: err.taskCode, openSubtasks: err.openSubtasks || [] };
   }
+  if (err && typeof err.code === 'string' && STRUCTURED_TASK_ERROR_CODE_RE.test(err.code)) {
+    return {
+      code: err.code,
+      ...(err.taskCode ? { taskCode: err.taskCode } : {}),
+      ...(Array.isArray(err.missing) ? { missing: err.missing } : {}),
+    };
+  }
   return null;
 }
 
 /**
- * Non-blocking warnings after saving a task: a `ready` task with open subtasks cannot be committed yet.
+ * Non-blocking warnings after saving a task: a `ready` task with open subtasks cannot be committed yet,
+ * and Ready warnings (too many Results attributed to one file, no Target matching a Git change).
+ * @param {{ rootDir?: string, previousStatus?: string|null, changed?: boolean }} [ready]
  */
-function buildTaskWarningOutput(store, task, lang) {
-  const warning = buildOpenSubtasksWarning(store, task, lang);
-  if (!warning) return { lines: [], json: {} };
-  return { lines: [warning.message], json: { warnings: [warning] } };
+function buildTaskWarningOutput(store, task, lang, ready = null) {
+  const warnings = [];
+  const openSubtasks = buildOpenSubtasksWarning(store, task, lang);
+  if (openSubtasks) warnings.push(openSubtasks);
+  if (ready && ready.rootDir) {
+    warnings.push(
+      ...buildReadyTaskWarnings(ready.rootDir, task, {
+        previousStatus: ready.previousStatus || null,
+        changed: Boolean(ready.changed),
+        lang,
+      })
+    );
+  }
+  if (warnings.length === 0) return { lines: [], json: {} };
+  return { lines: warnings.map((w) => w.message), json: { warnings } };
 }
 
 function promptDeleteConfirm(tr) {
@@ -391,8 +417,8 @@ function promptDeleteConfirm(tr) {
 function buildTaskHintOutput(store, task, previousStatus, tr) {
   const hints = buildTransitionHints(store, task, previousStatus);
   if (!hints) return { lines: [], json: {} };
-  const lines = hints.related ? formatRelatedLines(hints.related, tr) : formatCandidateLines(hints.candidates, tr);
-  return { lines, json: { knowledgeHints: serializeHints(hints) } };
+  // 조회 실패가 있으면 관련 지식·후보 줄 뒤에 실패 경고 줄이 붙는다.
+  return { lines: formatHintLines(hints, tr), json: { knowledgeHints: serializeHints(hints) } };
 }
 
 function buildCleanupSuggestionLines(suggestions, lang, tr) {
@@ -580,6 +606,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         `  CommitSHA : ${task.commitSha || '-'}`,
         `  PushState : ${task.pushState ? `${task.pushState}${task.pushedAt ? ` (${task.pushedAt})` : ''}` : '-'}`,
       ];
+      if (task.completionType) {
+        lines.push(`  Completion: ${task.completionType}${task.completionReason ? ` (${task.completionReason})` : ''}`);
+      }
       if (subtasks.length > 0) {
         lines.push(`  Subtasks  : ${doneSubCount}/${subtasks.length}`);
         for (const s of subtasks) {
@@ -619,10 +648,12 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       const created = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
         enforceSubtaskGuard: true,
+        // --skip-validation은 Ready 3요소 검증만 건너뛴다. 일반 등록으로 done을 지정하는 것은 항상 막는다.
+        enforceLifecycleGuard: true,
         lang,
       });
       const createdHints = buildTaskHintOutput(store, created, null, tr);
-      const createdWarnings = buildTaskWarningOutput(store, created, lang);
+      const createdWarnings = buildTaskWarningOutput(store, created, lang, { rootDir, previousStatus: null, changed: true });
       emitOutput(
         flags,
         { ok: true, task: created, ...createdHints.json, ...createdWarnings.json },
@@ -669,10 +700,16 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       const updated = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
         enforceSubtaskGuard: true,
+        // --skip-validation은 Ready 3요소 검증만 건너뛴다. 일반 수정으로 done을 지정하는 것은 항상 막는다.
+        enforceLifecycleGuard: true,
         lang,
       });
       const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
-      const updatedWarnings = buildTaskWarningOutput(store, updated, lang);
+      const updatedWarnings = buildTaskWarningOutput(store, updated, lang, {
+        rootDir,
+        previousStatus: existing.status,
+        changed: payload.results !== undefined || payload.targets !== undefined,
+      });
       emitOutput(
         flags,
         { ok: true, task: updated, ...updatedHints.json, ...updatedWarnings.json },
@@ -696,7 +733,16 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         return 1;
       }
       const sha = flags.sha !== undefined ? String(flags.sha) : null;
-      const completed = store.completeTask(id, sha, { lang });
+      // Git 커밋 완료는 ready·3요소·실제 커밋 SHA를, 수동·상위 완료는 --approved(와 수동은 --reason)를 요구한다.
+      const completed = store.completeTask(id, sha, {
+        lang,
+        enforceCompletionPolicy: true,
+        completion: {
+          type: flags.type,
+          reason: flags.reason,
+          approved: Boolean(flags.approved),
+        },
+      });
       emitOutput(
         flags,
         { ok: true, task: completed },
@@ -704,7 +750,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           code: completed.code,
           title: completed.title,
           sha: completed.commitSha || 'Non-Git',
-        })
+        }) + (completed.completionType ? ` [${completed.completionType}]` : '')
       );
       return 0;
     }

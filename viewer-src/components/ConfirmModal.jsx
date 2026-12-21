@@ -21,10 +21,12 @@ export function ConfirmModal({
   onConfirm,
 }) {
   const [commitSha, setCommitSha] = useState('');
+  const [reason, setReason] = useState('');
 
   useEffect(() => {
     if (open) {
       setCommitSha(suggestedCommitSha || '');
+      setReason('');
     }
   }, [open, suggestedCommitSha, task && task.code]);
 
@@ -111,6 +113,16 @@ export function ConfirmModal({
                   placeholder="e.g. 1af644c"
                 />
               </div>
+              <div class="field">
+                <label for="confirmReasonInput">{copy.completeReasonLabel}</label>
+                <textarea
+                  id="confirmReasonInput"
+                  rows={2}
+                  value={reason}
+                  onInput={(e) => setReason(e.target.value)}
+                  placeholder={copy.completeReasonPlaceholder}
+                />
+              </div>
             </>
           )}
 
@@ -125,7 +137,7 @@ export function ConfirmModal({
             type="button"
             class={`btn ${isDelete ? 'btn-danger' : 'btn-primary'}`}
             disabled={loading}
-            onClick={() => onConfirm(commitSha.trim())}
+            onClick={() => onConfirm(commitSha.trim(), reason.trim())}
           >
             {isDelete ? (
               <Trash2 size={13} class="icon" />

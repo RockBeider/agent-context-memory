@@ -78,6 +78,9 @@ function recordContentFingerprint(kind, rec) {
       commitSha: rec.commitSha || null,
       // 푸시 상태는 값이 있을 때만 지문에 포함해 기존(레거시) 레코드의 지문을 바꾸지 않는다.
       ...(rec.pushState ? { pushState: rec.pushState } : {}),
+      // 완료 유형·사유도 값이 있을 때만 포함해 레거시 완료 레코드의 지문을 유지한다.
+      ...(rec.completionType ? { completionType: rec.completionType } : {}),
+      ...(rec.completionReason ? { completionReason: rec.completionReason } : {}),
       deletedAt: rec.deletedAt || null,
     });
   }

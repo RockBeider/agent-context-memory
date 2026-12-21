@@ -359,6 +359,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 비Git 수동 완료의 사유·승인 요건(§2.4) 명시 전 영문·한글 본문 (2574add)
+  '11be33647848b12432dd2bd6809efab22ae90feb0ff6d2e3fec0d5281b037a00',
+  '86acf51d23fe3bbf820b83581beedd6a505ac9088b82f44180c2ae5cc364fc96',
   // 주제별 그룹 재사용 기준 도입 전 영문·한글 본문
   'feaf3bf6dec6c040488af079f34ec03fd68e33090530551668065ac65c9a6d9a',
   '0ec81fc202dde297d0a66a608c0a339638534ee56249bf9c43ab2df768bbdd20',

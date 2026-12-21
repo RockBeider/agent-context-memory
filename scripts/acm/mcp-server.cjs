@@ -32,14 +32,14 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
   buildOpenSubtasksWarning,
+  structuredTaskErrorFields,
 } = require('./storage/task-hygiene.cjs');
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
   buildTransitionHints,
-  formatRelatedLines,
-  formatCandidateLines,
   formatHealthLines,
+  formatHintLines,
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
@@ -59,6 +59,7 @@ const {
   isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('./viewer/read-model.cjs');
+const { buildReadyTaskWarnings } = require('./group-status.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
   viewerCloudAccount,
@@ -203,7 +204,7 @@ const TOOLS = [
   {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Status "done" cannot be set here (even with skipValidation): Git work is completed by acm commit, other completions use acm_task_complete. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -268,7 +269,7 @@ const TOOLS = [
   {
     name: 'acm_task_complete',
     description:
-      'Mark an existing task as done with an optional Git commit SHA reference and archive it.',
+      'Mark an existing task as done outside acm commit. Completion types: "commit" (Git repository, task is ready with purpose/results/targets, and commitSha names an existing commit), "manual" (non-Git, research, or work completed without acm commit; requires approved: true and a non-empty reason), "parent" (all subtasks done; requires approved: true). Without completionType: a commitSha in a Git repository without a reason means commit, a task with subtasks means parent, otherwise manual (a commitSha given with a reason is kept as a reference). Pass approved: true only after the user explicitly confirmed the completion. Rejections change nothing and return a code.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -278,7 +279,20 @@ const TOOLS = [
         },
         commitSha: {
           type: 'string',
-          description: 'Optional Git commit SHA or completion reference.',
+          description: 'Git commit SHA (required for "commit"; verified against the repository) or an optional reference for manual/parent completion.',
+        },
+        completionType: {
+          type: 'string',
+          enum: ['commit', 'manual', 'parent'],
+          description: 'Completion type (optional; inferred when omitted).',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the task is complete without acm commit (required for "manual").',
+        },
+        approved: {
+          type: 'boolean',
+          description: 'true only after the user explicitly approved this completion (required for "manual" and "parent").',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -1705,10 +1719,10 @@ function executeToolCall(name, rawArgs, ctx) {
             };
           }
         } catch (_) {}
-        // L2 지식 축적이 정체되었을 때만 경고와 회고 후보를 포함한다.
+        // L2 지식 축적이 정체되었거나(stale) 목록을 읽지 못해 판단할 수 없을 때(unknown)만 포함한다.
         try {
           const knowledgeHealth = summarizeKnowledgeHealth(store);
-          if (knowledgeHealth.stale) {
+          if (knowledgeHealth.stale || knowledgeHealth.status === 'unknown') {
             payload.knowledgeHealth = {
               ...knowledgeHealth,
               message: formatHealthLines(knowledgeHealth, effectiveTr).join('\n'),
@@ -1816,8 +1830,10 @@ function executeToolCall(name, rawArgs, ctx) {
 
         const task = store.upsertTask(payload, {
           skipValidation: Boolean(args.skipValidation),
-          // skipValidation은 Ready 3요소 검증만 건너뛴다. 미완료 하위 태스크가 남은 부모의 done 전환은 항상 막는다.
+          // skipValidation은 Ready 3요소 검증만 건너뛴다. 미완료 하위 태스크가 남은 부모의 done 전환과
+          // 일반 등록·수정을 통한 done 지정은 항상 막는다.
           enforceSubtaskGuard: true,
+          enforceLifecycleGuard: true,
           lang: effectiveLang,
         });
         if (task.status === 'in_progress' && fields.status === 'in_progress') {
@@ -1828,15 +1844,20 @@ function executeToolCall(name, rawArgs, ctx) {
           task,
         };
         const openSubtasksWarning = buildOpenSubtasksWarning(store, task, effectiveLang);
-        if (openSubtasksWarning) {
-          result.warnings = [openSubtasksWarning];
+        const readyWarnings = buildReadyTaskWarnings(effectiveRootDir, task, {
+          previousStatus: existing ? existing.status : null,
+          changed: fields.results !== undefined || fields.targets !== undefined,
+          lang: effectiveLang,
+        });
+        const warnings = [...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings];
+        if (warnings.length > 0) {
+          result.warnings = warnings;
         }
         // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
         const hints = buildTransitionHints(store, task, existing ? existing.status : null);
         if (hints) {
-          const lines = hints.related
-            ? formatRelatedLines(hints.related, effectiveTr)
-            : formatCandidateLines(hints.candidates, effectiveTr);
+          // 조회 실패는 status(partial | failed)·failures와 경고 문구로 함께 전달한다.
+          const lines = formatHintLines(hints, effectiveTr);
           result.knowledgeHints = { ...serializeHints(hints), message: lines.join('\n') };
         }
         return result;
@@ -1851,9 +1872,18 @@ function executeToolCall(name, rawArgs, ctx) {
           args.commitSha !== undefined && args.commitSha !== null && String(args.commitSha).trim()
             ? String(args.commitSha).trim()
             : null;
-        const task = store.completeTask(idOrCode, commitSha, { lang: effectiveLang });
+        const task = store.completeTask(idOrCode, commitSha, {
+          lang: effectiveLang,
+          enforceCompletionPolicy: true,
+          completion: {
+            type: args.completionType,
+            reason: args.reason,
+            approved: args.approved === true,
+          },
+        });
         return {
           completed: true,
+          completionType: task.completionType || null,
           task,
         };
       }
@@ -2054,7 +2084,14 @@ function formatToolCallError(id, err) {
       content: [
         {
           type: 'text',
-          text: JSON.stringify({ error: err && err.message ? err.message : String(err) }, null, 2),
+          text: JSON.stringify(
+            {
+              error: err && err.message ? err.message : String(err),
+              ...structuredTaskErrorFields(err),
+            },
+            null,
+            2
+          ),
         },
       ],
       isError: true,

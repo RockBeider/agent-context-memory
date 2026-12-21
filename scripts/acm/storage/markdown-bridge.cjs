@@ -53,6 +53,9 @@ function extractOwnerFromStatus(statusText) {
 }
 
 const PARENT_PROP_RE = /^\s*-\s*\*\*(?:Parent(?:\s*Task)?|상위(?:\s*태스크)?)\*\*:\s*(.+)$/i;
+// 완료 유형(commit | manual | parent)과 수동 완료 사유. 기록이 없는 레거시 완료 항목에는 나타나지 않는다.
+const COMPLETION_TYPE_PROP_RE = /^\s*-\s*\*\*(?:Completion(?:\s*Type)?|완료\s*유형)\*\*:\s*`?(commit|manual|parent)`?\s*$/i;
+const COMPLETION_REASON_PROP_RE = /^\s*-\s*\*\*(?:Completion\s*Reason|완료\s*사유)\*\*:\s*(.+)$/i;
 
 function parseParentCodeProp(rawVal) {
   if (!rawVal) return null;
@@ -443,6 +446,22 @@ function parseTaskCompletedMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
+
+    const completionTypeMatch = line.match(COMPLETION_TYPE_PROP_RE);
+    if (completionTypeMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.completionType = completionTypeMatch[1].toLowerCase();
+      continue;
+    }
+
+    const completionReasonMatch = line.match(COMPLETION_REASON_PROP_RE);
+    if (completionReasonMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.completionReason = completionReasonMatch[1].trim() || null;
       continue;
     }
 
@@ -848,6 +867,8 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
   const resultsLabel = isKo ? '수행결과' : 'Results';
   const targetsLabel = isKo ? '대상영역' : 'Targets';
   const parentLabel = isKo ? '상위 태스크' : 'Parent';
+  const completionTypeLabel = isKo ? '완료 유형' : 'Completion';
+  const completionReasonLabel = isKo ? '완료 사유' : 'Completion Reason';
 
   if (activeTasks.length === 0) {
     taskLines.push(isKo ? '(현재 진행 중인 활성 작업 없음)' : '(No active tasks)');
@@ -948,6 +969,12 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
         compLines.push(`- [x] **${t.code}. ${t.title}** ${suffix}`);
         if (t.parentCode) {
           compLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+        }
+        if (t.completionType) {
+          compLines.push(`  - **${completionTypeLabel}**: ${t.completionType}`);
+        }
+        if (t.completionReason) {
+          compLines.push(`  - **${completionReasonLabel}**: ${String(t.completionReason).replace(/\s*\r?\n\s*/g, ' ')}`);
         }
         if (t.purpose) {
           compLines.push(`  - **${purposeLabel}**: ${t.purpose}`);

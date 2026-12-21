@@ -300,26 +300,44 @@ function keywordMatcher(keyword) {
   return (hay) => hay.includes(keyword);
 }
 
+// 조회 실패 기록: source(patterns | adrs | tasks | knowledge) + operation(search | list | assess)
+function lookupFailure(source, operation, err) {
+  return { source, operation, message: err && err.message ? String(err.message) : String(err) };
+}
+
+/**
+ * 조회 결과 상태: 실패가 없으면 ok, 일부 실패면 partial, 시도한 조회가 모두 실패하면 failed.
+ */
+function lookupStatus(failures, attempted) {
+  if (!failures || failures.length === 0) return 'ok';
+  return failures.length >= attempted ? 'failed' : 'partial';
+}
+
 /**
  * 착수 시점의 관련 지식을 찾는다: 제목 키워드로 패턴·ADR을 검색하고,
  * 키워드가 2개 이상(키워드가 1개면 1개) 겹치는 기록만 관련도 순으로 반환한다.
+ * 패턴·ADR 검색 실패는 각각 failures에 남기고, 성공한 쪽의 추천은 유지한다(빈 결과로 간주하지 않는다).
  *
- * @returns {Array<{ kind: 'pattern'|'adr', code: string, title: string, hits: number }>}
+ * @returns {{ related: Array<{ kind: 'pattern'|'adr', code: string, title: string, hits: number }>,
+ *   failures: Array<{ source: string, operation: string, message: string }>, status: 'ok'|'partial'|'failed' }}
  */
-function findRelatedKnowledge(store, task, { limit = 3 } = {}) {
-  if (!store || typeof store.search !== 'function' || !task) return [];
+function searchRelatedKnowledge(store, task, { limit = 3 } = {}) {
+  const empty = { related: [], failures: [], status: 'ok' };
+  if (!store || typeof store.search !== 'function' || !task) return empty;
   const keywords = extractKeywords(task.title || '');
-  if (keywords.length === 0) return [];
+  if (keywords.length === 0) return empty;
   const minHits = Math.min(2, keywords.length);
   const matchers = keywords.map(keywordMatcher);
   const query = keywords.join(' ');
   const found = [];
+  const failures = [];
   for (const kind of ['pattern', 'adr']) {
     let rows = [];
     try {
       rows = store.search(query, { kind, limit: 10 }) || [];
-    } catch (_) {
-      rows = [];
+    } catch (err) {
+      failures.push(lookupFailure(kind === 'pattern' ? 'patterns' : 'adrs', 'search', err));
+      continue;
     }
     rows.forEach((row, rank) => {
       if (!row || !row.code || found.some((f) => f.code === row.code)) return;
@@ -331,57 +349,102 @@ function findRelatedKnowledge(store, task, { limit = 3 } = {}) {
     });
   }
   found.sort((a, b) => b.hits - a.hits || a.rank - b.rank);
-  return found.slice(0, Math.max(1, limit)).map(({ kind, code, title, hits }) => ({ kind, code, title, hits }));
+  const related = found
+    .slice(0, Math.max(1, limit))
+    .map(({ kind, code, title, hits }) => ({ kind, code, title, hits }));
+  return { related, failures, status: lookupStatus(failures, 2) };
 }
 
+/**
+ * 관련 지식 추천만 필요한 호출용(조회 실패는 무시된다). 실패를 구분하려면 searchRelatedKnowledge를 쓴다.
+ */
+function findRelatedKnowledge(store, task, options = {}) {
+  return searchRelatedKnowledge(store, task, options).related;
+}
+
+/**
+ * 패턴·ADR 전체 목록. 조회에 실패한 종류는 빈 목록 대신 failures에 남긴다.
+ * @returns {{ patterns: object[], adrs: object[], failures: Array<{ source: string, operation: string, message: string }> }}
+ */
 function listKnowledge(store) {
   let patterns = [];
   let adrs = [];
+  const failures = [];
   try {
     patterns = store.listPatterns({ includeSuperseded: true, includeArchived: true }) || [];
-  } catch (_) {
-    patterns = [];
+  } catch (err) {
+    failures.push(lookupFailure('patterns', 'list', err));
   }
   try {
     adrs = store.listAdrs() || [];
-  } catch (_) {
-    adrs = [];
+  } catch (err) {
+    failures.push(lookupFailure('adrs', 'list', err));
   }
-  return { patterns, adrs };
+  return { patterns, adrs, failures };
+}
+
+/**
+ * 기록 후보 판정. 목록 조회에 실패한 종류는 이미 연결된 기록이 있는지 알 수 없으므로
+ * 후보로 단정하지 않고 unknown으로 표시한다(assessment.failures에 원인).
+ */
+function assessTaskWithKnowledge(task, knowledge) {
+  const assessment = assessTask(task, knowledge);
+  const failures = (knowledge && knowledge.failures) || [];
+  const failed = new Set(failures.map((f) => f.source));
+  for (const [kind, source] of [
+    ['pattern', 'patterns'],
+    ['adr', 'adrs'],
+  ]) {
+    if (!failed.has(source)) continue;
+    assessment[kind].unknown = true;
+    assessment[kind].candidate = false;
+  }
+  assessment.failures = failures;
+  return assessment;
 }
 
 /**
  * 태스크 상태 전환 시 보여줄 지식 힌트를 만든다.
  * - in_progress로 전환: 관련 패턴·ADR (related)
  * - ready로 전환: 패턴·ADR 기록 후보 (candidates)
- * 보여줄 것이 없으면 null을 반환한다.
+ * 조회가 실패하면 failures와 status(partial | failed)를 함께 돌려준다. 정상 조회에서 보여줄 것이 없으면 null.
+ * 예외를 다시 던지지 않으므로 상태 전환을 막지 않는다.
  */
 function buildTransitionHints(store, task, previousStatus = null) {
   if (!store || !task || task.status === previousStatus) return null;
   try {
     if (task.status === 'in_progress') {
-      const related = findRelatedKnowledge(store, task);
-      return related.length > 0 ? { related } : null;
+      const { related, failures, status } = searchRelatedKnowledge(store, task);
+      if (related.length === 0 && failures.length === 0) return null;
+      return failures.length > 0 ? { related, failures, status } : { related };
     }
     if (task.status === 'ready') {
-      const assessment = assessTask(task, listKnowledge(store));
-      return hasCandidate(assessment) ? { candidates: assessment } : null;
+      const assessment = assessTaskWithKnowledge(task, listKnowledge(store));
+      const failures = assessment.failures;
+      if (!hasCandidate(assessment) && failures.length === 0) return null;
+      return failures.length > 0
+        ? { candidates: assessment, failures, status: lookupStatus(failures, 2) }
+        : { candidates: assessment };
     }
-  } catch (_) {
-    return null;
+  } catch (err) {
+    const failures = [lookupFailure('knowledge', 'assess', err)];
+    return task.status === 'in_progress'
+      ? { related: [], failures, status: 'failed' }
+      : { candidates: null, failures, status: 'failed' };
   }
   return null;
 }
 
 /**
  * 커밋 직전 태스크의 기록 후보를 판정한다(후보가 없으면 null).
+ * 목록 조회에 실패한 종류는 후보로 내지 않는다(이미 기록된 태스크를 잘못 추천하지 않도록).
  */
 function assessTaskInStore(store, idOrCode) {
   if (!store || !idOrCode) return null;
   try {
     const task = store.getTask(idOrCode);
     if (!task || task.deletedAt) return null;
-    const assessment = assessTask(task, listKnowledge(store));
+    const assessment = assessTaskWithKnowledge(task, listKnowledge(store));
     return hasCandidate(assessment) ? assessment : null;
   } catch (_) {
     return null;
@@ -397,6 +460,10 @@ function toTime(value) {
 /**
  * L2 지식 축적 상태를 진단한다: 마지막 패턴·ADR 기록 이후 완료 태스크 수가 임계값 이상이면 stale,
  * 최근 완료 태스크 중 기록 후보(연결된 기록이 없는 것)를 함께 반환한다.
+ * 패턴·ADR 또는 완료 태스크 목록을 읽지 못하면 판단할 수 없으므로 status 'unknown'(stale: false,
+ * doneSinceLastKnowledge: null, failures에 원인)을 돌려준다. 빈 목록으로 간주해 stale을 오진단하거나
+ * 정체를 놓치지 않기 위함이다.
+ * @returns {{ status: 'ok'|'stale'|'unknown', stale: boolean, failures: object[] } & object}
  */
 function summarizeKnowledgeHealth(
   store,
@@ -406,56 +473,91 @@ function summarizeKnowledgeHealth(
     candidateLimit = KNOWLEDGE_CANDIDATE_LIMIT,
   } = {}
 ) {
-  const knowledge = listKnowledge(store);
-  const activePatterns = knowledge.patterns.filter((p) => p && !p.deletedAt);
-  const activeAdrs = knowledge.adrs.filter((a) => a && !a.deletedAt);
-  const lastPatternAt = activePatterns.reduce((max, p) => Math.max(max, toTime(p.createdAt)), 0);
-  const lastAdrAt = activeAdrs.reduce((max, a) => Math.max(max, toTime(a.createdAt) || toTime(a.date)), 0);
-  const lastKnowledgeAt = Math.max(lastPatternAt, lastAdrAt);
-
-  let tasks = [];
-  try {
-    tasks = store.listTasks({ includeDone: true }) || [];
-  } catch (_) {
-    tasks = [];
-  }
-  const doneTasks = tasks
-    .filter((t) => t && !t.deletedAt && t.status === 'done')
-    .map((t) => ({ task: t, at: toTime(t.completedAt) || toTime(t.updatedAt) }))
-    .sort((a, b) => b.at - a.at);
-  const doneSinceLastKnowledge = doneTasks.filter((d) => d.at > lastKnowledgeAt).length;
-
-  const candidates = [];
-  for (const { task, at } of doneTasks.slice(0, Math.max(0, recentLimit))) {
-    const assessment = assessTask(task, knowledge);
-    if (!hasCandidate(assessment)) continue;
-    candidates.push({
-      code: task.code,
-      title: task.title,
-      completedAt: at ? new Date(at).toISOString() : null,
-      pattern: assessment.pattern.candidate,
-      adr: assessment.adr.candidate,
-      score: Math.max(
-        assessment.pattern.candidate ? assessment.pattern.score : 0,
-        assessment.adr.candidate ? assessment.adr.score : 0
-      ),
-    });
-  }
-  candidates.sort((a, b) => b.score - a.score);
-
-  const iso = (t) => (t ? new Date(t).toISOString() : null);
-  return {
-    patterns: activePatterns.length,
-    adrs: activeAdrs.length,
-    lastPatternAt: iso(lastPatternAt),
-    lastAdrAt: iso(lastAdrAt),
-    doneTasks: doneTasks.length,
-    doneSinceLastKnowledge,
+  const unknownHealth = (failures, partial = {}) => ({
+    status: 'unknown',
+    patterns: null,
+    adrs: null,
+    lastPatternAt: null,
+    lastAdrAt: null,
+    doneTasks: null,
+    ...partial,
+    doneSinceLastKnowledge: null,
     threshold,
-    stale: doneSinceLastKnowledge >= threshold,
-    recentChecked: Math.min(doneTasks.length, Math.max(0, recentLimit)),
-    candidates: candidates.slice(0, Math.max(0, candidateLimit)),
-  };
+    stale: false,
+    recentChecked: 0,
+    candidates: [],
+    failures,
+  });
+  try {
+    const knowledge = listKnowledge(store);
+    const failures = [...knowledge.failures];
+    let tasks = [];
+    try {
+      tasks = store.listTasks({ includeDone: true }) || [];
+    } catch (err) {
+      failures.push(lookupFailure('tasks', 'list', err));
+    }
+
+    const activePatterns = knowledge.patterns.filter((p) => p && !p.deletedAt);
+    const activeAdrs = knowledge.adrs.filter((a) => a && !a.deletedAt);
+    const lastPatternAt = activePatterns.reduce((max, p) => Math.max(max, toTime(p.createdAt)), 0);
+    const lastAdrAt = activeAdrs.reduce((max, a) => Math.max(max, toTime(a.createdAt) || toTime(a.date)), 0);
+    const lastKnowledgeAt = Math.max(lastPatternAt, lastAdrAt);
+    const iso = (t) => (t ? new Date(t).toISOString() : null);
+
+    const doneTasks = tasks
+      .filter((t) => t && !t.deletedAt && t.status === 'done')
+      .map((t) => ({ task: t, at: toTime(t.completedAt) || toTime(t.updatedAt) }))
+      .sort((a, b) => b.at - a.at);
+
+    if (failures.length > 0) {
+      const failed = new Set(failures.map((f) => f.source));
+      return unknownHealth(failures, {
+        patterns: failed.has('patterns') ? null : activePatterns.length,
+        adrs: failed.has('adrs') ? null : activeAdrs.length,
+        lastPatternAt: failed.has('patterns') ? null : iso(lastPatternAt),
+        lastAdrAt: failed.has('adrs') ? null : iso(lastAdrAt),
+        doneTasks: failed.has('tasks') ? null : doneTasks.length,
+      });
+    }
+
+    const doneSinceLastKnowledge = doneTasks.filter((d) => d.at > lastKnowledgeAt).length;
+    const candidates = [];
+    for (const { task, at } of doneTasks.slice(0, Math.max(0, recentLimit))) {
+      const assessment = assessTask(task, knowledge);
+      if (!hasCandidate(assessment)) continue;
+      candidates.push({
+        code: task.code,
+        title: task.title,
+        completedAt: at ? new Date(at).toISOString() : null,
+        pattern: assessment.pattern.candidate,
+        adr: assessment.adr.candidate,
+        score: Math.max(
+          assessment.pattern.candidate ? assessment.pattern.score : 0,
+          assessment.adr.candidate ? assessment.adr.score : 0
+        ),
+      });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+
+    const stale = doneSinceLastKnowledge >= threshold;
+    return {
+      status: stale ? 'stale' : 'ok',
+      patterns: activePatterns.length,
+      adrs: activeAdrs.length,
+      lastPatternAt: iso(lastPatternAt),
+      lastAdrAt: iso(lastAdrAt),
+      doneTasks: doneTasks.length,
+      doneSinceLastKnowledge,
+      threshold,
+      stale,
+      recentChecked: Math.min(doneTasks.length, Math.max(0, recentLimit)),
+      candidates: candidates.slice(0, Math.max(0, candidateLimit)),
+      failures: [],
+    };
+  } catch (err) {
+    return unknownHealth([lookupFailure('knowledge', 'assess', err)]);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +607,49 @@ function formatCandidateLines(assessment, tr) {
   return lines;
 }
 
+const FAILURE_SOURCE_KEYS = {
+  'patterns:search': 'knowledge.srcPatternSearch',
+  'adrs:search': 'knowledge.srcAdrSearch',
+  'patterns:list': 'knowledge.srcPatternList',
+  'adrs:list': 'knowledge.srcAdrList',
+  'tasks:list': 'knowledge.srcTaskList',
+  'knowledge:assess': 'knowledge.srcAssess',
+};
+
+function describeFailures(failures, tr) {
+  const list = Array.isArray(failures) ? failures : [];
+  const sources = list
+    .map((f) => {
+      const key = FAILURE_SOURCE_KEYS[`${f.source}:${f.operation}`];
+      return key ? tr(key) : `${f.source} ${f.operation}`;
+    })
+    .join(', ');
+  const detail = Array.from(new Set(list.map((f) => f.message).filter(Boolean))).join(' / ');
+  return { sources, detail };
+}
+
+/**
+ * 지식 조회 실패 경고 줄(일부 실패 / 전체 실패). 실패가 없으면 빈 배열.
+ */
+function formatFailureLines(failures, status, tr) {
+  if (!Array.isArray(failures) || failures.length === 0) return [];
+  const { sources, detail } = describeFailures(failures, tr);
+  return [tr(status === 'partial' ? 'knowledge.lookupPartialFailed' : 'knowledge.lookupFailed', { sources, detail })];
+}
+
+/**
+ * 상태 전환 힌트 전체 줄: 관련 지식 또는 기록 후보, 그리고 조회 실패 경고.
+ */
+function formatHintLines(hints, tr) {
+  if (!hints) return [];
+  const lines = hints.related
+    ? formatRelatedLines(hints.related, tr)
+    : hints.candidates
+      ? formatCandidateLines(hints.candidates, tr)
+      : [];
+  return [...lines, ...formatFailureLines(hints.failures, hints.status, tr)];
+}
+
 function formatDay(iso) {
   return iso ? String(iso).slice(0, 10) : '-';
 }
@@ -514,6 +659,10 @@ function formatDay(iso) {
  */
 function formatHealthLines(health, tr) {
   if (!health) return [];
+  if (health.status === 'unknown') {
+    const { sources, detail } = describeFailures(health.failures, tr);
+    return [tr('knowledge.healthUnknown', { sources, detail })];
+  }
   const lines = [
     tr('knowledge.healthLine', {
       patterns: health.patterns,
@@ -543,13 +692,21 @@ function formatHealthLines(health, tr) {
  */
 function serializeHints(hints) {
   if (!hints) return null;
-  if (hints.related) return { related: hints.related };
+  const failureFields =
+    Array.isArray(hints.failures) && hints.failures.length > 0
+      ? { status: hints.status || 'failed', failures: hints.failures }
+      : {};
+  if (hints.related) return { related: hints.related, ...failureFields };
   if (hints.candidates) {
     const a = hints.candidates;
-    const pick = (entry) => ({ candidate: entry.candidate, reasons: entry.reasons });
-    return { candidates: { code: a.code, pattern: pick(a.pattern), adr: pick(a.adr) } };
+    const pick = (entry) => ({
+      candidate: entry.candidate,
+      reasons: entry.reasons,
+      ...(entry.unknown ? { unknown: true } : {}),
+    });
+    return { candidates: { code: a.code, pattern: pick(a.pattern), adr: pick(a.adr) }, ...failureFields };
   }
-  return null;
+  return Object.keys(failureFields).length > 0 ? { ...failureFields } : null;
 }
 
 module.exports = {
@@ -560,11 +717,16 @@ module.exports = {
   hasCandidate,
   extractKeywords,
   findRelatedKnowledge,
+  searchRelatedKnowledge,
+  listKnowledge,
+  assessTaskWithKnowledge,
   buildTransitionHints,
   assessTaskInStore,
   summarizeKnowledgeHealth,
   formatCandidateLines,
   formatRelatedLines,
   formatHealthLines,
+  formatHintLines,
+  formatFailureLines,
   serializeHints,
 };

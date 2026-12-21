@@ -141,14 +141,17 @@ async function runTests() {
           createdAt: '2026-11-23T01:05:00.000Z',
           updatedAt: '2026-11-23T01:05:00.000Z',
         });
-        doneTaskA = storeA.upsertTask({
-          title: 'Completed shared baseline task',
-          status: 'done',
-          commitSha: '111aaaa',
-          completedAt: '2026-11-23T01:10:00.000Z',
-          createdAt: '2026-11-23T01:00:00.000Z',
-          updatedAt: '2026-11-23T01:10:00.000Z',
-        });
+        doneTaskA = storeA.upsertTask(
+          {
+            title: 'Completed shared baseline task',
+            status: 'done',
+            commitSha: '111aaaa',
+            completedAt: '2026-11-23T01:10:00.000Z',
+            createdAt: '2026-11-23T01:00:00.000Z',
+            updatedAt: '2026-11-23T01:10:00.000Z',
+          },
+          { skipValidation: true }
+        );
         storeA.upsertTask({
           title: 'Private WIP task that must stay local',
           status: 'in_progress',

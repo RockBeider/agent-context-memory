@@ -10,7 +10,8 @@ module.exports = {
     execError: '[Error] Failed to execute script:',
     unsupportedLang: '[Error] Unsupported language: "{{lang}}". Supported languages: en, ko',
     nonGitCommitSkip: '[Notice] Non-Git environment detected; skipping Git commit.',
-    nonGitCommitHint: '         After user verification and approval, archive to task-completed.md.',
+    nonGitCommitHint:
+      '         After user verification and approval, complete it with acm task complete <code> --reason="..." --approved (task-completed.md).',
     nonGitToolSkip: '[Notice] Not a Git repository or Git is unavailable; skipping {{action}} tool.',
     installException: '[Error] Exception during installation:',
     uninstallException: '[Error] Exception during uninstallation:',
@@ -509,6 +510,8 @@ Examples:
     errTempIndexRm: '[Error] Failed git rm in temporary index: {{title}}',
     errTempIndexAdd: '[Error] Failed git add in temporary index: {{title}}',
     errConflictMarkers: '[Error] Unresolved conflict marker(s) (<<<<<<<) detected:\n{{detail}}',
+    errConflictCheckFailed:
+      '[Error] Could not check the commit targets for conflict markers, so nothing was committed:\n{{detail}}',
     errWriteTree: '[Error] git write-tree failed: {{detail}}',
     errNoActualChanges: '[Error] No actual file changes to commit: {{title}}',
     errCommitTree: '[Error] git commit-tree failed:\n{{detail}}',
@@ -516,6 +519,28 @@ Examples:
     errGitRm: '[Error] git rm failed: {{title}}',
     errGitAdd: '[Error] git add failed: {{title}}',
     errGitCommit: '[Error] git commit failed:\n{{detail}}',
+    errIndexSnapshot: '[Error] Could not read the index entries of the commit targets, so nothing was staged: {{title}}',
+    indexRestored:
+      '        Staging of the commit targets was restored to its state before this commit (other staged changes were not touched).',
+    indexRestoreFailed: '[Warning] Could not restore the staging of {{files}}. Check "git status" before retrying.',
+    precheckConflictMarkers: '{{code}}: unresolved conflict marker(s) in the commit targets:\n{{detail}}',
+    precheckConflictCheckFailed: '{{code}}: could not check the commit targets for conflict markers:\n{{detail}}',
+    readyResultsPerFileWarning:
+      '[Warning] {{code}}: {{count}} Results are attributed to {{file}} (at most {{limit}} key results per file). Consider merging them.',
+    readyTargetsNoGitChangeWarning:
+      '[Warning] {{code}}: none of the Targets matches a Git change ({{targets}}). The paths may be already committed, misspelled or unchanged; acm commit will not pick up this task until a target matches.',
+    precheckGitFailed: '{{code}}: could not check the commit targets: {{detail}}',
+    batchStopped: '  [Stopped] The batch commit stopped at {{code}} (step {{step}} of {{total}}).',
+    batchCommittedTitle: '  Committed ({{count}}):',
+    batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',
+    batchCommittedNone: '  Committed: none',
+    batchFailedRow: '  Failed: {{code}} ({{reason}})',
+    batchIndexUnchanged: '    The index was not changed for {{code}}.',
+    batchIndexRestored: '    The staging of {{code}} was restored to its state before the commit.',
+    batchIndexRestoreFailed: '    [Warning] The staging of {{code}} could not be restored. Check "git status".',
+    batchPendingRow: '  Not processed ({{count}}): {{codes}}',
+    batchPendingNone: '  Not processed: none',
+    batchRetryHint: '  Retry: fix the cause for {{code}}, then run "acm commit --all" again (remaining: {{codes}}).',
     commitSuccess: '[Success] Commit complete! (SHA: {{sha}})',
     commitHeader: '          Header: {{header}}',
     nonGitCompact: '[Non-Git] Git change detection disabled | Active tasks: {{activeCount}} | Patterns: {{patternCount}}',
@@ -532,7 +557,7 @@ Examples:
     nonGitNoPattern: '    (No learned patterns recorded yet.)\n',
     nonGitFooterTitle: '  [Non-Git Task Completion Guide]',
     nonGitFooter1: '  - After reporting verification results to the user and obtaining approval,',
-    nonGitFooter2: '    archive completed tasks (acm task complete / task-completed.md).',
+    nonGitFooter2: '    archive completed tasks (acm task complete <code> --reason="..." --approved / task-completed.md).',
     nonGitCommitBlocked: '[Notice] Cannot execute Git commit in a non-Git environment.',
     nonGitCommitBlockedHint: '         Confirm verification with the user and archive the completed task.',
     cleanCompact: '[CLEAN] No changes to commit (working tree clean)',
@@ -545,11 +570,14 @@ Examples:
     errNoReadyAll: '  [Aborted] No [Ready] task matched in working memory.',
     allOpenSubtasksAbort:
       '  [Aborted] No commit was made: some [Ready] parent tasks still have subtasks that are not done (and not in this batch).',
-    openSubtasksCommitBlocked: '[Blocked] No commit was made. {{message}}',
+    commitEligibilityBlocked: '[Blocked] No commit was made. {{message}}',
+    unlinkedGroupCommitBlocked:
+      '[Blocked] No commit was made. "{{title}}" is not linked to a [Ready] task. Add its files to a task\'s Targets and switch that task to [Ready] (or commit them with plain git).',
+    precheckAbort:
+      '  [Aborted] No commit was made: the pre-commit check failed for the following task(s). Fix them and run again.',
     errNoReadyAllHint1: '            First record the task as "[Ready] TSK-K7M29A" via "acm task" (SQLite) or task.md (Markdown)',
     errNoReadyAllHint2: '            with (Purpose / Results / Targets), then run again.',
     allStart: '  [Sequential Atomic Commit Start] {{count}} [Ready] task(s)',
-    allStepError: '\n[Aborted] Error occurred while committing task {{idx}}; stopping subsequent tasks.',
     allDone: '  [Done] Completed {{count}} atomic task commit(s).',
     allDoneRow: '- [Task {{idx}}] (SHA: {{sha}}) {{header}}',
     preservedTitle: '[Preserved] {{count}} file(s) not mapped to a [Ready] task were safely kept',
@@ -576,7 +604,6 @@ Examples:
     promptCancelled: '[Cancelled] Commit operation aborted.',
     promptNoReady: '\n[Aborted] No [Ready] task matched in task.md.',
     promptAllStart: '\n[Executing Sequential Atomic Commits] {{count}} [Ready] task(s)',
-    promptAbortedError: '[Aborted due to error]',
     promptInvalidRange: '[Error] Please enter a number between 1 and {{max}}.',
   },
 
@@ -767,6 +794,28 @@ Examples:
       'Cannot set a parent on {{code}} because it already has active subtasks.',
     taskDeleteActiveSubtasksBlocked:
       'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
+    commitTaskNotFound: 'Task {{id}} was not found (deleted or missing); it cannot be committed.',
+    commitTaskNotReady: 'Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitTaskReadyIncomplete:
+      'Task {{code}} is [Ready] but missing required element(s): {{missing}}. Fill them with `acm task update {{code}} --status=ready --purpose=... --result=... --target=...` and run again.',
+    taskDoneTransitionBlocked:
+      'A regular create/update cannot mark {{code}} as done; its status was not changed. In a Git workspace commit it with `acm commit` ([Ready] with Purpose/Results/Targets). For non-Git, research, or parent tasks, complete it after user approval with `acm task complete <code> --reason="..." --approved` (MCP: acm_task_complete with reason and approved: true).',
+    taskAlreadyDone: 'Task {{code}} is already done; nothing was changed.',
+    taskCompletionInvalidType: 'Unknown completion type "{{type}}". Use one of: {{allowed}}.',
+    taskCompletionApprovalRequired:
+      'Completing {{code}} as "{{type}}" requires explicit user approval; nothing was changed. Ask the user first, then pass --approved (MCP: approved: true; viewer: confirm).',
+    taskCompletionReasonRequired:
+      'Completing {{code}} manually requires a non-empty reason; nothing was changed. Pass --reason="..." (MCP/viewer: reason).',
+    taskCompletionRequiresReady:
+      'Completing {{code}} by commit requires [Ready] with Purpose/Results/Targets (status: {{status}}, missing: {{missing}}); nothing was changed. Use `acm commit`, or complete it manually with --reason and --approved.',
+    taskCompletionShaRequired:
+      'Completing {{code}} by commit requires the commit SHA (--sha / commitSha); nothing was changed.',
+    taskCompletionShaNotFound:
+      'Commit "{{sha}}" was not found in this Git repository, so {{code}} was not completed. Check the SHA, or complete it manually with --reason and --approved.',
+    taskCompletionGitUnavailable:
+      'This workspace is not a Git repository, so {{code}} cannot be completed by commit. Complete it manually with --reason and --approved.',
+    taskCompletionNotParent:
+      '{{code}} has no subtasks, so it cannot be completed as a parent. Complete it manually with --reason and --approved.',
     taskCompleteOpenSubtasksBlocked:
       'Cannot complete parent task {{code}} while subtask(s) are not done: {{children}}. Finish the subtasks first, or detach a follow-up subtask with `acm task update <subtask code> --parent=none`.',
     taskReadyOpenSubtasksWarning:
@@ -819,7 +868,7 @@ Subcommands:
   show <idOrCode> [--json]
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  complete <idOrCode> [--sha=<sha>] [--json]
+  complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (mark a committed (push pending) task as pushed)
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -827,6 +876,9 @@ Subcommands:
 Notes:
   - Tasks in "in_progress" or "ready" status cannot be deleted (todo, paused, done only).
   - Deleting a task removes ONLY the ACM tracking record; code changes and Git commits are NOT reverted.
+  - "done" cannot be set with add/update. Git work is completed by "acm commit".
+  - complete: commit (Git, [Ready] + Purpose/Results/Targets + an existing commit --sha), manual (--approved + --reason, e.g. non-Git or research work),
+    parent (all subtasks done + --approved). Without --type: a --sha in Git without --reason means commit, a task with subtasks means parent, otherwise manual.
 `,
     patternHelp: `
 Usage: acm pattern <subcommand> [options]
@@ -935,9 +987,9 @@ Options:
     cleanupSuggestionCompare:
       '    -> Compare: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> Complete: npm run acm -- task complete {{code}} | Delete: npm run acm -- task delete {{code}}',
+      '    -> Complete (after user approval): npm run acm -- task complete {{code}} --reason="..." --approved | Delete: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> Complete: npm run acm -- task complete {{code}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
+      '    -> Complete (after user approval): npm run acm -- task complete {{code}} --reason="..." --approved | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease Acquired] {{code}} -> {{owner}} (expires: {{expiresAt}})',
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
@@ -1137,6 +1189,18 @@ Token options (--tokens):
     staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
     staleCandidatesHint:
       '  -> Review them with acm task show <code> and propose recording to the user when they meet governance sections 3/4.',
+    lookupPartialFailed:
+      '[L2 Warning] Part of the knowledge lookup failed ({{sources}}): {{detail}}. The hints shown may be incomplete.',
+    lookupFailed:
+      '[L2 Warning] The knowledge lookup failed ({{sources}}): {{detail}}. Related knowledge and record candidates could not be checked.',
+    healthUnknown:
+      '  L2 Knowledge: unknown - could not read {{sources}} ({{detail}}). The stale check was skipped.',
+    srcPatternSearch: 'pattern search',
+    srcAdrSearch: 'ADR search',
+    srcPatternList: 'pattern list',
+    srcAdrList: 'ADR list',
+    srcTaskList: 'task list',
+    srcAssess: 'knowledge assessment',
   },
 
   mcp: {

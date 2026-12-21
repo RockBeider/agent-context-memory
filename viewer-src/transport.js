@@ -105,11 +105,15 @@ function unwrapToolResult(res) {
   if (res && res.isError) {
     const txt = res.content && res.content[0] && res.content[0].text;
     let errMsg = txt || 'Tool call failed';
+    let body = null;
     try {
       const parsed = JSON.parse(txt);
       if (parsed && parsed.error) errMsg = parsed.error;
+      if (parsed && typeof parsed === 'object') body = parsed;
     } catch (_) {}
-    throw new Error(errMsg);
+    const err = new Error(errMsg);
+    if (body) err.body = body;
+    throw err;
   }
   if (res && res.structuredContent) return res.structuredContent;
   const text = res && res.content && res.content[0] && res.content[0].text;
@@ -136,7 +140,12 @@ export async function apiPost(url, body, sessionToken, signal, options = {}) {
   const data = await res.json();
   // 프로필 경합(409)은 사유(reason)를 담은 결과 본문이므로 그대로 돌려준다. 그 밖의 409·오류는 기존대로 예외다.
   if (res.status === 409 && options.conflictBody && data && typeof data.reason === 'string') return data;
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // 오류 본문(code, committed, failed, pending 등)을 함께 넘겨 호출자가 부분 결과를 반영할 수 있게 한다.
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.body = data;
+    throw err;
+  }
   return data;
 }
 
@@ -795,10 +804,12 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Read-only mode');
     },
 
-    async completeTask(idOrCode, commitSha) {
+    async completeTask(idOrCode, commitSha, reason) {
       if (isReadOnly()) throw new Error('Read-only mode');
+      // confirm: true는 사용자의 완료 승인이다. 수동 완료는 사유(reason)가 필요하다.
       const payload = { idOrCode, confirm: true };
       if (commitSha) payload.commitSha = commitSha;
+      if (reason) payload.reason = reason;
       if (config.mode === 'http') {
         return apiPost('/api/tasks/complete', payload, getSessionToken());
       }

@@ -28,6 +28,7 @@ const {
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
+const { structuredTaskErrorFields } = require('./storage/task-hygiene.cjs');
 const { viewerCloudAccount, viewerCloudStatus, viewerCloudProfile, listCloudProjects, listCloudProfiles, cloudViewerPayload, viewerSyncOptions, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
@@ -414,7 +415,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       sendJson(res, 404, { ok: false, error: 'Not found' });
     } catch (err) {
       const code = err && Number.isInteger(err.statusCode) ? err.statusCode : 400;
-      sendJson(res, code, { ok: false, error: err.message });
+      // 태스크 상태·커밋 자격 거부는 CLI·MCP와 같은 오류 코드와 근거 필드(missing·openSubtasks·blocked)를 함께 보낸다.
+      sendJson(res, code, { ok: false, error: err.message, ...structuredTaskErrorFields(err) });
     }
   });
 

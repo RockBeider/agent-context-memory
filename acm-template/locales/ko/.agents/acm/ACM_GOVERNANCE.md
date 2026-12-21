@@ -60,7 +60,7 @@
 4. **명시적 커밋 승인 게이트 (Commit Gate) 및 자동 이관**:
    - **명시적 승인 후 커밋 (Commit on Explicit Approval ONLY)**: 계획서 승인만으로 Git 커밋을 자동 실행하지 않는다. 사용자의 완료 확인으로 `ready` 전환된 뒤 **사용자의 명시적 커밋 지시("커밋해", "반영해")가 있을 때만** `acm commit`(`npx -y agent-context-memory commit`, 모노레포 상위 `.git` 지원)을 단 1회 실행한다.
    - **Git 환경 원스톱 커밋 및 자동 이관**: `acm commit`은 `[커밋 대기]` 태스크만 선별하여 `git diff --cached --check` 검증 -> 태스크별 원자 커밋(SHA 획득) -> SQLite 완료 처리(`markdown`/`markdownProjection: true` 시 `task-completed.md` 자동 이관)를 일괄 수행한다. 미등록 파일은 워킹 트리에 안전 보존된다.
-   - **비-Git 환경 수동/승인 이관**: 비-Git 환경에서는 검증 결과 보고 및 사용자 승인 확인 후 `acm task complete`/`acm_task_complete`(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관한다.
+   - **비-Git 환경 수동/승인 이관**: 비-Git 환경(또는 커밋 없이 끝난 조사 작업)에서는 검증 결과 보고 및 사용자의 명시적 승인 확인 후 `acm task complete <코드> --reason="..." --approved`/`acm_task_complete`(`reason`, `approved: true`)(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관한다. 사용자 확인 없이 `--approved`를 지정하지 않는다. 상위 태스크는 하위 태스크가 모두 완료된 뒤에만 이 방식으로 완료한다(사유 선택). 일반 태스크 등록·수정으로는 `done`을 지정할 수 없으며, `acm task complete --sha=<sha>`는 3요소를 갖춘 `ready` 태스크이고 저장소에 해당 커밋이 있을 때만 커밋 완료로 기록한다.
    - **`.agents/` 로컬 전용 비추적 엄수**: 호스트 프로젝트에서 `.agents/` ACM 자산은 `.gitignore` 대상 로컬 전용 파일이므로 별도 Git 2차 커밋을 시도하지 않는다.
 
 ---

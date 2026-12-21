@@ -344,8 +344,11 @@ async function runTests() {
     assert.strictEqual((await runAcmInProcess(['config', 'set', 'retention.doneTaskFtsDays', '0'], workDir)).status, 0);
     const immAdd = await runAcmInProcess(['task', 'add', 'Immediate archive test', '--status=todo', '--json'], workDir);
     const immCode = JSON.parse(immAdd.stdout).task.code;
-    const immDone = await runAcmInProcess(['task', 'complete', immCode, '--sha=333cccc', '--json'], workDir);
-    assert.strictEqual(immDone.status, 0);
+    const immDone = await runAcmInProcess(
+      ['task', 'complete', immCode, '--sha=333cccc', '--type=manual', '--reason=retention fixture', '--approved', '--json'],
+      workDir
+    );
+    assert.strictEqual(immDone.status, 0, immDone.stderr);
     assert.ok(JSON.parse(immDone.stdout).task.archivedAt, 'doneTaskFtsDays=0 should immediately archive on complete');
 
     const statsJsonRes = await runAcmInProcess(['stats', '--json'], workDir);

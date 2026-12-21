@@ -150,7 +150,7 @@ export function CommitModal({
           )}
 
           {errorMsg && (
-            <div class="status-banner err" style={{ margin: 0 }}>
+            <div class="status-banner err" style={{ margin: 0, whiteSpace: 'pre-line' }}>
               {errorMsg}
             </div>
           )}

@@ -1717,7 +1717,7 @@ export function App({ initialConfig }) {
     });
   }
 
-  async function handleConfirmAction(commitSha) {
+  async function handleConfirmAction(commitSha, reason = '') {
     if (!confirmModal.task || confirmModal.loading) return;
     const { mode, task } = confirmModal;
     setConfirmModal((prev) => ({ ...prev, loading: true, errorMsg: '' }));
@@ -1760,7 +1760,7 @@ export function App({ initialConfig }) {
           actionItem: null,
         });
       } else {
-        const res = await transport.completeTask(task.code, commitSha);
+        const res = await transport.completeTask(task.code, commitSha, reason);
         setConfirmModal({
           open: false,
           mode: 'delete',
@@ -1850,6 +1850,17 @@ export function App({ initialConfig }) {
         committing: false,
         errorMsg: err && err.message ? err.message : String(err),
       }));
+      // 일괄 커밋이 도중에 멈춰도 앞서 성공한 커밋은 남으므로 목록과 개요를 새로 고친다(창은 요약을 보여주며 유지).
+      const partial = err && err.body && Array.isArray(err.body.committed) && err.body.committed.length > 0;
+      if (partial) {
+        try {
+          const ov = await transport.loadOverview();
+          if (ov) applyOverview(ov);
+          await loadList(tab, statusFilter, query, null);
+        } catch (_) {
+          // 새로 고침 실패는 커밋 결과 표시에 영향을 주지 않는다.
+        }
+      }
     }
   }
 

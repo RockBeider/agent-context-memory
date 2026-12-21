@@ -10,7 +10,8 @@ module.exports = {
     execError: '[오류] 스크립트 실행 중 에러가 발생했습니다:',
     unsupportedLang: '[오류] 지원하지 않는 언어입니다: "{{lang}}". 지원 언어: en, ko',
     nonGitCommitSkip: '[안내] Git 환경이 아니므로 Git 커밋을 건너뜁니다.',
-    nonGitCommitHint: '       작업 완료 후 사용자 확인을 득하여 task-completed.md로 이관하십시오.',
+    nonGitCommitHint:
+      '       작업 완료 후 사용자 확인을 받아 acm task complete <코드> --reason="..." --approved로 완료 처리하십시오(task-completed.md).',
     nonGitToolSkip: '[안내] Git 저장소가 아니거나 Git이 비활성화된 환경이므로 {{action}} 도구를 건너뜁니다.',
     installException: '[오류] 설치 중 예외가 발생했습니다:',
     uninstallException: '[오류] 제거 중 예외가 발생했습니다:',
@@ -509,6 +510,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     errTempIndexRm: '[오류] 임시 인덱스 git rm 실패: {{title}}',
     errTempIndexAdd: '[오류] 임시 인덱스 git add 실패: {{title}}',
     errConflictMarkers: '[오류] 미해소 충돌 마커(<<<<<<<) 감지:\n{{detail}}',
+    errConflictCheckFailed: '[오류] 커밋 대상의 충돌 마커를 검사하지 못해 커밋하지 않았습니다:\n{{detail}}',
     errWriteTree: '[오류] git write-tree 실패: {{detail}}',
     errNoActualChanges: '[오류] 커밋할 실제 변경 경로가 없습니다: {{title}}',
     errCommitTree: '[오류] git commit-tree 실패:\n{{detail}}',
@@ -516,6 +518,27 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     errGitRm: '[오류] git rm 실패: {{title}}',
     errGitAdd: '[오류] git add 실패: {{title}}',
     errGitCommit: '[오류] git commit 실패:\n{{detail}}',
+    errIndexSnapshot: '[오류] 커밋 대상의 인덱스 항목을 읽지 못해 스테이징하지 않았습니다: {{title}}',
+    indexRestored: '       커밋 대상의 스테이징을 이번 커밋 직전 상태로 되돌렸습니다(다른 스테이징은 건드리지 않음).',
+    indexRestoreFailed: '[경고] {{files}}의 스테이징을 되돌리지 못했습니다. 다시 시도하기 전에 "git status"를 확인하세요.',
+    precheckConflictMarkers: '{{code}}: 커밋 대상에 미해소 충돌 마커가 있습니다:\n{{detail}}',
+    precheckConflictCheckFailed: '{{code}}: 커밋 대상의 충돌 마커를 검사하지 못했습니다:\n{{detail}}',
+    readyResultsPerFileWarning:
+      '[경고] {{code}}: {{file}}에 귀속된 Results가 {{count}}개입니다(파일당 핵심 결과 최대 {{limit}}개). 합치는 것을 검토하세요.',
+    readyTargetsNoGitChangeWarning:
+      '[경고] {{code}}: Git 변경과 일치하는 Targets가 없습니다({{targets}}). 이미 커밋됐거나 경로가 틀렸거나 변경이 없는 경로일 수 있습니다. 일치하는 대상이 생기기 전까지 acm commit은 이 태스크를 커밋하지 않습니다.',
+    precheckGitFailed: '{{code}}: 커밋 대상을 검사하지 못했습니다: {{detail}}',
+    batchStopped: '  [중단] 일괄 커밋이 {{code}}에서 멈췄습니다({{total}}개 중 {{step}}번째).',
+    batchCommittedTitle: '  커밋 완료({{count}}건):',
+    batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',
+    batchCommittedNone: '  커밋 완료: 없음',
+    batchFailedRow: '  실패: {{code}} ({{reason}})',
+    batchIndexUnchanged: '    {{code}}의 인덱스는 바뀌지 않았습니다.',
+    batchIndexRestored: '    {{code}}의 스테이징을 커밋 직전 상태로 되돌렸습니다.',
+    batchIndexRestoreFailed: '    [경고] {{code}}의 스테이징을 되돌리지 못했습니다. "git status"를 확인하세요.',
+    batchPendingRow: '  미처리({{count}}건): {{codes}}',
+    batchPendingNone: '  미처리: 없음',
+    batchRetryHint: '  재시도: {{code}}의 원인을 해결한 뒤 "acm commit --all"을 다시 실행하세요(남은 작업: {{codes}}).',
     commitSuccess: '[성공] 커밋 완료! (SHA: {{sha}})',
     commitHeader: '       헤더: {{header}}',
     nonGitCompact: '[비-Git 환경] Git 변경 감지 비활성화 | 활성 태스크: {{activeCount}}건 | 누적 패턴: {{patternCount}}건',
@@ -532,7 +555,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     nonGitNoPattern: '    (기록된 해결 패턴이 없습니다.)\n',
     nonGitFooterTitle: '  [비-Git 환경 작업 완료 안내]',
     nonGitFooter1: '  - 태스크 완료 시 사용자에게 검증 결과 보고 후 이관 여부를 확인받고,',
-    nonGitFooter2: '    완료 이관(acm task complete / task-completed.md)을 수행하십시오.',
+    nonGitFooter2: '    완료 이관(acm task complete <코드> --reason="..." --approved / task-completed.md)을 수행하십시오.',
     nonGitCommitBlocked: '[안내] Git 환경이 아니므로 Git 커밋을 실행할 수 없습니다.',
     nonGitCommitBlockedHint: '       작업 완료 후 사용자 확인을 득하여 완료 이관을 수행하십시오.',
     cleanCompact: '[CLEAN] 커밋할 변경사항 없음 (워킹 트리 깨끗함)',
@@ -545,11 +568,14 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     errNoReadyAll: '  [중단] 현재 작업 기억에 "[커밋 대기]" / "[Ready]" 상태로 매칭된 작업이 없습니다.',
     allOpenSubtasksAbort:
       '  [중단] 이번 일괄 커밋에 포함되지 않은 미완료 하위 서브태스크가 남은 "[커밋 대기]" 상위 태스크가 있어 아무것도 커밋하지 않았습니다.',
-    openSubtasksCommitBlocked: '[차단] 커밋하지 않았습니다. {{message}}',
+    commitEligibilityBlocked: '[차단] 커밋하지 않았습니다. {{message}}',
+    unlinkedGroupCommitBlocked:
+      '[차단] 커밋하지 않았습니다. "{{title}}"은(는) [커밋 대기] 태스크에 연결되지 않은 그룹입니다. 해당 파일을 태스크의 대상영역(Targets)에 넣고 [커밋 대기]로 전환하거나, 일반 git 명령으로 커밋하세요.',
+    precheckAbort:
+      '  [중단] 커밋 전 사전 검사에 실패한 태스크가 있어 아무것도 커밋하지 않았습니다. 아래 항목을 해결한 뒤 다시 실행하세요.',
     errNoReadyAllHint1: '         먼저 "acm task"(SQLite) 또는 task.md(Markdown)에 "[커밋 대기] TSK-K7M29A" 양식',
     errNoReadyAllHint2: '         (목적 / 수행결과 / 대상영역)으로 기록한 뒤 다시 실행하세요.',
     allStart: '  [커밋 대기 작업 순차 원자 커밋 시작] 총 {{count}}개 작업',
-    allStepError: '\n[중단] 작업 {{idx}} 커밋 중 오류가 발생하여 후속 작업을 중단합니다.',
     allDone: '  [완료] 총 {{count}}개 작업의 개별 원자 커밋이 완료되었습니다.',
     allDoneRow: '- [작업 {{idx}}] (SHA: {{sha}}) {{header}}',
     preservedTitle: "[보존 안내] '[커밋 대기]' 태스크에 매핑되지 않은 파일 {{count}}건은",
@@ -576,7 +602,6 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     promptCancelled: '[종료] 커밋 작업을 취소했습니다.',
     promptNoReady: '\n[중단] task.md에 "[커밋 대기]" 상태로 매칭된 작업이 없습니다.',
     promptAllStart: '\n[커밋 대기 작업 순차 원자 커밋 실행] 총 {{count}}개 작업',
-    promptAbortedError: '[오류 발생으로 중단됨]',
     promptInvalidRange: '[오류] 1부터 {{max}} 사이의 숫자를 입력해주세요.',
   },
 
@@ -767,6 +792,28 @@ Three-Tier Context Memory Governance & Task-Centric Engine
       '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
     taskDeleteActiveSubtasksBlocked:
       '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
+    commitTaskNotFound: '태스크 {{id}}를 찾을 수 없어(삭제 또는 누락) 커밋할 수 없습니다.',
+    commitTaskNotReady: '태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitTaskReadyIncomplete:
+      '태스크 {{code}}가 [커밋 대기] 상태이지만 필수 요소가 비어 있습니다: {{missing}}. `acm task update {{code}} --status=ready --purpose=... --result=... --target=...`로 채운 뒤 다시 실행하세요.',
+    taskDoneTransitionBlocked:
+      '일반 등록·수정으로는 {{code}}를 완료(done)로 바꿀 수 없어 상태를 변경하지 않았습니다. Git 작업은 [커밋 대기](목적·수행결과·대상영역)로 전환한 뒤 `acm commit`으로 커밋하세요. 비Git·조사·상위 태스크는 사용자 승인 후 `acm task complete <코드> --reason="..." --approved`(MCP: acm_task_complete의 reason과 approved: true)로 완료하세요.',
+    taskAlreadyDone: '태스크 {{code}}는 이미 완료 상태여서 변경하지 않았습니다.',
+    taskCompletionInvalidType: '알 수 없는 완료 유형 "{{type}}"입니다. 다음 중 하나를 사용하세요: {{allowed}}.',
+    taskCompletionApprovalRequired:
+      '{{code}}를 "{{type}}" 유형으로 완료하려면 사용자의 명시적 승인이 필요해 변경하지 않았습니다. 사용자에게 먼저 확인한 뒤 --approved(MCP: approved: true, 뷰어: 확인)를 지정하세요.',
+    taskCompletionReasonRequired:
+      '{{code}}를 수동 완료하려면 비어 있지 않은 사유가 필요해 변경하지 않았습니다. --reason="..."(MCP·뷰어: reason)를 지정하세요.',
+    taskCompletionRequiresReady:
+      '{{code}}를 커밋 완료로 처리하려면 목적·수행결과·대상영역을 갖춘 [커밋 대기] 상태여야 해 변경하지 않았습니다(상태: {{status}}, 누락: {{missing}}). `acm commit`을 사용하거나 --reason과 --approved로 수동 완료하세요.',
+    taskCompletionShaRequired:
+      '{{code}}를 커밋 완료로 처리하려면 커밋 SHA(--sha / commitSha)가 필요해 변경하지 않았습니다.',
+    taskCompletionShaNotFound:
+      '이 Git 저장소에서 커밋 "{{sha}}"를 찾을 수 없어 {{code}}를 완료하지 않았습니다. SHA를 확인하거나 --reason과 --approved로 수동 완료하세요.',
+    taskCompletionGitUnavailable:
+      'Git 저장소가 아닌 워크스페이스여서 {{code}}를 커밋 완료로 처리할 수 없습니다. --reason과 --approved로 수동 완료하세요.',
+    taskCompletionNotParent:
+      '{{code}}에는 하위 태스크가 없어 상위 태스크 완료로 처리할 수 없습니다. --reason과 --approved로 수동 완료하세요.',
     taskCompleteOpenSubtasksBlocked:
       '완료되지 않은 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 완료 처리할 수 없습니다. 하위 서브태스크를 먼저 완료하거나, 후속 과제로 분리하려면 `acm task update <하위 코드> --parent=none`으로 상위 연결을 해제하십시오.',
     taskReadyOpenSubtasksWarning:
@@ -819,7 +866,7 @@ ACM 메모리 DB CLI
   show <idOrCode> [--json]
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  complete <idOrCode> [--sha=<sha>] [--json]
+  complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (커밋 완료(푸시 대기) 태스크를 원격 반영 확인 처리)
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
@@ -827,6 +874,9 @@ ACM 메모리 DB CLI
 안내:
   - 진행 중(in_progress) 및 커밋 대기(ready) 상태 태스크는 삭제할 수 없습니다 (대기·보류·완료만 가능).
   - ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.
+  - add/update로는 완료(done)를 지정할 수 없습니다. Git 작업은 "acm commit"으로 완료합니다.
+  - complete: commit(Git, 목적·수행결과·대상영역을 갖춘 [커밋 대기] + 실제 커밋 --sha), manual(--approved + --reason, 비Git·조사 작업 등),
+    parent(하위 태스크 모두 완료 + --approved). --type 생략 시 Git에서 --reason 없이 준 --sha는 commit, 하위 태스크가 있으면 parent, 그 외는 manual입니다.
 `,
     patternHelp: `
 사용법: acm pattern <하위명령> [옵션]
@@ -935,9 +985,9 @@ ACM 메모리 DB CLI
     cleanupSuggestionCompare:
       '    -> 비교: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> 완료 처리: npm run acm -- task complete {{code}} | 삭제: npm run acm -- task delete {{code}}',
+      '    -> 완료 처리(사용자 승인 후): npm run acm -- task complete {{code}} --reason="..." --approved | 삭제: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> 완료 처리: npm run acm -- task complete {{code}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
+      '    -> 완료 처리(사용자 승인 후): npm run acm -- task complete {{code}} --reason="..." --approved | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease 점유] {{code}} -> {{owner}} (만료: {{expiresAt}})',
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
@@ -1137,6 +1187,15 @@ ACM 메모리 DB CLI
     staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
     staleCandidatesHint:
       '  -> acm task show <코드>로 내용을 확인하고 거버넌스 3·4절 기준에 맞으면 사용자에게 기록을 제안하십시오.',
+    lookupPartialFailed: '[L2 경고] 지식 조회 일부가 실패했습니다({{sources}}): {{detail}}. 표시된 힌트가 불완전할 수 있습니다.',
+    lookupFailed: '[L2 경고] 지식 조회가 실패했습니다({{sources}}): {{detail}}. 관련 지식과 기록 후보를 확인하지 못했습니다.',
+    healthUnknown: '  L2 지식: 판단 불가 - {{sources}}을(를) 읽지 못했습니다({{detail}}). 정체 진단을 건너뛰었습니다.',
+    srcPatternSearch: '패턴 검색',
+    srcAdrSearch: 'ADR 검색',
+    srcPatternList: '패턴 목록',
+    srcAdrList: 'ADR 목록',
+    srcTaskList: '태스크 목록',
+    srcAssess: '지식 판정',
   },
 
   mcp: {

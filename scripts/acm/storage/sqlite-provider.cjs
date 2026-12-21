@@ -34,6 +34,9 @@ const {
   assertNoOpenSubtasks,
   shouldEnforceSubtaskGuard,
   findOpenSubtasks,
+  assertDoneTransitionAllowed,
+  normalizeCompletionType,
+  resolveCompletionRequest,
 } = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 
@@ -170,6 +173,8 @@ function hydrateTask(row) {
     commitSha: row.commit_sha || null,
     pushState: normalizePushState(row.push_state),
     pushedAt: row.pushed_at || null,
+    completionType: normalizeCompletionType(row.completion_type),
+    completionReason: row.completion_reason || null,
     completedAt: row.completed_at || null,
     archivedAt: row.archived_at || null,
     scope: row.scope || 'local',
@@ -306,6 +311,8 @@ class SqliteProvider {
         commit_sha TEXT DEFAULT NULL,
         push_state TEXT DEFAULT NULL,
         pushed_at TEXT DEFAULT NULL,
+        completion_type TEXT DEFAULT NULL,
+        completion_reason TEXT DEFAULT NULL,
         completed_at TEXT DEFAULT NULL,
         archived_at TEXT DEFAULT NULL,
         scope TEXT NOT NULL DEFAULT 'local',
@@ -459,6 +466,9 @@ class SqliteProvider {
     // 기존 레코드는 채우지 않아 동기화 지문과 레거시 완료 표시를 그대로 유지한다.
     this._ensureColumn('tasks', 'push_state', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'pushed_at', 'TEXT DEFAULT NULL');
+    // 완료 유형(NULL: 레거시·미기록, 'commit' | 'manual' | 'parent')과 수동 완료 사유. 기존 레코드는 채우지 않는다.
+    this._ensureColumn('tasks', 'completion_type', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'completion_reason', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'last_accessed_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -855,6 +865,14 @@ class SqliteProvider {
       if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
         assertNoOpenSubtasks(this, existing, resolveLanguage(this.rootDir, options.lang));
       }
+      // 일반 등록·수정으로 done을 지정할 수 없다(완료는 acm commit 또는 completeTask의 승인된 수동 완료로만).
+      assertDoneTransitionAllowed(
+        existing,
+        status,
+        options,
+        resolveLanguage(this.rootDir, options.lang),
+        input.code ? String(input.code).trim() : `"${title}"`
+      );
 
       const uid = existing ? existing.uid : input.uid ? String(input.uid).trim() : generateUlid();
       let code;
@@ -961,6 +979,25 @@ class SqliteProvider {
           : input.pushedAt !== undefined && input.pushedAt
             ? input.pushedAt
             : (existing && existing.pushedAt) || now;
+      // 완료 유형·사유도 done이 아니면 초기화한다(재오픈 시 잔존 방지). 미지정 시 기존 값을 유지한다.
+      const completionType =
+        status !== 'done'
+          ? null
+          : input.completionType !== undefined
+            ? normalizeCompletionType(input.completionType)
+            : existing
+              ? existing.completionType
+              : null;
+      const completionReason =
+        status !== 'done'
+          ? null
+          : input.completionReason !== undefined
+            ? input.completionReason
+              ? String(input.completionReason).trim() || null
+              : null
+            : existing
+              ? existing.completionReason
+              : null;
       const completedAt =
         input.completedAt !== undefined
           ? input.completedAt
@@ -993,8 +1030,9 @@ class SqliteProvider {
           `INSERT INTO tasks (
             uid, code, title, status, purpose, results_json, targets_json,
             owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
+            completion_type, completion_reason,
             completed_at, archived_at, scope, provenance, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
             code = excluded.code,
             title = excluded.title,
@@ -1010,6 +1048,8 @@ class SqliteProvider {
             commit_sha = excluded.commit_sha,
             push_state = excluded.push_state,
             pushed_at = excluded.pushed_at,
+            completion_type = excluded.completion_type,
+            completion_reason = excluded.completion_reason,
             completed_at = excluded.completed_at,
             archived_at = excluded.archived_at,
             scope = excluded.scope,
@@ -1033,6 +1073,8 @@ class SqliteProvider {
           commitSha,
           pushState,
           pushedAt,
+          completionType,
+          completionReason,
           completedAt,
           archivedAt,
           scope,
@@ -1053,7 +1095,7 @@ class SqliteProvider {
         commitSha && String(commitSha).length > 7
           ? [commitSha, String(commitSha).slice(0, 7)]
           : [commitSha || ''];
-      const ftsBody = [purpose, ...results, ...targets, ...shaTokens].filter(Boolean).join('\n');
+      const ftsBody = [purpose, ...results, ...targets, ...shaTokens, completionReason].filter(Boolean).join('\n');
       const ftsTags = [status, owner, groupName, parentCodeForFts, ...targets].filter(Boolean).join(' ');
       this._syncFts(uid, 'task', code, title, ftsBody, ftsTags, Boolean(deletedAt) || Boolean(archivedAt));
 
@@ -1061,22 +1103,57 @@ class SqliteProvider {
     });
   }
 
+  /**
+   * Marks a task done.
+   * - options.enforceCompletionPolicy (user entry points: CLI/MCP/viewer): validates the request with
+   *   resolveCompletionRequest (commit / manual / parent) and rejects without changing anything otherwise.
+   * - options.completion: { type, reason, approved } (type and reason are recorded; `acm commit` passes type 'commit').
+   */
   completeTask(idOrCode, commitSha, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
     return this._runInTx(() => {
       const task = this.getTask(idOrCode);
       if (!task) {
-        throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+        throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }, lang));
+      }
+      const request = options.completion || {};
+      let resolved = null;
+      if (options.enforceCompletionPolicy) {
+        resolved = resolveCompletionRequest(this, task, { ...request, commitSha }, {
+          lang,
+          rootDir: this.rootDir,
+          verifier: options.verifier,
+        });
       }
       if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
-        assertNoOpenSubtasks(this, task, resolveLanguage(this.rootDir, options.lang));
+        assertNoOpenSubtasks(this, task, lang);
       }
       const now = options.completedAt || new Date().toISOString();
-      const sha = commitSha ? String(commitSha).trim() : task.commitSha || null;
+      const sha = resolved
+        ? resolved.commitSha || task.commitSha || null
+        : commitSha
+          ? String(commitSha).trim()
+          : task.commitSha || null;
+      // 정책 검사가 없는 내부 호출에서 완료 정보를 넘기지 않으면 기존 값을 유지한다(undefined).
+      const completionType = resolved
+        ? resolved.type
+        : request.type !== undefined
+          ? normalizeCompletionType(request.type)
+          : undefined;
+      const completionReason = resolved
+        ? resolved.reason
+        : request.reason !== undefined
+          ? request.reason === null
+            ? null
+            : String(request.reason).trim() || null
+          : undefined;
       return this.upsertTask(
         {
           uid: task.uid,
           status: 'done',
           commitSha: sha,
+          completionType,
+          completionReason,
           // 원격이 있는 Git 커밋 완료만 'pending'으로 기록한다(미지정 시 기존 값 유지).
           pushState: options.pushState !== undefined ? options.pushState : task.pushState,
           completedAt: now,

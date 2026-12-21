@@ -199,12 +199,21 @@ async function runTests() {
     assert.strictEqual(leaseRel.status, 0);
     assert.strictEqual(JSON.parse(leaseRel.stdout).released, true);
 
-    // Complete task
-    const completeRes = await runAcmInProcess(['task', 'complete', taskCode, '--sha=deadbeef', '--json'], workDir);
+    // Complete task: a SHA that is not a commit in this Git repository is rejected (state unchanged),
+    // while an approved manual completion with a reason keeps the SHA as a reference.
+    const badShaRes = await runAcmInProcess(['task', 'complete', taskCode, '--sha=deadbeef', '--json'], workDir);
+    assert.strictEqual(badShaRes.status, 1, badShaRes.stdout);
+    assert.strictEqual(JSON.parse(badShaRes.stderr.trim().split('\n').pop()).code, 'TASK_COMPLETION_SHA_NOT_FOUND');
+    const completeRes = await runAcmInProcess(
+      ['task', 'complete', taskCode, '--sha=deadbeef', '--type=manual', '--reason=CLI lifecycle fixture', '--approved', '--json'],
+      workDir
+    );
     assert.strictEqual(completeRes.status, 0, completeRes.stderr);
     const completedTask = JSON.parse(completeRes.stdout).task;
     assert.strictEqual(completedTask.status, 'done');
     assert.strictEqual(completedTask.commitSha, 'deadbeef');
+    assert.strictEqual(completedTask.completionType, 'manual');
+    assert.strictEqual(completedTask.completionReason, 'CLI lifecycle fixture');
 
     // Default sqlite mode must NOT generate task.md or task-completed.md automatically
     assert.ok(!fs.existsSync(path.join(workDir, '.agents', 'acm', 'task', 'task.md')), 'task.md should not exist when markdownProjection is false');
@@ -391,7 +400,15 @@ async function runTests() {
     const delDoneCode = JSON.parse(
       (await runAcmInProcess(['task', 'add', '--title=CLI Done Delete Target', '--status=todo', '--json'], workDir)).stdout
     ).task.code;
-    assert.strictEqual((await runAcmInProcess(['task', 'complete', delDoneCode, '--sha=cafe1234', '--json'], workDir)).status, 0);
+    assert.strictEqual(
+      (
+        await runAcmInProcess(
+          ['task', 'complete', delDoneCode, '--sha=cafe1234', '--type=manual', '--reason=cleanup fixture', '--approved', '--json'],
+          workDir
+        )
+      ).status,
+      0
+    );
     const delDupCode = JSON.parse(
       (await runAcmInProcess(['task', 'add', '--title=CLI Done Delete Target', '--status=paused', '--json'], workDir)).stdout
     ).task.code;

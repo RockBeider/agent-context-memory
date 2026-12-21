@@ -563,13 +563,24 @@ async function runTests() {
       });
       assert.strictEqual(completeNoConfirm.status, 400);
 
+      // 수동 완료는 사유가 필요하다(거부 시 상태 유지).
+      const completeNoReason = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode, confirm: true },
+      });
+      assert.strictEqual(completeNoReason.status, 400);
+      assert.match(completeNoReason.json.error, /reason/i);
+
       const completeOk = await requestHttp(`${srv.url}/api/tasks/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
-        body: { idOrCode: apiProgCode, confirm: true, commitSha: 'a1b2c3d' },
+        body: { idOrCode: apiProgCode, confirm: true, commitSha: 'a1b2c3d', reason: 'Viewer API fixture' },
       });
       assert.strictEqual(completeOk.status, 200);
       assert.strictEqual(completeOk.json.task.status, 'done');
+      assert.strictEqual(completeOk.json.task.completionType, 'manual');
+      assert.strictEqual(completeOk.json.task.completionReason, 'Viewer API fixture');
 
       const sameTitle = await requestHttp(`${srv.url}/api/tasks`, {
         method: 'POST',
@@ -638,7 +649,7 @@ async function runTests() {
       const archDone = await requestHttp(`${srv.url}/api/tasks/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
-        body: { idOrCode: archCode, confirm: true, commitSha: 'feedc0de1234' },
+        body: { idOrCode: archCode, confirm: true, commitSha: 'feedc0de1234', reason: 'Archive fixture' },
       });
       assert.strictEqual(archDone.status, 200);
 
@@ -809,7 +820,11 @@ async function runTests() {
       () => deleteViewerTask(mdDir, { idOrCode: mdCreated.task.code }, { lang: 'en' }),
       /confirm/i
     );
-    const mdCompleted = completeViewerTask(mdDir, { idOrCode: mdCreated.task.code, confirm: true }, { lang: 'en' });
+    const mdCompleted = completeViewerTask(
+      mdDir,
+      { idOrCode: mdCreated.task.code, confirm: true, reason: 'Markdown viewer fixture' },
+      { lang: 'en' }
+    );
     assert.strictEqual(mdCompleted.ok, true);
     assert.strictEqual(mdCompleted.task.status, 'done');
 
@@ -3319,7 +3334,11 @@ async function runTests() {
         assert.strictEqual(listViewerItems(p5Dir, { groupName: 'Cor' }).total, 0);
 
         // Complete sub1 so it is 'done' while group remains active
-        completeViewerTask(p5Dir, { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111' }, { lang: 'ko' });
+        completeViewerTask(
+          p5Dir,
+          { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111', reason: 'Group context fixture' },
+          { lang: 'ko' }
+        );
 
         // active filter preserves completed subtask as isGroupContext=true
         const activeList = listViewerItems(p5Dir, { tab: 'tasks', status: 'active', lang: 'ko' });
@@ -3880,20 +3899,26 @@ async function runTests() {
         let oldestArchived = null;
         try {
           for (let i = 0; i < 1150; i += 1) {
-            const t = ps.upsertTask({
-              title: i === 0 ? 'Paging task first lateprobe' : `Paging task ${i}${i <= 130 ? ' bulkprobe' : ''}`,
-              status: i % 3 === 0 ? 'done' : 'todo',
-              purpose: `paging purpose ${i}`,
-            });
+            const t = ps.upsertTask(
+              {
+                title: i === 0 ? 'Paging task first lateprobe' : `Paging task ${i}${i <= 130 ? ' bulkprobe' : ''}`,
+                status: i % 3 === 0 ? 'done' : 'todo',
+                purpose: `paging purpose ${i}`,
+              },
+              { skipValidation: true }
+            );
             if (i === 0) lateTask = t;
           }
           for (let i = 0; i < 1150; i += 1) {
-            const t = ps.upsertTask({
-              title: i === 0 ? 'Archived oldest oldarchiveprobe' : `Archived paging ${i}`,
-              status: 'done',
-              purpose: `archived purpose ${i}`,
-              archivedAt: new Date(base + i * 60000).toISOString(),
-            });
+            const t = ps.upsertTask(
+              {
+                title: i === 0 ? 'Archived oldest oldarchiveprobe' : `Archived paging ${i}`,
+                status: 'done',
+                purpose: `archived purpose ${i}`,
+                archivedAt: new Date(base + i * 60000).toISOString(),
+              },
+              { skipValidation: true }
+            );
             if (i === 0) oldestArchived = t;
           }
         } finally {

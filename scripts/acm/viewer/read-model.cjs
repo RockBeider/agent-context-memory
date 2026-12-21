@@ -39,6 +39,10 @@ const {
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
   buildOpenSubtasksWarning,
+  findMissingReadyElements,
+  COMMIT_ELIGIBILITY_CODES,
+  DONE_TRANSITION_BLOCKED_ERROR_CODE,
+  COMPLETION_ERROR_CODES,
 } = require('../storage/task-hygiene.cjs');
 const {
   normalizeWorkspaceKey,
@@ -59,7 +63,7 @@ const {
   listPatternsAcrossScopes,
 } = require('../storage/global-store.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
-const { previewTaskCommit, executeTaskCommit } = require('../group-status.cjs');
+const { previewTaskCommit, executeTaskCommit, buildReadyTaskWarnings } = require('../group-status.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 // 'unpushed': 커밋 완료(done)지만 원격 반영이 확인되지 않은 태스크(표시 전용 파생 상태)
@@ -356,6 +360,9 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       pushPending: isTaskPushPending(record),
       // 푸시 대기 커밋은 원격에 아직 없어 링크가 404가 되므로 링크 대상에서 제외한다.
       commitLinkable: Boolean(record.commitSha) && !isTaskPushPending(record),
+      // 완료 유형: 'commit' | 'manual' | 'parent' | null(레거시·미기록)
+      completionType: record.completionType || null,
+      completionReason: record.completionReason || null,
       completedAt: record.completedAt || null,
       archivedAt: record.archivedAt || null,
       createdAt: record.createdAt || null,
@@ -1391,7 +1398,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   if (payload.status !== undefined && payload.status !== null && String(payload.status).trim() !== '') {
     const parsed = parseExplicitStatus(payload.status);
     if (parsed === 'done') {
-      throw new Error(tr('viewer.doneTransitionBlocked'));
+      throwWithStatus(tr('viewer.doneTransitionBlocked'), 400, { code: DONE_TRANSITION_BLOCKED_ERROR_CODE });
     }
     if (!parsed || !WRITABLE_TASK_STATUSES.includes(parsed)) {
       throw new Error(tr('viewer.invalidStatus', { status: payload.status }));
@@ -1402,6 +1409,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   const store = createMemoryStore(resolvedRoot, { lang: effLang });
   let saved = null;
   let openSubtasksWarning = null;
+  let readyWarnings = [];
   try {
     const lookupId = payload.idOrCode || payload.uid || payload.code || null;
     let existing = null;
@@ -1441,8 +1449,14 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
       input.parent = payload.parent;
     }
 
-    saved = store.upsertTask(input, { lang: effLang });
+    // 저장소 계층에서도 일반 등록·수정을 통한 done 지정을 막는다.
+    saved = store.upsertTask(input, { lang: effLang, enforceLifecycleGuard: true });
     openSubtasksWarning = buildOpenSubtasksWarning(store, saved, effLang);
+    readyWarnings = buildReadyTaskWarnings(resolvedRoot, saved, {
+      previousStatus: existing ? existing.status : null,
+      changed: payload.results !== undefined || payload.targets !== undefined,
+      lang: effLang,
+    });
   } finally {
     store.close();
   }
@@ -1451,7 +1465,9 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     ok: true,
     task: normalizeRecordForViewer('task', saved, effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
-    ...(openSubtasksWarning ? { warnings: [openSubtasksWarning] } : {}),
+    ...(openSubtasksWarning || readyWarnings.length > 0
+      ? { warnings: [...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings] }
+      : {}),
   };
 }
 
@@ -1512,6 +1528,8 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 
 /**
  * Marks a task as `done` from the viewer (primarily for cleanup suggestions) after explicit `confirm: true`.
+ * `confirm: true` is the user's approval; the completion policy (commit / manual / parent) is enforced by the store:
+ * a manual completion also needs a non-empty `reason`, a commit completion a ready task and an existing `commitSha`.
  */
 function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
@@ -1538,13 +1556,24 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
       throw err;
     }
     if (payload.confirm !== true) {
-      throw new Error(tr('viewer.completeConfirmRequired', { code: existing.code }));
+      throwWithStatus(tr('viewer.completeConfirmRequired', { code: existing.code }), 400, {
+        code: COMPLETION_ERROR_CODES.APPROVAL_REQUIRED,
+        taskCode: existing.code,
+      });
     }
     const commitSha =
       payload.commitSha !== undefined && payload.commitSha !== null && String(payload.commitSha).trim()
         ? String(payload.commitSha).trim()
         : null;
-    completed = store.completeTask(existing.uid, commitSha, { lang: effLang });
+    completed = store.completeTask(existing.uid, commitSha, {
+      lang: effLang,
+      enforceCompletionPolicy: true,
+      completion: {
+        type: payload.completionType,
+        reason: payload.reason,
+        approved: payload.confirm === true,
+      },
+    });
   } finally {
     store.close();
   }
@@ -1625,9 +1654,15 @@ function normalizeCommitLockKey(resolvedRoot) {
   return process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
 }
 
-function throwWithStatus(message, statusCode) {
+/**
+ * HTTP 상태와 함께 오류를 던진다. extra에는 code·missing·blocked 등 API 응답에 함께 보낼 구조화 필드를 넣는다.
+ */
+function throwWithStatus(message, statusCode, extra = {}) {
   const err = new Error(message);
   err.statusCode = statusCode;
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null) err[key] = value;
+  }
   throw err;
 }
 
@@ -1647,7 +1682,7 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
   try {
     const existing = store.getTask(lookupId);
     if (!existing || existing.deletedAt) {
-      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404);
+      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404, { code: COMMIT_ELIGIBILITY_CODES.NOT_FOUND });
     }
     if (normalizeTaskStatus(existing.status) !== 'ready') {
       throwWithStatus(
@@ -1655,7 +1690,17 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
           code: existing.code,
           status: toDisplayStatus(existing.status, effLang),
         }),
-        400
+        400,
+        { code: COMMIT_ELIGIBILITY_CODES.NOT_READY, taskCode: existing.code }
+      );
+    }
+    // 검증을 건너뛰고 저장한 불완전한 ready는 커밋 전에 거부한다(커밋 실행 경로에서도 다시 확인한다).
+    const missing = findMissingReadyElements(existing, effLang);
+    if (missing.length > 0) {
+      throwWithStatus(
+        tr('storage.commitTaskReadyIncomplete', { code: existing.code, missing: missing.join(', ') }),
+        400,
+        { code: COMMIT_ELIGIBILITY_CODES.READY_INCOMPLETE, taskCode: existing.code, missing }
       );
     }
     return existing;
@@ -1734,7 +1779,18 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   }
 
   if (!result.ok) {
-    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400);
+    // 일괄 커밋이 실행 중 멈추면(COMMIT_BATCH_INCOMPLETE) 앞서 성공한 커밋, 실패·미처리 작업, 재시도 범위를 함께 보낸다.
+    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400, {
+      code: typeof result.code === 'string' ? result.code : undefined,
+      missing: Array.isArray(result.missing) ? result.missing : undefined,
+      openSubtasks: Array.isArray(result.openSubtasks) ? result.openSubtasks : undefined,
+      blocked: Array.isArray(result.blocked) ? result.blocked : undefined,
+      committed: Array.isArray(result.committed) && result.committed.length > 0 ? result.committed : undefined,
+      failed: result.failed || undefined,
+      pending: Array.isArray(result.pending) ? result.pending : undefined,
+      retry: result.retry || undefined,
+      indexState: typeof result.indexState === 'string' ? result.indexState : undefined,
+    });
   }
   return {
     ok: true,

@@ -428,17 +428,36 @@ async function runTests() {
     assert.strictEqual(taskListPayload.tasks[0].code, taskCode);
 
     // 3-7. acm_task_complete (via 4-char short-id prefix)
+    // 실제 커밋이 아닌 SHA나 승인 없는 완료는 코드와 함께 거부되고 상태가 유지된다.
+    const rejectedComplete = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_complete', arguments: { idOrCode: taskCode.slice(4, 8), commitSha: 'deadbeef' } },
+      8
+    );
+    assert.strictEqual(rejectedComplete.result.isError, true, JSON.stringify(rejectedComplete.result));
+    assert.match(JSON.parse(rejectedComplete.result.content[0].text).code, /^TASK_COMPLETION_/);
     const completePayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',
-        { name: 'acm_task_complete', arguments: { idOrCode: taskCode.slice(4, 8), commitSha: 'deadbeef' } },
-        8
+        {
+          name: 'acm_task_complete',
+          arguments: {
+            idOrCode: taskCode.slice(4, 8),
+            commitSha: 'deadbeef',
+            completionType: 'manual',
+            reason: 'MCP lifecycle fixture',
+            approved: true,
+          },
+        },
+        9008
       )
     );
     assert.strictEqual(completePayload.completed, true);
+    assert.strictEqual(completePayload.completionType, 'manual');
     assert.strictEqual(completePayload.task.code, taskCode);
     assert.strictEqual(completePayload.task.status, 'done');
     assert.strictEqual(completePayload.task.commitSha, 'deadbeef');
+    assert.strictEqual(completePayload.task.completionReason, 'MCP lifecycle fixture');
 
     // 3-8. acm_pattern_save v1 + v2 supersedes + acm_pattern_get (via prefix)
     const pat1Payload = parseToolPayload(
@@ -871,7 +890,16 @@ async function runTests() {
     ).task;
     await client.sendRequest(
       'tools/call',
-      { name: 'acm_task_complete', arguments: { idOrCode: mcpDoneRef.code, commitSha: 'cafebabe123456' } },
+      {
+        name: 'acm_task_complete',
+        arguments: {
+          idOrCode: mcpDoneRef.code,
+          commitSha: 'cafebabe123456',
+          completionType: 'manual',
+          reason: 'cleanup fixture',
+          approved: true,
+        },
+      },
       46
     );
     const mcpDupPaused = parseToolPayload(
@@ -1053,7 +1081,10 @@ async function runTests() {
         'tools/call',
         {
           name: 'acm_viewer_data',
-          arguments: { action: 'task_complete', payload: { idOrCode: mcpProg.code, confirm: true, commitSha: 'feed567' } },
+          arguments: {
+            action: 'task_complete',
+            payload: { idOrCode: mcpProg.code, confirm: true, commitSha: 'feed567', reason: 'MCP app fixture' },
+          },
         },
         60
       )
