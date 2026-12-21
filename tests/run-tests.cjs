@@ -279,6 +279,24 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/push-state-completion.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/push-state.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/markdown-provider.cjs',
+      'scripts/acm/storage/markdown-bridge.cjs',
+      'scripts/acm/storage/memory-store.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
     file: 'tests/push-state.test.cjs',
     tier: 'fast',
     matches: [

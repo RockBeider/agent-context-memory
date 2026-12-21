@@ -39,6 +39,7 @@ const {
   resolveCompletionRequest,
 } = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
+const { resolveInitialPushState } = require('../push-state.cjs');
 
 const SCHEMA_VERSION = '3';
 
@@ -1147,6 +1148,15 @@ class SqliteProvider {
             ? null
             : String(request.reason).trim() || null
           : undefined;
+      // 원격이 있는 Git 커밋 완료만 'pending'(커밋 완료·푸시 대기)으로 기록한다.
+      // acm commit은 판정값을 직접 넘기고, CLI·MCP·뷰어의 commit 유형 완료는 같은 기준으로 여기서 판정한다.
+      // manual·parent 완료나 정책 검사가 없는 내부 호출은 미지정 시 기존 값을 유지한다.
+      const pushState =
+        options.pushState !== undefined
+          ? options.pushState
+          : resolved && resolved.type === 'commit'
+            ? resolveInitialPushState(this.rootDir)
+            : task.pushState;
       return this.upsertTask(
         {
           uid: task.uid,
@@ -1154,8 +1164,7 @@ class SqliteProvider {
           commitSha: sha,
           completionType,
           completionReason,
-          // 원격이 있는 Git 커밋 완료만 'pending'으로 기록한다(미지정 시 기존 값 유지).
-          pushState: options.pushState !== undefined ? options.pushState : task.pushState,
+          pushState,
           completedAt: now,
           leaseOwner: null,
           leaseExpiresAt: null,

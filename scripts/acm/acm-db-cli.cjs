@@ -743,15 +743,15 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           approved: Boolean(flags.approved),
         },
       });
-      emitOutput(
-        flags,
-        { ok: true, task: completed },
+      emitOutput(flags, { ok: true, task: completed }, [
         tr('dbCli.taskCompleted', {
           code: completed.code,
           title: completed.title,
           sha: completed.commitSha || 'Non-Git',
-        }) + (completed.completionType ? ` [${completed.completionType}]` : '')
-      );
+        }) + (completed.completionType ? ` [${completed.completionType}]` : ''),
+        // acm commit과 같이 원격이 있는 commit 유형 완료는 '커밋 완료(푸시 대기)'임을 안내한다.
+        completed.pushState === 'pending' ? tr('groupStatus.pushPendingHint', { tskId: completed.code }) : null,
+      ]);
       return 0;
     }
 
