@@ -11,6 +11,7 @@
  */
 
 import { ChevronDown, ChevronRight, FolderTree, GitCommitHorizontal } from 'lucide-preact';
+import { McpActivity } from './LinkedSessions.jsx';
 import {
   buildTaskDisplayGroups,
   fmt,
@@ -147,6 +148,7 @@ function RecordRow({
         </div>
       </div>
       <div class="record-title">{item.title}</div>
+      {item.mcpActivity && <McpActivity activity={item.mcpActivity} copy={copy} />}
       {item.sessionSummary && (
         <div class="linked-session-badge" title={copy.linkedSessions}>
           <strong>{item.sessionSummary.label}</strong>

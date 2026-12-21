@@ -1363,9 +1363,23 @@ async function runTests() {
     const finalPing = await client.sendRequest('ping', {}, 19);
     assert.deepStrictEqual(finalPing.result, {});
 
+    const { getViewerItemDetail, listViewerItems, buildViewerSnapshot } = require('../scripts/acm/viewer/read-model.cjs');
+    const activityTask = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_task_upsert', arguments: { title: 'MCP 활동 확인', status: 'in_progress', rootDir: repoDir },
+    }, 501)).task;
+    const activityDetail = () => getViewerItemDetail(repoDir, { kind: 'task', idOrCode: activityTask.uid });
+    const detail = activityDetail();
+    assert.equal(detail.mcpActivity.label, 'test-client');
+    assert.equal(detail.mcpActivity.resumable, false);
+    assert.deepEqual(detail.sessions, []);
+    assert.deepEqual(Object.keys(detail.mcpActivity).sort(), ['expiresAt', 'label', 'resumable']);
+    assert.equal(listViewerItems(repoDir, { tab: 'tasks' }).items.find(t => t.uid === activityTask.uid).mcpActivity.label, 'test-client');
+    assert.ok(!JSON.stringify(buildViewerSnapshot(repoDir)).includes('"mcpActivity"'));
+
     // 4. Clean process shutdown (zero stdin/stdout hang or SQLite EBUSY lock)
     const exitCode = await client.close();
     activeProc = null;
+    assert.equal(activityDetail().mcpActivity, undefined);
     assert.strictEqual(exitCode, 0, `MCP server exited with code ${exitCode}. stderr: ${client.getStderr()}`);
     const unexpectedStderr = client
       .getStderr()

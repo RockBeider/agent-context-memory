@@ -1517,6 +1517,10 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
       });
     }
 
+    const sessionHooks = { ...prevMeta?.sessionHooks };
+    if (effectiveStorage === 'sqlite') {
+      stats.sessionHooks = installSessionHooks(targetDir, sessionProducts, sessionHooks);
+    }
     fs.mkdirSync(path.dirname(metaPath), { recursive: true });
     fs.writeFileSync(
       metaPath,
@@ -1531,6 +1535,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
             ? { governanceBodyHash: govSyncResult.bodyHash }
             : {}),
           storageProvider: effectiveStorage,
+          sessionHooks,
           agents: mergedAgents,
           ruleMode: 'pointer',
           ruleFiles: mergedRuleFiles,
@@ -1595,9 +1600,6 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
     } catch (_) {}
   }
 
-  if (effectiveStorage === 'sqlite') {
-    stats.sessionHooks = installSessionHooks(targetDir, sessionProducts);
-  }
   return {
     stats,
     hooksResult,
@@ -3144,6 +3146,11 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     packageScripts: remainingPackageScripts,
   };
 
+  nextMeta.sessionHooks = { ...prevMeta?.sessionHooks };
+  if (chosenStorage === 'sqlite') {
+    const { selectedProducts, installSessionHooks } = require('./session-adapters.cjs');
+    stats.sessionHooks = installSessionHooks(resolvedTarget, selectedProducts(resolvedTarget, options), nextMeta.sessionHooks);
+  }
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   fs.writeFileSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf-8');
 

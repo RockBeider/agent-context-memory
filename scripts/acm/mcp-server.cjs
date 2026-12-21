@@ -1189,6 +1189,33 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
   };
 }
 
+// MCP 연결은 재개 가능한 제품 세션이 아니다. 보고 오류는 도구 실행을 막지 않는다.
+function endActivity(ctx) {
+  const activity = ctx.activity;
+  if (!activity?.root) return;
+  const root = activity.root;
+  activity.root = null;
+  try {
+    if (!isAcmWorkspace(root) || !fs.existsSync(activity.dbPath)) return;
+    const store = createMemoryStore(root, { dbPath: activity.dbPath, skipProjection: true,
+      skipWorkspaceRegistry: true, skipMirror: true });
+    try { store.clearActivity?.(activity.instance); } finally { store.close(); }
+  } catch { /* 비정상 종료와 같은 방식으로 만료 처리 */ }
+}
+
+function signalActivity(ctx, store, root, taskUid) {
+  const activity = ctx.activity;
+  if (!activity || !store.signalActivity) return;
+  try {
+    if (taskUid) {
+      if (activity.root !== root) endActivity(ctx);
+      activity.root = root;
+      activity.dbPath = store.dbPath;
+    }
+    if (activity.root === root) store.signalActivity(activity, taskUid);
+  } catch { /* 보조 활동 표시만 생략 */ }
+}
+
 function executeToolCall(name, rawArgs, ctx) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
   const hasExplicitRoot =
@@ -1619,6 +1646,7 @@ function executeToolCall(name, rawArgs, ctx) {
   });
 
   try {
+    if (name !== 'acm_task_upsert') signalActivity(ctx, store, effectiveRootDir);
     switch (name) {
       case 'acm_status': {
         const stats = store.getStats();
@@ -1792,6 +1820,9 @@ function executeToolCall(name, rawArgs, ctx) {
           enforceSubtaskGuard: true,
           lang: effectiveLang,
         });
+        if (task.status === 'in_progress' && fields.status === 'in_progress') {
+          signalActivity(ctx, store, effectiveRootDir, task.uid);
+        }
         const result = {
           action: existing ? 'updated' : 'created',
           task,
@@ -2061,6 +2092,11 @@ function handleJsonRpcMessage(msg, ctx) {
 
   switch (method) {
     case 'initialize': {
+      if (ctx && !ctx.activity) {
+        const name = params?.clientInfo?.name;
+        const label = typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 64) : '';
+        ctx.activity = { instance: require('node:crypto').randomUUID(), label: label || 'MCP' };
+      }
       const requestedVersion =
         params && typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
           ? params.protocolVersion.trim()
@@ -2307,6 +2343,7 @@ function createMcpServer(options = {}) {
   });
   const maybeResolveDone = () => {
     if (streamClosed && pendingCount === 0 && resolveDone) {
+      endActivity(ctx);
       resolveDone(0);
     }
   };

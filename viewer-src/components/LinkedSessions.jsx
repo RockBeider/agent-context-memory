@@ -1,9 +1,24 @@
 import { Copy, Terminal } from 'lucide-preact';
+import { useEffect, useState } from 'preact/hooks';
+
+export function McpActivity({ activity, copy }) {
+  const [, refresh] = useState(0);
+  const expiry = activity?.expiresAt;
+  useEffect(() => {
+    if (!expiry || expiry <= Date.now()) return;
+    const timer = setTimeout(() => refresh(Date.now()), expiry - Date.now() + 1);
+    return () => clearTimeout(timer);
+  }, [expiry]);
+  if (!expiry || expiry <= Date.now()) return null;
+  return <div class="linked-session-badge"><strong>{activity.label}</strong> {copy.mcpActivity}</div>;
+}
 
 export function LinkedSessions({ task, copy, canResume, busy, onAction }) {
-  if (!task.sessions?.length || !onAction) return null;
+  const activity = <McpActivity activity={task.mcpActivity} copy={copy} />;
+  if (!task.sessions?.length || !onAction) return activity;
   return (
     <section class="doc-section linked-sessions">
+      {activity}
       <div class="doc-section-title">{copy.linkedSessions} ({task.sessions.length})</div>
       {task.sessions.map(session => (
         <div class="linked-session" key={session.agent + ':' + session.sessionId}>

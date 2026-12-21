@@ -372,6 +372,10 @@ class SqliteProvider {
         UNIQUE(agent, session_id)
       );
       -- replace 복원 시 tasks가 일시적으로 비므로 복원 완료 시 연결을 정리한다.
+      CREATE TABLE IF NOT EXISTS mcp_activity (
+        instance TEXT PRIMARY KEY, pid INTEGER NOT NULL, task_uid TEXT NOT NULL,
+        label TEXT NOT NULL, expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS session_launches (
         hash TEXT PRIMARY KEY, root TEXT NOT NULL, task_uid TEXT NOT NULL,
         agent TEXT NOT NULL, expires_at INTEGER NOT NULL
@@ -675,6 +679,42 @@ class SqliteProvider {
     const rows = this.db.prepare(`SELECT * FROM tasks ${whereSql}`).all(...params);
     const hydrated = rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
     return this._attachParentCodes(hydrated);
+  }
+
+  signalActivity({ instance, label }, taskUid) {
+    this.open();
+    const now = Date.now();
+    const expiry = now + 300000;
+    this.db.prepare('DELETE FROM mcp_activity WHERE expires_at<=?').run(now);
+    if (taskUid) {
+      this.db.prepare("INSERT OR REPLACE INTO mcp_activity(instance,pid,task_uid,label,expires_at) " +
+        "SELECT ?,?,uid,?,? FROM tasks WHERE uid=? AND status='in_progress' AND deleted_at IS NULL")
+        .run(instance, process.pid, label, expiry, taskUid);
+    } else {
+      this.db.prepare('UPDATE mcp_activity SET expires_at=? WHERE instance=? AND expires_at>?')
+        .run(expiry, instance, now);
+    }
+  }
+
+  clearActivity(instance) {
+    this.open();
+    this.db.prepare('DELETE FROM mcp_activity WHERE instance=?').run(instance);
+  }
+
+  listActivity(taskUids) {
+    this.open();
+    const rows = this.db.prepare("SELECT a.task_uid, a.label, a.pid, a.expires_at FROM mcp_activity a " +
+      "JOIN tasks t ON t.uid=a.task_uid WHERE t.status='in_progress' AND t.deleted_at IS NULL " +
+      "AND a.expires_at>? AND a.task_uid IN (SELECT value FROM json_each(?)) " +
+      "AND NOT EXISTS (SELECT 1 FROM task_sessions s WHERE s.task_uid=a.task_uid AND s.ended_at IS NULL) " +
+      "ORDER BY a.expires_at DESC").all(Date.now(), JSON.stringify(taskUids));
+    const active = new Map();
+    for (const row of rows) {
+      if (active.has(row.task_uid) || row.pid <= 0) continue;
+      try { process.kill(row.pid, 0); } catch (err) { if (err.code === 'ESRCH') continue; }
+      active.set(row.task_uid, { label: row.label, expiresAt: row.expires_at, resumable: false });
+    }
+    return active;
   }
 
   issueLaunch(taskUid, agent, hash) {
@@ -1003,6 +1043,7 @@ class SqliteProvider {
         );
 
       if ((status !== 'in_progress' && existing?.status !== status) || deletedAt) {
+        this.db.prepare('DELETE FROM mcp_activity WHERE task_uid=?').run(uid);
         this.db.prepare('UPDATE task_sessions SET ended_at=? WHERE task_uid=? AND ended_at IS NULL')
           .run(new Date().toISOString(), uid);
       }
@@ -2130,6 +2171,7 @@ class SqliteProvider {
 
     return this._runInTx(() => {
       if (strategy === 'replace') {
+        this.db.exec('DELETE FROM mcp_activity');
         if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
           this.db.exec('DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches;');
         }

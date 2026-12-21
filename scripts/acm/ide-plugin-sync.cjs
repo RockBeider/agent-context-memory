@@ -279,6 +279,26 @@ function parseIdeTargets(ideSpec, lang) {
 /**
  * Synchronizes ACM MCP / plugin configuration across selected IDEs non-destructively.
  */
+function syncProjectHooks(root, options, targets) {
+  const { loadConfig, resolveMetaPath, getConfigPath, updateMetaFields } = require('./storage/config.cjs');
+  const { selectedProducts, installSessionHooks } = require('./session-adapters.cjs');
+  const metaPath = resolveMetaPath(root);
+  if (!fs.existsSync(getConfigPath(root)) || !fs.existsSync(metaPath) ||
+      loadConfig(root).storage.provider !== 'sqlite') return;
+  const stat = fs.lstatSync(metaPath);
+  if (!stat.isFile() || stat.nlink !== 1) return;
+  let meta;
+  try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { return; }
+  if (!isPlainObject(meta)) return;
+  const ownership = { ...meta.sessionHooks };
+  const products = new Set(selectedProducts(root, options));
+  if (options.ide === 'vscode' && targets.includes('vscode')) products.add('vscode-chat');
+  if (options.ide === 'claude' && targets.includes('claude')) products.add('claude-code');
+  const result = installSessionHooks(root, products, ownership, { dryRun: options.dryRun });
+  if (!options.dryRun && result.changed.length) updateMetaFields(root, { sessionHooks: ownership });
+  return result;
+}
+
 function syncIdePlugins(options = {}) {
   const rootDir = path.resolve(options.rootDir || process.cwd());
   const homeDir = resolveHomeDir(options);
@@ -320,8 +340,11 @@ function syncIdePlugins(options = {}) {
     }
   }
 
+  const sessionHooks = options.scope !== 'global' && !options.skipProjectHooks
+    ? syncProjectHooks(rootDir, options, targets) : undefined;
   return {
     ok: true,
+    ...(sessionHooks && { sessionHooks }),
     version: ACM_MANIFEST.version,
     dryRun,
     results,
@@ -360,6 +383,7 @@ function syncExistingIdePlugins(options = {}) {
     homeDir,
     ide: 'antigravity',
     dedupeGlobal: false,
+    skipProjectHooks: true,
     dryRun: false,
     lang: options.lang || null,
   });

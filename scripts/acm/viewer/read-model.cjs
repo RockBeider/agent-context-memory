@@ -1165,6 +1165,9 @@ function buildProjectDetail(store, kind, record, lang) {
 function attachSessionSummaries(store, items) {
   const tasks = new Map(items.filter(item => item.kind === 'task').map(item => [item.uid, item]));
   if (!tasks.size || !store.listTaskSessions) return;
+  for (const [uid, activity] of store.listActivity?.([...tasks.keys()]) || []) {
+    tasks.get(uid).mcpActivity = activity;
+  }
   const rows = store.db.prepare(`WITH linked AS (
     SELECT ts.task_uid, ts.session_key, MAX(ts.last_seen_at) AS seen, MAX(ts.id) AS recent
     FROM task_sessions ts WHERE ts.task_uid IN (SELECT value FROM json_each(?))
@@ -1208,6 +1211,7 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
   return {
     ...dto,
     sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
+    mcpActivity: store.listActivity?.([task.uid]).get(task.uid),
     parentTask,
     subtasks,
   };
@@ -1316,7 +1320,10 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
     adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 0, lang: effLang }).items,
     archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang }).items,
   };
-  for (const task of [...rawTabs.tasks, ...rawTabs.archive]) delete task.sessionSummary;
+  for (const task of [...rawTabs.tasks, ...rawTabs.archive]) {
+    delete task.sessionSummary;
+    delete task.mcpActivity;
+  }
   attachViewerRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
     ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 0, lang: effLang }).items

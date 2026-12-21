@@ -26,6 +26,44 @@ try {
   assert.ok(hooks.SessionEnd);
   assert.ok(hooks.UserPromptSubmit);
   assert.ok(!fs.existsSync(path.join(installed, '.gemini/settings.json')));
+  const { syncIdePlugins } = require('../scripts/acm/ide-plugin-sync.cjs');
+  const sync = dryRun => syncIdePlugins({ rootDir: installed, homeDir, ide: 'vscode', scope: 'project', dryRun });
+  const chatFile = path.join(installed, '.github/hooks/acm.json');
+  assert.ok(sync(true).sessionHooks.changed.includes('.github/hooks/acm.json'));
+  assert.ok(!fs.existsSync(chatFile));
+  sync(false);
+  assert.ok(fs.existsSync(chatFile));
+  assert.deepEqual(sync(false).sessionHooks.changed, []);
+  const gemini = path.join(installed, '.gemini/settings.json');
+  fs.mkdirSync(path.dirname(gemini), { recursive: true });
+  const userGroup = { hooks: [{ type: 'command', command: 'acm hook gemini-cli' }] };
+  const userSettings = { theme: 'custom', hooks: { BeforeAgent: [userGroup], SessionEnd: [] } };
+  fs.writeFileSync(gemini, JSON.stringify(userSettings));
+  const update = () => {
+    const res = runCliSpawn(['update', '--non-interactive'], installed);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+  };
+  update();
+  const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(readJson(gemini).hooks.AfterTool.length, 1);
+  const codexFile = path.join(installed, '.codex/hooks.json');
+  const edited = readJson(codexFile);
+  edited.hooks.PostToolUse[0].hooks[0].command = 'custom';
+  fs.writeFileSync(codexFile, JSON.stringify(edited));
+  const transcript = path.join(installed, '.codex/user.jsonl');
+  fs.writeFileSync(transcript, '사용자 기록');
+  update();
+  assert.deepEqual(readJson(codexFile), edited);
+  assert.equal(readJson(gemini).hooks.AfterTool.length, 1);
+  for (const dry of [true, false]) {
+    const res = runCliSpawn(['uninstall', '--force', '--no-backup', ...(dry ? ['--dry-run'] : [])], installed);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(fs.existsSync(chatFile), dry);
+    if (dry) assert.deepEqual(readJson(codexFile), edited);
+  }
+  assert.deepEqual(readJson(gemini), userSettings);
+  assert.deepEqual(readJson(codexFile), { hooks: { PostToolUse: edited.hooks.PostToolUse } });
+  assert.equal(fs.readFileSync(transcript, 'utf8'), '사용자 기록');
   fs.mkdirSync(root);
   fs.mkdirSync(path.join(homeDir, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '');
@@ -52,6 +90,17 @@ try {
   const first = store.upsertTask({ title: '첫 작업', status: 'in_progress' });
   const second = store.upsertTask({ title: '두 번째 작업', status: 'in_progress' });
   const pending = store.upsertTask({ title: '대기 작업' });
+  const activity = { instance: 'client-a', label: '테스트 클라이언트' };
+  store.signalActivity(activity, first.uid);
+  store.signalActivity({ instance: 'client-b', label: '다른 클라이언트' }, second.uid);
+  assert.equal(store.listActivity([first.uid, second.uid]).size, 2);
+  store.signalActivity(activity, second.uid);
+  assert.equal(store.listActivity([first.uid]).size, 0);
+  store.clearActivity('client-b');
+  store.db.exec('UPDATE mcp_activity SET expires_at=0');
+  store.signalActivity(activity);
+  assert.equal(store.listActivity([second.uid]).size, 0);
+  assert.ok(!JSON.stringify(store.exportSnapshot()).includes('client-a'));
   // 기존 스키마에서 재개방할 때 기존 태스크가 유지되어야 한다.
   store.db.exec('DROP TABLE task_sessions; DROP TABLE sessions;');
   store.close();
@@ -64,6 +113,8 @@ try {
     { cwd: root, input: JSON.stringify(input), encoding: 'utf8' });
   assert.equal(run(cli).stdout.trim(), '{}');
   assert.equal(store.listTaskSessions(first.code).length, 1);
+  store.signalActivity(activity, first.uid);
+  assert.equal(store.listActivity([first.uid]).size, 0);
   assert.ok(report('codex', cli, root));
   assert.equal(store.listTaskSessions(first.code).length, 1);
   assert.equal(report('codex', { ...cli, tool_response: { exit_code: 1 } }, root), false);

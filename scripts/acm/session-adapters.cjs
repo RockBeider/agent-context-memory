@@ -53,7 +53,13 @@ function selectedProducts(root, options) {
   return [...products].filter(name => adapters.has(name));
 }
 
-function installSessionHooks(root, products) {
+function sessionGroup(name, spec, event, launcher) {
+  const group = { hooks: [{ type: 'command', command: launcher + ' hook ' + name }] };
+  if (event === spec.post) group.matcher = '^(' + spec.shell + '|.*acm_task_upsert)$';
+  return group;
+}
+
+function installSessionHooks(root, products, ownership = {}, { remove = false, dryRun = false } = {}) {
   const result = { changed: [], skipped: [] };
   for (const name of products) {
     const spec = adapters.get(name);
@@ -65,30 +71,53 @@ function installSessionHooks(root, products) {
       if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink() ||
           fs.lstatSync(path.join(root, spec.file.split('/')[0]), { throwIfNoEntry: false })?.isSymbolicLink()) throw Error();
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (remove && !stat) continue;
       if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error();
       const config = stat ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error();
-      if (config.hooks === undefined) config.hooks = {};
+      const createdHooks = config.hooks === undefined;
+      if (createdHooks) config.hooks = {};
       if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw Error();
       // npx 설치도 네트워크 재조회 없이 동일한 로컬 패키지를 사용한다.
       const launcher = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx --offline -y agent-context-memory' : 'acm';
-      const command = launcher + ' hook ' + name;
+      const previous = ownership[name];
+      const owned = { createdFile: !stat, createdHooks, ...previous, events: { ...previous?.events } };
       let changed = false;
       for (const event of [spec.post, 'SessionEnd', spec.prompt].filter(Boolean)) {
-        if (config.hooks[event] === undefined) config.hooks[event] = [];
-        const groups = config.hooks[event];
+        const entry = owned.events[event];
+        const groups = config.hooks[event] === undefined ? [] : config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
+        if (remove) {
+          if (!entry) continue;
+          const expected = sessionGroup(name, spec, event, entry.npx ? 'npx --offline -y agent-context-memory' : 'acm');
+          const matches = groups.filter(group => require('node:util').isDeepStrictEqual(group, expected));
+          if (matches.length !== 1) continue;
+          groups.splice(groups.indexOf(matches[0]), 1);
+          if (entry.created && !groups.length) delete config.hooks[event];
+          changed = true;
+          continue;
+        }
+        // 사용자가 수정하거나 지운 등록은 업데이트에서 되살리지 않는다.
+        if (entry) continue;
         if (groups.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
           h.command === 'npx --offline -y agent-context-memory hook ' + name))) continue;
-        const group = { hooks: [{ type: 'command', command }] };
-        if (event === spec.post) group.matcher = '^(' + spec.shell + '|.*acm_task_upsert)$';
-        groups.push(group);
+        owned.events[event] = { created: config.hooks[event] === undefined, npx: launcher !== 'acm' };
+        config.hooks[event] = groups;
+        groups.push(sessionGroup(name, spec, event, launcher));
         changed = true;
       }
       if (!changed) continue;
+      if (dryRun) {
+        result.changed.push(spec.file);
+        continue;
+      }
+      if (remove && owned.createdHooks && !Object.keys(config.hooks).length) delete config.hooks;
       fs.mkdirSync(dir, { recursive: true });
       const data = JSON.stringify(config, null, 2) + '\n';
-      if (stat) {
+      if (remove && owned.createdFile && !Object.keys(config).length) {
+        if (fs.statSync(file).mtimeMs !== stat.mtimeMs) throw Error();
+        fs.unlinkSync(file);
+      } else if (stat) {
         const temp = file + '.' + randomUUID() + '.tmp';
         try {
           fs.writeFileSync(temp, data, { flag: 'wx', mode: stat.mode & 0o777 });
@@ -100,12 +129,17 @@ function installSessionHooks(root, products) {
       } else {
         fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 });
       }
+      if (!remove) ownership[name] = owned;
       result.changed.push(spec.file);
     } catch {
       result.skipped.push(spec.file);
     }
   }
   return result;
+}
+
+function removeSessionHooks(root, ownership, dryRun) {
+  return installSessionHooks(root, Object.keys(ownership || {}), ownership, { remove: true, dryRun });
 }
 
 function normalizeSessionEvent(agent, payload) {
@@ -207,6 +241,6 @@ function describeSessions(rows, available = executableAvailable) {
 }
 
 module.exports = {
-  detectSessionProducts, selectedProducts, installSessionHooks, normalizeSessionEvent,
+  detectSessionProducts, selectedProducts, installSessionHooks, removeSessionHooks, normalizeSessionEvent,
   describeSessions, sessionLabel, findExecutable, sessionProducts: [...adapters.keys()],
 };
