@@ -539,6 +539,8 @@ const UI_COPY = {
     exportFailed: 'Export failed: {error}',
     vscodeRunHint: 'Review and send the prompt yourself. Automatic linking requires an active submission hook and a session ID. Send within 10 minutes.',
     runInAgentSession: 'New {agent} Session',
+    chooseAgent: 'Choose agent',
+    agentUnavailable: 'Not installed',
     linkedSessions: 'Linked sessions',
     archivePane: {
       title: 'Session storage and sharing', project: 'Project', mode: 'Mode', overflow: 'When full',
@@ -979,7 +981,9 @@ const UI_COPY = {
     exportSaved: '{path}에 저장했습니다.',
     exportFailed: '내보내기 실패: {error}',
     vscodeRunHint: '프롬프트를 검토한 뒤 10분 안에 직접 전송하세요. 자동 연결에는 활성화된 제출 hook과 세션 ID가 필요합니다.',
-    runInAgentSession: '{agent} 새 세션으로 진행',
+    runInAgentSession: '{agent} 새 세션',
+    chooseAgent: '에이전트 선택',
+    agentUnavailable: '미설치',
     linkedSessions: '연결된 세션',
     archivePane: {
       title: '세션 보관 및 공유', project: '프로젝트', mode: '보존 모드', overflow: '한도 초과 시',

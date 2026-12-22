@@ -1903,6 +1903,8 @@ async function runTests() {
         'exportFailed',
         'vscodeRunHint',
         'runInAgentSession',
+        'chooseAgent',
+        'agentUnavailable',
         'agentNotInstalled',
         'agentSessionOpened',
         'agentSessionFailedCopied',
@@ -1915,7 +1917,22 @@ async function runTests() {
       }
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openAgentSession'), 'Bundle missing agent session bridge');
-      assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-agents'), 'CSS missing agent session buttons');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('agent-launcher'), 'CSS missing agent launcher');
+      const { pickAgentSession } = loadEsmViewerModule('viewer-src/utils.js').exports;
+      const agentList = [
+        { id: 'claude-code', available: false },
+        { id: 'codex', available: true },
+        { id: 'gemini-cli', available: true },
+      ];
+      assert.strictEqual(pickAgentSession(agentList, 'gemini-cli').id, 'gemini-cli');
+      assert.strictEqual(pickAgentSession(agentList, null).id, 'codex');
+      assert.strictEqual(pickAgentSession(agentList, 'claude-code').id, 'codex', '미설치 에이전트는 기본값이 될 수 없습니다.');
+      assert.strictEqual(pickAgentSession(agentList, 'removed').id, 'codex');
+      assert.strictEqual(pickAgentSession(agentList.slice(0, 1), 'claude-code'), null);
+      assert.strictEqual(pickAgentSession([], 'codex'), null);
+      const launchSrc = appSrc.slice(appSrc.indexOf('async function handleRunInAgentSession'), appSrc.indexOf('async function handleCopyRunPrompt'));
+      assert.match(launchSrc, /if \(res && res\.ok\) \{\s*setLastAgentId\(agent\.id\);\s*writePref\(/);
+      assert.strictEqual(launchSrc.split('LAST_AGENT_STORAGE_KEY').length, 2, '실행에 성공했을 때만 에이전트를 기억해야 합니다.');
       assert.ok(
         appSrc.includes('handleRunInAgentSession') && appSrc.includes('agentSessionFailedCopied'),
         'App must dispatch agent sessions with clipboard fallback'

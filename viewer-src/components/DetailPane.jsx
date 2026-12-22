@@ -6,13 +6,14 @@
  * - 문서 본문 우선 배치(Purpose/Results/Targets 또는 Pattern/ADR 본문)
  * - 원클릭 STATUS 4개 필(Todo/In Progress/Paused/Ready)
  * - IDE MCP App 실행 위임 2분할 버튼(todo/paused/in_progress) 및 Ready 커밋 안내
- * - VS Code 웹뷰: IDE 에이전트(Claude Code / VS Code 기본 채팅) 새 세션 버튼 + 프롬프트 복사 폴백
+ * - VS Code 웹뷰: 에이전트 새 세션 분할 버튼(AgentLauncher) + 프롬프트 복사
  */
 
 import { RelatedRecords } from './RelatedRecords.jsx';
 import { ArchivePane } from './ArchivePane.jsx';
 import { LinkedSessions } from './LinkedSessions.jsx';
 import { DetailHeader } from './DetailHeader.jsx';
+import { AgentLauncher } from './AgentLauncher.jsx';
 import { useState } from 'preact/hooks';
 import {
   ArrowUpRight,
@@ -32,7 +33,7 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-preact';
-import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus, taskRelations } from '../utils.js';
+import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus, pickAgentSession, taskRelations } from '../utils.js';
 import { linkTaskCodes, escapeHtml, renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 /**
@@ -76,7 +77,7 @@ function formatHandoff(prompt) {
   } catch { return prompt; }
 }
 
-function Handoff({ task, copy, copyText, load, agents, open, busy }) {
+function Handoff({ task, copy, copyText, load, agents, lastAgentId, open, busy }) {
   const [preview, setPreview] = useState(null);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
@@ -113,12 +114,9 @@ function Handoff({ task, copy, copyText, load, agents, open, busy }) {
         {preview.warnings.length > 0 && <p class="notice-box warn">{copy.handoffWarning} {preview.warnings.map(w => copy.handoffReasons?.[w] || w).join(', ')}</p>}
         {preview.truncated && <p>{copy.handoffShort}</p>}
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '18rem', overflow: 'auto' }}>{formatHandoff(preview.prompt)}</pre>
-        <div class="task-run-agents">
-          <button type="button" class="btn btn-sm" disabled={disabled} onClick={() => review('copy')}>{copy.handoffCopy}</button>
-          {open && agents.filter(a => a.available).map(a => (
-            <button type="button" key={a.id} class="btn btn-primary task-run-btn" disabled={disabled}
-              onClick={() => review(a)}>{fmt(copy.runInAgentSession, { agent: a.label })}</button>
-          ))}
+        <div class="agent-launch-row">
+          {open && <AgentLauncher agents={agents} lastAgentId={lastAgentId} copy={copy} disabled={disabled} onLaunch={review} />}
+          <button type="button" class="btn agent-launch-copy" disabled={disabled} onClick={() => review('copy')}>{copy.handoffCopy}</button>
         </div>
       </>}
       {message && <p role="status">{message}</p>}
@@ -137,6 +135,7 @@ export function DetailPane({
   canOpenWorkspaceFile = false,
   copyText = copyToClipboard,
   agentSessions = [],
+  lastAgentId = null,
   onRunInAgentSession = null,
   loadHandoff,
   loadTranscript,
@@ -245,10 +244,8 @@ export function DetailPane({
     }
   }
 
-  const agentButtons =
-    showRunFallback && onRunInAgentSession && Array.isArray(agentSessions) ? agentSessions : [];
-  const unavailableAgents = agentButtons.filter((a) => !a.available);
-  const agentHintId = item && item.uid ? `agent-session-hint-${item.uid}` : 'agent-session-hint';
+  const launchAgents = showRunFallback && onRunInAgentSession ? agentSessions : [];
+  const canLaunchAgent = Boolean(pickAgentSession(launchAgents));
 
   async function handleCopyPrompt() {
     if (!onCopyRunPrompt) return;
@@ -259,6 +256,12 @@ export function DetailPane({
       setTimeout(() => setCopiedPromptCode((prev) => (prev === code ? '' : prev)), 1500);
     }
   }
+
+  const copyPromptLabel = copiedPromptCode === item.code
+    ? copy.copied || 'Copied'
+    : isResumeState
+      ? copy.copyResumePrompt || 'Copy Resume Prompt'
+      : copy.copyRunPrompt || 'Copy Run Prompt';
 
   const props = [];
   if (isExternalSource) {
@@ -775,7 +778,7 @@ export function DetailPane({
           {item.hasCheckpoint && !isExternalSource && !config.readOnly && loadHandoff &&
             ['todo', 'paused', 'in_progress'].includes(item.status) && !item.archivedAt && (
             <Handoff key={handoffRoot + ':' + item.uid} task={item} copy={copy} copyText={copyText}
-              load={loadHandoff} agents={agentSessions} open={onRunInAgentSession} busy={dispatching} />
+              load={loadHandoff} agents={agentSessions} lastAgentId={lastAgentId} open={onRunInAgentSession} busy={dispatching} />
           )}
           {canEdit && (
             <section class="doc-section status-section">
@@ -832,66 +835,30 @@ export function DetailPane({
               role="region"
               aria-label={copy.copyRunPrompt || 'Copy Run Prompt'}
             >
-              {agentButtons.length > 0 && (
-                <div class="task-run-agents" role="group" aria-label={copy.runTask || 'Run'}>
-                  {agentButtons.map((agent) => {
-                    // 2열 배치에서 잘리지 않도록 버튼에는 에이전트명만 표시하고,
-                    // '새 세션으로 진행' 의미는 아이콘·툴팁·aria-label로 전달한다.
-                    const fullLabel = fmt(copy.runInAgentSession || 'Run in New {agent} Session', {
-                      agent: agent.label,
-                    });
-                    return (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        class="btn btn-primary task-run-btn task-run-agent-btn"
-                        disabled={!agent.available || dispatching || statusUpdating}
-                        aria-label={fullLabel}
-                        aria-describedby={!agent.available ? agentHintId : undefined}
-                        title={
-                          agent.available
-                            ? fullLabel
-                            : fmt(copy.agentNotInstalled || '{agent} is not installed.', {
-                                agent: agent.label,
-                              })
-                        }
-                        onClick={() => onRunInAgentSession(item, agent)}
-                      >
-                        <MessageSquarePlus size={13} class="icon" />
-                        <span>{agent.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {unavailableAgents.length > 0 && (
-                <p id={agentHintId} class="task-run-fallback-hint task-run-agent-hint">
-                  {unavailableAgents
-                    .map((a) =>
-                      fmt(copy.agentNotInstalled || '{agent} is not installed.', { agent: a.label })
-                    )
-                    .join(' ')}
+              <div class="agent-launch-row">
+                <AgentLauncher key={item.uid} agents={launchAgents} lastAgentId={lastAgentId} copy={copy}
+                  disabled={dispatching || statusUpdating} onLaunch={(agent) => onRunInAgentSession(item, agent)} />
+                <button
+                  type="button"
+                  class={`btn btn-primary-outline ${canLaunchAgent ? 'agent-launch-copy-icon' : 'task-run-copy-btn'}`}
+                  disabled={statusUpdating}
+                  title={copyPromptLabel}
+                  aria-label={copyPromptLabel}
+                  onClick={handleCopyPrompt}
+                >
+                  {copiedPromptCode === item.code ? (
+                    <Check size={13} class="icon" />
+                  ) : (
+                    <Copy size={13} class="icon" />
+                  )}
+                  {!canLaunchAgent && <span>{copyPromptLabel}</span>}
+                </button>
+              </div>
+              {!canLaunchAgent && launchAgents.length > 0 && (
+                <p class="task-run-fallback-hint">
+                  {launchAgents.map((a) => fmt(copy.agentNotInstalled, { agent: a.label })).join(' ')}
                 </p>
               )}
-              <button
-                type="button"
-                class="btn btn-primary-outline task-run-copy-btn"
-                disabled={statusUpdating}
-                onClick={handleCopyPrompt}
-              >
-                {copiedPromptCode === item.code ? (
-                  <Check size={13} class="icon" />
-                ) : (
-                  <Copy size={13} class="icon" />
-                )}
-                <span>
-                  {copiedPromptCode === item.code
-                    ? copy.copied || 'Copied'
-                    : isResumeState
-                      ? copy.copyResumePrompt || 'Copy Resume Prompt'
-                      : copy.copyRunPrompt || 'Copy Run Prompt'}
-                </span>
-              </button>
               <p class="task-run-fallback-hint">
                 {config.mode === 'mcp-app'
                   ? copy.globalViewRunHint ||

@@ -564,7 +564,9 @@ Task cards show the most recent agent and activity time. Open **Linked sessions*
 
 For SQLite projects, `acm init` adds session hooks for Claude Code, Codex, Gemini CLI and VS Code Chat (Copilot) detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini,copilot`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation. VS Code Chat uses `.github/hooks/acm.json`.
 
-On local Windows with the Codex extension installed, **Codex** opens a new sidebar chat. The viewer uses Windows PowerShell and UI Automation to fill only the focused, empty Codex input. Check the sidebar if a draft already exists or the viewer cannot verify the input. If Codex CLI is on PATH, **Codex CLI** opens a separate terminal. On hosts without sidebar support, **Codex** opens the terminal. For Codex and Gemini CLI terminals, wait for the input to be ready and choose **Fill prompt**.
+In the VS Code viewer, the run button opens a new session with the agent that last launched successfully. Use the arrow menu next to it to launch a different agent. Agents that are not installed appear disabled in the menu.
+
+On local Windows with the Codex extension installed, choosing **Codex** opens a new sidebar chat. The viewer uses Windows PowerShell and UI Automation to fill only the focused, empty Codex input. Check the sidebar if a draft already exists or the viewer cannot verify the input. If Codex CLI is on PATH, **Codex CLI** opens a separate terminal. On hosts without sidebar support, **Codex** opens the terminal. For Codex and Gemini CLI terminals, wait for the input to be ready and choose **Fill prompt**.
 
 New sessions from the VS Code viewer include `[acm-launch:TSK-X:nonce]` in the prompt. Review and submit within **10 minutes**. Linking requires an enabled submission hook with a session ID and working directory. Claude Code and Codex use `UserPromptSubmit`, Gemini CLI uses `BeforeAgent`, and VS Code Chat requires a compatible submission event. Unsupported runtimes, manual copies and resumed sessions have no guarantee of a new link.
 

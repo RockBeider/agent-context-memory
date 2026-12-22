@@ -934,3 +934,11 @@ export function createAutoRefreshController(options = {}) {
     },
   };
 }
+
+/**
+ * 분할 버튼의 기본 에이전트: 마지막으로 성공한 에이전트, 사용할 수 없으면 목록의 첫 사용 가능 에이전트.
+ */
+export function pickAgentSession(agents, lastAgentId) {
+  const available = agents.filter((a) => a.available);
+  return available.find((a) => a.id === lastAgentId) || available[0] || null;
+}

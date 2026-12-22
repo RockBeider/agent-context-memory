@@ -46,6 +46,7 @@ const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
+const LAST_AGENT_STORAGE_KEY = 'acm-viewer-last-agent';
 // 사용자가 닫은 정리 제안 키 목록(JSON 배열). 같은 태스크라도 제안 사유가 바뀌면 다시 노출한다.
 const CLEANUP_DISMISS_STORAGE_KEY = 'acm-viewer-dismissed-cleanup';
 const SORTABLE_TABS = ['tasks', 'patterns'];
@@ -294,6 +295,7 @@ export function App({ initialConfig }) {
     openLinks: false,
     agentSessions: [],
   });
+  const [lastAgentId, setLastAgentId] = useState(() => readPref(initialConfig.mode, LAST_AGENT_STORAGE_KEY));
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -1638,6 +1640,8 @@ export function App({ initialConfig }) {
         res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
       }
       if (res && res.ok) {
+        setLastAgentId(agent.id);
+        writePref(initialConfig.mode, LAST_AGENT_STORAGE_KEY, agent.id);
         setBanner({
           msg: fmt(
             copy.agentSessionOpened ||
@@ -2386,6 +2390,7 @@ export function App({ initialConfig }) {
               ? hostCapabilities.agentSessions || []
               : []
           }
+          lastAgentId={lastAgentId}
           onRunInAgentSession={handleRunInAgentSession}
           sessionArchive={args => transport.sessionArchive(args)}
           handoffRoot={rootDir}

@@ -2136,21 +2136,81 @@ button, input, select, textarea {
   background: var(--surface);
 }
 
-.task-run-agents {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+.agent-launch-row {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.task-run-agent-btn {
-  width: 100%;
+.agent-launcher {
+  position: relative;
+  display: flex;
+  flex: 999 1 200px;
   min-width: 0;
 }
 
-.task-run-agent-btn > span {
+.agent-launcher > .btn,
+.agent-launch-copy,
+.agent-launch-copy-icon {
+  height: 32px;
+  font-size: 11.5px;
+}
+
+.agent-launch-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-launch-main > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-launch-main:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.agent-launch-toggle {
+  flex: none;
+  width: 30px;
+  padding: 0;
+  border-left-color: color-mix(in srgb, var(--primary-fg) 35%, transparent);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.agent-launch-copy-icon,
+.agent-launch-copy {
+  flex: 1 0 auto;
+}
+
+.agent-launch-copy-icon {
+  min-width: 34px;
+  padding: 0;
+}
+
+@container detail (max-width: 260px) {
+  .agent-launch-main > .icon { display: none; }
+}
+
+.agent-launcher .more-popover {
+  left: 0;
+  width: auto;
+  max-height: 45vh;
+  overflow: auto;
+}
+
+.agent-check {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.agent-unavailable {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .task-run-copy-btn {

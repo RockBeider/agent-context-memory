@@ -9,12 +9,12 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 - **Open in Editor**: Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab (single instance).
 - **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
 - **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
-- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically.
-  - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The button is disabled when the Claude Code extension is not installed.
+- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically. The run button uses the agent that last launched successfully; the arrow menu next to it launches a different one.
+  - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The menu item is disabled when the Claude Code extension is not installed.
   - **VS Code Chat** (GitHub Copilot Chat, agent mode): shown only in VS Code itself (not in forks such as Cursor or Antigravity) when chat AI features are enabled.
   - **Codex** opens a new sidebar chat on local Windows with the Codex extension installed. Windows PowerShell and UI Automation fill the focused, empty Codex input and check the result. Keep the window focused. If a draft exists or verification fails, check the sidebar before retrying.
-  - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. Choose **Fill prompt** once the agent is ready. Without sidebar support, the **Codex** button opens the terminal.
-  - Use **Copy Run Prompt** to paste a task manually.
+  - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. Choose **Fill prompt** once the agent is ready. Without sidebar support, **Codex** opens the terminal.
+  - Use the **Copy Run Prompt** icon button to paste a task manually.
 
 ## Installation
 
