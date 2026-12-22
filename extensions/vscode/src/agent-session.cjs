@@ -11,6 +11,9 @@
  *   - codex : 로컬 Windows에서 Codex 확장의 새 대화를 열고 포커스된 빈 입력창만 채운다.
  *   - codex-cli / gemini-cli : 전용 터미널에서 사용자가 입력 준비를 확인한 뒤 채운다.
  * 전송은 모든 경로에서 사용자가 직접 한다.
+ * 태스크에 연결된 기존 세션은 확장의 URI 핸들러로 열고(resume), 확장이 없으면 터미널에서 재개한다.
+ *   - claude-code : <uriScheme>://anthropic.claude-code/open?session=<UUID>
+ *   - codex       : <uriScheme>://openai.chatgpt/local/<UUID>
  * 선택 경로·위치 설정값·사이드바 명령 실패 사유·URI 폴백 여부는 주입받은 log('ACM Memory' 출력 채널)에 남긴다
  * (프롬프트 본문은 남기지 않고 길이만 기록한다).
  */
@@ -69,6 +72,21 @@ function buildClaudeCodeUriComponents(uriScheme, prompt) {
     path: '/open',
     query: `prompt=${encodeURIComponent(String(prompt || ''))}`,
   };
+}
+
+const SESSION_LINKS = new Map([
+  ['claude-code', { extension: CLAUDE_CODE_EXTENSION_ID, build: id => ({ path: '/open', query: 'session=' + id }) }],
+  ['codex', { extension: CODEX_EXTENSION_ID, build: id => ({ path: '/local/' + id, query: '' }) }],
+]);
+
+/**
+ * 기존 세션을 여는 확장 URI 구성요소. 두 확장 모두 세션 ID로 UUID를 쓰며,
+ * 형식이 다르면 확장이 아무 반응 없이 무시할 수 있으므로 URI를 만들지 않는다.
+ */
+function buildSessionUriComponents(uriScheme, agent, sessionId) {
+  const link = SESSION_LINKS.get(agent);
+  if (!link || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(sessionId))) return null;
+  return { scheme: String(uriScheme || 'vscode'), authority: link.extension, ...link.build(sessionId) };
 }
 
 /**
@@ -342,24 +360,56 @@ function createAgentSessionLauncher(vscodeApi, {
     return { ok: false, reason: 'unsupported_agent' };
   }
 
-  function resume(rootDir, session) {
+  /** 기존 세션을 IDE에서 열 수 있는 에이전트 ID 목록(해당 확장이 설치된 경우). */
+  function listSessionOpeners() {
+    return [...SESSION_LINKS].filter(([, link]) => {
+      try {
+        return Boolean(api.extensions?.getExtension(link.extension));
+      } catch {
+        return false;
+      }
+    }).map(([agent]) => agent);
+  }
+
+  /**
+   * 연결된 세션을 연다. target이 'terminal'이 아니면 확장을 먼저 사용하고, 쓸 수 없을 때 터미널로 재개한다.
+   * @returns {Promise<{ ok: true, location: 'ide'|'terminal' } | { ok: false, reason: string }>}
+   */
+  async function resume(rootDir, session, target = 'ide') {
     if (!vscodeApi.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
     // 웹뷰가 전달한 명령문은 실행하지 않는다. 허용한 제품과 단일 인자만 사용한다.
     const prefix = new Map([
       ['claude-code', 'claude --resume'], ['codex', 'codex resume'], ['gemini-cli', 'gemini --resume'],
     ]).get(session.agent);
-    if (!prefix || !session.available || typeof session.sessionId !== 'string' ||
+    if (!prefix || typeof session.sessionId !== 'string' ||
         !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}$/.test(session.sessionId) ||
         (session.agent === 'gemini-cli' && /^(latest|\d+)$/i.test(session.sessionId))) {
       return { ok: false, reason: 'unsupported_session' };
     }
+    const link = target !== 'terminal' && listSessionOpeners().includes(session.agent) &&
+      buildSessionUriComponents(api.env.uriScheme, session.agent, session.sessionId);
+    if (link) {
+      try {
+        // false는 사용자가 IDE의 확인 창에서 취소한 경우를 포함하므로 터미널을 대신 열지 않는다.
+        if (await api.env.openExternal(api.Uri.from(link)) === false) {
+          trace(`resume ${session.agent}: URI handler declined by host`);
+          return { ok: false, reason: 'host_declined' };
+        }
+        trace(`resume ${session.agent}: requested via URI handler`);
+        return { ok: true, location: 'ide' };
+      } catch {
+        trace(`resume ${session.agent}: URI handler failed`);
+      }
+      if (!vscodeApi.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
+    }
+    if (!session.available) return { ok: false, reason: 'cli_unavailable' };
     const terminal = vscodeApi.window.createTerminal({ name: 'ACM · ' + session.agent, cwd: rootDir });
     terminal.show();
     terminal.sendText(prefix + ' ' + session.sessionId, true);
-    return { ok: true };
+    return { ok: true, location: 'terminal' };
   }
 
-  return { listAgents, open, resume, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation, getPreferredViewerLocation };
+  return { listAgents, listSessionOpeners, open, resume, hasClaudeCode, hasVsCodeChat, getClaudePreferredLocation, getPreferredViewerLocation };
 }
 
 module.exports = {
@@ -371,6 +421,7 @@ module.exports = {
   CHAT_OPEN_COMMAND,
   CHAT_NEW_COMMAND,
   buildClaudeCodeUriComponents,
+  buildSessionUriComponents,
   isVsCodeProper,
   createAgentSessionLauncher,
 };

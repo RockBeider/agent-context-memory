@@ -1604,6 +1604,7 @@ async function runTests() {
                   { id: 'claude-code', label: 'dup', available: true },
                   null,
                 ],
+                sessionOpeners: ['codex'],
               },
               hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
             },
@@ -1633,6 +1634,8 @@ async function runTests() {
           reply({ result: { ok: true } });
         } else if (msg.method === 'acm/copyText') {
           reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/resumeAgentSession') {
+          reply({ result: { ok: true, location: msg.params.target } });
         } else if (msg.method === 'acm/openAgentSession') {
           if (msg.params.agent === 'vscode-chat') {
             reply({ result: { ok: false, reason: 'not_installed' } });
@@ -1674,6 +1677,7 @@ async function runTests() {
           { id: 'claude-code', label: 'Claude Code', available: true },
           { id: 'vscode-chat', label: 'VS Code Chat', available: false },
         ],
+        sessionOpeners: ['codex'],
       });
       assert.deepStrictEqual(plain(normalizeAgentSessions(undefined)), []);
       assert.deepStrictEqual(plain(normalizeAgentSessions([{ id: 'x' }])), [{ id: 'x', label: 'x', available: false }]);
@@ -1761,6 +1765,10 @@ async function runTests() {
         error: '',
       });
       assert.strictEqual((await vsBridge.openAgentSession('legacy', 'Run TSK-1')).reason, 'unsupported');
+      assert.strictEqual((await vsBridge.resumeAgentSession('/project', 'task-uid', 'codex', 's1')).location, 'ide');
+      assert.strictEqual((await vsBridge.resumeAgentSession('/project', 'task-uid', 'codex', 's1', 'terminal')).location, 'terminal');
+      assert.deepStrictEqual(plain(hostCalls.at(-1).params),
+        { rootDir: '/project', taskUid: 'task-uid', agent: 'codex', sessionId: 's1', target: 'terminal' });
       const callsBeforeEmptyAgent = hostCalls.length;
       assert.strictEqual((await vsBridge.openAgentSession('claude-code', '')).reason, 'empty');
       assert.strictEqual(hostCalls.length, callsBeforeEmptyAgent, 'empty prompt must not reach the host');

@@ -1,5 +1,5 @@
 import { TranscriptPane } from './TranscriptPane.jsx';
-import { Copy, Terminal } from 'lucide-preact';
+import { Copy, MessageSquare, Terminal } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
 
 export function McpActivity({ activity, copy }) {
@@ -14,7 +14,7 @@ export function McpActivity({ activity, copy }) {
   return <div class="linked-session-badge"><strong>{activity.label}</strong> {copy.mcpActivity}</div>;
 }
 
-export function LinkedSessions({ loadTranscript, task, copy, canResume, busy, onAction }) {
+export function LinkedSessions({ loadTranscript, task, copy, canResume, openers = [], busy, onAction }) {
   const activity = <McpActivity activity={task.mcpActivity} copy={copy} />;
   if (!task.sessions?.length || !onAction) return activity;
   const files = task.fileHistory || [];
@@ -25,8 +25,9 @@ export function LinkedSessions({ loadTranscript, task, copy, canResume, busy, on
     <section class="doc-section linked-sessions">
       {activity}
       <div class="doc-section-title">{copy.linkedSessions} ({task.sessions.length})</div>
-      {task.sessions.map(session => (
-        <div class="linked-session" key={session.agent + ':' + session.sessionId}>
+      {task.sessions.map(session => {
+        const canOpen = canResume && Boolean(session.command) && openers.includes(session.agent);
+        return <div class="linked-session" key={session.agent + ':' + session.sessionId}>
           <div class="linked-session-info">
             <strong>{session.label}</strong>
             <time dateTime={session.lastSeenAt} title={copy.sessionActivity}>
@@ -43,25 +44,31 @@ export function LinkedSessions({ loadTranscript, task, copy, canResume, busy, on
                 </div>
               ))}
             </details>
-            {!session.available && <span>{session.command ? copy.sessionUnavailable : copy.sessionUnsupported}</span>}
+            {!session.available && !canOpen && <span>{session.command ? copy.sessionUnavailable : copy.sessionUnsupported}</span>}
             {loadTranscript && <TranscriptPane task={task} session={session} load={loadTranscript} labels={copy.transcript} />}
             {session.missingDirectory && <span>{copy.sessionMissingDirectory}</span>}
             {session.missingTranscript && <span>{copy.sessionMissingTranscript}</span>}
           </div>
           <div class="linked-session-actions">
-            {canResume && (
+            {canOpen && (
+              <button type="button" class="btn btn-sm btn-primary" disabled={busy}
+                onClick={() => onAction(task, session, 'ide')}>
+                <MessageSquare size={13} /> {copy.sessionOpen}
+              </button>
+            )}
+            {canResume && (session.available || !canOpen) && (
               <button type="button" class="btn btn-sm" disabled={busy || !session.available}
-                onClick={() => onAction(task, session, true)}>
+                onClick={() => onAction(task, session, 'terminal')}>
                 <Terminal size={13} /> {copy.sessionResume}
               </button>
             )}
             <button type="button" class="btn btn-sm" disabled={busy || !session.command}
-              title={session.command || copy.sessionUnsupported} onClick={() => onAction(task, session, false)}>
+              title={session.command || copy.sessionUnsupported} onClick={() => onAction(task, session, 'copy')}>
               <Copy size={13} /> {copy.sessionCopy}
             </button>
           </div>
-        </div>
-      ))}
+        </div>;
+      })}
       {files.length > 0 && <details>
         <summary>{copy.fileHistory} ({files.length})</summary>
         {candidates.length > 0 && <p><strong>{copy.targetCandidates}</strong> <code>{candidates.join(', ')}</code></p>}

@@ -15,6 +15,7 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
   - **Codex** opens a new sidebar chat on local Windows with the Codex extension installed. Windows PowerShell and UI Automation fill the focused, empty Codex input and check the result. Keep the window focused. If a draft exists or verification fails, check the sidebar before retrying.
   - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. Choose **Fill prompt** once the agent is ready. Without sidebar support, **Codex** opens the terminal.
   - Use the **Copy Run Prompt** icon button to paste a task manually.
+- **Open a linked session**: In **Linked sessions**, **Open session** opens the existing Claude Code conversation (editor tab, or wherever it is already open) or Codex conversation (sidebar) when that extension is installed. **Resume in terminal** uses the CLI when it is on PATH.
 
 ## Installation
 

@@ -234,7 +234,8 @@ async function testMessageRouter(tmpBase) {
       calls.push({ name, args });
       if (args.action === 'detail' && args.idOrCode === 'linked') {
         return { structuredContent: { item: { uid: 'linked', status: 'todo', code: 'TSK-1', sessions: [
-          { agent: 'codex', sessionId: 's1', available: true },
+          { agent: 'codex', sessionId: 's1', command: 'codex resume s1', available: false },
+          { agent: 'codex', sessionId: '--help', command: '', available: false },
         ] } } };
       }
       if (args.action === 'workspaces') {
@@ -281,8 +282,9 @@ async function testMessageRouter(tmpBase) {
         if (agent === 'codex' && codexFailure) return { ok: false, reason: codexFailure };
         return agent === 'claude-code' ? { ok: false, reason: 'not_installed' } : { ok: true };
       },
-      resumeAgentSession: (root, session) => {
-        resumed.push([root, session.sessionId]);
+      listSessionOpeners: () => ['codex', 'evil-agent'],
+      resumeAgentSession: (root, session, target) => {
+        resumed.push([root, session.sessionId, target]);
         return { ok: true };
       },
     },
@@ -419,7 +421,10 @@ async function testMessageRouter(tmpBase) {
   assert.equal((await resume({ ...request, sessionId: 's2' })).ok, false);
   assert.equal((await resume({ ...request, taskUid: 'other' })).ok, false);
   assert.equal((await resume(request)).ok, true);
-  assert.deepEqual(resumed, [[ws, 's1']]);
+  assert.equal((await resume({ ...request, sessionId: '--help' })).ok, false);
+  assert.equal((await resume({ ...request, target: 'terminal' })).ok, true);
+  assert.deepEqual(resumed, [[ws, 's1', 'ide'], [ws, 's1', 'terminal']]);
+  assert.deepEqual((await rpc('acm/ready')).result.capabilities.sessionOpeners, ['codex']);
 
   const bareRouter = createMessageRouter({
     getBackend: async () => backend,
@@ -496,6 +501,54 @@ function createFakeVscode({
     },
   };
   return { api, calls };
+}
+
+/** 연결된 세션: 확장이 있으면 CLI 없이 URI로 열고, 쓸 수 없을 때만 터미널로 재개한다. */
+async function testResumeInIde() {
+  const sessionId = '01a29daa-a7d4-75c2-9fbf-628fb2fdc338';
+  const { api, calls } = createFakeVscode({ appName: 'Antigravity' });
+  const installed = new Set(['anthropic.claude-code', 'openai.chatgpt']);
+  const sent = [], logs = [];
+  api.workspace.isTrusted = true;
+  api.extensions.getExtension = id => (installed.has(id) ? { id } : undefined);
+  api.window = { createTerminal: () => ({ show() {}, sendText: text => sent.push(text) }) };
+  const launcher = createAgentSessionLauncher(api, { log: message => logs.push(message) });
+  const resume = (agent, extra, target) => launcher.resume('.', { agent, sessionId, available: false, ...extra }, target);
+
+  assert.deepEqual(launcher.listSessionOpeners(), ['claude-code', 'codex']);
+  for (const agent of ['claude-code', 'codex']) {
+    assert.deepEqual(await resume(agent), { ok: true, location: 'ide' });
+  }
+  assert.deepEqual(calls.openExternal, [
+    { scheme: 'antigravity', authority: 'anthropic.claude-code', path: '/open', query: 'session=' + sessionId },
+    { scheme: 'antigravity', authority: 'openai.chatgpt', path: '/local/' + sessionId, query: '' },
+  ]);
+  assert.equal(sent.length, 0);
+
+  // 터미널을 직접 고르거나, 확장이 지원하지 않는 제품·ID이면 URI를 쓰지 않는다.
+  const available = true;
+  assert.deepEqual(await resume('codex', { available }, 'terminal'), { ok: true, location: 'terminal' });
+  assert.equal((await resume('gemini-cli', { available })).location, 'terminal');
+  assert.equal((await resume('claude-code', { available, sessionId: 'not-a-uuid' })).location, 'terminal');
+  assert.equal((await resume('codex', { sessionId: 'a/../b' })).reason, 'unsupported_session');
+  assert.equal(calls.openExternal.length, 2);
+  assert.deepEqual(sent, ['codex resume ' + sessionId, 'gemini --resume ' + sessionId, 'claude --resume not-a-uuid']);
+
+  // 취소는 존중하고, 호출 실패는 CLI가 있을 때만 터미널로 대체한다.
+  api.env.openExternal = async () => false;
+  assert.equal((await resume('codex', { available })).reason, 'host_declined');
+  assert.equal(sent.length, 3);
+  api.env.openExternal = async () => { throw new Error('private'); };
+  assert.equal((await resume('codex')).reason, 'cli_unavailable');
+  assert.equal((await resume('codex', { available })).location, 'terminal');
+  api.env.openExternal = async () => { api.workspace.isTrusted = false; throw new Error('private'); };
+  assert.equal((await resume('codex', { available })).reason, 'untrusted');
+  assert.equal(sent.length, 4);
+  api.workspace.isTrusted = true;
+  installed.clear();
+  assert.deepEqual(launcher.listSessionOpeners(), []);
+  assert.equal((await resume('claude-code')).reason, 'cli_unavailable');
+  assert.ok(!logs.join(' ').includes(sessionId) && !logs.join(' ').includes('private'));
 }
 
 async function testAgentSession(tmpBase) {
@@ -636,10 +689,12 @@ async function testAgentSession(tmpBase) {
     window: { createTerminal: () => ({ show() {}, sendText: text => commands.push(text) }) },
   });
   for (const agent of ['codex', 'claude-code', 'gemini-cli']) {
-    assert.ok(launcher.resume('.', { agent, sessionId: 'safe-id', available: true }).ok);
-    assert.ok(!launcher.resume('.', { agent, sessionId: 'id;other', available: true }).ok);
+    assert.ok((await launcher.resume('.', { agent, sessionId: 'safe-id', available: true })).ok);
+    assert.ok(!(await launcher.resume('.', { agent, sessionId: 'id;other', available: true })).ok);
+    assert.equal((await launcher.resume('.', { agent, sessionId: 'safe-id', available: false })).reason, 'cli_unavailable');
   }
   assert.deepEqual(commands, ['codex resume safe-id', 'claude --resume safe-id', 'gemini --resume safe-id']);
+  await testResumeInIde();
   const samples = [
     'ACM 태스크 TSK-VD4007 ("VS Code VSIX 뷰어") 작업을 진행해줘.\n- 목적: a+b & c=d %20 100%\n\n끝',
     'no-spaces+plus&session=fake',

@@ -560,7 +560,7 @@ flowchart TD
 
 ### Agent session linking
 
-Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to review work intervals and copy a resume command. In trusted VS Code workspaces, **Resume in terminal** runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
+Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to review work intervals and copy a resume command. In trusted VS Code workspaces with the Claude Code or Codex extension installed, **Open session** opens the existing conversation inside the IDE. **Resume in terminal** runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
 
 For SQLite projects, `acm init` adds session hooks for Claude Code, Codex, Gemini CLI and VS Code Chat (Copilot) detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini,copilot`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation. VS Code Chat uses `.github/hooks/acm.json`.
 

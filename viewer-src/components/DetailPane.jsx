@@ -135,6 +135,7 @@ export function DetailPane({
   canOpenWorkspaceFile = false,
   copyText = copyToClipboard,
   agentSessions = [],
+  sessionOpeners = [],
   lastAgentId = null,
   onRunInAgentSession = null,
   loadHandoff,
@@ -768,7 +769,7 @@ export function DetailPane({
 
           {item.kind === 'task' && !isExternalSource && (
             <LinkedSessions key={handoffRoot + ':' + item.uid} loadTranscript={!config.readOnly && config.mode !== 'snapshot' && loadTranscript} task={item} copy={copy} busy={dispatching}
-              canResume={config.mode === 'vscode' && !config.readOnly}
+              canResume={config.mode === 'vscode' && !config.readOnly} openers={sessionOpeners}
               onAction={onSessionAction} />
           )}
 

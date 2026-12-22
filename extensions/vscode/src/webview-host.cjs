@@ -134,7 +134,8 @@ function createViewerHost(services) {
         openInEditor: (viewState) => services.openInEditor(viewState),
         listAgentSessions: () => agentSessions.listAgents(),
         openAgentSession: (agent, text, rootDir) => agentSessions.open(agent, text, rootDir),
-        resumeAgentSession: (rootDir, session) => agentSessions.resume(rootDir, session),
+        listSessionOpeners: () => agentSessions.listSessionOpeners(),
+        resumeAgentSession: (rootDir, session, target) => agentSessions.resume(rootDir, session, target),
       },
     });
     const channel = createCommandChannel((method, params) => {

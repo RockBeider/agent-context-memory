@@ -74,6 +74,8 @@ function isWriteAction(action, args) {
  * @param {(viewState: object) => Promise<void>} deps.host.openInEditor
  * @param {() => Promise<Array<{ id: string, label: string, available: boolean }>>} [deps.host.listAgentSessions]
  * @param {(agent: string, text: string, rootDir?: string) => Promise<object>} [deps.host.openAgentSession]
+ * @param {() => string[]} [deps.host.listSessionOpeners] 기존 세션을 IDE에서 열 수 있는 에이전트 ID
+ * @param {(rootDir: string, session: object, target: 'ide'|'terminal') => Promise<object>} [deps.host.resumeAgentSession]
  * @param {(msg: string) => void} [deps.log]
  */
 function createMessageRouter({ getBackend, host, log = () => {} }) {
@@ -258,9 +260,10 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
         });
         const item = result?.structuredContent?.item;
         const session = item?.uid === params.taskUid && item.sessions?.find(s =>
-          s.agent === params.agent && s.sessionId === params.sessionId && s.available);
+          s.agent === params.agent && s.sessionId === params.sessionId && s.command);
         if (!session || !host.isTrusted()) return { ok: false, reason: 'unavailable' };
-        return host.resumeAgentSession(requireRoot(rootDir), session);
+        // CLI와 확장 중 무엇으로 열 수 있는지는 호스트가 판단한다.
+        return host.resumeAgentSession(requireRoot(rootDir), session, params.target === 'terminal' ? 'terminal' : 'ide');
       }
       case 'acm/ready':
         return {
@@ -270,6 +273,7 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
             openInEditor: true,
             openExternal: true,
             agentSessions: await listAgentSessions(),
+            sessionOpeners: (host.listSessionOpeners?.() || []).filter(id => allowedAgents.has(id)),
           },
           hostContext: host.getHostContext(),
         };

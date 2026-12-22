@@ -461,6 +461,7 @@ export function createVsCodeBridge({
           openFile: caps.openFile !== false,
           openLinks: caps.openExternal === true,
           agentSessions: normalizeAgentSessions(caps.agentSessions),
+          sessionOpeners: Array.isArray(caps.sessionOpeners) ? caps.sessionOpeners.map(String) : [],
         });
       }
       if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
@@ -537,9 +538,12 @@ export function createVsCodeBridge({
         return errorAck(err);
       }
     },
-    async resumeAgentSession(rootDir, taskUid, agent, sessionId) {
+    /** 연결된 세션을 연다. target: 'ide'(확장 우선, 없으면 터미널) | 'terminal' */
+    async resumeAgentSession(rootDir, taskUid, agent, sessionId, target = 'ide') {
       try {
-        return normalizeHostAck(await request('acm/resumeAgentSession', { rootDir, taskUid, agent, sessionId }));
+        // IDE가 외부 링크 확인 창을 띄울 수 있어 응답을 넉넉히 기다린다.
+        return normalizeHostAck(await request('acm/resumeAgentSession',
+          { rootDir, taskUid, agent, sessionId, target }, { timeoutMs: 120000 }));
       } catch (err) {
         return errorAck(err);
       }

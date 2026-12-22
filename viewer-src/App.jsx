@@ -294,6 +294,7 @@ export function App({ initialConfig }) {
     openFile: false,
     openLinks: false,
     agentSessions: [],
+    sessionOpeners: [],
   });
   const [lastAgentId, setLastAgentId] = useState(() => readPref(initialConfig.mode, LAST_AGENT_STORAGE_KEY));
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
@@ -459,6 +460,7 @@ export function App({ initialConfig }) {
             openFile: Boolean(caps && caps.openFile),
             openLinks: Boolean(caps && caps.openLinks),
             agentSessions: caps && Array.isArray(caps.agentSessions) ? caps.agentSessions : [],
+            sessionOpeners: caps?.sessionOpeners || [],
           });
         },
         onHostContext: applyHostContext,
@@ -490,6 +492,7 @@ export function App({ initialConfig }) {
           // MCP Apps 호스트가 hostCapabilities.openLinks를 선언한 경우에만 ui/open-link를 사용한다.
           openLinks: Boolean(caps && caps.openLinks),
           agentSessions: [],
+          sessionOpeners: [],
         });
       },
       onHostContext: applyHostContext,
@@ -1602,15 +1605,19 @@ export function App({ initialConfig }) {
    * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
    * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
    */
-  async function handleSessionAction(task, session, resume) {
+  // action: 'ide'(확장 우선) | 'terminal' | 'copy'
+  async function handleSessionAction(task, session, action) {
     if (dispatching || !session.command) return;
     setDispatching(true);
     let ok = false;
+    let opened = copy.sessionSent;
     try {
-      if (resume) {
-        if (!effectiveReadOnlyRef.current && session.available && hostBridge?.resumeAgentSession) {
-          const result = await hostBridge.resumeAgentSession(rootDirRef.current, task.uid, session.agent, session.sessionId);
+      if (action !== 'copy') {
+        if (!effectiveReadOnlyRef.current && hostBridge?.resumeAgentSession) {
+          const result = await hostBridge.resumeAgentSession(
+            rootDirRef.current, task.uid, session.agent, session.sessionId, action);
           ok = Boolean(result?.ok);
+          if (result?.location === 'ide') opened = copy.sessionOpened.replace('{agent}', session.label);
         }
       } else {
         ok = await copyText(session.command);
@@ -1620,7 +1627,7 @@ export function App({ initialConfig }) {
     } finally {
       setDispatching(false);
     }
-    const msg = resume ? (ok ? copy.sessionSent : copy.sessionFailed)
+    const msg = action !== 'copy' ? (ok ? opened : copy.sessionFailed)
       : (ok ? copy.sessionCopied : copy.copyPromptFailed);
     setBanner({ msg, isErr: !ok, actionItem: null });
   }
@@ -2390,6 +2397,7 @@ export function App({ initialConfig }) {
               ? hostCapabilities.agentSessions || []
               : []
           }
+          sessionOpeners={hostCapabilities.sessionOpeners}
           lastAgentId={lastAgentId}
           onRunInAgentSession={handleRunInAgentSession}
           sessionArchive={args => transport.sessionArchive(args)}
