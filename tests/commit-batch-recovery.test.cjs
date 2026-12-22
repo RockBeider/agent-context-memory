@@ -246,6 +246,85 @@ function assertBatchIncompleteBody(body, ctx, label) {
 }
 
 async function run() {
+  for (const scenario of ['single', 'batch', 'overlap']) {
+    const dir = makeRepo('partial-' + scenario);
+    const write = data => fs.writeFileSync(path.join(dir, 'a.txt'), data);
+    const git = (...args) => require('child_process').execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).replace(/\r\n/g, '\n');
+    const base = 'a\n2\n3\n4\n5\n6\n7\n';
+    write(base);
+    git('add', 'a.txt');
+    git('commit', '-qm', '기준');
+    const add = title => withStore(dir, s => s.upsertTask({ title, status: 'in_progress', targets: ['a.txt'],
+      purpose: title, results: [title] }));
+    const a = add('첫 구간'), b = add('마지막 구간');
+    const ready = t => withStore(dir, s => s.upsertTask({ code: t.code, status: 'ready' }));
+    const hook = (t, edit = false) => assert.ok(require('../scripts/acm/session-hook.cjs').report('claude-code', {
+      session_id: t.code, hook_event_name: 'PostToolUse', cwd: dir, tool_name: edit ? 'Edit' : 'Bash',
+      tool_input: edit ? { file_path: 'a.txt' } : { command: 'acm task update ' + t.code + ' --status=in_progress' },
+    }, dir));
+    hook(a);
+    if (scenario === 'batch') hook(b);
+    const first = base.replace('a', 'A');
+    write(first);
+    hook(a, true);
+    if (scenario !== 'batch') hook(b);
+    const both = scenario === 'overlap' ? first.replace('A', 'B') : first.replace('7', 'B');
+    write(both);
+    hook(b, true);
+    ready(a);
+    if (scenario !== 'single') {
+      ready(b);
+      const preview = previewTaskCommit(dir, { mode: 'all' });
+      const result = executeTaskCommit(dir, { mode: 'all' });
+      if (scenario === 'overlap') {
+        assert.equal(preview.canCommit, false);
+        assert.equal(result.ok, false);
+        assert.equal(git('show', 'HEAD:a.txt'), base);
+      } else {
+        assert.ok(preview.canCommit, JSON.stringify(preview));
+        assert.ok(result.ok, JSON.stringify(result));
+        assert.equal(result.committed.length, 2);
+        assert.notEqual(result.committed[0].sha, result.committed[1].sha);
+        assert.equal(git('show', 'HEAD:a.txt'), both);
+        assert.equal(git('show', ':a.txt'), both);
+        assert.equal(git('status', '--porcelain'), '');
+      }
+      continue;
+    }
+    const staged = base.replace('4', 'S');
+    write(staged);
+    git('add', 'a.txt');
+    write(both.replace('A', 'unknown'));
+    const single = { mode: 'single', idOrCode: a.code };
+    assert.equal(previewTaskCommit(dir, single).canCommit, false);
+    assert.equal(executeTaskCommit(dir, single).ok, false);
+    assert.equal(git('show', ':a.txt'), staged);
+    write(Buffer.from([0, 1, 2, 3]));
+    assert.equal(previewTaskCommit(dir, { mode: 'all' }).canCommit, false);
+    write(both.replace('4', 'unstaged'));
+    assert.equal(previewTaskCommit(dir, single).canCommit, false);
+    write(both);
+    const preview = previewTaskCommit(dir, single);
+    assert.ok(preview.canCommit, JSON.stringify(preview));
+    assert.equal(preview.files[0].ranges.length, 1);
+    const reject = path.join(dir, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(reject, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    assert.equal(executeTaskCommit(dir, single).ok, false);
+    assert.equal(git('show', 'HEAD:a.txt'), base);
+    assert.equal(git('show', ':a.txt'), staged);
+    fs.unlinkSync(reject);
+    const result = executeTaskCommit(dir, single);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(git('show', 'HEAD:a.txt'), first);
+    assert.equal(git('show', ':a.txt'), staged.replace('a', 'A'));
+    assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), both);
+    ready(b);
+    const second = executeTaskCommit(dir, { mode: 'all' });
+    assert.ok(second.ok, JSON.stringify(second));
+    assert.notEqual(second.committed[0].sha, result.committed[0].sha);
+    assert.equal(git('show', 'HEAD:a.txt'), both);
+    assert.equal(git('show', ':a.txt'), both.replace('4', 'S'));
+  }
   // ---------------------------------------------------------------------------
   // 1. 사전 검사 실패: 두 번째 후보의 충돌 마커 → 아무것도 커밋하지 않음
   // ---------------------------------------------------------------------------

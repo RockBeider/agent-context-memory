@@ -19,6 +19,7 @@ function FileRows({ files }) {
           <span class="commit-status-badge">{f.code || '?'}</span>
           <span class="file-path" title={f.file}>
             {f.isRename && f.oldFile ? `${f.oldFile} -> ${f.file}` : f.file}
+            {f.ranges?.map(h => <code> · L{h.start} −{h.size} +{h.length}</code>)}
           </span>
         </div>
       ))}
@@ -139,6 +140,7 @@ export function CommitModal({
                       <span class="commit-group-count">{g.files.length}</span>
                     </div>
                     <div class="commit-group-header">{g.message.header}</div>
+                    {g.files.some(f => f.ranges) && <FileRows files={g.files.filter(f => f.ranges)} />}
                   </div>
                 ))}
               </div>

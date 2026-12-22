@@ -360,6 +360,18 @@ async function runTests() {
       fs.writeFileSync(path.join(auditDir, 'README.md'), '# Audit DB Test\n');
       runGitFast(auditDir, ['add', 'README.md']);
       runGitFast(auditDir, ['commit', '-q', '-m', 'chore: init']);
+      const audit = () => spawnSync(process.execPath, [AUDIT_PATH], {
+        cwd: auditDir, env: { ...process.env, ...FAST_GIT_ENV, ACM_ROOT_DIR: auditDir }, encoding: 'utf8',
+      });
+      fs.writeFileSync(path.join(auditDir, 'README.md'), '<<<<<<< branch\n');
+      runGitFast(auditDir, ['add', 'README.md']);
+      fs.writeFileSync(path.join(auditDir, 'README.md'), '# Audit DB Test\n');
+      const staged = audit();
+      assert.equal(staged.status, 1);
+      assert.match(staged.stderr, /README.md:1: leftover conflict marker/);
+      fs.writeFileSync(path.join(auditDir, 'README.md'), 'example:1: leftover conflict marker  \n');
+      runGitFast(auditDir, ['add', 'README.md']);
+      assert.equal(audit().status, 0);
 
       fs.mkdirSync(path.join(auditDir, '.agents', 'acm', 'local'), { recursive: true });
       fs.writeFileSync(path.join(auditDir, '.agents', 'acm', 'local', 'memory.db'), 'fake sqlite binary\n');

@@ -58,6 +58,10 @@ function snapshot(root) {
 function hunks(root, revision, p) {
   if (!revision || revision === 'unborn') return [];
   const output = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', revision, '--', p]);
+  return parseRanges(output);
+}
+
+function parseRanges(output) {
   if (!output) return [];
   const parts = output.split(/^@@ /m).slice(1);
   if (parts.length > 32) return null;
@@ -135,26 +139,32 @@ function observe(store, event, cwd, payload) {
       db.exec('DELETE FROM session_baselines WHERE link NOT IN (SELECT link FROM session_baselines ORDER BY link DESC LIMIT 32)');
       for (const { p, before, after, action, direct, overlap, delta } of changes) {
         const ref = action === 'reference';
-        const other = db.prepare('SELECT f.event,f.ranges FROM session_files f JOIN session_events e ON e.id=f.event ' +
+        const other = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision FROM session_files f JOIN session_events e ON e.id=f.event ' +
           'JOIN task_sessions t ON t.id=e.link WHERE f.path=? AND t.id<>? AND (t.ended_at IS NULL OR ' +
-          't.ended_at >= (SELECT started_at FROM task_sessions WHERE id=?)) AND f.action<>?')
-          .all(p, link.id, link.id, 'reference');
-        let conflict = overlap;
+          't.ended_at >= (SELECT started_at FROM task_sessions WHERE id=?) OR e.revision=?) AND f.action<>?')
+          .all(p, link.id, link.id, next.revision, 'reference');
+        // 다른 세션이 이미 보고한 구간을 이번 도구 실행의 변경으로 중복 귀속하지 않는다.
+        const known = new Set(other.filter(r => r.revision === next.revision && r.confidence === 'confirmed')
+          .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
+        const owned = delta.filter(h => !known.has(h.hash));
+        if (delta.length && !owned.length && !direct) continue;
+        let conflict = overlap || (delta.length > 0 && !owned.length);
         if (!ref) for (const row of other) {
           const prior = JSON.parse(row.ranges);
-          if (delta.length && prior.length && !delta.some(a => prior.some(b => intersects(a, b)))) continue;
+          if (owned.length && prior.length && !owned.some(a => prior.some(b => intersects(a, b)))) continue;
           conflict = true;
           db.prepare("UPDATE session_files SET confidence='unknown', overlap=1 WHERE event=?").run(row.event);
         }
         if (ref && db.prepare("SELECT 1 FROM session_files f JOIN session_events e ON e.id=f.event WHERE link=? AND path=? AND action='reference'").get(link.id, p)) continue;
+        const isolated = owned.length === 1 && (before?.ranges || []).every(h => known.has(h.hash));
         const confidence = ref ? 'confirmed' : conflict ? 'unknown' :
-          direct && !other.length && !(next.revision && before) ? 'confirmed' : 'estimated';
+          direct && (isolated || (!other.length && !(next.revision && before) && delta.length <= 1)) ? 'confirmed' : 'estimated';
         const evidence = [direct || ref ? 'hook' : '', next.revision ? 'git' : '',
           before?.value?.length === 64 || after?.value?.length === 64 ? 'sha256' : ''].filter(Boolean).join('+');
         const id = db.prepare('INSERT INTO session_events(link, observed, evidence, revision) VALUES(?,?,?,?)')
           .run(link.id, new Date().toISOString(), evidence, next.revision).lastInsertRowid;
         db.prepare('INSERT INTO session_files VALUES(?,?,?,?,?,?,?,?)').run(id, p, action, confidence,
-          before?.value || null, after?.value || null, JSON.stringify(delta), +conflict);
+          before?.value || null, after?.value || null, JSON.stringify(owned), +conflict);
         if (!ref && action !== 'delete' && (/^(dist|build|out|artifacts)\//i.test(p) || /\.(pdf|png|zip|docx|xlsx|pptx)$/i.test(p)))
           db.prepare('INSERT INTO session_artifacts VALUES(?,?)').run(id, 'output');
       }
@@ -173,4 +183,4 @@ function history(store, uid) {
     'WHERE t.task_uid=? ORDER BY e.id DESC LIMIT 100').all(uid);
 }
 
-module.exports = { observe, history };
+module.exports = { observe, history, parseRanges };

@@ -19,7 +19,7 @@ Enforce root project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, etc.), [ACM_G
 
 ### A. Adaptive Quality Gates Pre-Check
 1. **Always-On Gate — Conflict Markers & Whitespace (Gate 1)**:
-   - Run `git --no-pager diff --check` and confirm 0 leftover conflict markers (`<<<<<<<`) or whitespace errors.
+   - 작업 트리와 스테이징을 각각 `git diff --check`, `git diff --cached --check`로 점검한다. 공백 진단과 충돌 마커를 구분하고, 검사 실패를 통과로 간주하지 않는다.
 2. **Conditional Gate — Static Analysis / Lint / Typecheck (Gate 2)**:
    - When `package.json` defines `lint` or `typecheck` scripts and related code changed, execute them selectively.
 3. **Conditional Gate — Build & Test Suite (Gate 3)**:
@@ -32,7 +32,10 @@ Enforce root project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, etc.), [ACM_G
    - Use `npm run acm:resolve` (`node .agents/acm/runtime/smart-pull.cjs --resolve`) when the working tree already contains unmerged conflict markers.
 
 ### C. Task-Centric Commit & Auto-Archive Verification
-1. **Commit Delegation & Auto-Archive Check**:
+1. **커밋 검증과 완료 기록 확인**
+   - Sentinel은 검증과 보고를 담당한다. 사용자 커밋 지시 없이 커밋하거나 푸시하지 않는다. 실패한 커밋을 임의로 재시도하지 않는다.
+   - 공유 파일은 ACM 미리보기에서 태스크별 변경 구간과 차단 사유를 검토한다. 불명·중복·바이너리 구간을 파일 전체 스테이징으로 우회하지 않는다.
+   - 실행 후 태스크별 SHA, 기존 스테이징, 미완료 변경 보존을 확인한다. 푸시 전에 반드시 `acm audit-push`로 원격 대비 변경과 스테이징을 검사한다.
    - Confirm `.agents/acm/task/task.md` (in `markdown` / `markdownProjection: true` mode) or SQLite DB (`npm run acm -- task list` / MCP `acm_task_list` in `sqlite` mode) has `[Ready]` status and all 3 elements (`Purpose`, `Results`, `Targets`) before committing.
    - Commit via `npm run acm:commit` (`node .agents/acm/runtime/group-status.cjs --all`, supports parent `.git` monorepo subdirectories) or `node .agents/acm/runtime/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>`. In non-interactive/PTY environments, pass `--non-interactive` when inspecting status (`node .agents/acm/runtime/group-status.cjs --non-interactive`) or running `smart-pull.cjs`.
    - Verify a real Commit SHA was captured and the task was auto-archived into SQLite DB (and `.agents/acm/task/task-completed.md` in `markdown` / `markdownProjection: true` mode).

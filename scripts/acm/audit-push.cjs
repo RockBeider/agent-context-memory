@@ -168,14 +168,17 @@ function main() {
   console.log(tr('auditPush.gate1Start'));
   try {
     const diffTarget = targetRemote ? `${targetRemote}..HEAD` : 'HEAD';
-    const checkOut = runGit(['--no-pager', 'diff', '--check', diffTarget], true);
-    if (checkOut && checkOut.includes('leftover conflict marker')) {
-      console.error(tr('auditPush.gate1DetectErr'));
-      console.error(checkOut);
-      hasError = true;
-    } else {
-      console.log(tr('auditPush.gate1Pass'));
+    const { auditConflictMarkers } = require('./group-status.cjs');
+    for (const args of [[diffTarget], ['--cached']]) {
+      const check = auditConflictMarkers(GIT_TOPLEVEL, args);
+      if (check.failed) throw Error(check.detail);
+      if (check.found) {
+        console.error(tr('auditPush.gate1DetectErr'));
+        console.error(check.detail);
+        hasError = true;
+      }
     }
+    if (!hasError) console.log(tr('auditPush.gate1Pass'));
   } catch (err) {
     console.error(tr('auditPush.gate1Fail'), err.message);
     hasError = true;
