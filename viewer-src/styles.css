@@ -305,7 +305,7 @@ button, input, select, textarea {
   min-width: 0;
 }
 
-/* 좁은 화면: 검색 입력은 검색 토글을 눌렀을 때만 2줄을 차지한다 */
+/* 좁은 화면: 검색 입력은 검색 토글을 눌렀을 때만 2줄을 차지한다. 토글은 같은 자리(우측 끝)에서 닫기 버튼이 된다 */
 .header-area-search {
   display: none;
   align-items: center;
@@ -314,13 +314,12 @@ button, input, select, textarea {
   order: -1;
 }
 
-.header-area-nav.is-search-open {
-  padding: 4px 0 6px;
-}
-
-.header-area-nav.is-search-open .header-area-tabs,
-.header-area-nav.is-search-open .search-toggle-btn {
-  display: none;
+/* 탭은 폭만 0으로 접고 레이아웃에 남겨, 호스트 글꼴과 무관하게 탭 줄의 실제 높이를 유지한다(음수 여백은 줄 gap 상쇄) */
+.header-area-nav.is-search-open .header-area-tabs {
+  flex: 0 0 0;
+  width: 0;
+  margin-right: -6px;
+  visibility: hidden;
 }
 
 .header-area-nav.is-search-open .header-nav-tools {
@@ -829,13 +828,18 @@ button, input, select, textarea {
 
 .search-input {
   width: 100%;
-  height: 30px;
+  height: 25px;
   padding: 0 34px 0 30px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
   background: var(--bg);
   font-size: 12px;
   outline: none;
+}
+
+/* 자체 지우기 버튼(.search-clear)과 겹치는 브라우저 기본 X를 숨긴다 */
+.search-input::-webkit-search-cancel-button {
+  display: none;
 }
 
 .search-input:focus {
@@ -2700,12 +2704,15 @@ button, input, select, textarea {
     max-width: 510px;
   }
 
-  .header-area-nav.is-search-open {
-    padding: 0;
+  .search-input {
+    height: 30px;
   }
 
   .header-area-nav.is-search-open .header-area-tabs {
-    display: block;
+    flex: 1 1 auto;
+    width: auto;
+    margin-right: 0;
+    visibility: visible;
   }
 
   .header-area-nav.is-search-open .header-nav-tools {
@@ -2713,7 +2720,6 @@ button, input, select, textarea {
   }
 
   .search-toggle-btn,
-  .search-close-btn,
   .filter-pill[data-pill="query"],
   .header-area-pills.is-only-query {
     display: none;

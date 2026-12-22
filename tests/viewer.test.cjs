@@ -3009,6 +3009,17 @@ async function runTests() {
             headerSrc.includes('<ActiveFilterPills'),
           'Header row 2 must provide funnel filter, search toggle, and active filter pills'
         );
+        assert.ok(
+          headerSrc.includes('onClick={searchOpen ? onCloseSearch : onOpenSearch}') &&
+            !headerSrc.includes('search-close-btn') &&
+            !cssSrc.includes('.header-area-nav.is-search-open .search-toggle-btn'),
+          'Search toggle must stay in place and act as the close button so the filter button never shifts under it'
+        );
+        const openTabsRule = cssSrc.match(/\.header-area-nav\.is-search-open \.header-area-tabs \{([^}]*)\}/);
+        assert.ok(
+          openTabsRule && openTabsRule[1].includes('visibility: hidden') && !openTabsRule[1].includes('display: none'),
+          'Tabs must stay in layout while search is open so the header keeps its real height'
+        );
         const webviewHostSrc = fs.readFileSync(
           path.join(ROOT_DIR, 'extensions', 'vscode', 'src', 'webview-host.cjs'),
           'utf-8'

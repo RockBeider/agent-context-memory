@@ -29,7 +29,6 @@ import {
   Moon,
   X,
   Funnel,
-  ArrowLeft,
 } from 'lucide-preact';
 import {
   buildWorkspaceSwitcherModel,
@@ -644,25 +643,18 @@ export function TopHeader({
           <button
             type="button"
             id="searchToggleBtn"
-            class={`btn btn-sm btn-icon nav-tool-btn search-toggle-btn ${hasQuery ? 'has-indicator' : ''}`}
-            aria-label={searchOpenLabel}
-            title={`${searchOpenLabel} (/)`}
+            class={`btn btn-sm btn-icon nav-tool-btn search-toggle-btn ${
+              hasQuery && !searchOpen ? 'has-indicator' : ''
+            }`}
+            aria-label={searchOpen ? searchCloseLabel : searchOpenLabel}
+            title={searchOpen ? `${searchCloseLabel} (Esc)` : `${searchOpenLabel} (/)`}
             aria-expanded={searchOpen}
-            onClick={onOpenSearch}
+            onClick={searchOpen ? onCloseSearch : onOpenSearch}
           >
-            <Search size={13} class="icon" />
+            {searchOpen ? <X size={14} class="icon" /> : <Search size={13} class="icon" />}
           </button>
 
           <div class="header-area-search">
-            <button
-              type="button"
-              class="btn btn-sm btn-icon btn-ghost search-close-btn"
-              aria-label={searchCloseLabel}
-              title={searchCloseLabel}
-              onClick={onCloseSearch}
-            >
-              <ArrowLeft size={14} class="icon" />
-            </button>
             <div class="search-box">
               <Search size={14} class="search-icon icon" />
               <input
