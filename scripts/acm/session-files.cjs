@@ -156,7 +156,13 @@ function observe(store, event, cwd, payload) {
           db.prepare("UPDATE session_files SET confidence='unknown', overlap=1 WHERE event=?").run(row.event);
         }
         if (ref && db.prepare("SELECT 1 FROM session_files f JOIN session_events e ON e.id=f.event WHERE link=? AND path=? AND action='reference'").get(link.id, p)) continue;
-        const isolated = owned.length === 1 && (before?.ranges || []).every(h => known.has(h.hash));
+        // 앞선 구간이 이 작업 구간이나 다른 세션에 모두 확정 귀속되어 있으면 새 단일 구간도 구분할 수 있다.
+        const settled = new Set(known);
+        for (const r of db.prepare("SELECT f.ranges FROM session_files f JOIN session_events e ON e.id=f.event WHERE e.link=? " +
+          "AND f.path=? AND e.revision=? AND f.confidence='confirmed' AND f.action<>'reference'").all(link.id, p, next.revision)) {
+          for (const h of JSON.parse(r.ranges)) settled.add(h.hash);
+        }
+        const isolated = owned.length === 1 && (before?.ranges || []).every(h => settled.has(h.hash));
         const confidence = ref ? 'confirmed' : conflict ? 'unknown' :
           direct && (isolated || (!other.length && !(next.revision && before) && delta.length <= 1)) ? 'confirmed' : 'estimated';
         const evidence = [direct || ref ? 'hook' : '', next.revision ? 'git' : '',

@@ -3,11 +3,17 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { parseRanges } = require('./session-files.cjs');
 
-function ensure(ok, file) {
-  if (!ok) throw Error('공유 파일의 변경 구간 또는 스테이징을 안전하게 분리할 수 없습니다. ' + file);
+// 보류 사유(reason)는 groupStatus.partialHold의 로케일 키와 같다.
+function hold(reason, file) {
+  return Object.assign(Error(reason + ': ' + file), { holds: [{ reason, file }] });
+}
+
+function ensure(ok, file, reason) {
+  if (!ok) throw hold(reason, file);
 }
 
 function evidence(store) {
+  if (!store.db) return []; // Markdown 저장소에는 세션 이력이 없다.
   return store.db.prepare(
     'SELECT t.code, ts.session_key, f.path, f.ranges, f.confidence, f.overlap, e.revision ' +
     'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions ts ON ts.id=e.link ' +
@@ -23,7 +29,7 @@ function compose(base, ranges, file) {
   const out = [];
   for (const h of ordered) {
     const offset = h.size ? h.start - 1 : h.start;
-    ensure(offset >= cursor && offset + h.size <= lines.length, file);
+    ensure(offset >= cursor && offset + h.size <= lines.length, file, 'changed');
     out.push(lines.slice(cursor, offset).join(''), h.text);
     cursor = offset + h.size;
   }
@@ -35,19 +41,21 @@ function prepare(root, bin, file, rows, code) {
     cwd: root, encoding: 'utf8', maxBuffer: 2097152, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const base = rows.find(r => r.code === code)?.revision;
-  ensure(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base), file);
-  git('merge-base', '--is-ancestor', base, 'HEAD');
+  ensure(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base), file, 'noEvidence');
+  try { git('merge-base', '--is-ancestor', base, 'HEAD'); }
+  catch { throw hold('base', file); }
   const entry = git('ls-tree', base, '--', file);
+  ensure(entry, file, 'newFile');
   const mode = entry.split(' ')[0];
-  ensure(/^100(644|755)$/.test(mode) && git('ls-files', '-s', '--', file).startsWith(mode + ' '), file);
+  ensure(/^100(644|755)$/.test(mode) && git('ls-files', '-s', '--', file).startsWith(mode + ' '), file, 'unsupported');
   const original = git('cat-file', 'blob', base + ':' + file);
-  ensure(!/[\0\uFFFD]/.test(original), file);
+  ensure(!/[\0\uFFFD]/.test(original), file, 'unsupported');
   function changes(...args) {
     const patch = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', ...args, '--', file);
     if (!patch) return [];
     const ranges = parseRanges(patch);
     ensure(ranges?.length && !/^(?:old mode|new mode|deleted file|new file|\\ )/m.test(patch) &&
-      !/[\0\uFFFD]/.test(patch), file);
+      !/[\0\uFFFD]/.test(patch), file, 'unsupported');
     return patch.split(/^@@ /m).slice(1).map((part, i) => {
       const text = part.split('\n').slice(1).filter(line => line.startsWith('+')).map(line => line.slice(1) + '\n').join('');
       return { ...ranges[i], text };
@@ -58,22 +66,22 @@ function prepare(root, bin, file, rows, code) {
   const staged = changes('--cached', base);
   const current = git('cat-file', 'blob', 'HEAD:' + file);
   const index = git('cat-file', 'blob', ':' + file);
-  ensure(compose(original, head, file) === current && compose(original, staged, file) === index, file);
+  ensure(compose(original, head, file) === current && compose(original, staged, file) === index, file, 'unsupported');
   const live = work.filter(h => !head.some(prev => prev.hash === h.hash));
-  ensure(head.every(h => work.some(w => w.hash === h.hash) && staged.some(s => s.hash === h.hash)), file);
+  ensure(head.every(h => work.some(w => w.hash === h.hash) && staged.some(s => s.hash === h.hash)), file, 'changed');
   const selected = [];
   const expected = rows.filter(r => r.code === code && r.revision === base);
-  ensure(expected.every(r => r.confidence === 'confirmed' && !r.overlap &&
-    JSON.parse(r.ranges).every(c => live.some(h => h.hash === c.hash))), file);
+  ensure(expected.every(r => r.confidence === 'confirmed' && !r.overlap), file, 'unclear');
+  ensure(expected.every(r => JSON.parse(r.ranges).every(c => live.some(h => h.hash === c.hash))), file, 'changed');
   for (const h of live) {
     const claims = rows.filter(r => r.revision === base && JSON.parse(r.ranges).some(c => c.hash === h.hash));
     ensure(claims.length && claims.every(r => r.confidence === 'confirmed' && !r.overlap &&
-      r.code === claims[0].code && r.session_key === claims[0].session_key), file);
+      r.code === claims[0].code && r.session_key === claims[0].session_key), file, 'unclear');
     if (claims[0].code === code) selected.push(h);
   }
-  ensure(selected.length, file);
+  ensure(selected.length, file, 'noEvidence');
   for (const h of selected) for (const s of staged) {
-    if (s.hash !== h.hash) ensure(s.start + s.size < h.start || h.start + h.size < s.start, file);
+    if (s.hash !== h.hash) ensure(s.start + s.size < h.start || h.start + h.size < s.start, file, 'staged');
   }
   return { file, mode, content: compose(original, head.concat(selected), file),
     index: compose(original, staged.concat(selected), file),
@@ -103,12 +111,12 @@ function commit(root, bin, preparePlans, files, message, check) {
   try {
     const plans = preparePlans();
     const rest = files.filter(p => !plans.some(f => f.file === p));
-    ensure(!run({}, ['ls-files', '-u']), 'index');
+    ensure(!run({}, ['ls-files', '-u']), 'index', 'staged');
     run(env, ['read-tree', 'HEAD']);
     if (rest.length) {
       for (const p of rest) {
         ensure(!run({}, ['diff', '--cached', '--name-only', '--', p]) ||
-          !run({}, ['diff', '--name-only', '--', p]), p);
+          !run({}, ['diff', '--name-only', '--', p]), p, 'staged');
       }
       run(env, ['add', '--', ...rest]);
       run(pending, ['add', '--', ...rest]);
@@ -126,4 +134,4 @@ function commit(root, bin, preparePlans, files, message, check) {
   }
 }
 
-module.exports = { evidence, prepare, stage, commit };
+module.exports = { evidence, hold, prepare, stage, commit };

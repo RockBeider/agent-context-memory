@@ -238,8 +238,8 @@ async function run() {
     assert.ok(/not linked to a \[Ready\] task/.test(cli.stderr), cli.stderr);
     assertUnchanged(dir, before, 'CLI --commit=<aux group>');
 
-    // 같은 파일을 Targets로 가진 두 ready 태스크: 먼저 매칭된 정상 태스크가 파일을 가져가고
-    // 불완전한 태스크는 sharedOnly 그룹이 된다. 불완전한 sharedOnly 그룹은 커밋·자동 완료되지 않는다.
+    // 같은 파일을 Targets로 가진 두 ready 태스크: 먼저 매칭된 태스크가 파일을 독점하지 않고
+    // 공유 경로의 두 태스크 모두 구간 검증 대상이다.
     writeFile(dir, 'shared.txt', 'shared\n');
     const owner = addTask(dir, completeReady('Owner', 'shared.txt'));
     const sharer = addTask(
@@ -249,16 +249,17 @@ async function run() {
     );
     const beforeShared = snapshot(dir, [owner.code, sharer.code]);
     const preview = previewTaskCommit(dir, { idOrCode: sharer.code, mode: 'single', lang: 'en' });
-    assert.strictEqual(preview.sharedOnly, true, JSON.stringify(preview));
+    assert.strictEqual(preview.sharedOnly, false, JSON.stringify(preview));
     assert.strictEqual(preview.reason, 'ready_incomplete');
     const sharedCli = runGroupStatusDirect([`--commit=${sharer.code}`], dir);
     assert.strictEqual(sharedCli.status, 1, sharedCli.stdout + sharedCli.stderr);
     assertUnchanged(dir, beforeShared, 'CLI --commit=<incomplete sharedOnly>');
 
-    // 정상 태스크는 그대로 커밋할 수 있다.
+    // 필수 항목이 완전해도 귀속 증거가 없으면 파일 전체를 커밋할 수 없다.
     const ownerCommit = runGroupStatusDirect([`--commit=${owner.code}`], dir);
-    assert.strictEqual(ownerCommit.status, 0, ownerCommit.stdout + ownerCommit.stderr);
-    assert.strictEqual(taskState(dir, owner.code).status, 'done');
+    assert.strictEqual(ownerCommit.status, 1, ownerCommit.stdout + ownerCommit.stderr);
+    assertUnchanged(dir, beforeShared, 'CLI --commit=<owner>');
+    assert.strictEqual(taskState(dir, owner.code).status, 'ready');
     assert.strictEqual(taskState(dir, sharer.code).status, 'ready', 'incomplete sharer must not be auto-completed');
     console.log('[PASS] unlinked groups and incomplete sharedOnly groups are never committed or auto-completed');
   }

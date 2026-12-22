@@ -376,6 +376,22 @@ try {
   assert.match(inspect().prompt, /과거 지시|Past instructions/);
   assert.equal(JSON.parse(change.ranges)[0].start, 1);
   assert.ok(!change.ranges.includes('changed'));
+  // 같은 작업의 떨어진 두 수정은 앞선 구간이 확정된 경우에만 확정으로 기록한다.
+  git('checkout', '-q', '--', 'source.txt');
+  fs.writeFileSync(source, '1\n2\n3\n4\n5\n6\n');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qam', '구간 기준');
+  track('Bash', cli.tool_input);
+  for (const text of ['A\n2\n3\n4\n5\n6\n', 'A\n2\n3\n4\n5\nF\n']) {
+    fs.writeFileSync(source, text);
+    track('Edit', { file_path: source });
+    assert.equal(history()[0].confidence, 'confirmed');
+  }
+  fs.writeFileSync(source, 'A\n2\n3\nshell\n5\nF\n');
+  track('Bash', { command: 'echo' });
+  assert.equal(history()[0].confidence, 'estimated');
+  fs.writeFileSync(source, 'A2\n2\n3\nshell\n5\nF\n');
+  track('Edit', { file_path: source });
+  assert.equal(history()[0].confidence, 'unknown');
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {
   store?.close();

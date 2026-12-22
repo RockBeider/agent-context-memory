@@ -930,7 +930,6 @@ function loadTasksFromStore() {
         openChildrenByParent.get(key).push(task.code);
       }
       const records = partial.evidence(store);
-      const linked = new Set(store.db.prepare('SELECT DISTINCT task_uid FROM task_sessions').all().map(r => r.task_uid));
       return tasks.map((task) => {
         const parsed = parseCode(task.code, 'TSK');
         const canonicalStatus = normalizeTaskStatus(task.status);
@@ -938,7 +937,6 @@ function loadTasksFromStore() {
           parentCode: task.parentCode || null,
           openSubtasks: openChildrenByParent.get(String(task.code).toUpperCase()) || [],
           source: 'sqlite',
-          linked: linked.has(task.uid),
           records,
           id: `task-${task.code}`,
           taskNum: parsed && parsed.num !== null ? String(parsed.num) : '',
@@ -1024,15 +1022,17 @@ function classifyChanges() {
     }
   }
 
-  // 세션 이력이 있는 공유 경로는 첫 태스크에 독점 배정하지 않는다.
+  // 세션이 없어도 공유 경로는 구간 검증을 거쳐야 한다. 커밋 대상이 아닌 보류 작업의 변경도 섞이면 안 되며,
+  // 아직 시작하지 않은 작업(todo)은 실제 변경 근거가 있을 때만 공유로 본다.
   const records = activeTasks[0]?.records || [];
   for (const f of gitFiles) {
     const owners = activeTasks.filter(t => t.targetPatterns.some(p => isFileMatch(f.file, p)));
     const rows = records.filter(r => r.path === f.file);
-    const relevant = rows.filter(r => activeTasks.some(t => t.tskId === r.code));
-    const shared = owners.length > 1 && (owners.some(t => t.linked) || relevant.length) ||
-      relevant.length && (new Set(rows.filter(r => r.revision === relevant[0].revision).map(r => r.code)).size > 1 ||
-        owners.some(t => relevant.some(r => r.code !== t.tskId)));
+    const claimants = taskList.filter(t => t.canonicalStatus !== 'done' && (rows.some(r => r.code === t.tskId) ||
+      t.canonicalStatus !== 'todo' && t.targetPatterns.some(p => isFileMatch(f.file, p))));
+    const relevant = rows.filter(r => claimants.some(t => t.tskId === r.code));
+    const shared = claimants.length > 1 ||
+      relevant.length && new Set(rows.filter(r => r.revision === relevant[0].revision).map(r => r.code)).size > 1;
     if (!shared) continue;
     f.partial = true;
     for (const task of owners) {
@@ -1734,24 +1734,42 @@ function precheckTargetFiles(group) {
   return group.sharedOnly ? group.sharedFiles || [] : [];
 }
 
+function describePartialError(err) {
+  if (!err.holds) return err.message;
+  return [
+    ...err.holds.map(({ reason, file }) => tr('groupStatus.partialHold.' + reason, { file })),
+    tr('groupStatus.partialHold.hint'),
+  ].join('\n      ');
+}
+
 function preparePartial(group) {
   const files = precheckTargetFiles(group).filter(f => f.partial);
   if (!files.length) return [];
   for (const f of precheckTargetFiles(group)) {
     if (f.isRename || (!f.partial && (/^[^ ?][^ ?]/.test(f.rawCode) ||
         (f.rawCode?.[0] === 'D' && fs.existsSync(path.join(GIT_TOPLEVEL, f.file)))))) {
-      throw Error('이름 변경 또는 부분 스테이징을 공유 파일과 함께 처리할 수 없습니다. ' + f.file);
+      throw partial.hold(f.isRename ? 'rename' : 'staged', f.file);
     }
   }
   const store = createMemoryStore(ROOT_DIR, { skipProjection: true });
   try {
     const rows = partial.evidence(store);
-    return files.map(f => {
-      const plan = partial.prepare(GIT_TOPLEVEL, getGitBin(), f.file, rows.filter(r => r.path === f.file), group.tskId);
-      group.ranges ||= new Map();
-      group.ranges.set(f.file, plan.ranges);
-      return plan;
-    });
+    const plans = [];
+    const holds = [];
+    for (const f of files) {
+      try {
+        const plan = partial.prepare(GIT_TOPLEVEL, getGitBin(), f.file, rows.filter(r => r.path === f.file), group.tskId);
+        group.ranges ||= new Map();
+        group.ranges.set(f.file, plan.ranges);
+        plans.push(plan);
+      } catch (err) {
+        if (!err.holds) throw err;
+        holds.push(...err.holds);
+      }
+    }
+    // 보류된 경로를 한 번에 모두 보여준다.
+    if (holds.length) throw Object.assign(Error('partial hold'), { holds });
+    return plans;
   } finally { store.close(); }
 }
 
@@ -1787,7 +1805,10 @@ function preflightConflictMarkers(groups) {
       try {
         partial.stage(GIT_TOPLEVEL, getGitBin(), indexEnv, preparePartial(plan.group));
       } catch (err) {
-        blocked.push(gitFailed(plan, err.message));
+        blocked.push({
+          ...gitFailed(plan, describePartialError(err)),
+          ...(err.holds ? { files: err.holds.map((h) => h.file) } : {}),
+        });
         continue;
       }
       const rest = plan.files.filter(p => !plan.group.ranges?.has(p));
@@ -2153,12 +2174,14 @@ function executeCommitGroup(group, { customMessage } = {}) {
 
   if (targetFiles.some(f => f.partial)) {
     try {
-      if (hasCachedOnlyRemoval) throw Error('공유 파일과 인덱스 전용 삭제를 함께 처리할 수 없습니다.');
+      if (hasCachedOnlyRemoval) {
+        throw partial.hold('staged', uniqueFilesToRemove.find((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p))));
+      }
       partial.commit(GIT_TOPLEVEL, getGitBin(), () => preparePartial(group),
         [...uniqueFilesToAdd, ...uniqueFilesToRemove], msg.full, checkStagedConflictMarkers);
       fullSha = getHeadSha();
     } catch (err) {
-      return fail(COMMIT_GIT_FAILED_ERROR_CODE, err.message);
+      return fail(COMMIT_GIT_FAILED_ERROR_CODE, describePartialError(err));
     }
   } else if (hasCachedOnlyRemoval) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)

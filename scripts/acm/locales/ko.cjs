@@ -528,6 +528,17 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     readyTargetsNoGitChangeWarning:
       '[경고] {{code}}: Git 변경과 일치하는 Targets가 없습니다({{targets}}). 이미 커밋됐거나 경로가 틀렸거나 변경이 없는 경로일 수 있습니다. 일치하는 대상이 생기기 전까지 acm commit은 이 태스크를 커밋하지 않습니다.',
     precheckGitFailed: '{{code}}: 커밋 대상을 검사하지 못했습니다: {{detail}}',
+    partialHold: {
+      noEvidence: '{{file}}: 이 작업에 확정된 변경 구간 기록이 없습니다.',
+      base: '{{file}}: 기록된 기준 커밋이 현재 HEAD의 이전 커밋이 아닙니다.',
+      newFile: '{{file}}: 기준 커밋에 없는 새 파일은 구간으로 나눌 수 없습니다.',
+      unclear: '{{file}}: 변경 구간의 작업 귀속이 불명확하거나 겹칩니다.',
+      changed: '{{file}}: 기록된 변경 구간이 현재 파일이나 HEAD와 다릅니다.',
+      staged: '{{file}}: 기존 스테이징과 함께 안전하게 나눌 수 없습니다.',
+      rename: '{{file}}: 이름 변경은 공유 파일과 함께 처리할 수 없습니다.',
+      unsupported: '{{file}}: 구간으로 나눌 수 없는 형식 또는 변경입니다(바이너리, 삭제, 모드 변경 등).',
+      hint: '변경 기록이 없는 경로는 한 작업의 Targets에만 남기세요. 기록이 있으면 태스크의 파일 이력과 스테이징을 확인한 뒤 다시 실행하세요.',
+    },
     batchStopped: '  [중단] 일괄 커밋이 {{code}}에서 멈췄습니다({{total}}개 중 {{step}}번째).',
     batchCommittedTitle: '  커밋 완료({{count}}건):',
     batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',

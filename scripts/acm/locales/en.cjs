@@ -530,6 +530,17 @@ Examples:
     readyTargetsNoGitChangeWarning:
       '[Warning] {{code}}: none of the Targets matches a Git change ({{targets}}). The paths may be already committed, misspelled or unchanged; acm commit will not pick up this task until a target matches.',
     precheckGitFailed: '{{code}}: could not check the commit targets: {{detail}}',
+    partialHold: {
+      noEvidence: '{{file}}: no confirmed change ranges are recorded for this task.',
+      base: '{{file}}: the recorded base commit is not an ancestor of HEAD.',
+      newFile: '{{file}}: a new file that is missing from the base commit cannot be split.',
+      unclear: '{{file}}: change ranges overlap or cannot be attributed to one task.',
+      changed: '{{file}}: the recorded change ranges differ from the current file or HEAD.',
+      staged: '{{file}}: cannot be split safely with the existing staged changes.',
+      rename: '{{file}}: a rename cannot be committed together with shared files.',
+      unsupported: '{{file}}: this file or change type cannot be split (binary, deletion, mode change, etc.).',
+      hint: 'If a path has no recorded changes, keep it in the Targets of one task only. Otherwise review the task file history and staging, then retry.',
+    },
     batchStopped: '  [Stopped] The batch commit stopped at {{code}} (step {{step}} of {{total}}).',
     batchCommittedTitle: '  Committed ({{count}}):',
     batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',

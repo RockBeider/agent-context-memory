@@ -21,7 +21,7 @@ const { initGitRepoFast, runGitFast, runGroupStatusDirect } = require('./helpers
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { previewTaskCommit, executeTaskCommit } = require('../scripts/acm/group-status.cjs');
-const { commitViewerTask } = require('../scripts/acm/viewer/read-model.cjs');
+const { commitViewerTask, previewViewerTaskCommit } = require('../scripts/acm/viewer/read-model.cjs');
 const { startViewerServer } = require('../scripts/acm/ui-viewer.cjs');
 const mcp = require('../scripts/acm/mcp-server.cjs');
 
@@ -246,7 +246,7 @@ function assertBatchIncompleteBody(body, ctx, label) {
 }
 
 async function run() {
-  for (const scenario of ['single', 'batch', 'overlap']) {
+  for (const scenario of ['missing', 'linked', 'new', 'bundle', 'single', 'batch', 'overlap']) {
     const dir = makeRepo('partial-' + scenario);
     const write = data => fs.writeFileSync(path.join(dir, 'a.txt'), data);
     const git = (...args) => require('child_process').execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).replace(/\r\n/g, '\n');
@@ -262,18 +262,46 @@ async function run() {
       session_id: t.code, hook_event_name: 'PostToolUse', cwd: dir, tool_name: edit ? 'Edit' : 'Bash',
       tool_input: edit ? { file_path: 'a.txt' } : { command: 'acm task update ' + t.code + ' --status=in_progress' },
     }, dir));
+    if (['missing', 'linked', 'new', 'bundle'].includes(scenario)) {
+      const file = scenario === 'new' ? 'new.cjs' : scenario === 'bundle' ? 'scripts/acm/viewer/ui-bundle.cjs' : 'a.txt';
+      if (scenario === 'linked') hook(a);
+      for (const task of [a, b]) withStore(dir, s => s.upsertTask({ code: task.code, targets: [file], status: 'ready' }));
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), "require('./session-archive.cjs')\n");
+      const before = git('rev-parse', 'HEAD');
+      const preview = previewTaskCommit(dir, { mode: 'all' });
+      const result = executeTaskCommit(dir, { mode: 'all' });
+      assert.equal(preview.canCommit, false, JSON.stringify({ preview, result }));
+      assert.ok(preview.precheckBlocked.some(item => item.message.includes(file)));
+      assert.deepEqual(result.committed, []);
+      if (scenario === 'missing') {
+        assert.match(runGroupStatusDirect(['--compact'], dir).stderr, /a\.txt/);
+        assert.equal(previewViewerTaskCommit(dir, { mode: 'all' }).canCommit, false);
+        assert.equal(runGroupStatusDirect(['--all'], dir).status, 1);
+        assert.equal((await callViewerData(dir, 'task_commit_preview', { mode: 'all' })).body.canCommit, false);
+        assert.equal((await callViewerData(dir, 'task_commit', { mode: 'all', confirm: true })).body.code, 'COMMIT_PRECHECK_FAILED');
+        assert.equal(expectThrow(() => commitViewerTask(dir, { mode: 'all', confirm: true }), 'viewer').code, 'COMMIT_PRECHECK_FAILED');
+      }
+      assert.equal(git('rev-parse', 'HEAD'), before);
+      continue;
+    }
     hook(a);
     if (scenario === 'batch') hook(b);
-    const first = base.replace('a', 'A');
+    const first = base.replace('a', scenario === 'batch' ? 'A\nextra' : 'A');
     write(first);
     hook(a, true);
     if (scenario !== 'batch') hook(b);
-    const both = scenario === 'overlap' ? first.replace('A', 'B') : first.replace('7', 'B');
+    const registration = "require('./session-archive.cjs')";
+    const both = scenario === 'overlap' ? first.replace('A', 'B') : first.replace('7', scenario === 'batch' ? registration : 'B');
     write(both);
     hook(b, true);
     ready(a);
     if (scenario !== 'single') {
       ready(b);
+      if (scenario === 'batch') {
+        fs.writeFileSync(path.join(dir, 'session-archive.cjs'), 'module.exports = {};\n');
+        withStore(dir, s => s.upsertTask({ code: b.code, targets: ['a.txt', 'session-archive.cjs'] }));
+      }
       const preview = previewTaskCommit(dir, { mode: 'all' });
       const result = executeTaskCommit(dir, { mode: 'all' });
       if (scenario === 'overlap') {
@@ -285,6 +313,13 @@ async function run() {
         assert.ok(result.ok, JSON.stringify(result));
         assert.equal(result.committed.length, 2);
         assert.notEqual(result.committed[0].sha, result.committed[1].sha);
+        const initial = result.committed[0];
+        assert.equal(git('show', initial.sha + ':a.txt'), initial.code === a.code ? first : base.replace('7', registration));
+        for (const { sha, code } of result.committed) {
+          const files = git('diff', '--name-only', sha + '^', sha).trim().split('\n');
+          assert.deepEqual(files, code === b.code ? ['a.txt', 'session-archive.cjs'] : ['a.txt']);
+          assert.equal(git('show', sha + ':a.txt').includes(registration), !!git('ls-tree', sha, 'session-archive.cjs'));
+        }
         assert.equal(git('show', 'HEAD:a.txt'), both);
         assert.equal(git('show', ':a.txt'), both);
         assert.equal(git('status', '--porcelain'), '');
@@ -325,6 +360,124 @@ async function run() {
     assert.equal(git('show', 'HEAD:a.txt'), both);
     assert.equal(git('show', ':a.txt'), both.replace('4', 'S'));
   }
+  // ---------------------------------------------------------------------------
+  // 0. 공유 경로 귀속: 확정 구간만 해당 SHA에 넣고, 나머지는 경로와 사유를 표시하며 보류한다.
+  // ---------------------------------------------------------------------------
+  {
+    const base = 'a\n2\n3\n4\n5\n6\n7\n8\n9\n';
+    const setup = (name, provider) => {
+      const dir = makeRepo('shared-' + name, provider);
+      const git = (...args) => require('child_process').execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).replace(/\r\n/g, '\n');
+      writeFile(dir, 'a.txt', base);
+      git('add', 'a.txt');
+      git('commit', '-qm', '기준');
+      const task = (title, targets = ['a.txt']) => withStore(dir, s => s.upsertTask({
+        title, status: 'in_progress', targets, purpose: title, results: [targets[0] + ': ' + title] }));
+      const status = (t, value) => withStore(dir, s => s.upsertTask({ code: t.code, status: value }));
+      const hook = (t, file) => assert.ok(require('../scripts/acm/session-hook.cjs').report('claude-code', {
+        session_id: t.code, hook_event_name: 'PostToolUse', cwd: dir, tool_name: file ? 'Edit' : 'Bash',
+        tool_input: file ? { file_path: file } : { command: 'acm task update ' + t.code + ' --status=in_progress' },
+      }, dir));
+      const edit = (t, text) => { writeFile(dir, 'a.txt', text); hook(t, 'a.txt'); };
+      return { dir, git, task, status, hook, edit };
+    };
+    const assertHeld = ({ dir, git }, reason, files = ['a.txt']) => {
+      writeFile(dir, 'u.txt', 'staged\n');
+      git('add', 'u.txt');
+      const state = () => [git('rev-parse', 'HEAD'), git('ls-files', '-s'), git('status', '--porcelain'), git('diff')];
+      const before = state();
+      const preview = previewTaskCommit(dir, { mode: 'all', lang: 'en' });
+      const result = executeTaskCommit(dir, { mode: 'all', lang: 'en' });
+      assert.equal(preview.canCommit, false, JSON.stringify(preview));
+      assert.equal(result.code, 'COMMIT_PRECHECK_FAILED');
+      assert.deepEqual(result.blocked, preview.precheckBlocked, '미리보기와 실행의 보류 사유가 같아야 한다');
+      assert.deepEqual(result.blocked[0].files, files);
+      for (const file of files) assert.ok(result.blocked[0].message.includes(file + ': '), result.blocked[0].message);
+      assert.match(result.blocked[0].message, reason);
+      assert.deepEqual(state(), before);
+    };
+
+    for (const evidence of [false, true]) {
+      const e = setup('paused-' + evidence);
+      const a = e.task('ready'), b = e.task('paused');
+      if (evidence) e.hook(b);
+      const text = base.replace('9', 'B');
+      if (evidence) e.edit(b, text);
+      writeFile(e.dir, 'a.txt', text.replace('a', 'A'));
+      e.status(a, 'ready');
+      e.status(b, 'paused');
+      assertHeld(e, /no confirmed change ranges/);
+      // Targets에서 빠져도 다른 작업의 변경 기록이 있으면 보류하고, 기록이 없으면 한 작업으로 커밋한다.
+      withStore(e.dir, s => s.upsertTask({ code: b.code, targets: ['b.txt'] }));
+      if (evidence) assertHeld(e, /no confirmed change ranges/);
+      else assert.ok(executeTaskCommit(e.dir, { mode: 'all' }).ok);
+    }
+    {
+      // 확정 근거가 있는 보류 작업의 구간은 커밋에서 빠지고 작업 트리에 남는다.
+      const e = setup('paused-confirmed');
+      const a = e.task('ready'), b = e.task('paused');
+      e.hook(a);
+      e.hook(b);
+      const own = base.replace('a', 'A').replace('5', 'A5');
+      e.edit(a, base.replace('a', 'A'));
+      e.edit(a, own);
+      const both = own.replace('9', 'B');
+      e.edit(b, both);
+      e.status(a, 'ready');
+      e.status(b, 'paused');
+      const result = executeTaskCommit(e.dir, { mode: 'all' });
+      assert.ok(result.ok, JSON.stringify(result));
+      assert.equal(e.git('show', 'HEAD:a.txt'), own);
+      assert.equal(e.git('show', ':a.txt'), own);
+      assert.equal(fs.readFileSync(path.join(e.dir, 'a.txt'), 'utf8'), both);
+      assert.equal(taskState(e.dir, b.code).status, 'paused');
+    }
+    {
+      const e = setup('re-edit');
+      const a = e.task('첫 작업'), b = e.task('둘째 작업');
+      e.hook(a);
+      e.edit(a, base.replace('a', 'A'));
+      e.edit(a, base.replace('a', 'AA'));
+      e.hook(b);
+      e.edit(b, base.replace('a', 'AA').replace('9', 'B'));
+      e.status(a, 'ready');
+      e.status(b, 'ready');
+      assertHeld(e, /cannot be attributed/);
+    }
+    {
+      const e = setup('todo');
+      const a = e.task('ready');
+      const b = e.task('예정');
+      e.status(b, 'todo');
+      writeFile(e.dir, 'a.txt', base.replace('a', 'A'));
+      e.status(a, 'ready');
+      assert.ok(executeTaskCommit(e.dir, { mode: 'all' }).ok, '기록이 없는 todo의 예정 경로는 커밋을 막지 않는다');
+    }
+    {
+      const e = setup('directory');
+      fs.mkdirSync(path.join(e.dir, 'src'));
+      writeFile(e.dir, 'src/x.txt', 'x\n');
+      writeFile(e.dir, 'src/y.txt', 'y\n');
+      e.git('add', 'src');
+      e.git('commit', '-qm', 'src');
+      const a = e.task('디렉터리', ['src/']), b = e.task('파일', ['src/x.txt', 'src/y.txt']);
+      writeFile(e.dir, 'src/x.txt', 'X\n');
+      writeFile(e.dir, 'src/y.txt', 'Y\n');
+      e.status(a, 'ready');
+      e.status(b, 'ready');
+      assertHeld(e, /no confirmed change ranges/, ['src/x.txt', 'src/y.txt']);
+    }
+    {
+      const e = setup('markdown', 'markdown');
+      const a = e.task('첫 작업'), b = e.task('둘째 작업');
+      writeFile(e.dir, 'a.txt', base.replace('a', 'A').replace('9', 'B'));
+      e.status(a, 'ready');
+      e.status(b, 'ready');
+      assertHeld(e, /no confirmed change ranges/);
+    }
+    console.log('[PASS] shared paths are split only by confirmed ranges and otherwise held with every path and reason');
+  }
+
   // ---------------------------------------------------------------------------
   // 1. 사전 검사 실패: 두 번째 후보의 충돌 마커 → 아무것도 커밋하지 않음
   // ---------------------------------------------------------------------------
