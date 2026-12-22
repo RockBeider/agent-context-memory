@@ -302,6 +302,7 @@ function printHelp(lang) {
 
 const DB_COMMANDS = new Set([
   'id',
+  'archive',
   'task',
   'pattern',
   'adr',
@@ -639,6 +640,7 @@ async function main() {
     }
 
     case 'id':
+    case 'archive':
     case 'task':
     case 'pattern':
     case 'adr':

@@ -31,6 +31,10 @@ function report(agent, payload, dir = process.cwd()) {
     if (event.ended) files.observe(store, event, cwd, payload);
     const accepted = store.reportSession({ ...event, cwd });
     if (accepted && !event.ended) files.observe(store, event, cwd, payload);
+    if (accepted && event.ended) {
+      try { require('./storage/session-archive.cjs').autoArchive(store, event); }
+      catch { process.stderr.write('ACM 세션 보관 실패. 정책과 용량을 확인하세요.\n'); }
+    }
     return accepted;
   } finally {
     store.close();
@@ -38,7 +42,7 @@ function report(agent, payload, dir = process.cwd()) {
 }
 
 async function runHook(agent) {
-  // 원문과 도구 출력은 기록하지 않는다. 보고 실패로 에이전트 작업을 중단하지 않는다.
+  // 기본 모드에서는 원문과 도구 출력을 복제하지 않는다. 보고 실패로 에이전트 작업을 중단하지 않는다.
   try {
     const chunks = [];
     let bytes = 0;
