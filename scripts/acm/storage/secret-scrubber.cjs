@@ -43,7 +43,8 @@ const SECRET_RULES = [
   },
   {
     type: 'DB_URI_CREDENTIAL',
-    regex: /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/g,
+    // 긴 원문에서 스킴 후보의 모든 접미사를 다시 검사하지 않는다.
+    regex: /(?<![a-zA-Z0-9+.-])([a-zA-Z0-9+.-]+:\/\/[^:\s/@]+:)([^@\s/]+)(@)/g,
     replace: (match, prefix, pass, at) => {
       if (pass.startsWith('[REDACTED:')) return null;
       return `${prefix}[REDACTED:DB_URI_CREDENTIAL]${at}`;

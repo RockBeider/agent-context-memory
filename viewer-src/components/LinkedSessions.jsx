@@ -1,3 +1,4 @@
+import { TranscriptPane } from './TranscriptPane.jsx';
 import { Copy, Terminal } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
 
@@ -13,7 +14,7 @@ export function McpActivity({ activity, copy }) {
   return <div class="linked-session-badge"><strong>{activity.label}</strong> {copy.mcpActivity}</div>;
 }
 
-export function LinkedSessions({ task, copy, canResume, busy, onAction }) {
+export function LinkedSessions({ loadTranscript, task, copy, canResume, busy, onAction }) {
   const activity = <McpActivity activity={task.mcpActivity} copy={copy} />;
   if (!task.sessions?.length || !onAction) return activity;
   const files = task.fileHistory || [];
@@ -43,6 +44,7 @@ export function LinkedSessions({ task, copy, canResume, busy, onAction }) {
               ))}
             </details>
             {!session.available && <span>{session.command ? copy.sessionUnavailable : copy.sessionUnsupported}</span>}
+            {loadTranscript && <TranscriptPane task={task} session={session} load={loadTranscript} labels={copy.transcript} />}
             {session.missingDirectory && <span>{copy.sessionMissingDirectory}</span>}
             {session.missingTranscript && <span>{copy.sessionMissingTranscript}</span>}
           </div>

@@ -25,6 +25,20 @@
   font-size: 12px;
   color: var(--muted);
 }
+.archive-pane { overflow-wrap: anywhere; }
+.archive-pane > * { margin-block: 8px; }
+.archive-pane summary { cursor: pointer; font-weight: 600; }
+.archive-pane pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; }
+.archive-pane textarea { width: 100%; }
+.archive-pane select, .archive-pane input[type=number] { background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 5px; border-radius: 5px; }
+.archive-pane input[type=number] { width: 6rem; }
+.archive-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-block: 6px; }
+.archive-session { border-top: 1px solid var(--border); padding-top: 8px; }
+.transcript { max-height: 26rem; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.transcript form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.transcript input[type=search] { min-width: 0; flex: 1 1 120px; }
+.transcript pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); font-family: inherit; }
+.transcript article { border-top: 1px solid var(--border); padding-top: 8px; }
 .linked-session-info strong { color: var(--fg); }
 .linked-session-info code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linked-session-badge { font-size: 11px; color: var(--muted); margin-top: 4px; }

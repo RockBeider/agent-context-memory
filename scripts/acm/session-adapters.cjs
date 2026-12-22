@@ -159,15 +159,17 @@ function normalizeSessionEvent(agent, payload) {
   const id = payload?.session_id ?? (copilot && payload?.sessionId);
   if (!spec || typeof id !== 'string' || !/^[\w.-]{1,200}$/.test(id)) return null;
   const name = payload.hook_event_name;
+  const transcript = typeof payload.transcript_path === 'string' && payload.transcript_path.length <= 4096
+    ? { transcriptPath: payload.transcript_path } : {};
   if (name === spec.prompt || (copilot && (name === 'userPromptSubmitted' ||
       (!name && payload.sessionId && typeof payload.prompt === 'string')))) {
     const launch = require('./session-launch.cjs').parseLaunch(payload.prompt);
     if (!launch || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return null;
-    return { agent, sessionId: id, launch };
+    return { agent, sessionId: id, launch, ...transcript };
   }
   const ended = name === 'SessionEnd' || (copilot && name === 'sessionEnd');
   if (!ended && (!spec.post || name !== spec.post)) return null;
-  const event = { agent, sessionId: id, ended };
+  const event = { agent, sessionId: id, ended, ...transcript };
   if (ended) return event;
   const input = payload.tool_input;
   const response = payload.tool_response;
@@ -186,9 +188,6 @@ function normalizeSessionEvent(agent, payload) {
     }
   }
   if (event.source && (typeof event.taskId !== 'string' || !event.taskId.trim())) return null;
-  if (typeof payload.transcript_path === 'string' && payload.transcript_path.length <= 4096) {
-    event.transcriptPath = payload.transcript_path;
-  }
   return event;
 }
 
