@@ -378,7 +378,38 @@ async function runTests() {
       assert.strictEqual(searchRes.status, 200);
       assert.ok(searchRes.json.items.some((i) => i.code === adr.code));
 
+      const local = createMemoryStore(sqliteDir, { skipProjection: true });
+      try {
+        local.reportSession({ agent: 'codex', sessionId: 'viewer-test', cwd: sqliteDir, taskId: activeTask.code, source: 'cli' });
+        require('../scripts/acm/storage/checkpoints.cjs').checkpoint(local, activeTask.code, {
+          patch: { expectedVersion: 0, next: '인수인계 전용 문구' },
+        });
+      } finally { local.close(); }
+      const archiveStatus = token => requestHttp(`${srv.url}/api/session-archive`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body: { action: 'status' },
+      });
+      assert.equal((await archiveStatus('')).status, 403);
+      assert.equal((await archiveStatus(srv.sessionToken)).json.result.policy.mode, 'balanced');
+      const readTranscript = token => requestHttp(`${srv.url}/api/tasks/transcript`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body: { idOrCode: activeTask.uid, transcript: { agent: 'codex', sessionId: 'viewer-test' } },
+      });
+      assert.equal((await readTranscript('')).status, 403);
+      const page = (await readTranscript(srv.sessionToken)).json.item;
+      assert.equal(page.status, 'unavailable');
+      assert.equal(page.checkpoint.next, '인수인계 전용 문구');
+      const previewHandoff = token => requestHttp(`${srv.url}/api/tasks/handoff`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body: { idOrCode: activeTask.uid },
+      });
+      assert.equal((await previewHandoff('')).status, 403);
+      const handoff = await previewHandoff(srv.sessionToken);
+      assert.equal(handoff.status, 200);
+      assert.match(handoff.json.item.prompt, /인수인계 전용 문구/);
       const itemRes = await requestHttp(`${srv.url}/api/item?id=${activeTask.code}`);
+      assert.equal(itemRes.json.item.hasCheckpoint, true);
+      assert.doesNotMatch(itemRes.text, /인수인계 전용 문구/);
       assert.strictEqual(itemRes.status, 200);
       assert.strictEqual(itemRes.json.item.code, activeTask.code);
       assert.deepStrictEqual(links(itemRes.json.item), links(detail));
@@ -386,6 +417,7 @@ async function runTests() {
       const expJsonRes = await requestHttp(`${srv.url}/api/export?format=json`);
       assert.strictEqual(expJsonRes.status, 200);
       assert.ok(Array.isArray(expJsonRes.json.tabs.tasks));
+      assert.doesNotMatch(expJsonRes.text, /인수인계 전용 문구/);
 
       const expHtmlRes = await requestHttp(`${srv.url}/api/export?format=html`);
       assert.strictEqual(expHtmlRes.status, 200);

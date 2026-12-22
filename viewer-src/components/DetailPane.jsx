@@ -10,6 +10,7 @@
  */
 
 import { RelatedRecords } from './RelatedRecords.jsx';
+import { ArchivePane } from './ArchivePane.jsx';
 import { LinkedSessions } from './LinkedSessions.jsx';
 import { DetailHeader } from './DetailHeader.jsx';
 import { useState } from 'preact/hooks';
@@ -67,6 +68,64 @@ export function RelatedTitleButton({ suggestion, onSelectTask, copy }) {
   );
 }
 
+function formatHandoff(prompt) {
+  const split = prompt.indexOf('\n');
+  if (split < 0) return prompt;
+  try {
+    return prompt.slice(0, split + 1) + JSON.stringify(JSON.parse(prompt.slice(split + 1)), null, 2);
+  } catch { return prompt; }
+}
+
+function Handoff({ task, copy, copyText, load, agents, open, busy }) {
+  const [preview, setPreview] = useState(null);
+  const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
+  const disabled = loading || busy;
+  async function review(action) {
+    if (disabled) return;
+    setLoading(true);
+    setMessage('');
+    try {
+      const latest = await load(task);
+      setPreview(latest);
+      if (!action) return;
+      if (preview?.prompt !== latest.prompt) {
+        setMessage(copy.handoffChanged);
+        return;
+      }
+      if (action === 'copy') {
+        setMessage(await copyText(latest.prompt) ? copy.handoffCopied : copy.handoffFailed);
+      } else {
+        await open(task, action, latest.prompt);
+      }
+    } catch (err) {
+      setPreview(null);
+      setMessage(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <section class="doc-section">
+      <div class="doc-section-title">{copy.handoffTitle}</div>
+      <button type="button" class="btn btn-sm" disabled={disabled} onClick={() => review()}>{copy.handoffPreview}</button>
+      {preview && <>
+        {preview.warnings.length > 0 && <p class="notice-box warn">{copy.handoffWarning} {preview.warnings.map(w => copy.handoffReasons?.[w] || w).join(', ')}</p>}
+        {preview.truncated && <p>{copy.handoffShort}</p>}
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '18rem', overflow: 'auto' }}>{formatHandoff(preview.prompt)}</pre>
+        <div class="task-run-agents">
+          <button type="button" class="btn btn-sm" disabled={disabled} onClick={() => review('copy')}>{copy.handoffCopy}</button>
+          {open && agents.filter(a => a.available).map(a => (
+            <button type="button" key={a.id} class="btn btn-primary task-run-btn" disabled={disabled}
+              onClick={() => review(a)}>{fmt(copy.runInAgentSession, { agent: a.label })}</button>
+          ))}
+        </div>
+      </>}
+      {message && <p role="status">{message}</p>}
+    </section>
+  );
+}
+
 export function DetailPane({
   item,
   config,
@@ -79,6 +138,10 @@ export function DetailPane({
   copyText = copyToClipboard,
   agentSessions = [],
   onRunInAgentSession = null,
+  loadHandoff,
+  loadTranscript,
+  sessionArchive,
+  handoffRoot,
   onSessionAction = null,
   dispatching,
   suggestion,
@@ -701,11 +764,19 @@ export function DetailPane({
           )}
 
           {item.kind === 'task' && !isExternalSource && (
-            <LinkedSessions task={item} copy={copy} busy={dispatching}
+            <LinkedSessions key={handoffRoot + ':' + item.uid} loadTranscript={!config.readOnly && config.mode !== 'snapshot' && loadTranscript} task={item} copy={copy} busy={dispatching}
               canResume={config.mode === 'vscode' && !config.readOnly}
               onAction={onSessionAction} />
           )}
 
+          {item.kind === 'task' && !isExternalSource && !config.readOnly && config.mode !== 'snapshot' && sessionArchive &&
+            <ArchivePane key={handoffRoot + ':' + item.uid} task={item} labels={copy.archivePane} request={sessionArchive} />}
+
+          {item.hasCheckpoint && !isExternalSource && !config.readOnly && loadHandoff &&
+            ['todo', 'paused', 'in_progress'].includes(item.status) && !item.archivedAt && (
+            <Handoff key={handoffRoot + ':' + item.uid} task={item} copy={copy} copyText={copyText}
+              load={loadHandoff} agents={agentSessions} open={onRunInAgentSession} busy={dispatching} />
+          )}
           {canEdit && (
             <section class="doc-section status-section">
               <div class="doc-section-title">{copy.statusChange || 'Status'}</div>

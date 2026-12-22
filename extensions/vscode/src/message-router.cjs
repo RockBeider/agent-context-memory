@@ -30,7 +30,7 @@ const READ_ACTIONS = new Set([
   'task_commit_preview',
 ]);
 const WRITE_ACTIONS = new Set([
-  'task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_reorder', 'compact', 'task_commit',
+  'session_archive', 'task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_reorder', 'compact', 'task_commit',
   'cloud_push', 'cloud_pull', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_profile',
 ]);
 const MAX_COPY_TEXT_LENGTH = 1024 * 1024;
@@ -104,7 +104,7 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
     if (!READ_ACTIONS.has(action) && !WRITE_ACTIONS.has(action)) {
       throw new RpcError(RPC_INVALID_PARAMS, `Viewer action not allowed: "${action}"`);
     }
-    if (isWriteAction(action, args) && !host.isTrusted()) {
+    if ((isWriteAction(action, args) || (action === 'detail' && args.payload?.transcript !== undefined)) && !host.isTrusted()) {
       throw new RpcError(RPC_SERVER_ERROR, 'Workspace is not trusted: the ACM viewer is read-only.');
     }
     args.action = action;
@@ -214,12 +214,19 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
     const task = result?.structuredContent?.item;
     if (task?.uid !== p.taskUid || !['todo', 'paused', 'in_progress'].includes(task.status) ||
         text.match(/\bTSK-[A-Z0-9]+\b/)?.[0] !== task.code) return { ok: false, reason: 'invalid_task' };
+    if (p.handoff === true) {
+      const fresh = await backend.callTool(VIEWER_TOOL, {
+        action: 'detail', scope: 'project', kind: 'task', idOrCode: task.uid, rootDir, payload: { handoff: true },
+      });
+      if (fresh?.structuredContent?.item?.prompt !== text) return { ok: false, reason: 'stale_handoff' };
+    }
     const args = { rootDir, taskUid: task.uid, agent };
     let ticket;
     let opened = false;
     try {
       if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
       ticket = await backend.launchRequest(args);
+      if (p.handoff === true && !ticket) return { ok: false, reason: 'invalid_task' };
       if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
       const res = await host.openAgentSession(agent, ticket ? text + '\n' + ticket.token : text, rootDir);
       opened = res?.ok === true;

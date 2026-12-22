@@ -304,7 +304,9 @@ async function testMessageRouter(tmpBase) {
   assert.ok(isInside(ws, calls[calls.length - 1].args.rootDir), 'rootDir must default to workspace');
 
   const before = calls.length;
-  for (const action of ['task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_reorder', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull', 'cloud_profile']) {
+  const blockedTranscript = await viewer({ action: 'detail', payload: { transcript: { sessionId: 'test' } } });
+  assert.equal(blockedTranscript.error.code, RPC_SERVER_ERROR);
+  for (const action of ['session_archive', 'task_upsert', 'task_delete', 'task_complete', 'task_archive', 'task_reorder', 'task_commit', 'compact', 'cloud_setup', 'cloud_auth_status', 'cloud_logout', 'cloud_push', 'cloud_pull', 'cloud_profile']) {
     const res = await viewer({ action, payload: {} });
     assert.strictEqual(res.error && res.error.code, RPC_SERVER_ERROR, `${action} must be blocked when untrusted`);
   }
@@ -667,6 +669,16 @@ async function testBackends(tmpBase) {
   const ws = path.join(tmpBase, 'backend-ws');
   fs.mkdirSync(ws, { recursive: true });
   const task = seedSqliteWorkspace(ws, 'VSIX Backend Probe Task');
+  const { report } = require('../scripts/acm/session-hook.cjs');
+  const original = require('../scripts/acm/session-launch.cjs').launchRequest({ rootDir: ws, agent: 'codex', taskUid: task.uid });
+  assert.ok(report('codex', { hook_event_name: 'UserPromptSubmit', cwd: ws,
+    session_id: 'original', prompt: original.token }, ws));
+  const initial = createMemoryStore(ws, { skipProjection: true });
+  try {
+    require('../scripts/acm/storage/checkpoints.cjs').checkpoint(initial, task.uid, {
+      patch: { expectedVersion: 0, agent: 'codex', sessionId: 'original', next: '회귀 검증' },
+    });
+  } finally { initial.close(); }
   const getWorkspaceFolders = () => [ws];
   async function checkLaunch(backend) {
     let delivered;
@@ -684,6 +696,26 @@ async function testBackends(tmpBase) {
     assert.equal(launch.code, task.code);
     assert.ok(await backend.launchRequest({ rootDir: ws, revoke: launch.hash }));
     assert.equal(await backend.launchRequest({ rootDir: ws, revoke: launch.hash }), false);
+    const detail = await backend.callTool('acm_viewer_data', {
+      action: 'detail', scope: 'project', kind: 'task', idOrCode: task.uid, rootDir: ws, payload: { handoff: true },
+    });
+    const prompt = detail.structuredContent.item.prompt;
+    assert.match(prompt, /회귀 검증/);
+    const transfer = text => router.handle({ jsonrpc: '2.0', id: 2, method: 'acm/openAgentSession',
+      params: { rootDir: ws, agent: 'claude-code', taskUid: task.uid, handoff: true, text } });
+    assert.equal((await transfer(prompt + ' 변조')).result.reason, 'stale_handoff');
+    assert.ok((await transfer(prompt)).result.ok);
+    assert.ok(delivered.startsWith(prompt));
+    const event = { session_id: 'new-' + backend.kind, cwd: ws, hook_event_name: 'UserPromptSubmit', prompt: delivered };
+    assert.ok(report('claude-code', event, ws));
+    assert.equal(report('claude-code', event, ws), false);
+    const after = createMemoryStore(ws, { skipProjection: true });
+    try {
+      const linked = after.listTaskSessions(task.uid);
+      assert.ok(linked.some(row => row.sessionId === 'original'));
+      assert.ok(linked.some(row => row.sessionId === event.session_id));
+      assert.equal(after.getTask(task.uid).status, task.status);
+    } finally { after.close(); }
   }
 
   const fakeExt = path.join(tmpBase, 'fake-ext');

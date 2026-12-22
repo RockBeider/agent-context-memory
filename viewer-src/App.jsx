@@ -943,6 +943,8 @@ export function App({ initialConfig }) {
     return {
       ...rawSelectedItem,
       sessions: detailMatches?.sessions || [],
+      hasCheckpoint: detailMatches?.hasCheckpoint,
+      fileHistory: detailMatches?.fileHistory || [],
       relatedRecords,
       parentTask,
       subtasks,
@@ -1621,17 +1623,17 @@ export function App({ initialConfig }) {
     setBanner({ msg, isErr: !ok, actionItem: null });
   }
 
-  async function handleRunInAgentSession(task, agent) {
+  async function handleRunInAgentSession(task, agent, handoffPrompt) {
     if (!task || !agent || dispatching || effectiveReadOnlyRef.current) return;
     if (!hostBridge || typeof hostBridge.openAgentSession !== 'function') return;
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     const label = agent.label || agent.id;
     try {
-      const prompt = buildTaskRunPrompt(task, activeLang);
+      const prompt = handoffPrompt || buildTaskRunPrompt(task, activeLang);
       let res;
       try {
-        res = await hostBridge.openAgentSession(agent.id, prompt, rootDirRef.current, task.uid);
+        res = await hostBridge.openAgentSession(agent.id, prompt, rootDirRef.current, task.uid, Boolean(handoffPrompt));
       } catch (err) {
         res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
       }
@@ -1647,7 +1649,7 @@ export function App({ initialConfig }) {
         });
         return;
       }
-      const copied = await copyText(prompt);
+      const copied = !handoffPrompt && await copyText(prompt);
       setBanner({
         msg: fmt(
           copied
@@ -2377,6 +2379,22 @@ export function App({ initialConfig }) {
               : []
           }
           onRunInAgentSession={handleRunInAgentSession}
+          sessionArchive={args => transport.sessionArchive(args)}
+          handoffRoot={rootDir}
+          loadTranscript={async (task, options) => {
+            const workspace = rootDirRef.current;
+            const page = await transport.loadTranscript(task.uid, options);
+            if (workspace !== rootDirRef.current || page?.taskCode !== task.code) throw Error(copy.handoffChanged);
+            return page;
+          }}
+          loadHandoff={async task => {
+            const workspace = rootDirRef.current;
+            const data = await transport.loadDetail('task', task.uid, true);
+            if (workspace !== rootDirRef.current || data?.taskCode !== task.code || !data.prompt) {
+              throw Error(copy.handoffChanged);
+            }
+            return data;
+          }}
           onSessionAction={handleSessionAction}
           dispatching={dispatching}
           suggestion={selectedSuggestion}

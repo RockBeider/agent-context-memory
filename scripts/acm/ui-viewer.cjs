@@ -314,6 +314,9 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           pathname === '/api/tasks/complete' ||
           pathname === '/api/tasks/archive' ||
           pathname === '/api/tasks/reorder' ||
+          pathname === '/api/session-archive' ||
+          pathname === '/api/tasks/transcript' ||
+          pathname === '/api/tasks/handoff' ||
           pathname === '/api/tasks/commit-preview' ||
           pathname === '/api/tasks/commit' ||
           pathname === '/api/compact' ||
@@ -341,6 +344,24 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         }
 
         const body = await readJsonBody(req);
+        if (pathname === '/api/session-archive') {
+          res.setHeader('Cache-Control', 'no-store');
+          sendJson(res, 200, require('./storage/session-archive.cjs').viewerArchive(resolvedRoot, body));
+          return;
+        }
+        if (pathname === '/api/tasks/transcript') {
+          const item = getViewerItemDetail(resolvedRoot, { kind: 'task', idOrCode: body.idOrCode,
+            scope: 'project', lang: effLang, transcript: body.transcript || {} });
+          res.setHeader('Cache-Control', 'no-store');
+          sendJson(res, 200, { ok: true, item });
+          return;
+        }
+        if (pathname === '/api/tasks/handoff') {
+          const item = getViewerItemDetail(resolvedRoot, { kind: 'task', idOrCode: body.idOrCode,
+            scope: 'project', lang: effLang, handoff: true });
+          sendJson(res, 200, { ok: true, item });
+          return;
+        }
         if (pathname === '/api/tasks') {
           const out = upsertViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);

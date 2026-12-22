@@ -1179,6 +1179,8 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
   return {
     ...dto,
     sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
+    hasCheckpoint: Boolean(store.listTaskSessions &&
+      store.db.prepare('SELECT 1 FROM session_checkpoints WHERE task_uid=? LIMIT 1').get(task.uid)),
     fileHistory: require('../session-files.cjs').history(store, task.uid),
     mcpActivity: store.listActivity?.([task.uid]).get(task.uid),
     parentTask,
@@ -1189,7 +1191,7 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
 /**
  * Fetches a single normalized record detail by kind and UID/code/prefix (with optional global fallback).
  */
-function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', scope = 'auto', lang = null } = {}) {
+function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', scope = 'auto', lang = null, handoff = false, transcript } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const targetId = String(idOrCode || '').trim();
@@ -1220,6 +1222,11 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
   const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
   try {
     if (normKind === 'task' || normKind === 'tasks') {
+      if (transcript !== undefined) {
+        if (normScope !== 'project' || !transcript?.sessionId || !transcript.agent) throw Error('세션을 확인하세요.');
+        return require('../session-transcript.cjs').transcript(store, targetId, transcript);
+      }
+      if (handoff) return require('../storage/handoff.cjs').handoff(store, targetId, effLang);
       return buildProjectDetail(store, 'task', store.getTask(targetId), effLang);
     }
     if (normKind === 'pattern' || normKind === 'patterns') {

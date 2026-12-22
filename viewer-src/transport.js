@@ -523,12 +523,13 @@ export function createVsCodeBridge({
      * 실행 프롬프트를 선택한 에이전트의 새 세션으로 연다.
      * 프롬프트는 입력창에만 채워지며 전송은 사용자가 한다.
      */
-    async openAgentSession(agent, text, rootDir, taskUid) {
+    async openAgentSession(agent, text, rootDir, taskUid, handoff = false) {
       const value = String(text || '');
       if (!value) return { ok: false, reason: 'empty' };
       try {
         return normalizeHostAck(
-          await request('acm/openAgentSession', { agent: String(agent || ''), text: value, rootDir, taskUid })
+          await request('acm/openAgentSession', { agent: String(agent || ''), text: value, rootDir, taskUid,
+            ...(handoff ? { handoff: true } : {}) })
         );
       } catch (err) {
         return errorAck(err);
@@ -753,10 +754,33 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return matches(detail) ? { tab, items: [...items, detail] } : null;
     },
 
-    async loadDetail(kind, idOrCode) {
+    async sessionArchive(payload) {
+      if (isReadOnly() || config.mode === 'snapshot') throw Error('Read-only mode');
+      const rootDir = getRootDir();
+      const response = config.mode === 'http'
+        ? await apiPost('/api/session-archive', payload, getSessionToken())
+        : await hostBridge.callServerTool('acm_viewer_data', {
+          action: 'session_archive', scope: 'project', payload, rootDir: rootDir || undefined,
+        });
+      if (rootDir !== getRootDir() || !response?.result) throw Error('Workspace changed');
+      return response.result;
+    },
+
+    async loadTranscript(idOrCode, transcript) {
+      if (isReadOnly() || config.mode === 'snapshot') return null;
+      const res = config.mode === 'http'
+        ? await apiPost('/api/tasks/transcript', { idOrCode, transcript }, getSessionToken())
+        : await hostBridge.callServerTool('acm_viewer_data', {
+          action: 'detail', scope: 'project', kind: 'task', idOrCode,
+          payload: { transcript }, rootDir: getRootDir() || undefined,
+        });
+      return res?.item;
+    },
+
+    async loadDetail(kind, idOrCode, handoff = false) {
       if (config.mode === 'snapshot') return null;
       if (config.mode === 'http') {
-        const res = await apiGet(
+        const res = handoff ? await apiPost('/api/tasks/handoff', { idOrCode }, getSessionToken()) : await apiGet(
           `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}&scope=project`
         );
         return res && res.item ? res.item : null;
@@ -765,6 +789,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
         const res = await hostBridge.callServerTool('acm_viewer_data', {
           action: 'detail',
           scope: 'project',
+          ...(handoff ? { payload: { handoff: true } } : {}),
           kind: kind || '',
           idOrCode: idOrCode || '',
           rootDir: getRootDir() || undefined,
