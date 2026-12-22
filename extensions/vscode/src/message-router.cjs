@@ -220,7 +220,8 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
       });
       if (fresh?.structuredContent?.item?.prompt !== text) return { ok: false, reason: 'stale_handoff' };
     }
-    const args = { rootDir, taskUid: task.uid, agent };
+    // Codex 사이드바와 터미널 모두 같은 제품의 제출 hook으로 연결한다.
+    const args = { rootDir, taskUid: task.uid, agent: agent === 'codex-cli' ? 'codex' : agent };
     let ticket;
     let opened = false;
     try {
@@ -230,6 +231,9 @@ function createMessageRouter({ getBackend, host, log = () => {} }) {
       if (!host.isTrusted()) return { ok: false, reason: 'untrusted' };
       const res = await host.openAgentSession(agent, ticket ? text + '\n' + ticket.token : text, rootDir);
       opened = res?.ok === true;
+      if (!opened && agent === 'codex' && ['existing_draft', 'sidebar_unavailable'].includes(res?.reason)) {
+        return { ok: false, reason: res.reason };
+      }
       return { ok: opened, reason: opened ? undefined : 'launch_failed' };
     } catch {
       return { ok: false, reason: 'launch_failed' };

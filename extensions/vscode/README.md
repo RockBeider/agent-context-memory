@@ -12,7 +12,9 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 - **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically.
   - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The button is disabled when the Claude Code extension is not installed.
   - **VS Code Chat** (GitHub Copilot Chat, agent mode): shown only in VS Code itself (not in forks such as Cursor or Antigravity) when chat AI features are enabled.
-  - If a session cannot be opened, the prompt is copied to the clipboard instead. `Copy Run Prompt` remains available for other agents.
+  - **Codex** opens a new sidebar chat on local Windows with the Codex extension installed. Windows PowerShell and UI Automation fill the focused, empty Codex input and check the result. Keep the window focused. If a draft exists or verification fails, check the sidebar before retrying.
+  - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. Choose **Fill prompt** once the agent is ready. Without sidebar support, the **Codex** button opens the terminal.
+  - Use **Copy Run Prompt** to paste a task manually.
 
 ## Installation
 

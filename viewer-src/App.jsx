@@ -1649,6 +1649,14 @@ export function App({ initialConfig }) {
         });
         return;
       }
+      if (res?.reason === 'existing_draft' || res?.reason === 'sidebar_unavailable') {
+        setBanner({
+          msg: res.reason === 'existing_draft' ? copy.codexExistingDraft : copy.codexSidebarUnavailable,
+          isErr: true,
+          actionItem: null,
+        });
+        return;
+      }
       const copied = !handoffPrompt && await copyText(prompt);
       setBanner({
         msg: fmt(

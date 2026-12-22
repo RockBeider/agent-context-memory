@@ -526,10 +526,12 @@ export function createVsCodeBridge({
     async openAgentSession(agent, text, rootDir, taskUid, handoff = false) {
       const value = String(text || '');
       if (!value) return { ok: false, reason: 'empty' };
+      // 터미널은 호스트에서 최대 10분간 사용자 확인을 기다린다. 태스크 조회와 토큰 발급·회수 시간도 확보한다.
+      const terminal = agent === 'codex' || agent === 'codex-cli' || agent === 'gemini-cli';
       try {
         return normalizeHostAck(
           await request('acm/openAgentSession', { agent: String(agent || ''), text: value, rootDir, taskUid,
-            ...(handoff ? { handoff: true } : {}) })
+            ...(handoff ? { handoff: true } : {}) }, terminal ? { timeoutMs: 13 * 60 * 1000 } : undefined)
         );
       } catch (err) {
         return errorAck(err);

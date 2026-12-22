@@ -566,7 +566,9 @@ SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확�
 
 설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다.
 
-VS Code 뷰어의 새 세션 버튼은 프롬프트에 `[acm-launch:TSK-X:nonce]`를 추가합니다. Codex와 Gemini CLI는 PATH에서 찾은 전용 터미널을 열며, 입력창이 준비되면 프롬프트 채우기를 선택하세요. 내용을 검토하고 **10분 안에 직접 전송**하세요. Claude Code와 Codex는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`, VS Code Chat은 호환 제출 이벤트를 사용합니다. 제출 hook이 활성화되어 세션 ID와 작업 경로를 제공해야 연결됩니다. 미지원 런타임, 수동 복사, 기존 세션 재개에는 새 연결을 보장하지 않습니다.
+로컬 Windows에서 Codex 확장을 설치한 경우 **Codex**를 누르면 사이드바에 새 대화가 열립니다. 뷰어는 Windows PowerShell과 UI Automation으로 포커스된 빈 Codex 입력창에만 프롬프트를 채웁니다. 작성 중인 초안이 있거나 입력이 확인되지 않으면 사이드바를 확인하세요. PATH에 Codex CLI가 있으면 **Codex CLI**로 터미널을 따로 열 수 있습니다. 사이드바를 지원하지 않는 환경에서는 **Codex**가 터미널을 엽니다. Codex와 Gemini CLI 터미널에서는 입력창이 준비되면 **프롬프트 채우기**를 선택하세요.
+
+VS Code 뷰어의 새 세션 버튼은 프롬프트에 `[acm-launch:TSK-X:nonce]`를 추가합니다. 내용을 검토하고 **10분 안에 직접 전송**하세요. Claude Code와 Codex는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`, VS Code Chat은 호환 제출 이벤트를 사용합니다. 제출 hook이 활성화되어 세션 ID와 작업 경로를 제공해야 연결됩니다. 미지원 런타임, 수동 복사, 기존 세션 재개에는 새 연결을 보장하지 않습니다.
 
 ACM은 워크스페이스·태스크·제품에 묶인 일회용 토큰의 해시와 만료 정보만 로컬 DB에 저장합니다. 소비 시 삭제하고 만료분은 다음 발급 때 정리합니다. 연결 자체는 태스크 상태를 변경하지 않습니다. 에이전트의 대화 기록이나 URI 처리 과정에는 토큰이 남을 수 있습니다. 같은 프로젝트와 제품의 다른 세션에서 먼저 사용할 수 있으므로 제출 전 프롬프트를 공유하지 마세요.
 

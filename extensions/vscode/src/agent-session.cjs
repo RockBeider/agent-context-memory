@@ -8,7 +8,8 @@
  *                   (URI 핸들러는 위치 설정과 무관하게 항상 에디터 탭으로 연다)
  *   - vscode-chat : VS Code 기본 채팅(GitHub Copilot Chat) 명령
  *                   workbench.action.chat.newChat → workbench.action.chat.open({ mode:'agent', query, isPartialQuery:true })
- *   - codex / gemini-cli : 전용 터미널에서 사용자가 입력 준비를 확인한 뒤 채운다.
+ *   - codex : 로컬 Windows에서 Codex 확장의 새 대화를 열고 포커스된 빈 입력창만 채운다.
+ *   - codex-cli / gemini-cli : 전용 터미널에서 사용자가 입력 준비를 확인한 뒤 채운다.
  * 전송은 모든 경로에서 사용자가 직접 한다.
  * 선택 경로·위치 설정값·사이드바 명령 실패 사유·URI 폴백 여부는 주입받은 log('ACM Memory' 출력 채널)에 남긴다
  * (프롬프트 본문은 남기지 않고 길이만 기록한다).
@@ -16,16 +17,46 @@
 
 const CLAUDE_CODE_EXTENSION_ID = 'anthropic.claude-code';
 const CLAUDE_SIDEBAR_COMMAND = 'claude-vscode.sidebar.open';
+const CODEX_EXTENSION_ID = 'openai.chatgpt';
 const CHAT_OPEN_COMMAND = 'workbench.action.chat.open';
 const CHAT_NEW_COMMAND = 'workbench.action.chat.newChat';
 
 const path = require('node:path');
+const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const runtime = require('./backend/index.cjs').resolveRuntimeDir(path.join(__dirname, '..'));
 const { containsLaunch } = require(path.join(runtime, 'session-launch.cjs'));
 const { findExecutable, sessionProducts, sessionLabel } = require(path.join(runtime, 'session-adapters.cjs'));
-const AGENT_SESSION_IDS = Object.freeze(sessionProducts);
-const AGENT_LABELS = Object.freeze(Object.fromEntries(sessionProducts.map(id => [id, sessionLabel(id)])));
+const AGENT_SESSION_IDS = Object.freeze([...sessionProducts, 'codex-cli']);
+const AGENT_LABELS = Object.freeze({
+  ...Object.fromEntries(sessionProducts.map(id => [id, sessionLabel(id)])),
+  'codex-cli': 'Codex CLI',
+});
 const programs = new Map([['codex', 'codex'], ['gemini-cli', 'gemini']]);
+const TERMINAL_CONFIRM_MS = 10 * 60 * 1000; // 세션 연결 토큰의 유효시간
+
+// 프롬프트와 일회용 토큰은 표준 입력으로만 전달한다. 키 입력이나 클립보드를 사용하지 않는다.
+async function fillCodexSidebar(text, signal) {
+  const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const operation = execFile(shell, [
+    '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'codex-sidebar.ps1'),
+    '-IdeProcessId', String(process.ppid),
+  ], { windowsHide: true, timeout: 11000, signal });
+  operation.child.stdin.on('error', () => {}).end(text, 'utf8');
+  return (await operation).stdout.trim();
+}
+
+// IDE에 포함된 Windows용 Codex는 공유 서버에 필요한 패키지 파일이 없을 수 있다.
+// 실제 실행할 CLI가 독립 실행 옵션을 제공할 때만 사용한다.
+async function supportsNoDaemon({ shellPath, shellArgs, cwd }) {
+  try {
+    const { stdout } = await execFile(shellPath, [...shellArgs, '--help'], {
+      cwd, windowsHide: true, timeout: 5000,
+    });
+    return /^\s*--no-daemon(?:\s|$)/m.test(stdout);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Claude Code URI 구성요소를 만든다. query는 1회 percent-encoding된 형태로 둔다
@@ -54,9 +85,11 @@ function describeError(err) {
 
 /**
  * @param {object} vscodeApi `require('vscode')` 또는 동일 형태의 테스트 더블
- * @param {{ log?: (msg: string) => void }} [options] log: 진단 로그 출력 함수(기본: 기록 안 함)
+ * @param {{ log?: Function, locate?: Function, fillCodex?: Function | null }} [options]
  */
-function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } = {}) {
+function createAgentSessionLauncher(vscodeApi, {
+  log, locate = findExecutable, fillCodex = process.platform === 'win32' ? fillCodexSidebar : null,
+} = {}) {
   const api = vscodeApi;
   const trace = (msg) => {
     if (typeof log !== 'function') return;
@@ -70,6 +103,37 @@ function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } 
       return Boolean(api.extensions.getExtension(CLAUDE_CODE_EXTENSION_ID));
     } catch (_) {
       return false;
+    }
+  }
+
+  function hasCodexSidebar() {
+    return Boolean(fillCodex && !api.env.remoteName && api.extensions?.getExtension(CODEX_EXTENSION_ID));
+  }
+
+  async function openCodexSidebar(text) {
+    if (!api.window.state.focused) return { ok: false, reason: 'sidebar_unavailable' };
+    const controller = new AbortController();
+    const subscription = api.window.onDidChangeWindowState(state => {
+      if (!state.focused) controller.abort();
+    });
+    try {
+      // newChat 명령이 사이드바를 열고 새 대화로 이동한다. 명령 자체는 본문을 받지 않는다.
+      await api.commands.executeCommand('chatgpt.newChat');
+      if (!api.workspace.isTrusted || !api.window.state.focused || controller.signal.aborted) {
+        return { ok: false, reason: 'sidebar_unavailable' };
+      }
+      const result = await fillCodex(text, controller.signal);
+      if (result === 'filled') {
+        trace('codex: sidebar prompt verified');
+        return { ok: true, location: 'sidebar' };
+      }
+      trace(result === 'draft' ? 'codex: sidebar has a draft' : 'codex: sidebar input not verified');
+      return { ok: false, reason: result === 'draft' ? 'existing_draft' : 'sidebar_unavailable' };
+    } catch {
+      trace('codex: sidebar launch failed');
+      return { ok: false, reason: 'sidebar_unavailable' };
+    } finally {
+      subscription.dispose();
     }
   }
 
@@ -165,18 +229,44 @@ function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } 
     if (await hasVsCodeChat()) {
       agents.push({ id: 'vscode-chat', label: AGENT_LABELS['vscode-chat'], available: true });
     }
+    const sidebar = hasCodexSidebar();
+    if (sidebar) agents.push({ id: 'codex', label: AGENT_LABELS.codex, available: true });
     if (api.window?.createTerminal && api.window?.showInformationMessage) {
       for (const [id, program] of programs) {
-        if (locate(program)) agents.push({ id, label: AGENT_LABELS[id], available: true });
+        const button = id === 'codex' && sidebar ? 'codex-cli' : id;
+        if (locate(program)) agents.push({ id: button, label: AGENT_LABELS[button], available: true });
       }
     }
     return agents;
+  }
+
+  async function confirmTerminalInput(terminal, message, fill) {
+    if (terminal.exitStatus) return false;
+    let timer, subscription;
+    try {
+      const cancelled = new Promise(resolve => {
+        timer = setTimeout(resolve, TERMINAL_CONFIRM_MS);
+        subscription = api.window.onDidCloseTerminal?.(closed => {
+          if (closed === terminal) resolve();
+        });
+      });
+      const choice = await Promise.race([api.window.showInformationMessage(message, fill), cancelled]);
+      return choice === fill && api.workspace.isTrusted && !terminal.exitStatus;
+    } finally {
+      clearTimeout(timer);
+      subscription?.dispose();
+    }
   }
 
   /**
    * @returns {Promise<{ ok: true } | { ok: false, reason: string, error?: string }>}
    */
   async function open(agent, text, rootDir) {
+    if (agent === 'codex' && hasCodexSidebar()) {
+      if (!rootDir || !api.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
+      return openCodexSidebar(text);
+    }
+    if (agent === 'codex-cli') agent = 'codex';
     if (programs.has(agent)) {
       if (!rootDir || !api.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
       const file = locate(programs.get(agent));
@@ -186,7 +276,13 @@ function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } 
       if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
         if (/["%!\r\n&|<>^]/.test(file)) return { ok: false, reason: 'unsupported_path' };
         options.shellPath = path.join(process.env.SystemRoot, 'System32', 'cmd.exe');
-        options.shellArgs = ['/d', '/c', '"' + file + '"'];
+        // node-pty가 공백 경로를 인용한다. 수동 따옴표는 역슬래시와 함께 cmd.exe로 전달된다.
+        options.shellArgs = ['/d', '/c', file];
+      }
+      if (process.platform === 'win32' && agent === 'codex') {
+        if (await supportsNoDaemon(options)) options.shellArgs.push('--no-daemon');
+        if (!api.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
+        trace(`open codex: noDaemon=${options.shellArgs.includes('--no-daemon')}`);
       }
       const terminal = api.window.createTerminal(options);
       terminal.show();
@@ -194,8 +290,7 @@ function createAgentSessionLauncher(vscodeApi, { log, locate = findExecutable } 
       const fill = ko ? '프롬프트 채우기' : 'Fill prompt';
       const message = ko ? '터미널에서 에이전트 입력창이 준비되면 프롬프트를 채우세요.' :
         'Wait for the agent input in the terminal before filling the prompt.';
-      if (await api.window.showInformationMessage(message, fill) !== fill ||
-          !api.workspace.isTrusted || terminal.exitStatus) return { ok: false, reason: 'cancelled' };
+      if (!await confirmTerminalInput(terminal, message, fill)) return { ok: false, reason: 'cancelled' };
       terminal.show();
       terminal.sendText(text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' '), false);
       return { ok: true };

@@ -1737,12 +1737,24 @@ async function runTests() {
       assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
 
       // 에이전트 새 세션 디스패치(acm/openAgentSession)
+      const agentTimeouts = [];
+      vsHarness.sandbox.setTimeout = (fn, ms) => {
+        agentTimeouts.push(ms);
+        return setTimeout(fn, ms);
+      };
       assert.strictEqual((await vsBridge.openAgentSession('claude-code', 'Run TSK-1')).ok, true);
       const agentReq = hostCalls.find((m) => m.method === 'acm/openAgentSession');
       assert.deepStrictEqual(plain(agentReq.params), { agent: 'claude-code', text: 'Run TSK-1' });
       await vsBridge.openAgentSession('codex', 'Run TSK-1', '/project', 'task-uid');
       assert.deepStrictEqual(plain(hostCalls.at(-1).params),
         { agent: 'codex', text: 'Run TSK-1', rootDir: '/project', taskUid: 'task-uid' });
+      assert.ok((await vsBridge.openAgentSession('gemini-cli', 'Run TSK-1', '/project', 'task-uid')).ok);
+      assert.ok((await vsBridge.openAgentSession('codex-cli', 'Run TSK-1', '/project', 'task-uid')).ok);
+      assert.strictEqual(hostCalls.at(-1).params.agent, 'codex-cli');
+      vsHarness.sandbox.setTimeout = setTimeout;
+      assert.strictEqual(agentTimeouts[0], 15000);
+      assert.ok(agentTimeouts.slice(1).every(ms => ms > 600000),
+        '터미널 입력 확인 10분이 끝나기 전에 웹뷰가 요청을 취소하면 안 됩니다.');
       assert.deepStrictEqual(plain(await vsBridge.openAgentSession('vscode-chat', 'Run TSK-1')), {
         ok: false,
         reason: 'not_installed',

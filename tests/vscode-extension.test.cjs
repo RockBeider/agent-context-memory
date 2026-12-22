@@ -255,6 +255,7 @@ async function testMessageRouter(tmpBase) {
   const externalOpened = [];
   const agentOpened = [];
   const resumed = [];
+  let codexFailure;
   const router = createMessageRouter({
     getBackend: async () => backend,
     host: {
@@ -272,10 +273,12 @@ async function testMessageRouter(tmpBase) {
       listAgentSessions: async () => [
         { id: 'claude-code', label: 'Claude Code', available: false },
         { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+        { id: 'codex-cli', label: 'Codex CLI', available: true },
         { id: 'evil-agent', label: 'Evil', available: true },
       ],
       openAgentSession: async (agent, text) => {
         agentOpened.push({ agent, text });
+        if (agent === 'codex' && codexFailure) return { ok: false, reason: codexFailure };
         return agent === 'claude-code' ? { ok: false, reason: 'not_installed' } : { ok: true };
       },
       resumeAgentSession: (root, session) => {
@@ -363,6 +366,7 @@ async function testMessageRouter(tmpBase) {
     [
       { id: 'claude-code', label: 'Claude Code', available: false },
       { id: 'vscode-chat', label: 'VS Code Chat', available: true },
+      { id: 'codex-cli', label: 'Codex CLI', available: true },
     ],
     'Unknown agents must be filtered from capabilities'
   );
@@ -397,6 +401,14 @@ async function testMessageRouter(tmpBase) {
   assert.equal(openedResult.ok, true);
   assert.doesNotMatch(JSON.stringify(openedResult), /private/);
   assert.equal(agentOpened.at(-1).text, 'Run TSK-1\nprivate-token');
+  assert.ok((await agentRpc({ ...launch, agent: 'codex-cli' })).ok);
+  assert.strictEqual(agentOpened.at(-1).agent, 'codex-cli');
+  assert.strictEqual(launchCalls.at(-1).agent, 'codex');
+  for (codexFailure of ['existing_draft', 'sidebar_unavailable']) {
+    assert.deepStrictEqual(await agentRpc(launch), { ok: false, reason: codexFailure });
+    assert.strictEqual(launchCalls.at(-1).revoke, 'private-hash');
+  }
+  codexFailure = undefined;
   assert.equal((await agentRpc({ ...launch, agent: 'claude-code' })).ok, false);
   assert.equal(launchCalls.at(-1).revoke, 'private-hash');
   const request = { agent: 'codex', sessionId: 's1', taskUid: 'linked', rootDir: ws };
@@ -486,15 +498,75 @@ function createFakeVscode({
   return { api, calls };
 }
 
-async function testAgentSession() {
+async function testAgentSession(tmpBase) {
+  {
+    const { api, calls } = createFakeVscode({ appName: 'Antigravity' });
+    api.workspace.isTrusted = true;
+    api.extensions.getExtension = id => id === 'openai.chatgpt' ? { id } : undefined;
+    const inputs = [], sent = [], logs = [];
+    let blur, outcome = 'filled';
+    api.window = {
+      state: { focused: true },
+      onDidChangeWindowState(fn) {
+        blur = () => fn({ focused: false });
+        return { dispose() { blur = null; } };
+      },
+      createTerminal: () => ({ show() {}, sendText: (...args) => sent.push(args) }),
+      showInformationMessage: async (_, fill) => fill,
+    };
+    const options = {
+      locate: program => program === 'codex' ? path.resolve(program) : null,
+      log: message => logs.push(message),
+      fillCodex: async (text, signal) => {
+        inputs.push(text);
+        if (outcome === 'blur') {
+          blur();
+          assert.ok(signal.aborted);
+          throw new Error(text);
+        }
+        return outcome;
+      },
+    };
+    const launcher = createAgentSessionLauncher(api, options);
+    assert.deepStrictEqual((await launcher.listAgents()).map(a => a.id), ['claude-code', 'codex', 'codex-cli']);
+    const onlySidebar = createAgentSessionLauncher(api, { ...options, locate: () => null });
+    assert.deepStrictEqual((await onlySidebar.listAgents()).map(a => a.id), ['claude-code', 'codex']);
+    const prompt = 'private 한글 + & %\n둘째 줄';
+    const open = () => launcher.open('codex', prompt, ROOT_DIR);
+    assert.deepStrictEqual(await open(), { ok: true, location: 'sidebar' });
+    assert.deepStrictEqual(calls.executeCommand, [['chatgpt.newChat']]);
+    assert.deepStrictEqual(inputs, [prompt]);
+    assert.strictEqual(blur, null);
+    outcome = 'draft';
+    assert.strictEqual((await open()).reason, 'existing_draft');
+    outcome = 'blur';
+    assert.strictEqual((await open()).reason, 'sidebar_unavailable');
+    assert.strictEqual(blur, null);
+    api.window.state.focused = false;
+    assert.strictEqual((await open()).reason, 'sidebar_unavailable');
+    api.window.state.focused = true;
+    api.workspace.isTrusted = false;
+    assert.strictEqual((await open()).reason, 'untrusted');
+    assert.strictEqual(inputs.length, 3);
+    assert.strictEqual(sent.length + calls.openExternal.length, 0);
+    assert.doesNotMatch(logs.join(' '), /private/);
+    api.workspace.isTrusted = true;
+    assert.ok((await launcher.open('codex-cli', prompt, ROOT_DIR)).ok);
+    assert.deepStrictEqual(sent, [[prompt.replace('\n', ' '), false]]);
+    api.env.remoteName = 'ssh-remote';
+    assert.deepStrictEqual((await onlySidebar.listAgents()).map(a => a.id), ['claude-code']);
+  }
   {
     const { api } = createFakeVscode();
     api.workspace.isTrusted = true;
     const sent = [];
+    const terminals = [];
     api.window = {
       createTerminal(options) {
         assert.ok(!JSON.stringify(options).includes('private'));
-        return { show() {}, sendText: (...args) => sent.push(args) };
+        const terminal = { options, show() {}, sendText: (...args) => sent.push(args) };
+        terminals.push(terminal);
+        return terminal;
       },
       showInformationMessage: async (_, fill) => fill,
     };
@@ -505,6 +577,58 @@ async function testAgentSession() {
       assert.ok((await launcher.open(agent, 'private\r\ntext\x1b', ROOT_DIR)).ok);
       assert.deepEqual(sent.at(-1), ['private text ', false]);
     }
+    if (process.platform === 'win32') {
+      // 실제 cmd.exe에서 공백이 있는 경로와 일반 경로를 모두 실행한다.
+      for (const [name, agent, supportsFlag] of [
+        ['codex.cmd', 'codex', false],
+        ['Codex CLI.cmd', 'codex', true],
+        ['Gemini CLI.bat', 'gemini-cli', true],
+      ]) {
+        const file = path.join(tmpBase, name);
+        // 내장 CLI는 도움말을 표시해도 백그라운드 서버로 시작하면 종료될 수 있다.
+        const standalone = agent === 'codex' && supportsFlag;
+        fs.writeFileSync(file, [
+          '@echo off',
+          'if "%1"=="--help" (',
+          supportsFlag ? '  echo   --no-daemon' : '  echo   --version',
+          '  exit /b 0',
+          ')',
+          standalone ? 'if not "%1"=="--no-daemon" exit /b 1' : 'if not "%1"=="" exit /b 1',
+          'echo ready',
+          '',
+        ].join('\r\n'));
+        const batch = createAgentSessionLauncher(api, { locate: () => file });
+        assert.ok((await batch.open(agent, 'private', ROOT_DIR)).ok);
+        const { shellPath, shellArgs } = terminals.at(-1).options;
+        assert.deepStrictEqual(shellArgs, ['/d', '/c', file, ...(standalone ? ['--no-daemon'] : [])]);
+        const probe = spawnSync(shellPath, shellArgs, { encoding: 'utf8', timeout: 5000 });
+        assert.strictEqual(probe.status, 0, probe.stderr);
+        assert.strictEqual(probe.stdout.trim(), 'ready');
+      }
+      const unsafe = createAgentSessionLauncher(api, { locate: () => path.join(tmpBase, 'a&b.cmd') });
+      assert.strictEqual((await unsafe.open('codex', 'private', ROOT_DIR)).reason, 'unsupported_path');
+    }
+
+    // 확인 대기 중 대상 터미널을 닫으면 늦게 누른 알림으로 프롬프트가 입력되지 않는다.
+    let confirm, close, notify;
+    const waiting = new Promise(resolve => { notify = resolve; });
+    api.window.showInformationMessage = (_, fill) => new Promise(resolve => {
+      confirm = () => resolve(fill);
+      notify();
+    });
+    api.window.onDidCloseTerminal = fn => {
+      close = fn;
+      return { dispose() { close = null; } };
+    };
+    const before = sent.length;
+    const pending = launcher.open('codex', 'private', ROOT_DIR);
+    await waiting;
+    close(terminals.at(-1));
+    assert.strictEqual((await pending).ok, false);
+    assert.strictEqual(close, null);
+    confirm();
+    await Promise.resolve();
+    assert.strictEqual(sent.length, before);
   }
   const commands = [];
   const launcher = createAgentSessionLauncher({
@@ -904,6 +1028,7 @@ function testVsixFileList() {
     'media/acm-icon.png',
     'media/viewer.js',
     'media/viewer.css',
+    'src/codex-sidebar.ps1',
     'src/backend/index.cjs',
     'src/backend/worker.cjs',
     'dist/acm/mcp-server.cjs',
@@ -1156,7 +1281,7 @@ async function runTests() {
     testVscodeIgnore();
     testPathGuard(tmpBase);
     await testMessageRouter(tmpBase);
-    await testAgentSession();
+    await testAgentSession(tmpBase);
     await testViewerCommands();
     await testBackends(tmpBase);
     testBuild();
