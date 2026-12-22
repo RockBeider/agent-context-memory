@@ -205,6 +205,57 @@ const TOOLS = [
     },
   },
   {
+    name: 'acm_session_archive',
+    description: '보관 정책 및 로컬 사본 관리. 삭제와 정제본 생성은 사용자가 미리보기를 승인한 뒤에만 confirm과 review를 지정합니다.',
+    inputSchema: {
+      type: 'object', required: ['action'], additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['status', 'policy', 'save', 'cleanup', 'delete', 'share'] },
+        idOrCode: { type: 'string' }, agent: { type: 'string' }, sessionId: { type: 'string' },
+        kind: { type: 'string', enum: ['transcript', 'patch', 'artifact'] }, file: { type: 'string' },
+        fields: { type: 'array', items: { type: 'string' } }, review: { type: 'string' },
+        confirm: { type: 'boolean' }, rootDir: ROOT_DIR_PROPERTY,
+        policy: { type: 'object', required: ['mode'], additionalProperties: false, properties: {
+          mode: { type: 'string', enum: ['light', 'balanced', 'full', 'custom'] },
+          maxMiB: { type: 'integer' }, days: { type: 'integer' }, overflow: { type: 'string', enum: ['stop', 'oldest'] },
+          targets: { type: 'array', items: { type: 'string', enum: ['transcript', 'patch', 'artifact'] } },
+        } },
+      },
+    },
+  },
+  {
+    name: 'acm_task_transcript',
+    description: '연결된 로컬 세션의 대화 조회·검색. 사용자가 원문 조회를 요청한 경우에만 사용합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: { type: 'string', minLength: 1 },
+        agent: { type: 'string' }, sessionId: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        search: { type: 'string', maxLength: 256 }, caseSensitive: { type: 'boolean' },
+        cursor: { type: 'string', maxLength: 128 }, rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_checkpoint',
+    description: 'SQLite 태스크 인수인계 조회. patch로 갱신 시 최신 expectedVersion(최초 0)을 지정합니다. 원문은 읽지 않으며 발췌는 직접 선택합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: { type: 'string', minLength: 1 },
+        limit: { type: 'integer', minimum: 1, maximum: 8 },
+        patch: require('./storage/checkpoints.cjs').patchSchema,
+        handoff: { type: 'boolean', description: '최신 요약과 현재 파일 상태를 비교한 읽기 전용 인수인계 자료를 반환합니다.' },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'acm_task_upsert',
     description:
       'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Status "done" cannot be set here (even with skipValidation): Git work is completed by acm commit, other completions use acm_task_complete. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). On starting or resuming, review relatedRecords (up to 5 direct links) and fetch only needed details. The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (read only relevant details), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
@@ -658,6 +709,7 @@ const TOOLS = [
             'task_upsert',
             'task_delete',
             'task_complete',
+            'session_archive',
             'task_archive',
             'task_reorder',
             'task_commit_preview',
@@ -1570,12 +1622,16 @@ function executeToolCall(name, rawArgs, ctx) {
         });
         break;
       case 'detail':
+        if (payload.transcript !== undefined && (payload.readOnly || args.scope !== 'project' ||
+            payload.handoff || viewerReadRoot !== effectiveRootDir)) throw Error(effectiveTr('viewer.readOnlyBlocked'));
         data = {
           ok: true,
           item: getViewerItemDetail(viewerReadRoot, {
             kind: args.kind || '',
             idOrCode: args.idOrCode || '',
             scope: args.scope || 'auto',
+            handoff: payload.handoff === true,
+            transcript: payload.transcript,
             lang: viewerReadLang,
           }),
         };
@@ -1589,6 +1645,11 @@ function executeToolCall(name, rawArgs, ctx) {
       case 'task_complete':
         data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
+      case 'session_archive': {
+        if (payload.readOnly || args.scope !== 'project') throw Error(effectiveTr('viewer.readOnlyBlocked'));
+        data = require('./storage/session-archive.cjs').viewerArchive(effectiveRootDir, payload);
+        break;
+      }
       case 'task_archive':
         data = archiveViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
         break;
@@ -1837,6 +1898,16 @@ function executeToolCall(name, rawArgs, ctx) {
         };
       }
 
+      case 'acm_session_archive':
+        return require('./storage/session-archive.cjs').archive(store, args);
+      case 'acm_task_transcript':
+        return require('./session-transcript.cjs').transcript(store, args.idOrCode, args);
+      case 'acm_task_checkpoint':
+        if (args.handoff === true) {
+          if (args.patch !== undefined) throw Error('인수인계 조회와 체크포인트 저장을 동시에 요청할 수 없습니다.');
+          return require('./storage/handoff.cjs').handoff(store, args.idOrCode, effectiveLang);
+        }
+        return require('./storage/checkpoints.cjs').checkpoint(store, args.idOrCode, args);
       case 'acm_task_list': {
         if (args.idOrCode !== undefined) {
           const id = String(args.idOrCode).trim();

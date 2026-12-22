@@ -849,6 +849,7 @@ Usage:
 
 Commands:
   id [task|pattern|adr] [--count=N]                  Generate collision-free short IDs
+  archive [status|policy|save|cleanup|delete|share]  Manage local copies and preview sharing
   task [list|add|update|complete|delete|show|lease]  Manage tasks
   pattern [list|add|show]                            Manage learned patterns
   adr [list|add|show]                                Manage architecture decision records
@@ -881,6 +882,9 @@ Subcommands:
   reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+  transcript <idOrCode> [--agent=... --session=...] [--search=... --case-sensitive] [--limit=1..100] [--cursor=...] [--json]  Read or search local messages
+  checkpoint <idOrCode> [--limit=1..8] [--stdin] [--json]  Read SQLite handoffs or update with JSON (expectedVersion required)
+  handoff <idOrCode> [--json]  Compare the latest checkpoint with current files and prepare a handoff
 
 Notes:
   - Tasks in "in_progress" or "ready" status cannot be deleted (todo, paused, done only).

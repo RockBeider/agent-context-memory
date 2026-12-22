@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 20/20 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 18개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 34/34 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -61,7 +61,7 @@
 
 - **전역 공통 패턴 (`~/.acm/global/`) &amp; 무데몬 전 프로젝트 통합 검색**: 여러 프로젝트에서 공통으로 쓰이는 해결 패턴을 `~/.acm/global/`에 저장·승격하고, 상주 데몬 없이 현재 프로젝트·전역 저장소·모든 미러를 단일 패스로 통합 검색(`acm search --all-projects`)합니다.
 
-- **4채널 로컬 뷰어 &amp; 무설정 stdio MCP 서버 (14개 도구)**: `acm_viewer`(IDE MCP App), `acm ui`(브라우저 UI), `acm view`(터미널 정적/TUI), 오프라인 HTML 스냅샷에서 미러 상태·외부 DB·전역/타 프로젝트 패턴을 바로 조회하며, 다중 워크스페이스 `rootDir` 격리를 갖춘 14도구 stdio JSON-RPC 2.0 MCP 서버(`acm mcp`)로 연결됩니다.
+- **4채널 로컬 뷰어 &amp; 무설정 stdio MCP 서버 (18개 도구)**: `acm_viewer`(IDE MCP App), `acm ui`(브라우저 UI), `acm view`(터미널 정적/TUI), 오프라인 HTML 스냅샷에서 미러 상태·외부 DB·전역/타 프로젝트 패턴을 바로 조회하며, 다중 워크스페이스 `rootDir` 격리를 갖춘 18도구 stdio JSON-RPC 2.0 MCP 서버(`acm mcp`)로 연결됩니다.
 
 - **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`), Google Drive 숨김 앱 데이터 폴더(`google-drive`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
@@ -455,7 +455,7 @@ ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 14개 MCP 도구 + 작업별 커밋</sub>
+      <sub><code>CLAUDE.md</code> + 18개 MCP 도구 + 작업별 커밋</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -509,7 +509,7 @@ ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (포인터) | `.agents/acm/` 격리 작업 공간(동적 조합 `ACM_GOVERNANCE.md`) 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (기존 파일: 포인터, 없으면 한 줄 `@AGENTS.md` 브리지) | 포인터를 정확히 한 번만 읽도록 배치, `acm mcp` (14개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
+| **Claude Code** | `CLAUDE.md` (기존 파일: 포인터, 없으면 한 줄 `@AGENTS.md` 브리지) | 포인터를 정확히 한 번만 읽도록 배치, `acm mcp` (18개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
 | **Cursor** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.cursor/rules/*.mdc` 선택) | `.agents/acm/ACM_GOVERNANCE.md` 기반 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.windsurf/rules/*.md` 선택) | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `copilot-instructions.md` 선택) | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회, 작업 단위 Git 워크플로 및 `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`)·Copilot Chat MCP App Webview (`acm_viewer`) |
@@ -575,6 +575,77 @@ ACM은 워크스페이스·태스크·제품에 묶인 일회용 토큰의 해�
 SQLite에서 도구 실행 후 hook을 지원하는 세션은 연결 시점부터 파일 이력도 남깁니다. 태스크 상세의 **파일 이력**에서 최근 100건의 생성·수정·삭제·참조와 산출물 표시를 확인하세요. 직접 편집 이벤트와 파일 상태가 일치하면 확정, 셸 실행 등 간접 근거는 추정, 기존 변경과 겹치거나 귀속이 모호하면 불명으로 표시합니다. **Targets 후보**는 검토용이며 자동으로 스테이징하지 않습니다. hook 없이 MCP만 연결되면 일시적인 작업 표시만 제공하며 재개할 수 없습니다.
 
 Git 저장소 루트에서는 상태와 HEAD 기준 변경 구간을, 비Git 폴더에서는 파일 해시를 비교합니다. 로컬 DB에는 상대 경로, 시각, 근거, 해시와 구간 정보가 남습니다. 파일 본문과 diff는 저장하지 않습니다. 숨김 경로와 알려진 비밀·임시 파일명은 제외하지만 일반 파일명에 포함된 민감정보까지 판별할 수는 없습니다. 프로젝트당 최근 이벤트 2,048건과 활성 작업 구간 최대 32개의 기준 상태(각 256 KiB)를 유지합니다. 한 번에 최대 512개 파일과 8 MiB를 검사하며 파일당 1 MiB, 이벤트 64건, 상세 구간 분석 8개 파일(각 32구간)로 제한합니다. 한도 초과, HEAD 변경, 저장소 하위 폴더, hook 누락 시 이력이 빠질 수 있습니다.
+
+#### 연결된 세션의 대화 조회 및 검색
+
+SQLite 프로젝트의 태스크 상세에서 **연결된 세션 → 대화 기록 보기**를 선택하세요. 읽기 전용 뷰어와 오프라인 스냅샷에서는 사용할 수 없습니다. CLI에서 `acm task transcript <태스크코드> --json`을 실행하면 세션이 여러 개인 경우 선택 목록이 표시됩니다. 세션이 여러 태스크에 연결됐다면 해당 세션의 다른 작업 대화도 포함될 수 있습니다.
+
+```sh
+acm task transcript <태스크코드> --agent=codex --session=<세션ID> --search="테스트" --limit=30 --json
+```
+
+- MCP에서는 `acm_task_transcript`에 `idOrCode`, `agent`, `sessionId`를 전달하세요. `search`는 일반 문자열 검색이며 `caseSensitive: true`(CLI `--case-sensitive`)로 대소문자를 구분합니다. 검색어는 256자까지입니다. CLI 인자는 셸 기록에 남을 수 있습니다.
+- 최신 메시지부터 기본 30개, 최대 100개를 반환합니다. 요청당 최대 1 MiB를 읽고 메시지당 8 KiB, 응답 128 KiB로 제한합니다. `hasMore`가 참이면 같은 검색 조건으로 `nextCursor`를 `cursor`(CLI `--cursor=...`)에 전달하세요. 빈 페이지에도 다음 구간이 있을 수 있습니다. 파일이 교체되면 커서 없이 다시 시작하세요.
+- 훅이 전달한 로컬 JSONL 중 Codex의 `sessions` 아래 rollout, Claude Code의 `projects` 아래 세션, Gemini CLI의 `~/.gemini/tmp/<프로젝트>/chats` 아래 메타데이터가 있는 기록을 지원합니다. VS Code Chat, 구형 JSON, 경로 미제공, 원본 삭제 시 사용 가능한 최신 체크포인트를 표시합니다.
+- 기본 설정에서는 직접 요청할 때만 읽으며 원문 사본이나 검색 색인을 만들지 않습니다. 도구 이벤트와 내부 추론을 제외하고 알려진 인증정보를 가린 뒤 검색합니다. 대화에 붙여 넣은 파일이나 민감정보가 남을 수 있으므로 MCP 응답을 포함해 공유 전 검토하세요. 손상되거나 읽기 한도보다 큰 레코드는 경고와 함께 건너뜁니다. 원본을 찾을 수 없으면 같은 태스크와 세션의 압축 보관본을 먼저 확인하고, 보관본도 읽지 못하면 최신 체크포인트를 제공합니다.
+
+#### 세션 보관 및 정제본 공유
+
+SQLite 프로젝트의 태스크 상세에서 **세션 보관 및 공유**를 열면 프로젝트 사용량, 세션별 사본, 정리 미리보기를 확인할 수 있습니다. 프로젝트 정책은 해당 프로젝트의 모든 세션에 적용됩니다.
+
+| 모드 | 압축 데이터 한도 | 보존 기간 | 수집 대상 |
+|---|---:|---:|---|
+| 경량 `light` | 0 | 없음 | 세션 정보와 체크포인트 요약만 유지 |
+| 균형 `balanced` (기본) | 50 MiB | 30일 | 체크포인트에서 선택한 요구·결정·실패·해결 및 발췌. 패치와 파일 사본은 직접 선택 |
+| 전체 `full` | 500 MiB | 90일 | 지원하는 세션 종료 훅에서 원문 보관. 패치와 파일 사본은 직접 선택 |
+| 사용자 지정 `custom` | 1~10240 MiB | 1~3650일 | `transcript`, `patch`, `artifact` 중 선택. 원문 선택 시 종료 훅에서 수집 |
+
+**전체 원문은 도구 출력과 민감정보를 포함할 수 있습니다.** 사본은 암호화하지 않습니다. 신뢰하는 프로젝트에서만 활성화하세요. 조회할 때 8단계의 메시지 필터와 마스킹을 적용합니다. 종료 훅이 없거나 기록 중인 파일은 수동 보관을 사용하세요. 기존 세션을 소급 수집하지 않습니다.
+
+```sh
+acm archive status --json
+acm archive policy --mode=full
+acm archive policy --mode=custom --max-mib=100 --days=30 --types=transcript,patch,artifact --overflow=stop
+acm archive save <태스크코드> --agent=codex --session=<세션ID>
+acm archive save <태스크코드> --agent=codex --session=<세션ID> --kind=patch --path=src/app.js
+acm archive cleanup --dry-run
+acm archive delete --agent=codex --session=<세션ID>
+acm archive share <태스크코드> --fields=requirements,decisions,next --preview
+```
+
+- 패치는 HEAD 기준 해당 파일의 Git 변경분(최대 8 MiB)이며 `--kind=artifact`는 현재 파일 사본입니다. 최근 세션 이력에서 변경이 확인된 일반 파일만 선택하세요. 동일 태스크·세션·대상은 마지막 저장본으로 교체됩니다.
+- 사본과 정책은 `.agents/acm/local/archives/sessions.db`에 프로젝트별로 저장합니다. 256 KiB 조각을 gzip으로 압축하고 동일 내용은 한 번만 저장합니다. 한도는 중복 제거 후 압축 데이터 기준이며 SQLite 관리 영역과 체크포인트는 별도입니다. 자동 동기화, 태스크 내보내기, ACM 백업·복원에서 이 디렉터리를 제외합니다. PC 전체 백업이나 프로젝트 폴더 복사에는 포함될 수 있습니다.
+- 기본 `stop`은 한도 초과 시 저장을 취소합니다. `--overflow=oldest`는 저장할 때 만료된 사본과 한도 초과분을 오래된 순으로 자동 정리합니다. 예약 실행은 없습니다. 모드 전환만으로 사본을 지우지 않습니다. 수동 정리와 세션 삭제는 에이전트 원본 및 체크포인트를 유지합니다.
+- 정리·삭제·공유는 먼저 미리보기를 확인하세요. 승인한 경우에만 같은 명령에서 `--dry-run` 또는 `--preview`를 빼고 `--confirm --review=<반환된 review 값>`을 추가하세요. 공유는 선택된 체크포인트 필드를 정제해 로컬에 출력합니다. 외부로 전송하지 않습니다. 이름이나 민감정보가 남았는지 직접 확인하세요.
+- MCP `acm_session_archive`에서 `action`으로 같은 하위 명령을 선택합니다. 정책은 `policy` 객체, 공유 필드는 `fields` 배열, 확인은 `confirm: true`와 `review`로 전달합니다.
+
+#### 태스크 인수인계 체크포인트
+
+SQLite 프로젝트에서 `acm task checkpoint <태스크코드> --json`으로 최신 요약과 `version`을 조회합니다. 저장할 때는 같은 명령에 `--stdin`을 추가하고 아래와 같은 JSON을 표준 입력으로 전달하세요. MCP에서는 `acm_task_checkpoint`에 `idOrCode`를 전달해 조회하고, 저장할 때만 아래 객체를 `patch`로 전달합니다. 에이전트가 직접 작성한 요약을 사용하며 외부 요약 API를 호출하지 않습니다.
+
+```json
+{"expectedVersion":0,"requirements":"기존 설정 유지","completed":"설정 병합 구현","verification":"단위 테스트 통과","remaining":"설치 검증","next":"임시 폴더에서 재설치","files":["src/config.js"]}
+```
+
+최초 저장은 `expectedVersion: 0`입니다. 이후에는 조회한 버전을 사용하세요. 다른 세션이 먼저 저장하면 최신 요약을 다시 읽고 변경을 합쳐야 합니다. 생략한 요약 항목은 유지되고 빈 문자열은 해당 항목을 지웁니다. 빈 요약과 한도 초과는 거절하며 동일한 내용과 출처의 연속 저장은 건너뜁니다.
+
+- 예시의 다섯 요약 항목과 `decisions`(결정), `failures`(실패)는 각각 UTF-8 2 KiB까지입니다. `files`는 프로젝트 상대 경로 최대 20개(각 300바이트)이며 요약 JSON 전체는 24 KiB까지입니다. Git HEAD는 확인할 수 있을 때 자동 기록됩니다. 작성 세션을 표시하려면 해당 태스크에 연결된 `agent`와 `sessionId`를 함께 지정하세요.
+- 기본 `balanced` 모드는 직접 선별한 `excerpt`만 1 KiB까지 추가로 받습니다. `mode: "light"`로 저장하면 이전 이력의 발췌도 삭제되고 이후 경량 모드가 유지됩니다. 대화 원문을 자동 수집하지 않습니다. 알려진 비밀 값은 마스킹하지만 민감정보는 입력 전에 제거하세요.
+- 태스크별 최근 8개 버전을 보존합니다. `--limit=8` 또는 MCP `limit`으로 조회하세요. 원문이 없어도 로컬 DB에서 읽을 수 있습니다. 태스크 스냅샷에는 제외되며 DB 자체의 백업에는 포함됩니다.
+
+#### 다른 에이전트로 이어받기
+
+체크포인트가 있는 태스크에서 `acm task handoff <태스크코드>`를 실행하면 다른 에이전트에게 전달할 프롬프트가 표시됩니다. `--json`을 추가하면 경고와 생략 여부도 확인할 수 있습니다. MCP에서는 `acm_task_checkpoint`에 `idOrCode`와 `handoff: true`를 전달합니다. 조회와 저장은 별도 요청으로 처리하세요.
+
+뷰어에서 대기·보류·진행 중인 태스크의 **다른 에이전트로 이어받기**를 열고 미리보기를 검토한 후 복사하세요. 신뢰한 VS Code 워크스페이스에서는 설치된 대상 에이전트를 선택해 새 세션을 열 수도 있습니다. 프롬프트와 일회용 토큰을 직접 전송하면 지원되는 제출 hook이 같은 태스크에 연결합니다. 일반 복사에는 토큰이 포함되지 않습니다. 이전 제품이나 원본 대화는 필요하지 않으며 과거 지시와 승인은 승계되지 않습니다.
+
+새 체크포인트는 브랜치와 참조 파일의 해시를 로컬에 기록합니다. 인수인계 시 현재 브랜치·커밋·파일을 다시 비교합니다. 비교 기준이 없는 이전 기록, Git 정보 부재, 누락된 파일, 심볼릭 링크, 파일당 1 MiB 또는 총 8 MiB 검사 한도를 넘는 경우에는 경고를 확인하세요. 프롬프트는 UTF-8 8 KiB 이내로 제한하며 최신 요약과 선별된 발췌, 참조 파일의 상태 및 최근 작업 근거만 포함합니다. 파일 본문이나 대화 원문은 읽어 전달하지 않습니다.
+
+#### 공유 파일 부분 커밋
+
+SQLite 세션으로 추적한 공유 파일은 CLI·뷰어·MCP에서 커밋 직전에 기록된 변경 구간을 Git과 다시 대조합니다. 미리보기에는 원본 줄 번호와 삭제·추가 줄 수를 표시합니다. 임시 인덱스로 각 ready 태스크를 개별 커밋하며, 다른 세션의 수정은 작업 트리에 남고 별도로 스테이징한 변경도 유지됩니다. 세션 기록이 없는 프로젝트는 기존 파일 단위 그룹화를 유지합니다.
+
+자동 분리는 Git이 추적하는 UTF-8 텍스트에서 귀속이 확정되고 겹치지 않는 구간만 지원합니다. 근거 부족, 구간 변경, 스테이징 충돌, 바이너리, 이름 변경 시 분리를 보류합니다. 재시도 전에 파일 이력과 스테이징을 확인하세요. 푸시 전에는 `acm audit-push`를 실행하세요. 스테이징의 충돌 마커도 별도로 검사합니다. 로컬 Sentinel은 검사 결과와 태스크별 SHA를 검토하며 커밋이나 푸시를 승인할 수 없습니다.
 
 ### 지식 축적과 재사용 (패턴 · ADR)
 
@@ -797,7 +868,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 <h2 id="mcp-server">7. Stdio MCP 서버 (<code>acm mcp</code>)</h2>
 
-외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 14개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
+외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 18개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
 
 ```bash
 # 클라이언트에 바로 붙여넣을 MCP 설정 출력 (recommendedNpx, globalCli, globalMultiWorkspace, vscodeProject, localNodeScript)
@@ -903,15 +974,19 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 <br/>
 
-### MCP 도구 레퍼런스 (14개 도구)
+### MCP 도구 레퍼런스 (18개 도구)
 
-14개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
+18개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
 
 | 도구명 | 주요 파라미터 | 기능 요약 |
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 정리 제안, Git 상태 및 동기화 이력 조회 |
 | `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색 및 토큰 예산 기반 패킹 |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`) |
+| `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | 로컬 보관 관리 및 정제본 생성 |
+| `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | 연결된 로컬 대화 조회 및 검색 |
+| `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | SQLite 체크포인트 조회·갱신 또는 인수인계 자료 생성 |
+| `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | 서브태스크 순서 변경 또는 초기화 |
 | `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | 태스크 생성·수정; `ready` 전환 시 `skipValidation: true`가 아니면 3요소 필수 검증 |
 | `acm_task_complete` | `idOrCode` (필수), `commitSha`, `rootDir` | 선택적 커밋 SHA와 함께 태스크를 `done`으로 완료 처리 및 아카이브 |
 | `acm_task_delete` | `idOrCode` (필수), `confirm`, `rootDir` | `todo`/`paused`/`done` 추적 레코드만 삭제 (`confirm` 생략 시 `requiresConfirmation` 미리보기 반환) |
@@ -1231,7 +1306,7 @@ acm task list               # 현재 작업 기억 태스크 목록 확인
 acm pattern list --all-projects  # 프로젝트·전역(~/.acm/global/)·미러 패턴 통합 조회
 acm search "검색어" --all-projects  # 무데몬 전 프로젝트 통합 검색
 acm mirror status           # 외부 섀도 미러 상태 및 이력 조회
-acm mcp                     # stdio JSON-RPC 2.0 MCP 서버 실행 (14개 도구)
+acm mcp                     # stdio JSON-RPC 2.0 MCP 서버 실행 (18개 도구)
 acm view                    # 터미널 뷰어 실행 (정적 출력 또는 -i 대화형 TUI)
 acm ui                      # 일회성 로컬 루프백 브라우저 뷰어 실행
 acm status                  # 작업별 파일 묶음과 커밋 메시지 미리보기
@@ -1309,7 +1384,7 @@ agent-context-memory/
 │   ├── knowledge-advisor.cjs   # 패턴·ADR 후보 판정, 착수 시 관련 지식 검색, L2 축적 상태 진단
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault, google-drive & local-folder 제공자
-│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
+│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (18개 도구 + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # 멀티 IDE MCP 설정 & Antigravity 플러그인 비파괴 동기화 (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)
 │   ├── ui-viewer.cjs           # 일회성 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)

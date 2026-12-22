@@ -296,8 +296,8 @@ async function runTests() {
     assert.strictEqual(mcpCfg.storage.markdownProjection, false, 'Default sqlite MCP repo should disable markdownProjection');
     assert.ok(!fs.existsSync(path.join(repoDir, '.agents', 'acm', 'task', 'task.md')), 'Default sqlite init must not create task.md');
 
-    // 3. Spawn stdio MCP server and test full JSON-RPC 2.0 protocol + all 9 tools
-    console.log('[Stage 3] Spawn stdio MCP server (`acm mcp`) and test JSON-RPC lifecycle + all 9 tools');
+    // 3. Spawn stdio MCP server and test full JSON-RPC 2.0 protocol + all registered tools
+    console.log('[Stage 3] Spawn stdio MCP server (`acm mcp`) and test JSON-RPC lifecycle + all registered tools');
     const acmHomeDir = path.join(tempRoot, 'acm-home');
     const proc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
       cwd: repoDir,
@@ -337,6 +337,9 @@ async function runTests() {
       'acm_status',
       'acm_search',
       'acm_task_list',
+      'acm_session_archive',
+      'acm_task_transcript',
+      'acm_task_checkpoint',
       'acm_task_upsert',
       'acm_task_complete',
       'acm_task_reorder',
@@ -427,6 +430,25 @@ async function runTests() {
     );
     assert.strictEqual(taskListPayload.count, 1);
     assert.strictEqual(taskListPayload.tasks[0].code, taskCode);
+    const archiveStatus = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_session_archive', arguments: { action: 'status' },
+    }, 9120));
+    assert.equal(archiveStatus.policy.mode, 'balanced');
+    const transcript = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_task_transcript', arguments: { idOrCode: taskCode, agent: 'codex', sessionId: 'unlinked' },
+    }, 9110));
+    assert.equal(transcript.status, 'denied');
+    const handoff = async (patch, id) => parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_checkpoint', arguments: { idOrCode: taskCode, patch } }, id));
+    assert.equal((await handoff({ expectedVersion: 0, remaining: '문서 확인' }, 9101)).saved, true);
+    assert.equal((await handoff(undefined, 9102)).checkpoints[0].remaining, '문서 확인');
+    const transfer = parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_checkpoint', arguments: { idOrCode: taskCode, handoff: true } }, 9103));
+    assert.match(transfer.prompt, /문서 확인/);
+    assert.equal(transfer.version, 1);
+    const mixed = await client.sendRequest('tools/call', { name: 'acm_task_checkpoint',
+      arguments: { idOrCode: taskCode, handoff: true, patch: { expectedVersion: 1, next: '변경' } } }, 9104);
+    assert.ok(mixed.result?.isError || mixed.error);
 
     // 3-7. acm_task_complete (via 4-char short-id prefix)
     // 실제 커밋이 아닌 SHA나 승인 없는 완료는 코드와 함께 거부되고 상태가 유지된다.

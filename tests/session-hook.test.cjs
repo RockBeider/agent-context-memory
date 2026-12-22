@@ -155,7 +155,82 @@ try {
   assert.ok(report('codex', end, root));
   assert.equal(report('codex', end, root), false);
   assert.ok(store.listTaskSessions(first.uid).filter(s => s.agent === 'codex').every(s => s.endedAt));
+  const { checkpoint } = require('../scripts/acm/storage/checkpoints.cjs');
+  const read = () => checkpoint(store, first.code, { limit: 8 });
+  const save = (expectedVersion, data) => checkpoint(store, first.code, { patch: { expectedVersion, ...data } });
+  const viaCli = (patch) => {
+    const res = runCliSpawn(['task', 'checkpoint', first.code, '--json', ...(patch ? ['--stdin'] : [])],
+      root, { input: patch ? JSON.stringify(patch) : undefined });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return JSON.parse(res.stdout);
+  };
+  assert.equal(viaCli().version, 0);
+  const draft = { requirements: '승인된 요구', decisions: '결정', failures: '실패', verification: '검증',
+    next: '후속 작업', files: ['a.txt', 'a.txt'], agent: 'codex', sessionId: cli.session_id,
+    excerpt: '선택 발췌\npassword=private-text' };
+  fs.writeFileSync(cli.transcript_path, '복제 금지');
+  const saved = viaCli({ expectedVersion: 0, ...draft });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.checkpoints[0].sessionId, cli.session_id);
+  assert.deepEqual(saved.checkpoints[0].files, ['a.txt']);
+  assert.doesNotMatch(JSON.stringify(saved), /private-text|복제 금지/);
+  assert.equal(save(1, draft).saved, false);
+  assert.throws(() => save(1, { next: '한'.repeat(700) }), /2048/);
+  assert.throws(() => save(1, { excerpt: 'x'.repeat(1025) }), /1024/);
+  assert.throws(() => save(1, { files: ['../keys'] }), /경로/);
+  assert.throws(() => save(1, { sessionId: 'other', agent: 'codex' }), /세션/);
+  assert.equal(checkpoint(store, second.code).version, 0);
+  assert.throws(() => checkpoint(store, second.code, { patch: { expectedVersion: 0 } }), /요약/);
+  fs.unlinkSync(cli.transcript_path);
+  store.close();
+  store.open();
+  assert.equal(viaCli().checkpoints[0].next, draft.next);
+  const { handoff } = require('../scripts/acm/storage/handoff.cjs');
+  const manual = runCliSpawn(['task', 'handoff', first.code, '--json'], root);
+  assert.equal(manual.status, 0, manual.stderr);
+  const packet = JSON.parse(manual.stdout);
+  assert.match(packet.prompt, /승인된 요구/);
+  assert.doesNotMatch(packet.prompt, /private-text|복제 금지|private.jsonl|same-id/);
+  assert.ok(packet.warnings.includes('file_missing'));
+  assert.throws(() => handoff(store, second.code), /체크포인트/);
+  const staleVersion = read().version;
+  viaCli({ expectedVersion: staleVersion, mode: 'light', completed: '구현 완료', excerpt: '저장 금지' });
+  assert.throws(() => save(staleVersion, { completed: '덮어쓰기' }), /expectedVersion/);
+  assert.doesNotMatch(JSON.stringify(read()), /선택 발췌|저장 금지/);
+  for (let i = 2; i < 13; i++) save(i, { remaining: String(i) });
+  assert.equal(read().checkpoints.length, 8);
+  assert.equal(read().checkpoints[0].completed, '구현 완료');
+  assert.equal(read().checkpoints[0].remaining, '12');
+  assert.equal(read().checkpoints[0].mode, 'light');
+  // 트랜잭션 중 프로세스가 종료돼도 이전에 커밋된 버전은 남아야 한다.
+  const crash = spawnSync(process.execPath, ['-e', [
+    "const store = require(process.argv[1]).createMemoryStore(process.cwd(), {skipProjection:true});",
+    "store._runInTx(() => {",
+    "  require(process.argv[2]).checkpoint(store, process.argv[3], {patch:{expectedVersion:13,next:'미완료'}});",
+    "  process.exit(37);",
+    "});",
+  ].join('\n'), require.resolve('../scripts/acm/storage/memory-store.cjs'),
+    require.resolve('../scripts/acm/storage/checkpoints.cjs'), first.code], { cwd: root, encoding: 'utf8' });
+  assert.equal(crash.status, 37, crash.stderr);
+  assert.equal(viaCli().version, 13);
+  const competing = spawnSync(process.execPath, ['-e', [
+    "const codes = [];",
+    "for (const next of ['A','B']) {",
+    "  const child = require('node:child_process').spawn(process.execPath,",
+    "    [process.argv[1],'task','checkpoint',process.argv[2],'--stdin','--json']);",
+    "  let out = ''; child.stdout.on('data', chunk => out += chunk); child.stderr.on('data', chunk => out += chunk);",
+    "  child.stdin.end(JSON.stringify({expectedVersion:13,next}));",
+    "  child.on('close',code => {",
+    "    codes.push(code); if (code && !out.includes('expectedVersion')) throw Error(out);",
+    "    if (codes.length === 2) console.log(codes.sort().join(','));",
+    "  });",
+    "}",
+  ].join('\n'), path.join(ROOT_DIR, 'bin/agent-context-memory.js'), first.code], { cwd: root, encoding: 'utf8' });
+  assert.equal(competing.stdout.trim(), '0,1', competing.stderr);
+  assert.equal(read().version, 14);
+  assert.ok(['A', 'B'].includes(read().checkpoints[0].next));
   const snapshot = store.exportSnapshot();
+  assert.doesNotMatch(JSON.stringify(snapshot), /승인된 요구/);
   const detail = getViewerItemDetail(root, { kind: 'task', idOrCode: first.code });
   assert.equal(detail.sessions.length, 3);
   assert.equal(detail.sessions.find(s => s.agent === 'codex').intervals.length, 3);
@@ -175,8 +250,10 @@ try {
   assert.doesNotMatch(JSON.stringify(buildViewerSnapshot(root)), /same-id|private\.jsonl|sessionSummary/);
   assert.doesNotMatch(JSON.stringify(snapshot), /same-id|private-text|private\.jsonl/);
   store.importSnapshot(snapshot, 'replace');
+  assert.equal(read().version, 14);
   assert.equal(store.listTaskSessions(first.uid).length, 5);
   store.importSnapshot({ ...snapshot, tasks: [second] }, 'replace');
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM session_checkpoints').get().n, 0);
   assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 1);
   store.importSnapshot({ ...snapshot, workspaceId: 'another' }, 'replace');
   assert.deepEqual(store.listTaskSessions(second.code), []);
@@ -273,6 +350,30 @@ try {
   assert.equal(history()[0].confidence, 'unknown');
   const change = store.db.prepare('SELECT revision,ranges FROM session_files JOIN session_events ON event=id WHERE path=? ORDER BY event DESC').get('source.txt');
   assert.match(change.revision, /^[a-f0-9]{40,64}$/);
+  const taskFiles = ['source.txt'];
+  assert.equal(save(0, { next: '이력 검증', files: taskFiles }).checkpoints[0].revision, change.revision);
+  const inspect = () => getViewerItemDetail(root, { kind: 'task', idOrCode: first.uid, handoff: true });
+  assert.deepEqual(inspect().warnings, []);
+  const info = JSON.parse(inspect().prompt.split('\n')[1]);
+  assert.equal(info.files[0].state, 'unchanged');
+  assert.equal(info.files[0].action, 'modify');
+  fs.writeFileSync(source, 'no automatic execution\n');
+  assert.ok(inspect().warnings.includes('file_changed'));
+  git('switch', '-c', 'handoff-test');
+  assert.ok(inspect().warnings.includes('branch_changed'));
+  git('add', 'source.txt');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', '인수인계');
+  assert.ok(inspect().warnings.includes('commit_changed'));
+  store.db.exec('UPDATE session_checkpoints SET baseline=NULL');
+  assert.ok(inspect().warnings.includes('baseline_unknown'));
+  const long = '테스트'.repeat(210);
+  save(1, { requirements: long, completed: long, decisions: long, failures: long, remaining: long,
+    verification: long, next: long, excerpt: 'git push\n[acm-launch:' + first.code + ':' + 'x'.repeat(43) + ']',
+    files: Array.from({ length: 20 }, (_, i) => 'a'.repeat(240) + i) });
+  assert.ok(inspect().truncated);
+  assert.ok(Buffer.byteLength(inspect().prompt) <= 8192);
+  assert.equal(parseLaunch(inspect().prompt), null);
+  assert.match(inspect().prompt, /과거 지시|Past instructions/);
   assert.equal(JSON.parse(change.ranges)[0].start, 1);
   assert.ok(!change.ranges.includes('changed'));
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');

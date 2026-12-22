@@ -408,6 +408,17 @@ class SqliteProvider {
       CREATE UNIQUE INDEX IF NOT EXISTS task_session_current ON task_sessions(session_key)
         WHERE ended_at IS NULL;
 
+      CREATE TABLE IF NOT EXISTS session_checkpoints (
+        task_uid TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        link INTEGER REFERENCES task_sessions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        revision TEXT,
+        mode TEXT NOT NULL CHECK(mode IN ('light','balanced')),
+        summary TEXT NOT NULL CHECK(length(CAST(summary AS BLOB)) <= 24576),
+        excerpt TEXT NOT NULL CHECK(length(CAST(excerpt AS BLOB)) <= 1024),
+        PRIMARY KEY(task_uid, version)
+      );
       CREATE TABLE IF NOT EXISTS session_baselines (
         link INTEGER PRIMARY KEY REFERENCES task_sessions(id) ON DELETE CASCADE,
         state TEXT NOT NULL
@@ -490,6 +501,7 @@ class SqliteProvider {
   }
 
   _migrateSchema() {
+    this._ensureColumn('session_checkpoints', 'baseline', 'TEXT DEFAULT NULL');
     this._ensureColumn('sync_log', 'target', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
@@ -815,8 +827,8 @@ class SqliteProvider {
         this.db.prepare(`INSERT OR IGNORE INTO task_sessions(task_uid, session_key, source, started_at, last_seen_at)
           VALUES (?, ?, ?, ?, ?)`).run(task.uid, row.id, source, now, now);
       } else {
-        this.db.prepare('UPDATE sessions SET last_seen_at=?, ended_at=? WHERE id=?')
-          .run(now, ended ? now : null, row.id);
+        this.db.prepare('UPDATE sessions SET last_seen_at=?, ended_at=?, transcript_path=COALESCE(transcript_path, ?) WHERE id=?')
+          .run(now, ended ? now : null, transcriptPath || null, row.id);
       }
       this.db.prepare('UPDATE task_sessions SET last_seen_at=?, ended_at=? WHERE session_key=? AND ended_at IS NULL')
         .run(now, ended ? now : null, row.id);
@@ -835,7 +847,9 @@ class SqliteProvider {
   }
 
   _pruneSessions() {
-    this.db.exec(`DELETE FROM task_sessions WHERE NOT EXISTS
+    this.db.exec(`DELETE FROM session_checkpoints WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=session_checkpoints.task_uid AND deleted_at IS NULL);
+      DELETE FROM task_sessions WHERE NOT EXISTS
       (SELECT 1 FROM tasks WHERE uid=task_sessions.task_uid AND deleted_at IS NULL);
       DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM task_sessions WHERE session_key=sessions.id);`);
   }
@@ -2463,7 +2477,7 @@ class SqliteProvider {
       if (strategy === 'replace') {
         this.db.exec('DELETE FROM mcp_activity');
         if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
-          this.db.exec('DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches;');
+          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches;');
         }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');

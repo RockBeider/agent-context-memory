@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 20/20 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 18 MCP Tools, 4 Viewer Channels, 0 External DBs, 34/34 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -61,7 +61,7 @@
 
 - **Global Common Patterns (`~/.acm/global/`) & Daemonless Cross-Project Search**: Promote reusable patterns across workspaces into `~/.acm/global/` and run daemonless cross-project FTS/BM25 search (`acm search --all-projects`) across the current workspace, global store, and all project mirrors.
 
-- **4-Channel Local Viewer & Zero-Setup MCP Server (14 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 14-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
+- **4-Channel Local Viewer & Zero-Setup MCP Server (18 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 18-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`), the hidden app data folder of your Google Drive (`google-drive`), or a local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -455,7 +455,7 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 14 MCP Tools + Task Commits</sub>
+      <sub><code>CLAUDE.md</code> + 18 MCP Tools + Task Commits</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -509,7 +509,7 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (18 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
 | **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
@@ -575,6 +575,77 @@ When an agent marks an existing task `in_progress` through `acm task update` or 
 SQLite sessions with post-tool hooks track files from the time they are linked. **File history** in task details shows the latest 100 creations, edits, deletions, reads and inferred artifacts. Direct edits matching observed changes are confirmed, indirect evidence such as shell activity is estimated, and ambiguous or overlapping changes are marked unknown. Review **Targets candidates** before use. ACM does not stage them automatically. MCP-only activity is temporary and cannot be resumed.
 
 ACM compares Git status and HEAD-relative hunks at repository roots, or file hashes outside Git. The local database stores relative paths, times, evidence, hashes and ranges without file contents or diffs. Hidden paths and common secret and temporary filenames are excluded. Ordinary filenames can still disclose sensitive information. Each project retains the latest 2,048 events and up to 32 active baselines of 256 KiB each. Each observation checks up to 512 files and 8 MiB total, with a 1 MiB per-file limit, 64 events and detailed ranges for up to eight files with 32 hunks each. Limits, HEAD changes, nested workspaces and missed hooks can leave gaps.
+
+#### Read and search linked conversations
+
+In a SQLite project, open **Linked sessions → View conversation** in task details. Read-only viewers and offline snapshots exclude this feature. Run `acm task transcript <task-code> --json` to list choices when several sessions are linked. A session reused across tasks can contain conversations from those other tasks.
+
+```sh
+acm task transcript <task-code> --agent=codex --session=<session-id> --search="test" --limit=30 --json
+```
+
+- Call `acm_task_transcript` with `idOrCode`, `agent` and `sessionId`. Use literal `search` (up to 256 characters) and optional `caseSensitive: true` (CLI `--case-sensitive`). CLI arguments may appear in shell history.
+- Pages return up to 30 messages by default, newest first (maximum 100). Each request reads up to 1 MiB and returns up to 8 KiB per message and 128 KiB total. When `hasMore` is true, pass `nextCursor` as `cursor` (CLI `--cursor=...`) with the same search options, even after an empty page. Restart without a cursor after file replacement.
+- Supported hook-provided local JSONL files include Codex rollouts under `sessions`, Claude Code sessions under `projects` and Gemini CLI records with metadata under `~/.gemini/tmp/<project>/chats`. VS Code Chat, legacy JSON, missing paths and deleted files fall back to the latest checkpoint when available.
+- By default ACM reads on request and creates no transcript copy or search index. If the original is missing, ACM tries the same task and session’s archived copy before the checkpoint. Search operates on messages after filtering tool events and internal reasoning and masking known credentials. Pasted files and sensitive text may remain. Review results including MCP responses before sharing. Malformed and oversized records are skipped with warnings.
+
+#### Session storage and sanitized sharing
+
+Open **Session storage and sharing** in SQLite task details to inspect project usage, session copies and cleanup previews. Policy changes apply to the entire project.
+
+| Mode | Compressed quota | Retention | Collection |
+|---|---:|---:|---|
+| `light` | 0 | None | Session metadata and checkpoint summaries |
+| `balanced` (default) | 50 MiB | 30 days | Selected checkpoint requirements, decisions, failures, resolutions and excerpts. Manual patches and files |
+| `full` | 500 MiB | 90 days | Raw transcripts on supported session-end hooks. Manual patches and files |
+| `custom` | 1–10240 MiB | 1–3650 days | Select `transcript`, `patch`, `artifact`. Selecting transcripts enables session-end collection |
+
+**Raw transcripts may include tool output and secrets.** Storage is unencrypted. Enable it only in trusted projects. Message filters and masking apply when reading. Save manually if the end hook is unavailable or the file was still changing. Earlier sessions are never collected retroactively.
+
+```sh
+acm archive status --json
+acm archive policy --mode=full
+acm archive policy --mode=custom --max-mib=100 --days=30 --types=transcript,patch,artifact --overflow=stop
+acm archive save <task-code> --agent=codex --session=<session-id>
+acm archive save <task-code> --agent=codex --session=<session-id> --kind=patch --path=src/app.js
+acm archive cleanup --dry-run
+acm archive delete --agent=codex --session=<session-id>
+acm archive share <task-code> --fields=requirements,decisions,next --preview
+```
+
+- Patches contain the selected file’s Git diff against HEAD (up to 8 MiB). Use `--kind=artifact` for a file copy. Select regular files with confirmed changes in recent session history. Saving the same task, session and target replaces its previous copy.
+- Project storage and policy live in `.agents/acm/local/archives/sessions.db`. Identical 256 KiB chunks are stored once with gzip compression. Quotas count unique compressed payloads. SQLite overhead and checkpoints are separate. ACM excludes this directory from sync, task exports, backup and restore. Whole-machine backups and project folder copies may include it.
+- The default `stop` rolls back saves exceeding the quota. With `--overflow=oldest`, saves also remove expired copies and then the oldest copies needed to meet the quota. No timer runs. Changing modes keeps existing copies. Cleanup and session deletion preserve agent originals and checkpoints.
+- Review cleanup, deletion and sharing first. Once approved, rerun without `--dry-run` or `--preview`, adding `--confirm --review=<returned-review-value>`. Sharing prepares selected sanitized checkpoint fields locally. Nothing is sent externally. Check for sensitive details before distributing the text.
+- In MCP use `acm_session_archive` with the subcommand as `action`, a `policy` object, a `fields` array for sharing, and `confirm: true` plus `review` for confirmation.
+
+#### Task handoff checkpoints
+
+In SQLite projects, run `acm task checkpoint <task-code> --json` to read the latest summary and its `version`. To save, add `--stdin` and supply JSON like the example below. With MCP, call `acm_task_checkpoint` with `idOrCode` to read. Include the following object as `patch` to write. The agent supplies the summary without calling an external summarization API.
+
+```json
+{"expectedVersion":0,"requirements":"Keep existing settings","completed":"Implemented merge","verification":"Unit tests passed","remaining":"Check installation","next":"Reinstall in a temporary directory","files":["src/config.js"]}
+```
+
+Use `expectedVersion: 0` for the first write and the latest version thereafter. If another session writes first, read again and merge your changes. Omitted summary fields are retained. Empty strings clear individual fields. Empty summaries and oversized updates are rejected. Consecutive identical writes with the same source are skipped.
+
+- The five summary fields above plus `decisions` and `failures` each allow 2 KiB of UTF-8 text. Include up to 20 project-relative `files` of 300 bytes each within a 24 KiB summary JSON limit. Git HEAD is recorded when available. To attribute a write, supply both `agent` and `sessionId` from a session linked to this task.
+- The default `balanced` mode accepts a manually selected `excerpt` of up to 1 KiB separately. Saving with `mode: "light"` clears excerpts from retained history and keeps light mode for subsequent writes. Transcripts are never imported automatically. Remove sensitive information before submitting, even with known secrets masked.
+- Each task retains eight versions. Use `--limit=8` or MCP `limit` for history. The local database remains readable after transcript deletion. Task snapshots exclude checkpoints. Full database backups include them.
+
+#### Continuing with another agent
+
+Run `acm task handoff <task-code>` for a task with a checkpoint to generate a prompt. Use `--json` to inspect warnings and truncation. With MCP, pass `idOrCode` and `handoff: true` to `acm_task_checkpoint`. Submit updates separately.
+
+In the viewer, choose **Continue with another agent** on a pending, paused or active task. Review the preview before copying it. In trusted VS Code workspaces you can also select an installed target agent. Send the prompt with its one-time token yourself. A supported submission hook links the new session to the same task. Manual copies omit the token. The original agent and transcript are unnecessary. Prior instructions and approvals do not transfer.
+
+New checkpoints record the branch and referenced file hashes locally. Handoff compares the current branch, commit and files. Review warnings for legacy checkpoints, missing Git information, missing files, symlinks and files exceeding the 1 MiB per-file or 8 MiB aggregate inspection limit. The prompt is limited to 8 KiB of UTF-8 text, including the latest summary, selected excerpt, file status and recent evidence for referenced paths. File bodies and original transcripts are excluded.
+
+#### Committing shared files
+
+For shared files tracked by SQLite sessions, the CLI, viewer and MCP compare recorded changes against Git again before committing. The preview shows the original line number and removed and added line counts. Each ready task gets its own commit through a temporary index. Other sessions’ edits stay in the working tree and separate staged changes remain staged. Session-free projects retain file-level grouping.
+
+Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. Missing evidence, changed hunks, incompatible staging, binary files and renames block splitting. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
 
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 
@@ -797,7 +868,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 <h2 id="mcp-server">7. Stdio MCP Server (<code>acm mcp</code>)</h2>
 
-Expose 14 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
+Expose 18 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
 
 ```bash
 # Print ready-to-paste client configs (recommendedNpx, globalCli, globalMultiWorkspace, vscodeProject, localNodeScript)
@@ -903,15 +974,19 @@ Safely merges `agent-context-memory` into existing IDE configs without overwriti
 
 <br/>
 
-### MCP Tools Reference (14 Tools)
+### MCP Tools Reference (18 Tools)
 
-All 14 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
+All 18 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
 
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, cleanup suggestions, Git state, and sync status |
 | `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*` with token budget packing |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
+| `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | Manage local copies and prepare sanitized text |
+| `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | Read or search a linked local conversation |
+| `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | Read or update SQLite checkpoints or prepare a handoff |
+| `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | Reorder subtasks or reset their order |
 | `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true` |
 | `acm_task_complete` | `idOrCode` (req), `commitSha`, `rootDir` | Mark a task `done` with an optional commit SHA and archive it |
 | `acm_task_delete` | `idOrCode` (req), `confirm`, `rootDir` | Delete `todo`/`paused`/`done` tracking record only; returns `requiresConfirmation` preview when `confirm` is omitted |
@@ -1231,7 +1306,7 @@ acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
 acm search "query" --all-projects  # Daemonless cross-project search
 acm mirror status           # Inspect external shadow mirror status & history
-acm mcp                     # Start stdio JSON-RPC 2.0 MCP server (14 tools)
+acm mcp                     # Start stdio JSON-RPC 2.0 MCP server (18 tools)
 acm view                    # Open terminal viewer (static text or -i interactive TUI)
 acm ui                      # Launch one-shot loopback browser viewer
 acm status                  # Preview task groupings & commit messages
@@ -1309,7 +1384,7 @@ agent-context-memory/
 │   ├── knowledge-advisor.cjs   # Pattern/ADR candidate judgment, task-start related knowledge & L2 health check
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
-│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
+│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (18 tools + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # Non-destructive MCP config & Antigravity plugin sync (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)

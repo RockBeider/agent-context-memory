@@ -108,6 +108,7 @@ const {
 const { taskRelations, relationLines } = require('./task-relations.cjs');
 
 const VALUE_FLAGS = new Set([
+  'mode', 'max-mib', 'types', 'overflow', 'review', 'fields', 'path',
   'lang',
   'reason',
   'type',
@@ -135,6 +136,7 @@ const VALUE_FLAGS = new Set([
   'impact',
   'kind',
   'limit',
+  'agent', 'cursor', 'search',
   'budget',
   'token-budget',
   'query',
@@ -464,6 +466,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
   const sub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
   const validSubs = new Set([
+    'checkpoint',
+    'handoff',
+    'transcript',
     'list',
     'show',
     'add',
@@ -483,6 +488,28 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
   const store = createMemoryStore(rootDir, { lang });
   try {
+    if (sub === 'transcript') {
+      const result = require('./session-transcript.cjs').transcript(store, positionals[1], {
+        agent: flags.agent, sessionId: flags.session, search: flags.search, cursor: flags.cursor,
+        limit: flags.limit === undefined ? 30 : Number(flags.limit),
+        caseSensitive: flags['case-sensitive'] === true || flags['case-sensitive'] === 'true',
+      });
+      emitOutput(flags, result, JSON.stringify(result, null, 2));
+      return 0;
+    }
+    if (sub === 'handoff') {
+      const result = require('./storage/handoff.cjs').handoff(store, positionals[1], lang);
+      emitOutput(flags, result, result.prompt);
+      return 0;
+    }
+    if (sub === 'checkpoint') {
+      const result = require('./storage/checkpoints.cjs').checkpoint(store, positionals[1], {
+        patch: flags.stdin ? readJsonFromStdin(tr) : undefined,
+        limit: flags.limit === undefined ? 1 : Number(flags.limit),
+      });
+      emitOutput(flags, result, JSON.stringify(result, null, 2));
+      return 0;
+    }
     if (sub === 'list') {
       // 조회 전에 푸시 대기(커밋 완료) 태스크의 원격 반영을 확인한다(비치명).
       reconcilePushState(rootDir, store, { lang });
@@ -3115,6 +3142,26 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
       switch (command) {
         case 'id':
           return handleIdCommand(rootDir, positionals, flags, lang, tr);
+        case 'archive': {
+          const [action = 'status', idOrCode] = positionals;
+          if (flags.help) { console.log(tr('dbCli.help')); return 0; }
+          const store = createMemoryStore(rootDir, { lang, skipProjection: true });
+          try {
+            const policy = flags.mode ? {
+              mode: flags.mode, overflow: flags.overflow,
+              days: flags.days === undefined ? undefined : Number(flags.days),
+              maxMiB: flags['max-mib'] === undefined ? undefined : Number(flags['max-mib']),
+              targets: flags.types?.split(','),
+            } : undefined;
+            const result = require('./storage/session-archive.cjs').archive(store, {
+              action, idOrCode, agent: flags.agent, sessionId: flags.session, kind: flags.kind,
+              file: flags.path, policy, fields: flags.fields?.split(','), review: flags.review,
+              confirm: flags.confirm === true && !flags['dry-run'] && !flags.preview,
+            });
+            emitOutput(flags, result, JSON.stringify(result, null, 2));
+            return 0;
+          } finally { store.close(); }
+        }
         case 'task':
           return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
         case 'pattern':

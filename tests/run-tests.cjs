@@ -105,6 +105,8 @@ const SUITES = [
     file: 'tests/commit-batch-recovery.test.cjs',
     tier: 'fast',
     matches: [
+      'scripts/acm/partial-commit.cjs',
+      'scripts/acm/session-files.cjs',
       'tests/helpers/',
       'scripts/acm/group-status.cjs',
       'scripts/acm/check-git.cjs',
@@ -404,10 +406,30 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/session-archive.test.cjs',
+    tier: 'fast',
+    matches: ['scripts/acm/storage/session-archive.cjs', 'scripts/acm/session-transcript.cjs',
+      'scripts/acm/storage/session-share.cjs', 'scripts/acm/backup-archive.cjs'],
+  },
+  {
+    file: 'tests/session-retention.test.cjs',
+    tier: 'fast',
+    matches: ['scripts/acm/storage/session-retention.cjs', 'scripts/acm/storage/session-archive.cjs',
+      'scripts/acm/storage/checkpoints.cjs'],
+  },
+  {
+    file: 'tests/session-transcript.test.cjs',
+    tier: 'fast',
+    matches: ['scripts/acm/session-transcript.cjs', 'scripts/acm/session-adapters.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs', 'scripts/acm/storage/secret-scrubber.cjs'],
+  },
+  {
     file: 'tests/session-hook.test.cjs',
     tier: 'fast',
     matches: [
       'scripts/acm/session-hook.cjs',
+      'scripts/acm/storage/checkpoints.cjs',
+      'scripts/acm/storage/handoff.cjs',
       'scripts/acm/session-files.cjs',
       'scripts/acm/session-launch.cjs',
       'scripts/acm/session-adapters.cjs',

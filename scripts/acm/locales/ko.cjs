@@ -847,6 +847,7 @@ ACM 메모리 DB CLI
 
 명령어:
   id [task|pattern|adr] [--count=N]                  무충돌 단축 ID 발급
+  archive [status|policy|save|cleanup|delete|share]  로컬 사본 관리와 공유 미리보기
   task [list|add|update|complete|delete|show|lease]  태스크 관리
   pattern [list|add|show]                            지식 패턴 관리
   adr [list|add|show]                                아키텍처 결정 기록(ADR) 관리
@@ -879,6 +880,9 @@ ACM 메모리 DB CLI
   reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+  transcript <idOrCode> [--agent=... --session=...] [--search=... --case-sensitive] [--limit=1..100] [--cursor=...] [--json]  로컬 대화 조회 및 검색
+  checkpoint <idOrCode> [--limit=1..8] [--stdin] [--json]  SQLite 인수인계 조회 또는 JSON 갱신(expectedVersion 필수)
+  handoff <idOrCode> [--json]  최신 체크포인트와 현재 파일 상태를 비교해 인수인계 자료 생성
 
 안내:
   - 진행 중(in_progress) 및 커밋 대기(ready) 상태 태스크는 삭제할 수 없습니다 (대기·보류·완료만 가능).
