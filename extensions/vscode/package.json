@@ -47,9 +47,7 @@
     "viewer"
   ],
   "main": "./extension.js",
-  "activationEvents": [
-    "onView:acm.viewer"
-  ],
+  "activationEvents": [],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",

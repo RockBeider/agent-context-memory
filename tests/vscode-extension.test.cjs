@@ -107,7 +107,8 @@ function testManifest() {
   assert.strictEqual(views[0].type, 'webview');
   const sidebarViewId = (sidebarSrc.match(/VIEW_ID\s*=\s*'([^']+)'/) || [])[1];
   assert.strictEqual(views[0].id, sidebarViewId, 'contributes.views id must match sidebar-provider VIEW_ID');
-  assert.deepStrictEqual(pkg.activationEvents, [`onView:${sidebarViewId}`]);
+  // onView/onCommand 활성화 이벤트는 VS Code 1.74+가 contributes 선언에서 자동 생성하므로 중복 선언하지 않는다.
+  assert.deepStrictEqual(pkg.activationEvents, []);
 
   const declared = new Set(pkg.contributes.commands.map((c) => c.command));
   const registered = new Set([...extensionJs.matchAll(/registerCommand\(\s*'([^']+)'/g)].map((m) => m[1]));
