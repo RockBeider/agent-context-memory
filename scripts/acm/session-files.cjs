@@ -75,6 +75,12 @@ function intersects(a, b) {
   return a.start < b.start + Math.max(1, b.size) && b.start < a.start + Math.max(1, a.size);
 }
 
+// Codex는 편집 경로를 별도 필드가 아닌 패치 본문의 머리글로 전달한다. 본문 줄은 +, -, 공백으로 시작한다.
+function patchPaths({ tool_input: input, tool_response: response }) {
+  if (typeof input?.command !== 'string' || (typeof response === 'string' && !/^Exit code: 0\b/.test(response))) return [];
+  return [...input.command.matchAll(/^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\r?$/gm)].slice(0, 64).map(m => m[1]);
+}
+
 function observe(store, event, cwd, payload) {
   try {
     const db = store.db;
@@ -96,9 +102,11 @@ function observe(store, event, cwd, payload) {
     if (old && old.revision === next.revision) {
       const input = payload.tool_input;
       const raw = input?.file_path ?? input?.path ?? input?.absolute_path;
-      const hint = typeof raw === 'string' ? path.relative(root, path.resolve(cwd, raw)).split(path.sep).join('/') : '';
+      const relative = p => path.relative(root, path.resolve(cwd, p)).split(path.sep).join('/');
+      const hint = typeof raw === 'string' ? relative(raw) : '';
       const read = /^(read|read_file)$/i.test(payload.tool_name);
       const write = /^(write|edit|multiedit|write_file|replace|delete_file)$/i.test(payload.tool_name);
+      const written = new Set(payload.tool_name === 'apply_patch' ? patchPaths(payload).map(relative) : write ? [hint] : []);
       const paths = new Set([...Object.keys(old.files), ...Object.keys(next.files)]);
       if (read && allowed(hint)) {
         const full = path.join(root, hint);
@@ -117,7 +125,7 @@ function observe(store, event, cwd, payload) {
         const action = before?.value === after?.value ? 'reference'
           : after?.value === 'deleted' || (!after && (!next.revision || fresh(before))) ? 'delete'
           : (!before && (!next.revision || fresh(after))) || before?.value === 'deleted' ? 'create' : 'modify';
-        const direct = write && hint === p && action !== 'reference';
+        const direct = written.has(p) && action !== 'reference';
         const ranges = action === 'reference' ? before?.ranges || [] :
           next.revision && !fresh(after) && changes.length < 8 ? hunks(root, next.revision, p) : [];
         if (after) after.ranges = ranges || [];

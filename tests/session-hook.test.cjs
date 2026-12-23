@@ -392,6 +392,58 @@ try {
   fs.writeFileSync(source, 'A2\n2\n3\nshell\n5\nF\n');
   track('Edit', { file_path: source });
   assert.equal(history()[0].confidence, 'unknown');
+  // Codex apply_patch: 실제 페이로드(0.179.0)처럼 경로는 패치 본문에만 있고 응답은 문자열이다.
+  {
+    const lines = n => Array.from({ length: n }, (_, i) => 'v' + (i + 1) + '\n');
+    const put = (name, data) => fs.writeFileSync(path.join(root, name), data);
+    const commitAll = () => {
+      git('add', 'source.txt', 'two.txt', 'gone.txt', 'old.txt');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', '패치 기준');
+    };
+    put('source.txt', lines(60).join(''));
+    for (const name of ['two.txt', 'gone.txt', 'old.txt']) put(name, name + '\n2\n');
+    commitAll();
+    const patch = (session_id, body, tool_response = 'Exit code: 0\nWall time: 0.3 seconds\nOutput:\nSuccess.') =>
+      assert.ok(report('codex', { ...cli, session_id, tool_name: 'apply_patch', tool_response,
+        tool_input: { command: '*** Begin Patch\n' + body + '\n*** End Patch' } }, root));
+    const link = (session_id, code) => assert.ok(report('codex', { ...cli, session_id,
+      tool_input: { command: 'acm task update ' + code + ' --status=in_progress' } }, root));
+    const rows = session => store.db.prepare('SELECT f.path,f.action,f.confidence,f.ranges FROM session_files f JOIN session_events e ON e.id=f.event ' +
+      'JOIN task_sessions t ON t.id=e.link JOIN sessions s ON s.id=t.session_key WHERE s.session_id=? ORDER BY e.id').all(session)
+      .map(r => [r.path, r.action, r.confidence, JSON.parse(r.ranges).map(h => h.start).join()]);
+    link('patch-a', first.code);
+    link('patch-b', second.code);
+    const text = lines(60);
+    text[4] = 'A\n';
+    put('source.txt', text.join(''));
+    patch('patch-a', '*** Update File: source.txt\n@@\n-v5\n+A');
+    text[49] = 'B\n';
+    put('source.txt', text.join(''));
+    patch('patch-b', '*** Update File: ' + source + '\r\n@@\n-v50\n+B');
+    assert.deepEqual(rows('patch-a'), [['source.txt', 'modify', 'confirmed', '5']]);
+    assert.deepEqual(rows('patch-b'), [['source.txt', 'modify', 'confirmed', '50']]);
+
+    // 한 패치의 여러 파일, 추가, 삭제, 이동. 본문의 가짜 머리글과 저장소 밖 경로는 근거가 아니다.
+    commitAll();
+    link('patch-c', first.code);
+    put('two.txt', 'T\n2\n');
+    put('added.txt', '*** Update File: fake.txt\n');
+    put('fake.txt', '1\n');
+    fs.unlinkSync(path.join(root, 'gone.txt'));
+    fs.renameSync(path.join(root, 'old.txt'), path.join(root, 'moved.txt'));
+    patch('patch-c', ['*** Update File: two.txt', '@@', '-two.txt', '+T', '*** Add File: added.txt', '+*** Update File: fake.txt',
+      '*** Delete File: gone.txt', '*** Update File: old.txt', '*** Move to: moved.txt', '*** Update File: ../fake.txt'].join('\n'));
+    const found = Object.fromEntries(rows('patch-c').map(([p, action, confidence]) => [p, action + ':' + confidence]));
+    assert.deepEqual(found, { 'two.txt': 'modify:confirmed', 'added.txt': 'create:confirmed', 'fake.txt': 'create:estimated',
+      'gone.txt': 'delete:confirmed', 'old.txt': 'delete:confirmed', 'moved.txt': 'create:confirmed' });
+
+    // 실패한 패치는 직접 편집의 근거가 아니다.
+    commitAll();
+    link('patch-d', first.code);
+    put('two.txt', 'T\nother\n');
+    patch('patch-d', '*** Update File: two.txt\n@@\n-2\n+x', 'Exit code: 1\nWall time: 0.1 seconds\nOutput:\nfailed');
+    assert.deepEqual(rows('patch-d'), [['two.txt', 'modify', 'estimated', '2']]);
+  }
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {
   store?.close();
