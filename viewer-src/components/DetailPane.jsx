@@ -141,6 +141,8 @@ export function DetailPane({
   loadHandoff,
   loadTranscript,
   sessionArchive,
+  onOpenArchiveSettings,
+  archiveRevision,
   handoffRoot,
   onSessionAction = null,
   dispatching,
@@ -773,8 +775,9 @@ export function DetailPane({
               onAction={onSessionAction} />
           )}
 
-          {item.kind === 'task' && !isExternalSource && !config.readOnly && config.mode !== 'snapshot' && sessionArchive &&
-            <ArchivePane key={handoffRoot + ':' + item.uid} task={item} labels={copy.archivePane} request={sessionArchive} />}
+          {item.kind === 'task' && !isExternalSource && !config.readOnly && config.mode !== 'snapshot' && sessionArchive && onOpenArchiveSettings &&
+            <ArchivePane key={handoffRoot + ':' + item.uid} task={item} labels={copy.archivePane} request={sessionArchive}
+              onOpenSettings={onOpenArchiveSettings} revision={archiveRevision} />}
 
           {item.hasCheckpoint && !isExternalSource && !config.readOnly && loadHandoff &&
             ['todo', 'paused', 'in_progress'].includes(item.status) && !item.archivedAt && (

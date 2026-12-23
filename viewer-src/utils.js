@@ -566,6 +566,27 @@ export const LIST_SIZE_MIN = 10;
 export const LIST_SIZE_MAX = 1000;
 export const LIST_SIZE_DEFAULT = 100;
 
+export const VIEWER_RANGES = {
+  autoRefreshIntervalSec: [5, 300],
+  listInitialSize: [LIST_SIZE_MIN, LIST_SIZE_MAX],
+  listPageSize: [LIST_SIZE_MIN, LIST_SIZE_MAX],
+};
+
+export function parseViewerOverrides(raw) {
+  let values;
+  try {
+    values = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  const result = {};
+  for (const [key, [min, max]] of Object.entries(VIEWER_RANGES)) {
+    const n = values?.[key];
+    if (Number.isInteger(n) && n >= min && n <= max) result[key] = n;
+  }
+  return result;
+}
+
 /**
  * 표시 건수 설정 값을 [10, 1000] 정수로 정규화한다. 없거나 잘못된 값이면 기본값 100을 쓴다.
  */

@@ -26,7 +26,25 @@
   color: var(--muted);
 }
 .archive-pane { overflow-wrap: anywhere; }
-.archive-pane > * { margin-block: 8px; }
+.archive-settings-link { border-top: 1px solid var(--border); }
+.archive-dialog fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.archive-dialog fieldset > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.archive-dialog small { color: var(--muted); line-height: 1.6; }
+.archive-dialog .modal-body > * { flex-shrink: 0; }
+details.archive-pane > * { margin-block: 8px; }
 .archive-pane summary { cursor: pointer; font-weight: 600; }
 .archive-pane pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; }
 .archive-pane textarea { width: 100%; }
@@ -896,6 +914,48 @@ button, input, select, textarea {
   flex-direction: column;
   gap: 2px;
 }
+
+.header-area-actions .more-popover {
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.header-area-actions .more-popover > * { flex-shrink: 0; }
+.viewer-settings {
+  width: min(318px, 100vw - 24px);
+  padding: 12px;
+  font-size: 12px;
+}
+.viewer-settings, .viewer-settings form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.viewer-settings form {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.viewer-settings small { font-size: 11px; color: var(--muted); }
+.viewer-settings label, .viewer-settings .menu-toggle-btn, .settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.viewer-settings .menu-toggle-btn { margin: 0; padding: 4px 0; color: inherit; font: inherit; }
+.viewer-settings select, .viewer-settings input {
+  min-width: 0;
+  width: 48%;
+  padding: 5px;
+  background: var(--surface-elevated);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font: inherit;
+}
+.viewer-settings input { width: 68px; flex-shrink: 0; }
+.viewer-settings input:invalid { border-color: var(--danger-fg); }
+.settings-actions { flex-wrap: wrap; margin-top: 3px; }
 
 .popover-meta {
   padding: 8px;
@@ -2989,7 +3049,7 @@ button, input, select, textarea {
 .cloud-facts div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .cloud-facts dd { margin: 0; text-align: right; font-weight: 600; }
 .cloud-panel small, .cloud-facts dt { color: var(--muted); }
-.cloud-dialog {
+.archive-dialog, .cloud-dialog {
   width: min(540px, 94vw);
   max-height: 92vh;
   padding: 0;
@@ -2998,7 +3058,7 @@ button, input, select, textarea {
   color: var(--fg);
   overflow-wrap: anywhere;
 }
-.cloud-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.archive-dialog::backdrop, .cloud-dialog::backdrop { background: rgb(0 0 0 / 48%); }
 .cloud-options { display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
 .cloud-options legend { font-weight: 600; }
 .cloud-options input { accent-color: var(--primary); }

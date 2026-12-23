@@ -12,6 +12,7 @@ import { RecordList } from './components/RecordList.jsx';
 import { DetailPane, RelatedTitleButton } from './components/DetailPane.jsx';
 import { CloudPanel } from './components/CloudPanel.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
+import { ArchiveSettings } from './components/ArchivePane.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { CommitModal } from './components/CommitModal.jsx';
@@ -38,6 +39,8 @@ import {
   isSameWorkspacePath,
   limitDisplayGroups,
   normalizeListSize,
+  parseViewerOverrides,
+  VIEWER_RANGES,
   normalizeRecordSortKey,
   sortRecordsByTime,
 } from './utils.js';
@@ -50,6 +53,7 @@ const LAST_AGENT_STORAGE_KEY = 'acm-viewer-last-agent';
 // 사용자가 닫은 정리 제안 키 목록(JSON 배열). 같은 태스크라도 제안 사유가 바뀌면 다시 노출한다.
 const CLEANUP_DISMISS_STORAGE_KEY = 'acm-viewer-dismissed-cleanup';
 const SORTABLE_TABS = ['tasks', 'patterns'];
+const VIEWER_OVERRIDES_KEY = 'acm-viewer-overrides';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 // 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
 const BANNER_AUTO_DISMISS_MS = 4000;
@@ -265,6 +269,8 @@ export function App({ initialConfig }) {
     editingTask: null,
     defaultParentUid: '',
   });
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [compactModal, setCompactModal] = useState({
     open: false,
     loading: false,
@@ -319,16 +325,26 @@ export function App({ initialConfig }) {
   const rawViewerIntervalSec = Number(
     overview && overview.viewer && overview.viewer.autoRefreshIntervalSec
   );
-  const autoRefreshIntervalSec =
+  const defaultInterval =
     Number.isInteger(rawViewerIntervalSec) &&
-    rawViewerIntervalSec >= 5 &&
-    rawViewerIntervalSec <= 300
+    rawViewerIntervalSec >= VIEWER_RANGES.autoRefreshIntervalSec[0] &&
+    rawViewerIntervalSec <= VIEWER_RANGES.autoRefreshIntervalSec[1]
       ? rawViewerIntervalSec
       : DEFAULT_AUTO_REFRESH_INTERVAL_SEC;
+  const viewerDefaults = {
+    autoRefreshIntervalSec: defaultInterval,
+    listInitialSize: normalizeListSize(overview && overview.viewer && overview.viewer.listInitialSize),
+    listPageSize: normalizeListSize(overview && overview.viewer && overview.viewer.listPageSize),
+  };
+  const [viewerOverrides, setViewerOverrides] = useState(() =>
+    parseViewerOverrides(readPref(initialConfig.mode, VIEWER_OVERRIDES_KEY))
+  );
+  function saveViewerOverrides(next) {
+    setViewerOverrides(next);
+    writePref(initialConfig.mode, VIEWER_OVERRIDES_KEY, JSON.stringify(next));
+  }
+  const { autoRefreshIntervalSec, listInitialSize, listPageSize } = { ...viewerDefaults, ...viewerOverrides };
   const autoRefreshIntervalMs = autoRefreshIntervalSec * 1000;
-  // 목록은 전체 결과를 받아 두고 초기 표시 건수 + 더보기로 늘린 건수(listExtraCount)만 그린다.
-  const listInitialSize = normalizeListSize(overview && overview.viewer && overview.viewer.listInitialSize);
-  const listPageSize = normalizeListSize(overview && overview.viewer && overview.viewer.listPageSize);
   const [listExtraCount, setListExtraCount] = useState(0);
 
   const searchInputRef = useRef(null);
@@ -362,7 +378,7 @@ export function App({ initialConfig }) {
   selectedUidRef.current = selectedUid;
 
   const hasBlockingModal = Boolean(
-    cloudOpen || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
+    cloudOpen || archiveOpen || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
   );
   const isMutating = Boolean(statusUpdating || dispatching);
 
@@ -406,6 +422,8 @@ export function App({ initialConfig }) {
   );
   const readyTaskCount =
     Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
+  const onOpenArchiveSettings = !effectiveReadOnly && config.mode !== 'snapshot' && overview?.provider === 'sqlite'
+    ? () => setArchiveOpen(true) : null;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
   /** 호스트 명령(acm/command) 처리기. 렌더마다 최신 상태를 참조하도록 갱신된다. */
@@ -879,7 +897,7 @@ export function App({ initialConfig }) {
   // 보기 조건이 바뀌면 표시 범위를 초기 건수로 되돌린다. 자동 갱신 등 같은 조건의 재조회는 범위를 유지한다.
   useEffect(() => {
     setListExtraCount(0);
-  }, [tab, statusFilter, groupFilter, query, sortKey, patternScope, searchScope, rootDir]);
+  }, [tab, statusFilter, groupFilter, query, sortKey, patternScope, searchScope, rootDir, listInitialSize, listPageSize]);
 
   const rawSelectedItem = useMemo(
     () => listItems.find((x) => x.uid === selectedUid) || listItems[0] || null,
@@ -1362,7 +1380,7 @@ export function App({ initialConfig }) {
   // 키보드 단축키 (/, Ctrl/Cmd+K, j/k, ArrowUp/Down, Enter, n, Esc)
   useEffect(() => {
     function onKeyDown(e) {
-      if (cloudOpen) return;
+      if (cloudOpen || archiveOpen) return;
       const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
       const isEditable =
         tag === 'INPUT' ||
@@ -1409,6 +1427,7 @@ export function App({ initialConfig }) {
         return;
       }
 
+      if (moreOpen) return;
       if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(true);
@@ -1456,6 +1475,7 @@ export function App({ initialConfig }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     cloudOpen,
+    archiveOpen,
     taskModal.open,
     compactModal.open,
     confirmModal.open,
@@ -2107,6 +2127,8 @@ export function App({ initialConfig }) {
       )}
       <div class="viewer-content" hidden={cloudOpen}>
       <TopHeader
+        onOpenArchiveSettings={onOpenArchiveSettings}
+        archiveOpen={archiveOpen}
         onOpenCloud={() => setCloudOpen(true)}
         config={effectiveConfig}
         copy={copy}
@@ -2119,6 +2141,9 @@ export function App({ initialConfig }) {
         moreOpen={moreOpen}
         autoRefresh={autoRefresh}
         autoRefreshIntervalSec={autoRefreshIntervalSec}
+        viewerDefaults={viewerDefaults}
+        viewerOverrides={viewerOverrides}
+        onSaveOverrides={saveViewerOverrides}
         lastSyncedAt={lastSyncedAt}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
@@ -2400,7 +2425,9 @@ export function App({ initialConfig }) {
           sessionOpeners={hostCapabilities.sessionOpeners}
           lastAgentId={lastAgentId}
           onRunInAgentSession={handleRunInAgentSession}
-          sessionArchive={args => transport.sessionArchive(args)}
+          sessionArchive={transport.sessionArchive}
+          archiveRevision={archiveRevision}
+          onOpenArchiveSettings={onOpenArchiveSettings}
           handoffRoot={rootDir}
           loadTranscript={async (task, options) => {
             const workspace = rootDirRef.current;
@@ -2478,6 +2505,12 @@ export function App({ initialConfig }) {
         onClose={() => setTaskModal({ open: false, editingTask: null, defaultParentUid: '' })}
         onSave={handleSaveTask}
       />
+
+      {archiveOpen && onOpenArchiveSettings && (
+        <ArchiveSettings key={rootDir} copy={copy} project={rootDir || overview.rootDir}
+          request={transport.sessionArchive} onClose={() => setArchiveOpen(false)}
+          onChanged={() => setArchiveRevision(v => v + 1)} />
+      )}
 
       <CompactModal
         open={compactModal.open}

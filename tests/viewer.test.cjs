@@ -385,12 +385,20 @@ async function runTests() {
           patch: { expectedVersion: 0, next: '인수인계 전용 문구' },
         });
       } finally { local.close(); }
-      const archiveStatus = token => requestHttp(`${srv.url}/api/session-archive`, {
+      const archiveStatus = (token, body = { action: 'status' }) => requestHttp(`${srv.url}/api/session-archive`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
-        body: { action: 'status' },
+        body,
       });
       assert.equal((await archiveStatus('')).status, 403);
       assert.equal((await archiveStatus(srv.sessionToken)).json.result.policy.mode, 'balanced');
+      // 태스크를 선택하지 않아도 프로젝트 정책과 정리 미리보기를 사용할 수 있다.
+      const policy = { mode: 'custom', maxMiB: 64, days: 14, overflow: 'stop', targets: ['patch'] };
+      const archiveRequest = body => archiveStatus(srv.sessionToken, body);
+      assert.equal((await archiveRequest({ action: 'policy', policy })).status, 200);
+      assert.deepStrictEqual((await archiveRequest()).json.result.policy, policy);
+      const cleanup = (await archiveRequest({ action: 'cleanup' })).json.result;
+      assert.ok(cleanup.review && Array.isArray(cleanup.items));
+      assert.equal((await archiveRequest({ action: 'policy', policy: { mode: 'balanced' } })).status, 200);
       const readTranscript = token => requestHttp(`${srv.url}/api/tasks/transcript`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
         body: { idOrCode: activeTask.uid, transcript: { agent: 'codex', sessionId: 'viewer-test' } },
@@ -726,6 +734,13 @@ async function runTests() {
     try {
       const roOv = await requestHttp(`${roSrv.url}/api/overview`);
       assert.strictEqual(roOv.status, 200);
+
+      const blockedArchive = await requestHttp(`${roSrv.url}/api/session-archive`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { action: 'policy', policy: { mode: 'full' } },
+      });
+      assert.equal(blockedArchive.status, 403);
 
       const roPostTask = await requestHttp(`${roSrv.url}/api/tasks`, {
         method: 'POST',
@@ -3006,6 +3021,7 @@ async function runTests() {
           'Meta auto-refresh row must display sync time with polling interval'
         );
         assert.ok(headerSrc.includes('class="menu-item-row"'), 'Refresh and auto-refresh toggle must share a menu row');
+        assert.ok(headerSrc.includes('id="viewerSettingsBtn"') && headerSrc.includes('class="more-popover viewer-settings"'));
         assert.ok(headerSrc.includes('id="refreshBtn"'), 'Refresh button id must be present');
         assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present in More popover');
         assert.ok(headerSrc.includes('role="switch"'), 'Auto-refresh toggle must use switch role');
@@ -4071,6 +4087,15 @@ async function runTests() {
         assert.deepStrictEqual(seen.map((x) => x.uid), sorted.map((x) => x.uid), 'Pages concatenate to the full sorted list');
         assert.strictEqual(new Set(seen.map((x) => x.uid)).size, 1150, 'No duplicates across pages');
 
+        // 뷰어에서 지정한 숫자만 복원하고 잘못된 값은 프로젝트 기본값에 맡긴다.
+        const parseOverrides = raw => ({ ...utils.parseViewerOverrides(raw) });
+        assert.deepStrictEqual(parseOverrides('broken'), {});
+        assert.deepStrictEqual(parseOverrides(null), {});
+        const limits = { autoRefreshIntervalSec: 300, listInitialSize: 10, listPageSize: 1000 };
+        assert.deepStrictEqual(parseOverrides(JSON.stringify(limits)), limits);
+        const partial = { autoRefreshIntervalSec: 4, listInitialSize: 10.5, listPageSize: 55, extra: 7 };
+        assert.deepStrictEqual(parseOverrides(JSON.stringify(partial)), { listPageSize: 55 });
+        assert.deepStrictEqual(parseOverrides('{"autoRefreshIntervalSec":5,"listPageSize":1001}'), { autoRefreshIntervalSec: 5 });
         assert.strictEqual(utils.normalizeListSize(undefined), 100);
         assert.strictEqual(utils.normalizeListSize(9), 100);
         assert.strictEqual(utils.normalizeListSize(250), 250);

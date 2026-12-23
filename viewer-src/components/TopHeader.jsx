@@ -25,12 +25,14 @@ import {
   Cloud,
   Download,
   FileCode,
-  Sun,
-  Moon,
+  Settings,
+  ArrowLeft,
   X,
   Funnel,
 } from 'lucide-preact';
 import {
+  buildFilterOptions,
+  VIEWER_RANGES,
   buildWorkspaceSwitcherModel,
   fmt,
   fmtBytes,
@@ -76,6 +78,9 @@ export function TopHeader({
   query,
   theme,
   moreOpen,
+  viewerDefaults,
+  viewerOverrides,
+  onSaveOverrides,
   autoRefresh = true,
   autoRefreshIntervalSec = 15,
   lastSyncedAt = null,
@@ -92,6 +97,8 @@ export function TopHeader({
   onRefresh,
   onToggleAutoRefresh,
   onOpenCompact,
+  onOpenArchiveSettings,
+  archiveOpen,
   onExportJson,
   onExportHtml,
   onToggleTheme,
@@ -114,13 +121,25 @@ export function TopHeader({
   onSelectSearchScope,
   onClearPill,
 }) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef(null);
+  const returningToMenu = useRef(false);
+  const backButton = useRef(null);
+  useEffect(() => {
+    if (!moreOpen) setSettingsOpen(false);
+    else if (settingsOpen) backButton.current?.focus();
+    else if (returningToMenu.current) {
+      returningToMenu.current = false;
+      settingsButton.current?.focus();
+    }
+  }, [moreOpen, settingsOpen]);
   const moreWrapRef = useRef(null);
   const filterWrapRef = useRef(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const features = hostFeatures || getHostFeatures(config.mode);
 
   useEffect(() => {
-    if (!moreOpen) return undefined;
+    if (!moreOpen || archiveOpen) return undefined;
     const handleOutside = (e) => {
       if (moreWrapRef.current && !moreWrapRef.current.contains(e.target)) {
         onCloseMore();
@@ -128,7 +147,7 @@ export function TopHeader({
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [moreOpen, onCloseMore]);
+  }, [moreOpen, archiveOpen, onCloseMore]);
 
   useEffect(() => {
     if (!filterOpen) return undefined;
@@ -304,6 +323,23 @@ export function TopHeader({
     copy.autoRefreshTurnOn || (isKo ? '자동 갱신 켜기' : 'Turn on Auto-Refresh');
   const autoRefreshTurnOffLabel =
     copy.autoRefreshTurnOff || (isKo ? '자동 갱신 끄기' : 'Turn off Auto-Refresh');
+  const refreshSwitch = config.mode !== 'snapshot' && onToggleAutoRefresh && (
+    <button
+      type="button"
+      id="autoRefreshToggleBtn"
+      role="switch"
+      aria-checked={Boolean(autoRefresh)}
+      aria-label={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
+      title={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
+      class={`menu-toggle-btn ${autoRefresh ? 'is-on' : 'is-off'}`}
+      onClick={onToggleAutoRefresh}
+    >
+      <span class="menu-toggle-label">{autoRefreshLabel}</span>
+      <span class="toggle-track" aria-hidden="true">
+        <span class="toggle-thumb" />
+      </span>
+    </button>
+  );
   const newTaskLabel = String(copy.newTask || 'New Task').replace(/^\+\s*/, '');
   // VS Code 사이드바는 뷰 제목줄의 새 작업(+) 아이콘(acm.newTask)이 같은 역할을 하므로 웹뷰 버튼을 생략한다.
   const hideNewTaskButton = config.mode === 'vscode' && config.surface !== 'editor';
@@ -393,7 +429,27 @@ export function TopHeader({
           <Ellipsis size={15} class="icon" />
         </button>
 
-        {moreOpen && (
+        {moreOpen && settingsOpen && (
+          <div class="more-popover viewer-settings" role="dialog" aria-label={copy.viewerSettings}>
+            <button class="menu-item" type="button" ref={backButton} aria-label={copy.settingsBack}
+              onClick={() => { returningToMenu.current = true; setSettingsOpen(false); }}>
+              <ArrowLeft size={15} /><strong>{copy.viewerSettings}</strong>
+            </button>
+            <small>{features.prefStore === 'none' ? copy.settingsSession : copy.settingsLocal}</small>
+            {refreshSwitch}
+            <SettingsFields {...{ copy, viewerDefaults, viewerOverrides, onSaveOverrides,
+              sortKey, taskViewMode, onSelectSortKey, onSelectTaskViewMode, theme, onToggleTheme }}
+              mode={config.mode} showTheme={features.themeToggle} />
+            {onOpenArchiveSettings && (
+              <button type="button" class="menu-item archive-settings-link" onClick={onOpenArchiveSettings}>
+                <Database size={14} class="icon" />
+                <span>{copy.archivePane.settings}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {moreOpen && !settingsOpen && (
           <div class="more-popover" role="menu">
             <div class="popover-meta">
               <div class="popover-meta-row">
@@ -452,6 +508,12 @@ export function TopHeader({
               )}
             </div>
 
+            <button type="button" class="menu-item" id="viewerSettingsBtn" ref={settingsButton}
+              onClick={() => setSettingsOpen(true)}>
+              <Settings size={14} class="icon" />
+              <span>{copy.viewerSettings}</span>
+            </button>
+
             {config.mode !== 'snapshot' && (
               <button
                 type="button"
@@ -491,23 +553,7 @@ export function TopHeader({
                   <RefreshCw size={14} class="icon" />
                   <span>{copy.refresh}</span>
                 </button>
-                {onToggleAutoRefresh && (
-                  <button
-                    type="button"
-                    id="autoRefreshToggleBtn"
-                    role="switch"
-                    aria-checked={Boolean(autoRefresh)}
-                    aria-label={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
-                    title={autoRefresh ? autoRefreshTurnOffLabel : autoRefreshTurnOnLabel}
-                    class={`menu-toggle-btn ${autoRefresh ? 'is-on' : 'is-off'}`}
-                    onClick={onToggleAutoRefresh}
-                  >
-                    <span class="menu-toggle-label">{autoRefreshLabel}</span>
-                    <span class="toggle-track" aria-hidden="true">
-                      <span class="toggle-thumb" />
-                    </span>
-                  </button>
-                )}
+                {refreshSwitch}
               </div>
             )}
 
@@ -551,29 +597,6 @@ export function TopHeader({
               </button>
             )}
 
-            {features.themeToggle && <div class="menu-divider" />}
-
-            {features.themeToggle && (
-              <button
-                type="button"
-                class="menu-item"
-                onClick={() => {
-                  onCloseMore();
-                  onToggleTheme();
-                }}
-              >
-                {theme === 'dark' ? (
-                  <Sun size={14} class="icon" />
-                ) : (
-                  <Moon size={14} class="icon" />
-                )}
-                <span>
-                  {theme === 'dark'
-                    ? copy.modeThemeLight || copy.theme
-                    : copy.modeThemeDark || copy.theme}
-                </span>
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -697,5 +720,71 @@ export function TopHeader({
         </div>
       )}
     </header>
+  );
+}
+
+function SettingsFields({
+  copy, mode, viewerDefaults, viewerOverrides, onSaveOverrides,
+  sortKey, taskViewMode, onSelectSortKey, onSelectTaskViewMode, showTheme, theme, onToggleTheme,
+}) {
+  const options = buildFilterOptions(copy, mode);
+  const [draft, setDraft] = useState(viewerOverrides);
+  const keys = Object.keys(VIEWER_RANGES).filter(key => mode !== 'snapshot' || key !== 'autoRefreshIntervalSec');
+  const dirty = keys.some(key => String(draft[key] ?? '') !== String(viewerOverrides[key] ?? ''));
+  function apply(event) {
+    event.preventDefault();
+    const next = { ...viewerOverrides };
+    for (const key of keys) {
+      if (draft[key]) next[key] = Number(draft[key]);
+      else delete next[key];
+    }
+    setDraft(next);
+    onSaveOverrides(next);
+  }
+  function reset() {
+    const next = { ...viewerOverrides };
+    for (const key of keys) delete next[key];
+    setDraft(next);
+    onSaveOverrides(next);
+  }
+  return (
+    <>
+      <label>{copy.viewModeLabel}
+        <select value={taskViewMode} onChange={e => onSelectTaskViewMode(e.currentTarget.value)}>
+          {options.viewMode.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+      </label>
+      <label>{copy.sortLabel}
+        <select value={sortKey} onChange={e => onSelectSortKey(e.currentTarget.value)}>
+          {options.sort.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+      </label>
+      {showTheme && (
+        <label>{copy.theme}
+          <select value={theme} onChange={onToggleTheme}>
+            <option value="light">{copy.settingsLight}</option>
+            <option value="dark">{copy.settingsDark}</option>
+          </select>
+        </label>
+      )}
+      <form onSubmit={apply}>
+        <small>{copy.settingsNumbers}</small>
+        {keys.map(key => {
+          const [min, max] = VIEWER_RANGES[key];
+          return (
+            <label key={key}>
+              <span>{copy[key]} <small>({min}–{max})</small></span>
+              <input type="number" name={key} min={min} max={max}
+                placeholder={String(viewerDefaults[key])} value={draft[key] ?? ''}
+                onInput={e => setDraft({ ...draft, [key]: e.currentTarget.value })} />
+            </label>
+          );
+        })}
+        <div class="settings-actions">
+          <button type="button" class="btn btn-sm" onClick={reset}>{copy.settingsDefaults}</button>
+          <button type="submit" class="btn btn-sm btn-primary" disabled={!dirty}>{copy.settingsApply}</button>
+        </div>
+      </form>
+    </>
   );
 }
