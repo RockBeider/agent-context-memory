@@ -649,7 +649,26 @@ New checkpoints record the branch and referenced file hashes locally. Handoff co
 
 For shared files tracked by SQLite sessions, the CLI, viewer and MCP compare recorded changes against Git again before committing. The preview shows the original line number and removed and added line counts. Each ready task gets its own commit through a temporary index. Other sessions’ edits stay in the working tree and separate staged changes remain staged. When two or more unfinished tasks, including paused ones, target the same path, ACM never assigns the whole file to one of them automatically, even without session records. This also applies when one task targets a directory and another targets a file inside it. Tasks that have not started count only if they have recorded changes.
 
-Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. A session that switches between tasks and edits separate ranges still gets one commit per task. When a session directly edits a confirmed change of the same task again, the change stays confirmed and the final content is committed. Changes that overlap another task, another session, or shell activity, or that restore the original text, stay blocked. Nearly simultaneous edits to one file by two sessions are also blocked; check the file, because the agents' edit tools may have overwritten one of the changes. Missing evidence, changed hunks, incompatible staging, new or deleted files, binary files and renames block splitting, and ACM lists each path with the reason. If a path has no recorded changes, keep it in the Targets of one task only and the whole file is committed with that task. If another unfinished task has recorded changes to the path, it stays blocked even after you adjust the Targets. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
+Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. A session that switches between tasks and edits separate ranges still gets one commit per task. When a session directly edits a confirmed change of the same task again, the change stays confirmed and the final content is committed. Changes that overlap another task, another session, or shell activity, or that restore the original text, stay blocked. Nearly simultaneous edits to one file by two sessions are also blocked; check the file, because the agents' edit tools may have overwritten one of the changes. Missing evidence, changed hunks, incompatible staging, new or deleted files, binary files and renames block splitting, and ACM lists each path with the reason. If a path has no recorded changes, keep it in the Targets of one task only and the whole file is committed with that task. If another unfinished task has recorded changes to the path, it stays blocked even after you adjust the Targets, unless you can approve it as described below. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
+
+##### Reviewing and committing held changes
+
+When a commit is held, ACM shows each change with its line, content, recorded task and reason. You can commit it after review in these cases.
+
+| Held change | How to commit |
+| :--- | :--- |
+| Recorded by one session of this task only, but with indirect evidence such as a shell edit | Commit it to this task with the displayed `--approve=<code>` |
+| Recorded only as an estimate for one other task whose Targets do not include the file | Commit it to this task with the displayed `--approve=<code>` |
+| One session edited the same lines for two tasks in turn | When both tasks are `ready`, bundle them with `--with=TSK-Y` and approve the displayed code to make one commit |
+| Overlaps another session, is not recorded for any task, or changed after it was recorded | Cannot be approved |
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX                          # Show held changes and the approval code
+npx agent-context-memory commit --commit=TSK-K7M2QX --approve=<code>          # Commit the reviewed changes
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN         # Show the changes to bundle and the approval code
+```
+
+A code is valid only for the displayed content and HEAD. If a file or HEAD changes, ACM commits nothing and shows the new content. Files without recorded line ranges, such as bundles and files from large bulk edits, can be approved as a whole only when the recorded shell edits lead to the current content without a gap. Approval works only in the CLI and not with `--all`. Agents can see the code too, so it does not prove that a person reviewed the change. The governance rules tell agents to approve only after showing the changes to you and getting your consent.
 
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 
@@ -1059,6 +1078,7 @@ npx agent-context-memory status --compact
 # Commit [Ready] tasks atomically (supports index, full ID, or 3-5 char prefix)
 npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
+npx agent-context-memory commit --commit=K7M2 --approve=<code>   # Approve held changes after review
 
 # Safely pull and resolve remote changes (3-Way hybrid merge, Git only)
 npx agent-context-memory pull

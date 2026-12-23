@@ -368,6 +368,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 보류된 공유 파일의 승인 규칙 추가 전 영문·한글 본문 (307b136)
+  '87aeac3c59a858c1413e30c76e4431238929dc369480b06fdb6769a4eb9ffd37',
+  '374ab193930b494b8c79f213eecfcd810183e056b3e43cca562f4e884305558d',
   // 완료 여부와 커밋 여부를 함께 묻기 전 영문·한글 본문 (01952dd)
   '8aa37dd98615e8b680f92321f73c37987fbcb0b5b04374d452bcbe27d4441145',
   '303a0825e0a2657b7560ee786314fbb53a9f31d57abec157d325f4a3fb58a354',

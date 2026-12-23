@@ -485,7 +485,7 @@ async function run() {
         e.edit(b, fs.readFileSync(path.join(e.dir, 'a.txt'), 'utf8').replace('9', 'B9'));
         e.status(a, 'ready');
         e.status(b, 'ready');
-        assertHeld(e, /cannot be attributed/);
+        assertHeld(e, { intruded: /overlaps a change from another session/, shell: /overlaps a change from another session/, reverted: /no confirmed change ranges/ }[name]);
       }
     }
     for (const crossed of [false, true]) {
@@ -504,7 +504,7 @@ async function run() {
       if (crossed) {
         edit(b, multi.replace('9', 'B').replace('A3', 'B3'), 2, ' 2', '-A3', '+B3', ' 4');
         e.status(a, 'ready');
-        assertHeld(e, /cannot be attributed/);
+        assertHeld(e, /one session edited this range for several tasks in turn/);
         continue;
       }
       e.hook(a, undefined, 'same');

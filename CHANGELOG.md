@@ -9,6 +9,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Added
 
+- **Review and commit held shared-file changes**: a held commit now shows each change's line, content, recorded task and reason. Changes with only indirect evidence for the task, or wrongly estimated as another task's, can be committed after review with `acm commit --commit=TSK-X --approve=<code>`. Lines that one session edited for two tasks in turn can be bundled into one commit with `--with=TSK-Y`. A code is valid only for the displayed content and HEAD, and changes that overlap another session or have no record stay held. Run `acm update` to apply the agent rules.
+
 - **Open linked sessions inside the IDE**: **Open session** in the VS Code viewer's **Linked sessions** opens the existing Claude Code or Codex conversation through its extension, even when the CLI is not on PATH. **Resume in terminal** remains available when the CLI is installed.
 
 - Cloud Sync in the browser, VS Code sidebar and editor, and MCP App shows connection status and remote projects. Preview Push or merge Pull, select a conflict policy, and confirm before syncing.

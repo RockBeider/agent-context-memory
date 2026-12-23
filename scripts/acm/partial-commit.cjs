@@ -15,7 +15,7 @@ function ensure(ok, file, reason) {
 function evidence(store) {
   if (!store.db) return []; // Markdown 저장소에는 세션 이력이 없다.
   return store.db.prepare(
-    'SELECT t.code, ts.session_key, f.path, f.ranges, f.confidence, f.overlap, e.revision ' +
+    'SELECT t.code, t.status, ts.session_key, f.path, f.ranges, f.confidence, f.overlap, f.previous, f.current, e.revision, e.evidence ' +
     'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions ts ON ts.id=e.link ' +
     "JOIN tasks t ON t.uid=ts.task_uid WHERE f.action<>'reference' ORDER BY e.id DESC"
   ).all();
@@ -36,11 +36,39 @@ function compose(base, ranges, file) {
   return out.join('') + lines.slice(cursor).join('');
 }
 
-function prepare(root, bin, file, rows, code) {
+const firm = r => r.confidence === 'confirmed' && !r.overlap;
+// 커밋에 넣는 구간, 사용자 승인이 필요한 구간, 승인으로도 풀 수 없는 구간
+const INCLUDED = ['own', 'estimated', 'bundled', 'reassigned'];
+const REVIEWED = ['estimated', 'bundled', 'reassigned', 'left'];
+const HELD = ['unrecorded', 'session', 'crossed'];
+
+// 구간 하나의 귀속을 판정한다. at은 기준 커밋이 같은 기록, stale은 기준 커밋이 다른 기록이다.
+function judge(h, at, stale, codes, targets) {
+  const claims = at.filter(r => r.ranges.some(c => c.hash === h.hash));
+  if (!claims.length) return { kind: 'unrecorded', tasks: [] };
+  const [first] = claims;
+  if (claims.every(r => firm(r) && r.code === first.code && r.session_key === first.session_key)) {
+    return { kind: codes.includes(first.code) ? 'own' : 'other', tasks: [first.code] };
+  }
+  // 덮인 이전 기록까지 봐야 다른 작업의 구간을 다시 고친 경우를 단독 기록으로 오인하지 않는다.
+  const near = at.filter(r => r.ranges.some(c => c.hash === h.hash || intersects(c, h)));
+  const tasks = [...new Set(near.map(r => r.code))];
+  const foreign = r => r.session_key !== first.session_key;
+  if (near.some(foreign) || (near.some(r => r.confidence === 'unknown') && stale.some(r => foreign(r) && r.status !== 'done'))) {
+    return { kind: 'session', tasks };
+  }
+  if (tasks.length > 1) return { kind: tasks.every(c => codes.includes(c)) ? 'bundled' : tasks.some(c => codes.includes(c)) ? 'crossed' : 'left', tasks };
+  if (codes.includes(tasks[0])) return { kind: 'estimated', tasks };
+  return { kind: near.every(r => r.confidence === 'estimated') && !targets.includes(tasks[0]) ? 'reassigned' : 'left', tasks };
+}
+
+// codes: 함께 커밋할 작업, targets: 이 파일을 Targets로 지정한 미완료 작업
+// 승인이 필요한 구간은 review로 돌려주고, 승인으로도 풀 수 없으면 예외로 보류한다.
+function prepare(root, bin, file, rows, { codes, targets = [] }) {
   const git = (...args) => execFileSync(bin, ['--literal-pathspecs', ...args], {
     cwd: root, encoding: 'utf8', maxBuffer: 2097152, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const base = rows.find(r => r.code === code)?.revision;
+  const base = (rows.find(r => codes.includes(r.code)) || rows[0])?.revision;
   ensure(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base), file, 'noEvidence');
   try { git('merge-base', '--is-ancestor', base, 'HEAD'); }
   catch { throw hold('base', file); }
@@ -57,8 +85,9 @@ function prepare(root, bin, file, rows, code) {
     ensure(ranges?.length && !/^(?:old mode|new mode|deleted file|new file|\\ )/m.test(patch) &&
       !/[\0\uFFFD]/.test(patch), file, 'unsupported');
     return patch.split(/^@@ /m).slice(1).map((part, i) => {
-      const text = part.split('\n').slice(1).filter(line => line.startsWith('+')).map(line => line.slice(1) + '\n').join('');
-      return { ...ranges[i], text };
+      const lines = part.split('\n').slice(1);
+      const text = lines.filter(line => line.startsWith('+')).map(line => line.slice(1) + '\n').join('');
+      return { ...ranges[i], text, lines: lines.filter(line => /^[+-]/.test(line)) };
     });
   }
   const work = changes(base);
@@ -69,25 +98,59 @@ function prepare(root, bin, file, rows, code) {
   ensure(compose(original, head, file) === current && compose(original, staged, file) === index, file, 'unsupported');
   const live = work.filter(h => !head.some(prev => prev.hash === h.hash));
   ensure(head.every(h => work.some(w => w.hash === h.hash) && staged.some(s => s.hash === h.hash)), file, 'changed');
-  const selected = [];
-  const expected = rows.filter(r => r.code === code && r.revision === base);
-  ensure(expected.every(r => r.confidence === 'confirmed' && !r.overlap), file, 'unclear');
-  // 최신순 기록에서 같은 세션이 더 늦게 확정한 구간이 덮은 과거 구간은 대체된 것으로 본다.
-  ensure(expected.every((r, i) => JSON.parse(r.ranges).every(c => live.some(h => h.hash === c.hash) ||
-    expected.slice(0, i).some(n => n.session_key === r.session_key && JSON.parse(n.ranges).some(h => intersects(h, c))))), file, 'changed');
-  for (const h of live) {
-    const claims = rows.filter(r => r.revision === base && JSON.parse(r.ranges).some(c => c.hash === h.hash));
-    ensure(claims.length && claims.every(r => r.confidence === 'confirmed' && !r.overlap &&
-      r.code === claims[0].code && r.session_key === claims[0].session_key), file, 'unclear');
-    if (claims[0].code === code) selected.push(h);
+  const at = rows.filter(r => r.revision === base).map(r => ({ ...r, ranges: JSON.parse(r.ranges) }));
+  const stale = rows.filter(r => r.revision !== base);
+  const expected = at.filter(r => codes.includes(r.code));
+  // 자기 기록에 확정이 아닌 것이 섞여 있으면 확정 구간도 함께 확인받는다.
+  const doubtful = !expected.every(firm);
+  const judged = live.map(h => {
+    const { kind, tasks } = judge(h, at, stale, codes, targets);
+    return { ...h, tasks, kind: kind === 'own' && doubtful ? 'estimated' : kind };
+  });
+  const pick = kinds => judged.filter(h => kinds.includes(h.kind));
+  const describe = h => ({ reason: h.kind, file, tasks: h.tasks, line: h.target, removed: h.size, added: h.length, lines: h.lines });
+  const selected = pick(INCLUDED);
+  if (!selected.length && !pick(HELD).some(h => h.kind !== 'unrecorded')) {
+    throw Object.assign(hold('noEvidence', file), { holds: [{ reason: 'noEvidence', file }, ...pick([...HELD, 'left']).map(describe)] });
   }
-  ensure(selected.length, file, 'noEvidence');
+  // 최신순 기록에서 같은 세션이 더 늦게 고친 구간이 덮었거나, 확인이 필요한 구간으로 남은 과거 구간은 대체된 것으로 본다.
+  ensure(expected.every((r, i) => r.ranges.every(c => live.some(h => h.hash === c.hash) ||
+    expected.slice(0, i).some(n => n.session_key === r.session_key && n.ranges.some(h => intersects(h, c))) ||
+    judged.some(h => !['own', 'other'].includes(h.kind) && intersects(h, c)))), file, 'changed');
+  const held = pick(HELD);
+  if (held.length) throw Object.assign(hold(held[0].kind, file), { holds: held.map(describe) });
   for (const h of selected) for (const s of staged) {
     if (s.hash !== h.hash) ensure(s.start + s.size < h.start || h.start + h.size < s.start, file, 'staged');
   }
   return { file, mode, content: compose(original, head.concat(selected), file),
     index: compose(original, staged.concat(selected), file),
+    review: pick(REVIEWED).map(describe),
     ranges: selected.map(({ start, size, length }) => ({ start, size, length })) };
+}
+
+// 구간으로 나눌 수 없는 파일. 한 작업이 간접 근거로 남긴 기록이 기준 커밋부터 현재 내용까지 해시로 이어질 때만
+// 파일 전체를 승인 대상으로 삼는다. 직접 편집 기록은 출처 불명의 변경을 빼고 남기므로 근거로 쓰지 않는다.
+function whole(root, bin, file, rows, { codes, targets = [] }) {
+  const git = (...args) => execFileSync(bin, ['--literal-pathspecs', ...args], {
+    cwd: root, encoding: 'utf8', maxBuffer: 16777216, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const chain = rows.filter(r => r.status !== 'done' || r.revision === rows[0].revision).reverse();
+  const [first] = chain;
+  const own = first && codes.includes(first.code);
+  if (!first || (!own && targets.includes(first.code)) || first.previous || !chain.every((r, i) =>
+    r.code === first.code && r.session_key === first.session_key && r.revision === first.revision &&
+    r.confidence === 'estimated' && !r.evidence.includes('hook') && (!i || r.previous === chain[i - 1].current))) return null;
+  try {
+    const full = path.join(root, file);
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+    if (digest !== chain.at(-1).current || !fs.lstatSync(full).isFile()) return null;
+    const blob = rev => git('ls-tree', rev, '--', file);
+    if (!blob('HEAD') || blob('HEAD') !== blob(first.revision)) return null;
+    const lines = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', 'HEAD', '--', file)
+      .split(/^@@ .*$/m).slice(1).flatMap(part => part.split('\n').filter(l => /^[+-]/.test(l)));
+    const count = sign => lines.filter(l => l[0] === sign).length;
+    return { reason: own ? 'estimated' : 'reassigned', whole: digest, file, tasks: [first.code], removed: count('-'), added: count('+'), lines };
+  } catch { return null; }
 }
 
 function stage(root, bin, env, plans, field = 'content') {
@@ -136,4 +199,4 @@ function commit(root, bin, preparePlans, files, message, check) {
   }
 }
 
-module.exports = { evidence, hold, prepare, stage, commit };
+module.exports = { evidence, hold, prepare, whole, stage, commit };

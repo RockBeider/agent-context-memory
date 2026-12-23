@@ -102,6 +102,19 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-approval.test.cjs',
+    tier: 'fast',
+    matches: [
+      'scripts/acm/partial-commit.cjs',
+      'scripts/acm/session-files.cjs',
+      'scripts/acm/session-hook.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/locales/',
+      'tests/helpers/',
+    ],
+  },
+  {
     file: 'tests/commit-batch-recovery.test.cjs',
     tier: 'fast',
     matches: [

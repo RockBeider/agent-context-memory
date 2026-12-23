@@ -13,6 +13,7 @@
  *   node scripts/acm/group-status.cjs --dry-run            : Preview groupings and commit messages without committing
  *   node scripts/acm/group-status.cjs --compact            : Compact 1-line summary (low-token agent view)
  *   node scripts/acm/group-status.cjs --commit=<num|TSK-X> : Commit a specific group or TSK ID and auto-archive
+ *     [--with=<TSK-Y>] [--approve=<code>]                 : Bundle a crossed task / approve the displayed ranges
  *   node scripts/acm/group-status.cjs --all                : Sequentially commit all [Ready] tasks and auto-archive
  */
 
@@ -1035,6 +1036,7 @@ function classifyChanges() {
       relevant.length && new Set(rows.filter(r => r.revision === relevant[0].revision).map(r => r.code)).size > 1;
     if (!shared) continue;
     f.partial = true;
+    f.targetCodes = taskList.filter(t => t.canonicalStatus !== 'done' && t.targetPatterns.some(p => isFileMatch(f.file, p))).map(t => t.tskId);
     for (const task of owners) {
       const list = taskMatchedMap.get(task.id);
       if (!list.includes(f)) list.push(f);
@@ -1734,17 +1736,57 @@ function precheckTargetFiles(group) {
   return group.sharedOnly ? group.sharedFiles || [] : [];
 }
 
-function describePartialError(err) {
+// 한 묶음 커밋에 들어가는 작업. 단독 커밋이면 자기 자신뿐이다.
+function groupMembers(group) {
+  return group.members || [group];
+}
+
+const HOLD_PREVIEW_LINES = 12;
+const HOLD_PREVIEW_WIDTH = 200;
+
+function describePartialError(err, group) {
   if (!err.holds) return err.message;
-  return [
-    ...err.holds.map(({ reason, file }) => tr('groupStatus.partialHold.' + reason, { file })),
-    tr('groupStatus.partialHold.hint'),
-  ].join('\n      ');
+  const key = (name, vars) => tr('groupStatus.partialHold.' + name, vars);
+  const lines = err.approvalMismatch ? [key(err.approval ? 'approvalMismatch' : 'approvalUnneeded')] : [];
+  for (const h of err.holds) {
+    const tasks = (h.tasks || []).join(', ');
+    if (!h.lines) {
+      lines.push(key(h.reason, { file: h.file, tasks }));
+      continue;
+    }
+    lines.push(key(h.whole ? 'whole' : 'at', { file: h.file, line: h.line, removed: h.removed, added: h.added, reason: key(h.reason, { tasks }) }));
+    // 터미널 제어 문자가 실행되지 않도록 표시 전에 지운다.
+    lines.push(...h.lines.slice(0, HOLD_PREVIEW_LINES).map((l) =>
+      '  ' + l.slice(0, HOLD_PREVIEW_WIDTH).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') + (l.length > HOLD_PREVIEW_WIDTH ? '...' : '')));
+    if (h.lines.length > HOLD_PREVIEW_LINES) lines.push('  ' + key('more', { count: h.lines.length - HOLD_PREVIEW_LINES, file: h.file }));
+  }
+  const [first, ...others] = groupMembers(group).map((m) => m.tskId);
+  const command = ['acm commit --commit=' + first, ...others.map((c) => '--with=' + c)].join(' ');
+  const crossed = err.holds.find((h) => h.reason === 'crossed');
+  if (err.approval) lines.push(key('approve', { command: `${command} --approve=${err.approval}` }));
+  else if (crossed && !others.length) lines.push(key('bundle', { command: `${command} --with=${crossed.tasks.find((c) => c !== first)}` }));
+  else if (!err.approvalMismatch) lines.push(key('hint'));
+  return lines.join('\n      ');
+}
+
+// 표시한 내용에만 유효한 승인 코드. HEAD, 작업, 커밋할 내용, 확인받을 구간 중 하나라도 바뀌면 달라진다.
+function approvalCode(group, plans, review) {
+  const digest = (data) => require('node:crypto').createHash('sha256').update(data).digest('hex');
+  const rest = precheckTargetFiles(group).filter((f) => !plans.some((p) => p.file === f.file)).map((f) => {
+    const full = path.join(GIT_TOPLEVEL, f.file);
+    return [f.file, fs.existsSync(full) && fs.statSync(full).isFile() ? digest(fs.readFileSync(full)) : null];
+  });
+  return digest(JSON.stringify([getHeadSha(), groupMembers(group).map((m) => m.tskId), rest,
+    plans.map((p) => [p.file, p.mode, digest(p.content)]), review])).slice(0, 12);
 }
 
 function preparePartial(group) {
   const files = precheckTargetFiles(group).filter(f => f.partial);
-  if (!files.length) return [];
+  if (!files.length) {
+    if (group.members) throw Object.assign(Error('partial hold'), { holds: [{ reason: 'bundleUnneeded' }] });
+    if (group.approve) throw Object.assign(Error('partial hold'), { holds: [], approvalMismatch: true });
+    return [];
+  }
   for (const f of precheckTargetFiles(group)) {
     if (f.isRename || (!f.partial && (/^[^ ?][^ ?]/.test(f.rawCode) ||
         (f.rawCode?.[0] === 'D' && fs.existsSync(path.join(GIT_TOPLEVEL, f.file)))))) {
@@ -1756,19 +1798,34 @@ function preparePartial(group) {
     const rows = partial.evidence(store);
     const plans = [];
     const holds = [];
+    const review = [];
     for (const f of files) {
+      const own = rows.filter(r => r.path === f.file);
+      const scope = { codes: groupMembers(group).map(m => m.tskId), targets: f.targetCodes };
       try {
-        const plan = partial.prepare(GIT_TOPLEVEL, getGitBin(), f.file, rows.filter(r => r.path === f.file), group.tskId);
+        const plan = partial.prepare(GIT_TOPLEVEL, getGitBin(), f.file, own, scope);
+        review.push(...plan.review);
         group.ranges ||= new Map();
         group.ranges.set(f.file, plan.ranges);
         plans.push(plan);
       } catch (err) {
         if (!err.holds) throw err;
-        holds.push(...err.holds);
+        const file = err.holds.every(h => ['unsupported', 'noEvidence', 'unrecorded'].includes(h.reason)) &&
+          partial.whole(GIT_TOPLEVEL, getGitBin(), f.file, own, scope);
+        if (file) review.push(file);
+        else holds.push(...err.holds);
       }
     }
     // 보류된 경로를 한 번에 모두 보여준다.
     if (holds.length) throw Object.assign(Error('partial hold'), { holds });
+    // 겹친 구간이 없는 작업은 묶지 않고 각각 커밋한다.
+    if (group.members && !review.some(h => h.reason === 'bundled')) {
+      throw Object.assign(Error('partial hold'), { holds: [{ reason: 'bundleUnneeded' }] });
+    }
+    const approval = review.length ? approvalCode(group, plans, review) : null;
+    if ((group.approve || null) !== approval) {
+      throw Object.assign(Error('partial hold'), { holds: review, approval, approvalMismatch: Boolean(group.approve) });
+    }
     return plans;
   } finally { store.close(); }
 }
@@ -1805,10 +1862,13 @@ function preflightConflictMarkers(groups) {
       try {
         partial.stage(GIT_TOPLEVEL, getGitBin(), indexEnv, preparePartial(plan.group));
       } catch (err) {
-        blocked.push({
-          ...gitFailed(plan, describePartialError(err)),
-          ...(err.holds ? { files: err.holds.map((h) => h.file) } : {}),
-        });
+        const failure = gitFailed(plan, describePartialError(err, plan.group));
+        if (err.holds) {
+          failure.message = tr('groupStatus.partialHold.title', { code: plan.group.tskId, detail: describePartialError(err, plan.group) });
+          failure.files = [...new Set(err.holds.map((h) => h.file).filter(Boolean))];
+          if (err.approval) failure.approval = err.approval;
+        }
+        blocked.push(failure);
         continue;
       }
       const rest = plan.files.filter(p => !plan.group.ranges?.has(p));
@@ -2104,11 +2164,12 @@ function executeCommitGroup(group, { customMessage } = {}) {
   if (!isTaskGroup(group) || !group.tskId) {
     return fail(UNLINKED_GROUP_ERROR_CODE, tr('groupStatus.unlinkedGroupCommitBlocked', { title: group ? group.title : '' }));
   }
-  const eligibility = readCommitEligibility(group.tskId);
-  if (!eligibility || !eligibility.ok) {
+  const failed = groupMembers(group).find((m) => !readCommitEligibility(m.tskId)?.ok);
+  if (failed) {
+    const eligibility = readCommitEligibility(failed.tskId);
     return fail(
       eligibility ? eligibility.code : 'TASK_NOT_FOUND',
-      tr('groupStatus.commitEligibilityBlocked', { message: eligibility ? eligibility.message : group.tskId }),
+      tr('groupStatus.commitEligibilityBlocked', { message: eligibility ? eligibility.message : failed.tskId }),
       eligibility
         ? {
             ...(eligibility.missing ? { missing: eligibility.missing } : {}),
@@ -2172,7 +2233,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
 
   let fullSha = '';
 
-  if (targetFiles.some(f => f.partial)) {
+  if (targetFiles.some(f => f.partial) || group.approve || group.members) {
     try {
       if (hasCachedOnlyRemoval) {
         throw partial.hold('staged', uniqueFilesToRemove.find((p) => fs.existsSync(path.join(GIT_TOPLEVEL, p))));
@@ -2181,7 +2242,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
         [...uniqueFilesToAdd, ...uniqueFilesToRemove], msg.full, checkStagedConflictMarkers);
       fullSha = getHeadSha();
     } catch (err) {
-      return fail(COMMIT_GIT_FAILED_ERROR_CODE, describePartialError(err));
+      return fail(COMMIT_GIT_FAILED_ERROR_CODE, describePartialError(err, group), err.approval ? { approval: err.approval } : {});
     }
   } else if (hasCachedOnlyRemoval) {
     // Use temporary GIT_INDEX_FILE when untracking files that stay on disk (git rm --cached)
@@ -2433,7 +2494,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
   out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
   const knowledgeCandidate = assessKnowledgeCandidate(group);
-  autoCompleteTask(group, fullSha);
+  for (const member of groupMembers(group)) autoCompleteTask(member, fullSha);
   if (knowledgeCandidate) {
     group.knowledgeHints = serializeHints({ candidates: knowledgeCandidate });
     for (const line of formatCandidateLines(knowledgeCandidate, tr)) out.log(line);
@@ -2571,6 +2632,14 @@ function main() {
   const isAll = args.includes('--all');
   const isNonInteractive = args.includes('--non-interactive');
   const commitArg = args.find((a) => a.startsWith('--commit='));
+  const option = (name) => args.find((a) => a.startsWith(name))?.slice(name.length).trim() || null;
+  const withCode = option('--with=');
+  const approve = option('--approve=');
+  // 묶음과 승인은 내용을 확인한 작업에만 적용한다.
+  if (args.some((a) => /^--(?:with|approve)(?:=|$)/.test(a)) && (!commitArg || isAll || (!withCode && !approve))) {
+    console.error(tr('groupStatus.approvalNeedsCommit'));
+    process.exit(1);
+  }
 
   const { groups, totalFiles, isNonGit } = classifyChanges();
 
@@ -2665,7 +2734,12 @@ function main() {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: commitArg }));
       process.exit(1);
     }
-    const sha = executeCommitGroup(targetGroup);
+    const group = withCode || approve ? withApproval(groups, targetGroup, { withCode, approve }) : targetGroup;
+    if (!group) {
+      console.error(tr('groupStatus.errNoMatchingGroup', { arg: `--with=${withCode}` }));
+      process.exit(1);
+    }
+    const sha = executeCommitGroup(group);
     if (!sha) process.exit(1);
     process.exit(0);
   }
@@ -2904,9 +2978,33 @@ function findReadyGroup(groups, idOrCode) {
 }
 
 /**
+ * 단독 커밋 대상에 묶을 작업(withCode)과 승인 코드(approve)를 붙인다. 묶을 작업을 찾지 못하면 null.
+ * 푸시 확인이 제목의 [TSK-XXXXXX] 태그를 쓰므로 묶음 제목에는 두 작업의 코드를 모두 넣는다.
+ */
+function withApproval(groups, target, { withCode = null, approve = null } = {}) {
+  if (!target) return null;
+  if (!withCode) return approve ? { ...target, approve } : target;
+  const other = findReadyGroup(groups, withCode);
+  if (!other || other.tskId === target.tskId) return null;
+  const members = [target, other];
+  const title = (g) => (g.rawTitle || g.title || '').replace(/^\[TSK-[A-Z0-9]+\]\s*/i, '');
+  const prefix = target.message.header.split(': ')[0];
+  const header = `${prefix}: ${members.map((g) => `[${g.tskId}]`).join('')} ${members.map(title).join(' / ')}`;
+  const body = members.map((g) => [`[${g.tskId}] ${title(g)}`, g.message.body].filter(Boolean).join('\n')).join('\n\n');
+  return {
+    ...target,
+    members,
+    approve,
+    title: `${target.title} + [${other.tskId}] ${title(other)}`,
+    files: [...target.files, ...other.files.filter((f) => !target.files.some((t) => t.file === f.file))],
+    message: { header, body, full: `${header}\n\n${body}` },
+  };
+}
+
+/**
  * 뷰어/MCP용 커밋 미리보기 (출력 오염 없음, 구조화 JSON 반환).
  */
-function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = null } = {}) {
+function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = null, withCode = null, approve = null } = {}) {
   return withContext(rootDir, { lang, silent: true }, () => {
     const { groups, totalFiles, isNonGit } = classifyChanges();
     if (isNonGit) {
@@ -2956,12 +3054,14 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
           : {}),
       };
     }
-    const matched = findReadyGroup(groups, idOrCode);
+    const matched = withApproval(groups, findReadyGroup(groups, idOrCode), { withCode, approve });
+    const included = matched ? groupMembers(matched).map((g) => g.tskId) : [];
     const preservedFiles = groups
-      .filter((g) => g !== matched)
+      .filter((g) => !g.tskId || !included.includes(g.tskId))
       .flatMap((g) => (g.files || []).map((f) => f.file));
-    const eligibility = matched ? readCommitEligibility(matched.tskId) : null;
-    const errors = eligibility?.ok && precheckTargetFiles(matched).some(f => f.partial)
+    const checks = included.map(readCommitEligibility);
+    const eligibility = checks.find((c) => !c?.ok) || checks[0] || null;
+    const errors = eligibility?.ok && (precheckTargetFiles(matched).some(f => f.partial) || approve || matched.members)
       ? preflightConflictMarkers([matched]) : [];
     const group = matched ? serializeGroupPreview(matched) : null;
     const ineligible = Boolean(eligibility && !eligibility.ok);
@@ -3002,7 +3102,7 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
  */
 function executeTaskCommit(
   rootDir,
-  { idOrCode = null, mode = 'single', customMessage = null, lang = null } = {}
+  { idOrCode = null, mode = 'single', customMessage = null, lang = null, withCode = null, approve = null } = {}
 ) {
   return withContext(rootDir, { lang, silent: true }, () => {
     const { groups, isNonGit } = classifyChanges();
@@ -3055,9 +3155,9 @@ function executeTaskCommit(
       return { ok: true, mode: 'all', committed: batch.committed, preservedFiles };
     }
 
-    const target = findReadyGroup(groups, idOrCode);
+    const target = withApproval(groups, findReadyGroup(groups, idOrCode), { withCode, approve });
     if (!target) {
-      return { ok: false, committed, error: tr('groupStatus.errNoMatchingGroup', { arg: idOrCode }) };
+      return { ok: false, committed, error: tr('groupStatus.errNoMatchingGroup', { arg: [idOrCode, withCode].filter(Boolean).join(' + ') }) };
     }
     if ((target.openSubtasks || []).length > 0) {
       return {
@@ -3084,6 +3184,7 @@ function executeTaskCommit(
         ...(target.lastError ? { code: target.lastError.code } : {}),
         ...(target.lastError && target.lastError.missing ? { missing: target.lastError.missing } : {}),
         ...(target.lastError && target.lastError.openSubtasks ? { openSubtasks: target.lastError.openSubtasks } : {}),
+        ...(target.lastError && target.lastError.approval ? { approval: target.lastError.approval } : {}),
         ...(target.lastError && target.lastError.indexState ? { indexState: target.lastError.indexState } : {}),
         error: errorText(tr('viewer.commitFailed', { detail: target.title })),
       };
