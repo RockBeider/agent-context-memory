@@ -1,10 +1,10 @@
 <!-- ACM_GOVERNANCE_START -->
 # Context Memory & Execution Guardrails (STRICT)
 1. [ID 발급] 모든 `TSK-`/`P-`/`LOG-` ID는 `acm` CLI 또는 MCP 도구로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.
-2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.
+2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 작업을 마쳐도 임의로 `ready`로 전환하지 않는다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부와 커밋 여부를 매번 함께 묻고, 명시적 완료 확인 후에만 `ready`로 전환한다(커밋 지시도 완료 확인). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.
 3. [실행 게이트] `TSK`별 계획 승인 1회(문제→파일·함수별 변경 순서→검증·기대 결과). 계획·보고는 네이티브 우선, Markdown 대화로 보완. 문서 파일은 요청·명시적 규칙만. 복수 `TSK`는 부모·`--parent`·단계별 승인. 주제별 `--group` 재사용(일회성은 선택). 프로젝트 규칙은 `# Project Execution Rules` 아래만.
 4. [저장소 & 검색] `.agents/acm/local/memory.db`가 유일한 정본이다: `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`) 또는 MCP `acm_*` 도구만 사용하고, `acm search`/`acm_search`로 필요할 때만 검색하며(전체 통조회 금지) Markdown 메모리 파일을 수기 편집하지 않는다(스냅숏은 `acm export --format=md`).
-5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** `acm commit`을 단 1회 실행해 `ready` 태스크를 원자 커밋·완료 이관한다. `.agents/` ACM 파일은 별도로 커밋하지 않으며 푸시 전 `acm audit-push`를 실행한다.
+5. [커밋 게이트] 계획·완료 승인만으로 커밋하지 않는다. **명시적 커밋 지시("커밋해") 시 `acm commit`, 커밋 질문에 분명히 동의하면 `acm commit --commit=TSK-X`**을 1회 실행해 `ready` 태스크를 커밋·이관한다. `.agents/` ACM 파일은 별도로 커밋하지 않으며 푸시 전 `acm audit-push`를 실행한다.
 6. [L2 지식] 착수·재개 시 연관(최대 5건)·추천 목록 검토. 필요한 본문만 읽고 재귀·미변경 재조회 생략. `ready`·커밋 L2 후보는 3·4절로 판단해 초안 제안 후 승인 시만 태스크에 연결·기록.
 * [조건부 상세 규격] 이 블록 아래 Canonical Spec은 필요할 때만 해당 절을 열람한다: `P-*` 패턴 증류(3절), `LOG-*` ADR 조회·기록(4절), 비-Git 수동 이관(2.4절), 멀티 에이전트 병행 작업(5절), 저장소·클라우드·MCP 상세(6절).
 * [CLI 빠른 참조] `acm task list` | `acm task show TSK-X` | `acm task add "제목" --parent=TSK-P --purpose="..."` | `acm task update TSK-X --status=in_progress` | `acm task update TSK-X --status=ready --purpose="..." --result="..." --result="..." --target=경로` | `acm search "키워드"` | `acm commit` (기계 판독 출력은 `--json`).
@@ -44,7 +44,12 @@
 ## 2. 작업 수명주기, 실행 게이트 및 Git 원자 커밋 거버넌스
 1. **상태 라이프사이클**: `todo`(`[ ]`) -> `in_progress`(`[진행 중]`) / `paused`(`[보류]`) -> `ready`(`[커밋 대기]`, 검증 완료 및 사용자 완료 확인) -> `done`(`[x]`, 완료).
 2. **커밋 대기 3요소 의무 기재**:
-   - **사용자 확인 후 `ready` 전환**: 구현·검증 완료만으로 `ready`로 전환하지 않는다. 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채, 실행 Tier·작업 길이·계획서/보고서 요구 여부와 무관하게 매번 사용자에게 완료 여부를 확인한다. 사용자의 명시적 완료 확인 후에만 `ready`(`[커밋 대기] TSK-XXXXXX`)로 전환한다(명시적 커밋 지시는 완료 확인으로 간주).
+   - **사용자 확인 후 `ready` 전환**: 구현·검증 완료만으로 `ready`로 전환하지 않는다. 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채, 실행 Tier·작업 길이·계획서/보고서 요구 여부와 무관하게 매번 사용자에게 완료 여부와 (Git 환경이면) 커밋 여부를 함께 확인한다. 사용자의 명시적 완료 확인 후에만 `ready`(`[커밋 대기] TSK-XXXXXX`)로 전환한다(명시적 커밋 지시는 완료 확인으로 간주).
+   - **완료·커밋 동시 질문 (Git)**: 두 가지를 한 번에 묻되 답을 구분할 수 있게 묻고, 답변에 따라 처리한다. 비-Git 환경에서는 커밋을 묻지 않는다.
+     - 완료 및 커밋: `ready`로 전환한 뒤 `acm commit --commit=TSK-XXXXXX`로 해당 태스크만 커밋한다.
+     - 완료만: `ready`로 전환하고 커밋하지 않는다.
+     - 커밋 의사 불분명(예: 완료만 뜻할 수도 있는 "응"): 커밋하지 않고 커밋 여부를 다시 묻는다.
+     - 추가 수정 요청: `in_progress`를 유지한다.
    - 경미한 수정을 포함한 모든 커밋·완료는 `ready` 상태와 아래 3요소를 빠짐없이 갖춰야 한다:
      - `- **목적**:` 작업 배경 및 핵심 변경 목적 1줄 요약
      - `- **수행결과**:` 핵심 파일별 구체적 수정 내역 하위 불릿 (5줄 이내 요약)
@@ -58,7 +63,7 @@
    - **태스크 그룹**: 같은 주제의 독립 작업은 기존 `--group`(MCP `groupName`)을 우선 재사용한다. 여러 작업에 걸친 새 주제에는 그룹을 만들고 일회성 작업은 생략할 수 있다. 단계 구분에는 `--parent`를 사용한다.
    - **태스크 전용 명령어 (`/태스크`, `/task`)**: `/태스크`, `/task` 프리픽스는 태스크 조회·추가·수정·상태 갱신 시에만 탐색·계획서를 생략하며, 코드 구현이 수반될 때는 표준 실행 게이트를 따른다.
 4. **명시적 커밋 승인 게이트 (Commit Gate) 및 자동 이관**:
-   - **명시적 승인 후 커밋 (Commit on Explicit Approval ONLY)**: 계획서 승인만으로 Git 커밋을 자동 실행하지 않는다. 사용자의 완료 확인으로 `ready` 전환된 뒤 **사용자의 명시적 커밋 지시("커밋해", "반영해")가 있을 때만** `acm commit`(`npx -y agent-context-memory commit`, 모노레포 상위 `.git` 지원)을 단 1회 실행한다.
+   - **명시적 승인 후 커밋 (Commit on Explicit Approval ONLY)**: 계획서 승인이나 완료 확인만으로 Git 커밋을 자동 실행하지 않는다. 사용자의 완료 확인으로 `ready` 전환된 뒤 **사용자의 명시적 커밋 지시("커밋해", "반영해")가 있거나 2.2절의 커밋 질문에 분명히 동의했을 때만** `acm commit`(`npx -y agent-context-memory commit`, 모노레포 상위 `.git` 지원)을 단 1회 실행한다. `acm commit`은 모든 `ready` 태스크를 커밋하므로, 커밋 질문에 동의한 경우에는 `--commit=TSK-XXXXXX`를 붙여 대기 중인 다른 태스크를 건드리지 않는다.
    - **Git 환경 원스톱 커밋 및 자동 이관**: `acm commit`은 `[커밋 대기]` 태스크만 선별하여 `git diff --cached --check` 검증 -> 태스크별 원자 커밋(SHA 획득) -> SQLite 완료 처리(`markdown`/`markdownProjection: true` 시 `task-completed.md` 자동 이관)를 일괄 수행한다. 미등록 파일은 워킹 트리에 안전 보존된다.
    - **비-Git 환경 수동/승인 이관**: 비-Git 환경(또는 커밋 없이 끝난 조사 작업)에서는 검증 결과 보고 및 사용자의 명시적 승인 확인 후 `acm task complete <코드> --reason="..." --approved`/`acm_task_complete`(`reason`, `approved: true`)(Markdown 모드는 `(Completed: YYYY-MM-DD / Non-Git)`)로 완료 이관한다. 사용자 확인 없이 `--approved`를 지정하지 않는다. 상위 태스크는 하위 태스크가 모두 완료된 뒤에만 이 방식으로 완료한다(사유 선택). 일반 태스크 등록·수정으로는 `done`을 지정할 수 없으며, `acm task complete --sha=<sha>`는 3요소를 갖춘 `ready` 태스크이고 저장소에 해당 커밋이 있을 때만 커밋 완료로 기록한다.
    - **`.agents/` 로컬 전용 비추적 엄수**: 호스트 프로젝트에서 `.agents/` ACM 자산은 `.gitignore` 대상 로컬 전용 파일이므로 별도 Git 2차 커밋을 시도하지 않는다.

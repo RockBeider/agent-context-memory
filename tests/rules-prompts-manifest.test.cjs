@@ -675,6 +675,13 @@ async function runTests() {
             assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
             assert.match(body, /파일·함수별 변경 순서.*기대 결과|file\/function changes in order.*expected results/);
             assert.match(body, /--group/);
+            // 완료 보고 시 커밋 여부도 함께 묻고, 동의하면 해당 태스크만 커밋한다. 비-Git에서는 커밋을 묻지 않는다.
+            const asksCommit = lang === 'ko' ? '완료 여부와 커밋 여부를 매번 함께 묻고' : 'if complete AND whether to commit now';
+            assert.strictEqual(body.includes(asksCommit), hasGit, `commit question must follow Git availability: ${tag}`);
+            const commitOne = runtimeRoot === 'global' ? 'acm commit --commit=TSK-X' : 'npm run acm:commit -- --commit=TSK-X';
+            assert.strictEqual(body.includes(`\`${commitOne}\``), hasGit, `single-task commit command must follow Git availability: ${tag}`);
+            const beforeCommitQuestion = composeGovernanceRule(profile, { legacyCommitQuestion: true });
+            assert.ok(beforeCommitQuestion !== body && !beforeCommitQuestion.includes(asksCommit) && validBodies.has(beforeCommitQuestion), tag);
             const beforeLinks = composeGovernanceRule(profile, { legacyLinks: true });
             assert.ok(beforeLinks !== body && validBodies.has(beforeLinks), tag);
             assert.ok(body.includes(lang === 'ko' ? '최대 5건' : 'max 5'), tag);

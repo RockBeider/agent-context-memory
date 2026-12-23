@@ -21,6 +21,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Changed
 
+- **Agents ask about completion and commit together**: when reporting finished work, the governance rules now have the agent ask in one question whether the task is complete and whether to commit it. Agreeing to the commit commits only that task (`acm commit --commit=TSK-X`), and an unclear answer never triggers a commit. Non-Git projects are asked about completion only. Run `acm update` to apply the new rules to existing projects.
+
 - **Viewer lists and search include every record**: lists used to stop at 200 records, and archive search only looked through the 1,000 most recent archived records. The viewer now loads every matching record, so sorting and filters cover all of them, and archive search covers the whole archive. Viewer search also returns every match instead of the top 50. Offline HTML snapshots no longer stop at 1,000 records per tab. MCP `acm_viewer_data` `items`/`search` accept `limit: 0` for all records, and the default limits for other callers (`acm_search` and `acm view` included) are unchanged.
 
 - **Default Google OAuth client in the npm package**: packages published to npm now include ACM's default Google OAuth client, so `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.

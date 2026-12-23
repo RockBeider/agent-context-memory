@@ -264,9 +264,9 @@ Your web browser will open automatically. You can click the **Tasks**, **Pattern
 
 ### Step 4. Finish & Save Your Progress Safely
 
-When the AI finishes coding, it does not commit or push on its own. It reports the result and asks whether the task is complete, keeping the task `In Progress` until you say so. Only after you confirm does the task move to **`Ready`**. Review the result first, then wrap up in one sentence:
+When the AI finishes coding, it does not commit or push on its own. It reports the result and asks in one question whether the task is complete and, if your folder uses Git, whether to commit it now. The task stays `In Progress` until you answer, and only moves to **`Ready`** after you confirm. Review the result first, then answer:
 
-- **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
+- **If your folder uses Git**: Answer `"Done, commit it"` to finish and commit in one step, or `"Done, but don't commit yet"` to leave the task at `Ready`. If it isn't clear that you want a commit, the AI doesn't commit. To commit later, tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
 
 - **If your folder does NOT use Git**: No problem at all. Tell your AI `"Mark this task done"`—ACM cleanly archives the task record without any Git errors.
 
