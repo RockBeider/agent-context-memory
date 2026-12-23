@@ -447,6 +447,84 @@ try {
     put('two.txt', 'T\nother\n');
     patch('patch-d', '*** Update File: two.txt\n@@\n-2\n+x', 'Exit code: 1\nWall time: 0.1 seconds\nOutput:\nfailed');
     assert.deepEqual(rows('patch-d'), [['two.txt', 'modify', 'estimated', '2']]);
+
+    // 직접 편집을 되돌려 비교한다. 이 편집만으로 만들어진 구간은 개수나 앞선 추정 기록과 관계없이 확정한다.
+    const commitTracked = name => {
+      git('add', name);
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qam', '직접 편집 기준');
+    };
+    const edited = (session_id, blocks, name = 'source.txt', input) => {
+      assert.ok(report('codex', { ...cli, session_id, tool_name: 'Edit', tool_input: { file_path: path.join(root, name), ...input },
+        tool_response: { structuredPatch: blocks.map(([newStart, ...lines]) => ({ newStart, lines })) } }, root));
+      return rows(session_id).at(-1).slice(2);
+    };
+    put('source.txt', lines(60).join(''));
+    commitTracked('source.txt');
+    link('edit-a', first.code);
+    const now = lines(60);
+    const set = (n, value) => { now[n - 1] = value + '\n'; put('source.txt', now.join('')); };
+    set(10, 'X');
+    set(12, 'Y');
+    assert.deepEqual(edited('edit-a', [[9, ' v9', '-v10', '+X', ' v11', '-v12', '+Y', ' v13']]), ['confirmed', '10,12']);
+    set(20, 'S');
+    assert.ok(report('codex', { ...cli, session_id: 'edit-a', tool_name: 'Bash', tool_input: { command: 'echo' } }, root));
+    assert.deepEqual(rows('edit-a').at(-1).slice(2), ['estimated', '20']);
+    set(30, 'Z');
+    assert.deepEqual(edited('edit-a', [[29, ' v29', '-v30', '+Z', ' v31']]), ['confirmed', '30'], '앞선 추정이 번지지 않는다');
+    set(50, 'human');
+    set(45, 'E');
+    assert.deepEqual(edited('edit-a', [[44, ' v44', '-v45', '+E', ' v46']]), ['confirmed', '45'], '기록 없는 변경은 귀속하지 않는다');
+    set(30, 'Z2');
+    assert.deepEqual(edited('edit-a', [[29, ' v29', '-Z', '+Z2', ' v31']]), ['confirmed', '30'], '자기 확정 구간의 재수정');
+    set(21, 'T');
+    assert.equal(edited('edit-a', [[20, ' S', '-v21', '+T', ' v22']])[0], 'unknown', '셸 구간과 붙은 편집');
+    set(37, 'human');
+    set(36, 'E');
+    assert.deepEqual(edited('edit-a', [[35, ' v35', '-v36', '+E', ' human']]), ['estimated', '36'], '사람이 고친 줄과 붙은 편집');
+    // 다른 세션의 구간을 다시 고치면 양쪽 모두 확정이 아니다.
+    link('edit-b', second.code);
+    set(45, 'E2');
+    assert.equal(edited('edit-b', [[44, ' v44', '-E', '+E2', ' v46']])[0], 'unknown');
+    assert.deepEqual(rows('edit-a').filter(r => r[3] === '45').map(r => r[2]), ['unknown']);
+    assert.ok(!store.db.prepare('SELECT group_concat(state) s FROM session_baselines').get().s.includes('v45'), '본문을 저장하지 않는다');
+
+    // 같은 내용이 여러 곳에 있거나 결과가 파일에 없는 Codex 패치는 기존 판정을 따른다.
+    put('c.txt', 'a\nb\nc\nd\ne\nf\ng\nh\n');
+    commitTracked('c.txt');
+    link('edit-c', first.code);
+    put('c.txt', 'D\nb\nc\nD\ne\nf\ng\nh\n');
+    patch('edit-c', '*** Update File: c.txt\n@@\n-a\n+D');
+    assert.deepEqual(rows('edit-c').at(-1).slice(2), ['estimated', '1,4']);
+    put('c.txt', 'D\nb\nc\nD\ne\nf\ng\nother\n');
+    patch('edit-c', '*** Update File: c.txt\n@@\n-f\n+lost');
+    assert.deepEqual(rows('edit-c').at(-1).slice(2), ['estimated', '8']);
+
+    // CRLF, 파일 끝 줄바꿈 없음, 줄 이동, 구간 32개 초과
+    put('d.txt', 'a\r\nb\r\nc\r\nd\r\nend');
+    commitTracked('d.txt');
+    link('edit-d', first.code);
+    put('d.txt', 'A\r\nb\r\nC\r\nd\r\nend');
+    assert.deepEqual(edited('edit-d', [[1, '-a', '+A', ' b', '-c', '+C', ' d']], 'd.txt'), ['confirmed', '1,3']);
+    put('d.txt', 'A\r\nb\r\nC\r\nd\r\nEND');
+    assert.deepEqual(edited('edit-d', [[4, ' d', '-end', '\\ No newline at end of file', '+END', '\\ No newline at end of file']], 'd.txt'),
+      ['confirmed', '5']);
+    // Claude Code는 앞쪽 탭을 공백 두 칸으로 바꿔 보고한다. 원문으로 복원하고, 복원할 수 없으면 기존 판정을 따른다.
+    put('t.txt', '{\n\ta\n\t\tb\n\tc\n\td\n\te\n}\n');
+    commitTracked('t.txt');
+    link('edit-t', first.code);
+    put('t.txt', '{\n\tA\n\t\tb\n\tC\n\td\n\te\n}\n');
+    const tabbed = [[1, ' {', '-  a', '+  A', '     b', '-  c', '+  C', '   d']];
+    assert.deepEqual(edited('edit-t', tabbed, 't.txt', { old_string: 'a\n\t\tb\n\tc', new_string: 'A\n\t\tb\n\tC' }), ['confirmed', '2,4']);
+    put('t.txt', '{\n\tA\n\t\tb\n\tC\n\tD\n    human\n}\n');
+    assert.deepEqual(edited('edit-t', [[4, '   C', '-  d', '+  D', '     human']], 't.txt', { old_string: '\td', new_string: '\tD' })[0],
+      'unknown', '탭 파일에서도 사람이 고친 줄과 붙은 편집은 확정하지 않는다');
+    put('e.txt', lines(80).join(''));
+    commitTracked('e.txt');
+    link('edit-e', first.code);
+    put('e.txt', ['top\n', ...lines(80)].join('').replace('v40\n', 'moved\n'));
+    assert.deepEqual(edited('edit-e', [[39, ' v39', '-v40', '+moved', ' v41']], 'e.txt'), ['confirmed', '40'], '위쪽 줄이 늘어 밀린 편집');
+    put('e.txt', lines(80).map((l, i) => (i % 2 ? l : 'n' + l)).join(''));
+    assert.notEqual(edited('edit-e', [[1, '-v1', '+nv1', ' v2']], 'e.txt')[0], 'confirmed');
   }
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {

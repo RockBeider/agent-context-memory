@@ -55,19 +55,23 @@ function snapshot(root) {
   return { revision: null, files };
 }
 
-function hunks(root, revision, p) {
+function hunks(root, revision, p, removed) {
   if (!revision || revision === 'unborn') return [];
   const output = git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', revision, '--', p]);
-  return parseRanges(output);
+  return parseRanges(output, removed);
 }
 
-function parseRanges(output) {
+// 구간은 DB에 저장되므로 본문을 담지 않는다. 삭제된 줄이 필요하면 removed(Map)로 따로 받는다.
+function parseRanges(output, removed) {
   if (!output) return [];
   const parts = output.split(/^@@ /m).slice(1);
   if (parts.length > 32) return null;
   return parts.map(part => {
     const [, start, size = '1', target, length = '1'] = /^-(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(part);
-    return { start: +start, size: +size, target: +target, length: +length, hash: hash(start + ':' + part.slice(part.indexOf('\n'))) };
+    const body = part.slice(part.indexOf('\n'));
+    const range = { start: +start, size: +size, target: +target, length: +length, hash: hash(start + ':' + body) };
+    removed?.set(range.hash, body.split('\n').filter(l => l[0] === '-').map(l => l.slice(1).replace(/\r$/, '')));
+    return range;
   });
 }
 
@@ -79,6 +83,131 @@ function intersects(a, b) {
 function patchPaths({ tool_input: input, tool_response: response }) {
   if (typeof input?.command !== 'string' || (typeof response === 'string' && !/^Exit code: 0\b/.test(response))) return [];
   return [...input.command.matchAll(/^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\r?$/gm)].slice(0, 64).map(m => m[1]);
+}
+
+// 편집 도구가 보고한 한 파일의 변경 줄. at은 새 파일의 시작 줄 번호이며 Codex 패치에는 없다.
+function patchBlocks({ tool_name: tool, tool_input: input, tool_response: response }, isTarget) {
+  let blocks = [];
+  if (tool === 'apply_patch') {
+    let active = false;
+    for (const line of input.command.split(/\r?\n/)) {
+      const [, kind, name] = /^\*\*\* (?:(\w+) File: (.+)|.*)$/.exec(line) || [];
+      if (line.startsWith('*** ')) {
+        if (kind) active = kind === 'Update' && isTarget(name);
+        if (kind || line === '*** End Patch') blocks.push({ lines: [] });
+      } else if (active) {
+        if (line.startsWith('@@')) blocks.push({ lines: [] });
+        else blocks.at(-1).lines.push(line || ' ');
+      }
+    }
+    blocks = blocks.filter(b => b.lines.length);
+  } else if (Array.isArray(response?.structuredPatch)) {
+    blocks = response.structuredPatch.map(h => ({ at: h.newStart, lines: h.lines.filter(l => l[0] !== '\\').map(l => l.replace(/\r$/, '')) }));
+  }
+  return blocks.every(b => b.lines.every(l => /^[ +-]/.test(l))) ? blocks : [];
+}
+
+// Claude Code는 structuredPatch의 앞쪽 탭을 공백 두 칸으로 바꿔 전달한다. 실제 파일과 편집 원문으로 탭을 복원하고,
+// 복원 결과가 전달받은 줄과 맞지 않으면 그대로 돌려준다.
+function restoreTabs(blocks, text, { old_string: before, new_string: after, replace_all: all }) {
+  if (!/^\t/m.test(text) || typeof before !== 'string' || !after) return blocks;
+  const plain = l => l.replace(/^\t+/, tabs => '  '.repeat(tabs.length));
+  const lines = text.split(/\r?\n/);
+  const view = lines.map(plain);
+  return blocks.map(block => {
+    const now = block.lines.filter(l => l[0] !== '-').map(l => plain(l.slice(1)));
+    const past = block.lines.filter(l => l[0] !== '+').map(l => plain(l.slice(1)));
+    const fits = i => now.every((l, k) => view[i + k] === l);
+    const found = fits(block.at - 1) ? [block.at - 1] : view.flatMap((_, i) => (fits(i) ? [i] : []));
+    if (found.length !== 1) return block;
+    const current = lines.slice(found[0], found[0] + now.length);
+    const parts = current.join('\n').split(after.replace(/\r\n/g, '\n'));
+    if (parts.length < 2 || (parts.length > 2 && !all)) return block;
+    const original = parts.join(before.replace(/\r\n/g, '\n')).split('\n');
+    if (original.length !== past.length || original.some((l, i) => plain(l) !== past[i])) return block;
+    let i = 0, k = 0;
+    return { at: block.at, lines: block.lines.map(l => {
+      if (l[0] === '-') return '-' + original[i++];
+      if (l[0] === ' ') i++;
+      return l[0] + current[k++];
+    }) };
+  });
+}
+
+// 이번 편집만 되돌린 내용을 기준 커밋과 구간별로 비교한다. 편집 위치를 하나로 특정할 수 없으면 null이다.
+// touched: 이번 편집이 닿은 구간, proven: 그중 이번 편집과 mine(이 작업의 확정 구간)만으로 만들어진 구간
+function attribute({ text, ranges, removed, blocks }, mine) {
+  const raw = text.match(/[^\n]*\n|[^\n]+$/g) || [];
+  const lines = raw.map(l => l.replace(/\r?\n$/, ''));
+  const added = new Set(), deleted = new Map(), spans = [];
+  let from = 0;
+  for (const block of blocks) {
+    const now = block.lines.filter(l => l[0] !== '-').map(l => l.slice(1));
+    const fits = i => i >= from && i + now.length <= lines.length && now.every((l, k) => lines[i + k] === l);
+    if (!now.length) return null;
+    let at = fits(block.at - 1) ? block.at - 1 : -1;
+    if (at < 0) {
+      for (let i = 0; i + now.length <= lines.length; i++) {
+        if (!now.every((l, k) => lines[i + k] === l)) continue;
+        if (at >= 0) return null;
+        at = i;
+      }
+      if (at < from) return null;
+    }
+    spans.push([at, at + now.length]);
+    for (const l of block.lines) {
+      if (l[0] === '-') deleted.set(at, [...deleted.get(at) || [], l.slice(1)]);
+      else if (l[0] === '+') added.add(at++);
+      else at++;
+    }
+    from = at;
+  }
+  // 새 파일의 [a, b) 줄을 편집 전 내용으로 되돌린다.
+  const revert = (a, b, source = lines, wrap = l => l) => {
+    const out = [];
+    for (let i = a; i <= b; i++) {
+      out.push(...(deleted.get(i) || []).map(wrap));
+      if (i < b && !added.has(i)) out.push(source[i]);
+    }
+    return out;
+  };
+  const same = (a, b) => a.length === b.length && a.every((l, i) => l === b[i]);
+  const first = h => h.length ? h.target - 1 : h.target;
+  const last = h => first(h) + h.length;
+  const touched = new Set(), proven = new Set();
+  // Git과 편집 도구가 같은 변경의 경계를 다르게 잡을 수 있어 편집 범위 전체를 먼저 비교한다.
+  for (let [a, b] of spans) {
+    let inside, size;
+    do {
+      size = b - a;
+      inside = ranges.filter(h => first(h) <= b && last(h) >= a);
+      a = Math.min(a, ...inside.map(first));
+      b = Math.max(b, ...inside.map(last));
+    } while (b - a !== size);
+    const base = [];
+    for (let i = a; i <= b; i++) {
+      for (const h of inside) if (first(h) === i) base.push(...removed.get(h.hash));
+      if (i < b && !inside.some(h => i >= first(h) && i < last(h))) base.push(lines[i]);
+    }
+    if (same(revert(a, b), base)) for (const h of inside) touched.add(h.hash) && proven.add(h.hash);
+  }
+  for (const h of ranges) {
+    const a = first(h), b = last(h);
+    let hit = false;
+    for (let i = a; i <= b; i++) hit ||= deleted.has(i) || (i < b && added.has(i));
+    if (!hit || proven.has(h.hash)) continue;
+    touched.add(h.hash);
+    const past = revert(a, b), base = removed.get(h.hash);
+    let head = 0, tail = 0;
+    while (head < Math.min(past.length, base.length) && past[head] === base[head]) head++;
+    while (tail < Math.min(past.length, base.length) - head && past.at(-1 - tail) === base.at(-1 - tail)) tail++;
+    const minus = base.slice(head, base.length - tail), plus = past.slice(head, past.length - tail);
+    const start = (h.size ? h.start : h.start + 1) + head - (minus.length ? 0 : 1);
+    const body = [...minus.map(l => '-' + l), ...plus.map(l => '+' + l)].map(l => l + '\n').join('');
+    if (same(past, base) || mine.has(hash(start + ':\n' + body))) proven.add(h.hash);
+  }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  return { touched, proven, before: hash(revert(0, lines.length, raw, l => l + eol).join('')) };
 }
 
 function observe(store, event, cwd, payload) {
@@ -126,15 +255,24 @@ function observe(store, event, cwd, payload) {
           : after?.value === 'deleted' || (!after && (!next.revision || fresh(before))) ? 'delete'
           : (!before && (!next.revision || fresh(after))) || before?.value === 'deleted' ? 'create' : 'modify';
         const direct = written.has(p) && action !== 'reference';
+        const removed = direct ? new Map() : undefined;
         const ranges = action === 'reference' ? before?.ranges || [] :
-          next.revision && !fresh(after) && changes.length < 8 ? hunks(root, next.revision, p) : [];
+          next.revision && !fresh(after) && changes.length < 8 ? hunks(root, next.revision, p, removed) : [];
         if (after) after.ranges = ranges || [];
+        let proof;
+        if (direct && ranges?.length && after?.value.length === 64) {
+          const data = fs.readFileSync(path.join(root, p));
+          const text = data.toString('utf8');
+          const blocks = restoreTabs(patchBlocks(payload, name => relative(name) === p), text, input);
+          // 구간을 읽는 사이 파일이 바뀌었으면 증명에 쓰지 않는다.
+          if (blocks.length && hash(data) === after.value) proof = { text, ranges, removed, blocks };
+        }
         const prior = before?.ranges || [];
         const delta = (ranges || []).filter(a => !prior.some(b => a.hash === b.hash));
         // 이번 변경으로 사라졌거나 새 구간과 겹치는 이전 구간
         const replaced = prior.filter(b => !ranges?.some(a => a.hash === b.hash) || delta.some(a => intersects(a, b)));
         const overlap = !!(action !== 'reference' && next.revision && before && (!prior.length || !delta.length || replaced.length));
-        changes.push({ p, before, after, action, direct, overlap, delta, replaced });
+        changes.push({ p, before, after, action, direct, overlap, delta, replaced, proof });
         if (changes.length >= 64) break;
       }
     }
@@ -145,25 +283,31 @@ function observe(store, event, cwd, payload) {
       if (!current || current.state !== link.state) return;
       db.prepare('INSERT OR REPLACE INTO session_baselines VALUES(?,?)').run(link.id, state);
       db.exec('DELETE FROM session_baselines WHERE link NOT IN (SELECT link FROM session_baselines ORDER BY link DESC LIMIT 32)');
-      for (const { p, before, after, action, direct, overlap, delta, replaced } of changes) {
+      for (const { p, before, after, action, direct, overlap, delta, replaced, proof } of changes) {
         const ref = action === 'reference';
-        const other = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision FROM session_files f JOIN session_events e ON e.id=f.event ' +
-          'JOIN task_sessions t ON t.id=e.link WHERE f.path=? AND t.id<>? AND (t.ended_at IS NULL OR ' +
-          't.ended_at >= (SELECT started_at FROM task_sessions WHERE id=?) OR e.revision=?) AND f.action<>?')
-          .all(p, link.id, link.id, next.revision, 'reference');
+        // 같은 세션이 다른 작업에 다녀와 연결이 새로 생겨도 같은 작업의 기록은 자기 것으로 본다.
+        const past = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision,(t.session_key=c.session_key AND t.task_uid=c.task_uid) own ' +
+          'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions t ON t.id=e.link JOIN task_sessions c ON c.id=? ' +
+          'WHERE f.path=? AND (t.ended_at IS NULL OR t.ended_at >= c.started_at OR e.revision=?) AND f.action<>?')
+          .all(link.id, p, next.revision, 'reference');
+        const other = past.filter(r => !r.own);
+        const confirmed = rows => new Set(rows.filter(r => r.revision === next.revision && r.confidence === 'confirmed')
+          .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
         // 다른 세션이 이미 보고한 구간을 이번 도구 실행의 변경으로 중복 귀속하지 않는다.
-        const known = new Set(other.filter(r => r.revision === next.revision && r.confidence === 'confirmed')
-          .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
-        const owned = delta.filter(h => !known.has(h.hash));
+        const known = confirmed(other);
+        const mine = confirmed(past.filter(r => r.own));
+        const edit = proof && attribute(proof, new Set([...mine].filter(h => !known.has(h))));
+        const owned = edit ? proof.ranges.filter(h => edit.touched.has(h.hash)) : delta.filter(h => !known.has(h.hash));
         if (delta.length && !owned.length && !direct) continue;
-        const mine = new Set(db.prepare("SELECT f.ranges FROM session_files f JOIN session_events e ON e.id=f.event WHERE e.link=? " +
-          "AND f.path=? AND e.revision=? AND f.confidence='confirmed' AND f.action<>'reference'").all(link.id, p, next.revision)
-          .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
         // 앞선 구간이 이 작업 구간이나 다른 세션에 모두 확정 귀속되어 있으면 새 단일 구간도 구분할 수 있다.
         const isolated = owned.length === 1 && (before?.ranges || []).every(h => known.has(h.hash) || mine.has(h.hash));
         // 직접 편집이 이 작업 구간에서 확정된 구간만 덮었다면 충돌이 아닌 재수정이다.
-        const reedit = direct && isolated && replaced.length > 0 && replaced.every(h => mine.has(h.hash) && !known.has(h.hash));
-        let conflict = (overlap && !reedit) || (delta.length > 0 && !owned.length);
+        const covered = replaced.length > 0 && replaced.every(h => mine.has(h.hash) && !known.has(h.hash));
+        const reedit = direct && isolated && covered;
+        // 편집 위치를 찾았으면 닿은 구간이 모두 증명되거나, 직전 관찰 이후 이 편집만 있었고 자기 구간만 덮었을 때 확정한다.
+        const settled = !!edit && owned.length > 0 &&
+          (owned.every(h => edit.proven.has(h.hash)) || (covered && edit.before === before?.value));
+        let conflict = edit ? overlap && !settled : (overlap && !reedit) || (delta.length > 0 && !owned.length);
         if (!ref) for (const row of other) {
           const prior = JSON.parse(row.ranges);
           if (owned.length && prior.length && !owned.some(a => prior.some(b => intersects(a, b)))) continue;
@@ -171,7 +315,7 @@ function observe(store, event, cwd, payload) {
           db.prepare("UPDATE session_files SET confidence='unknown', overlap=1 WHERE event=?").run(row.event);
         }
         if (ref && db.prepare("SELECT 1 FROM session_files f JOIN session_events e ON e.id=f.event WHERE link=? AND path=? AND action='reference'").get(link.id, p)) continue;
-        const confidence = ref ? 'confirmed' : conflict ? 'unknown' :
+        const confidence = ref ? 'confirmed' : conflict ? 'unknown' : edit ? (settled ? 'confirmed' : 'estimated') :
           direct && (isolated || (!other.length && !(next.revision && before) && delta.length <= 1)) ? 'confirmed' : 'estimated';
         const evidence = [direct || ref ? 'hook' : '', next.revision ? 'git' : '',
           before?.value?.length === 64 || after?.value?.length === 64 ? 'sha256' : ''].filter(Boolean).join('+');

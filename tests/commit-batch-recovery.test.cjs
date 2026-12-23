@@ -374,9 +374,10 @@ async function run() {
       const task = (title, targets = ['a.txt']) => withStore(dir, s => s.upsertTask({
         title, status: 'in_progress', targets, purpose: title, results: [targets[0] + ': ' + title] }));
       const status = (t, value) => withStore(dir, s => s.upsertTask({ code: t.code, status: value }));
-      const hook = (t, file) => assert.ok(require('../scripts/acm/session-hook.cjs').report('claude-code', {
-        session_id: t.code, hook_event_name: 'PostToolUse', cwd: dir, tool_name: file ? 'Edit' : 'Bash',
+      const hook = (t, file, session = t.code, structuredPatch) => assert.ok(require('../scripts/acm/session-hook.cjs').report('claude-code', {
+        session_id: session, hook_event_name: 'PostToolUse', cwd: dir, tool_name: file ? 'Edit' : 'Bash',
         tool_input: file ? { file_path: file } : { command: 'acm task update ' + t.code + ' --status=in_progress' },
+        tool_response: { structuredPatch },
       }, dir));
       const edit = (t, text) => { writeFile(dir, 'a.txt', text); hook(t, 'a.txt'); };
       return { dir, git, task, status, hook, edit };
@@ -486,6 +487,38 @@ async function run() {
         e.status(b, 'ready');
         assertHeld(e, /cannot be attributed/);
       }
+    }
+    for (const crossed of [false, true]) {
+      // 한 세션이 두 작업을 오가며 편집해도 구간별로 나누고, 다른 작업의 구간을 다시 고친 경우는 보류한다.
+      const e = setup('switch-' + crossed);
+      const a = e.task('첫 작업'), b = e.task('둘째 작업');
+      const edit = (t, text, newStart, ...lines) => {
+        writeFile(e.dir, 'a.txt', text);
+        e.hook(t, 'a.txt', 'same', [{ newStart, lines }]);
+      };
+      e.hook(a, undefined, 'same');
+      const multi = base.replace('a', 'A').replace('3', 'A3');
+      edit(a, multi, 1, '-a', '+A', ' 2', '-3', '+A3', ' 4');
+      e.hook(b, undefined, 'same');
+      edit(b, multi.replace('9', 'B'), 8, ' 8', '-9', '+B');
+      if (crossed) {
+        edit(b, multi.replace('9', 'B').replace('A3', 'B3'), 2, ' 2', '-A3', '+B3', ' 4');
+        e.status(a, 'ready');
+        assertHeld(e, /cannot be attributed/);
+        continue;
+      }
+      e.hook(a, undefined, 'same');
+      const own = multi.replace('A\n', 'AA\n');
+      const both = own.replace('9', 'B');
+      edit(a, both, 1, '-A', '+AA', ' 2');
+      e.status(a, 'ready');
+      const result = executeTaskCommit(e.dir, { mode: 'all' });
+      assert.ok(result.ok, JSON.stringify(result));
+      assert.equal(e.git('show', 'HEAD:a.txt'), own);
+      assert.equal(fs.readFileSync(path.join(e.dir, 'a.txt'), 'utf8'), both);
+      e.status(b, 'ready');
+      assert.ok(executeTaskCommit(e.dir, { mode: 'all' }).ok);
+      assert.equal(e.git('show', 'HEAD:a.txt'), both);
     }
     {
       const e = setup('todo');
