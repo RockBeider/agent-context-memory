@@ -236,6 +236,9 @@ function observe(store, event, cwd, payload) {
       const read = /^(read|read_file)$/i.test(payload.tool_name);
       const write = /^(write|edit|multiedit|write_file|replace|delete_file)$/i.test(payload.tool_name);
       const written = new Set(payload.tool_name === 'apply_patch' ? patchPaths(payload).map(relative) : write ? [hint] : []);
+      // 읽기, 태스크 전환, 세션 종료는 파일을 바꾸지 않는다. 이때 발견한 변경은 다른 작업의 것이므로 기준 상태에만 반영한다.
+      const passive = read || event.ended || event.source === 'mcp';
+      let skipped = 0;
       const paths = new Set([...Object.keys(old.files), ...Object.keys(next.files)]);
       if (read && allowed(hint)) {
         const full = path.join(root, hint);
@@ -254,6 +257,10 @@ function observe(store, event, cwd, payload) {
         const action = before?.value === after?.value ? 'reference'
           : after?.value === 'deleted' || (!after && (!next.revision || fresh(before))) ? 'delete'
           : (!before && (!next.revision || fresh(after))) || before?.value === 'deleted' ? 'create' : 'modify';
+        if (passive && action !== 'reference') {
+          if (after) after.ranges = (next.revision && !fresh(after) && ++skipped <= 8 && hunks(root, next.revision, p)) || [];
+          continue;
+        }
         const direct = written.has(p) && action !== 'reference';
         const removed = direct ? new Map() : undefined;
         const ranges = action === 'reference' ? before?.ranges || [] :

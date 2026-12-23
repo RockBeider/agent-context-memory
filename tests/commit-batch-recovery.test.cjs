@@ -551,6 +551,48 @@ async function run() {
       e.status(b, 'ready');
       assertHeld(e, /no confirmed change ranges/);
     }
+    {
+      // 미완료 작업의 기록이라도 그 내용이 이미 커밋됐으면 다른 작업의 커밋을 막지 않는다(TSK-YX86WE).
+      const bundle = n => 'const BUNDLE = "' + String(n).repeat(200) + '";\n';
+      const scenarios = {
+        committed: [bundle(1)], // 기록된 내용이 그대로 커밋됨
+        superseded: [bundle(1), bundle(2)], // 마지막 내용만 커밋됨
+        crlf: [bundle(1).replace(/\n/g, '\r\n')],
+        different: [bundle(1)], // 기록과 다른 내용이 커밋됨
+        later: [bundle(1)], // 커밋된 뒤 같은 작업이 다시 수정함
+      };
+      for (const [name, texts] of Object.entries(scenarios)) {
+        const e = setup('settled-' + name);
+        const a = e.task('기록만 남은 작업', ['b.txt']), b = e.task('새 작업');
+        const shell = text => {
+          writeFile(e.dir, 'a.txt', text);
+          assert.ok(require('../scripts/acm/session-hook.cjs').report('claude-code', {
+            session_id: a.code, hook_event_name: 'PostToolUse', cwd: e.dir, tool_name: 'Bash', tool_input: { command: 'build' }, tool_response: {},
+          }, e.dir));
+        };
+        e.hook(a);
+        for (const text of texts) shell(text);
+        if (name === 'crlf') e.git('config', 'core.autocrlf', 'true');
+        if (name === 'different') writeFile(e.dir, 'a.txt', bundle(3));
+        e.git('commit', '-qam', '다른 작업의 커밋');
+        if (name === 'later') {
+          e.hook(a);
+          shell(bundle(4));
+          shell(bundle(5));
+        }
+        const text = bundle(9);
+        writeFile(e.dir, 'a.txt', text);
+        e.status(b, 'ready');
+        if (name === 'different' || name === 'later') {
+          assertHeld(e, /a\.txt: /);
+          continue;
+        }
+        const result = executeTaskCommit(e.dir, { mode: 'all' });
+        assert.ok(result.ok, name + ': ' + JSON.stringify(result));
+        assert.equal(e.git('show', 'HEAD:a.txt'), text, name);
+        assert.equal(taskState(e.dir, a.code).status, 'in_progress');
+      }
+    }
     console.log('[PASS] shared paths are split only by confirmed ranges and otherwise held with every path and reason');
   }
 

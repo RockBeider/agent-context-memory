@@ -414,6 +414,30 @@ try {
   fs.writeFileSync(source, 'A2\n2\n3\nshell\n5\nF\n');
   track('Edit', { file_path: source });
   assert.equal(history()[0].confidence, 'unknown');
+  // 읽기, 태스크 전환, 세션 종료 때 발견한 변경은 이 세션의 것이 아니다. 셸로 바꾼 파일의 추정 기록은 유지한다.
+  {
+    const names = () => store.db.prepare('SELECT f.path, f.action FROM session_files f JOIN session_events e ON e.id=f.event ' +
+      "JOIN task_sessions t ON t.id=e.link JOIN sessions s ON s.id=t.session_key WHERE s.session_id='passive' ORDER BY e.id").all()
+      .map(r => r.path + ':' + r.action);
+    const send = input => assert.ok(report('codex', { ...cli, session_id: 'passive', ...input }, root));
+    const put = name => fs.writeFileSync(path.join(root, name), name);
+    send({ tool_input: cli.tool_input });
+    put('foreign-1.txt');
+    send({ tool_name: 'Read', tool_input: { file_path: source } });
+    put('foreign-2.txt');
+    send({ tool_name: 'Read', tool_input: { file_path: path.join(root, 'foreign-2.txt') } });
+    put('foreign-3.txt');
+    send({ tool_name: mcp().tool_name, tool_input: mcp(first.code).tool_input });
+    assert.deepEqual(names(), ['source.txt:reference']);
+    put('own.txt');
+    send({ tool_input: { command: 'echo' } });
+    assert.deepEqual(names(), ['source.txt:reference', 'own.txt:create'], '앞서 발견한 남의 변경을 다음 도구에도 귀속하지 않는다');
+    put('foreign-4.txt');
+    fs.writeFileSync(source, 'foreign\n2\n3\n4\n5\n6\n');
+    send({ hook_event_name: 'SessionEnd', tool_name: undefined, tool_input: undefined });
+    assert.deepEqual(names(), ['source.txt:reference', 'own.txt:create']);
+    for (const name of ['foreign-1.txt', 'foreign-2.txt', 'foreign-3.txt', 'foreign-4.txt', 'own.txt']) fs.unlinkSync(path.join(root, name));
+  }
   // Codex apply_patch: 실제 페이로드(0.179.0)처럼 경로는 패치 본문에만 있고 응답은 문자열이다.
   {
     const lines = n => Array.from({ length: n }, (_, i) => 'v' + (i + 1) + '\n');

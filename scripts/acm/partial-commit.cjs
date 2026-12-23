@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { resolveGitExecutable } = require('./check-git.cjs');
 const { parseRanges, intersects } = require('./session-files.cjs');
 
 // 보류 사유(reason)는 groupStatus.partialHold의 로케일 키와 같다.
@@ -14,11 +16,55 @@ function ensure(ok, file, reason) {
 
 function evidence(store) {
   if (!store.db) return []; // Markdown 저장소에는 세션 이력이 없다.
-  return store.db.prepare(
+  return dropCommitted(store.rootDir, store.db.prepare(
     'SELECT t.code, t.status, ts.session_key, f.path, f.ranges, f.confidence, f.overlap, f.previous, f.current, e.revision, e.evidence ' +
     'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions ts ON ts.id=e.link ' +
     "JOIN tasks t ON t.uid=ts.task_uid WHERE f.action<>'reference' ORDER BY e.id DESC"
-  ).all();
+  ).all());
+}
+
+// 미완료 작업의 기록이라도 당시 파일 내용 전체가 이후 커밋에 그대로 들어갔으면 남은 변경이 아니므로 근거에서 뺀다.
+// 내용이 조금이라도 다르거나 Git으로 확인하지 못하면 기록을 유지한다.
+function dropCommitted(root, rows) {
+  const open = rows.filter(r => r.status !== 'done' && /^[a-f0-9]{40,64}$/.test(r.revision) && /^[a-f0-9]{64}$/.test(r.current));
+  if (!open.length) return rows;
+  const git = (args, input) => {
+    const r = spawnSync(resolveGitExecutable(), ['--no-optional-locks', ...args], {
+      cwd: root, input, windowsHide: true, maxBuffer: 67108864, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const paths = new Set(open.map(r => r.path));
+  const blobs = new Map(); // 기준 커밋 -> 경로 -> 이후 커밋된 blob
+  for (const revision of new Set(open.map(r => r.revision))) {
+    const found = new Map();
+    const log = git(['log', '--format=', '--raw', '--no-abbrev', '--no-renames', '-z', revision + '..HEAD'])?.toString('utf8') || '';
+    for (const [, oid, file] of log.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AMT]\0([^\0]+)/g)) {
+      if (paths.has(file)) found.set(file, (found.get(file) || new Set()).add(oid));
+    }
+    blobs.set(revision, found);
+  }
+  const oids = [...new Set(open.flatMap(r => [...blobs.get(r.revision).get(r.path) || []]))];
+  const data = oids.length ? git(['cat-file', '--batch'], oids.join('\n') + '\n') : null;
+  if (!data) return rows;
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const hashes = new Map();
+  for (let at = 0; at < data.length;) {
+    const end = data.indexOf(10, at);
+    const [oid, , size] = data.toString('latin1', at, end).split(' ');
+    const body = data.subarray(end + 1, end + 1 + Number(size));
+    // 작업 트리는 자동 줄바꿈 변환으로 CRLF일 수 있다.
+    hashes.set(oid, [digest(body), digest(Buffer.from(body.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1'))]);
+    at = end + 2 + Number(size);
+  }
+  // 최신순이므로 커밋된 내용이 나온 뒤의 같은 세션·작업 기록은 그 내용에 이미 반영된 과거 기록이다.
+  const settled = new Set();
+  return rows.filter(r => {
+    const key = JSON.stringify([r.code, r.session_key, r.path]);
+    if (r.status !== 'done' && !settled.has(key) &&
+        [...blobs.get(r.revision)?.get(r.path) || []].some(oid => hashes.get(oid)?.includes(r.current))) settled.add(key);
+    return !settled.has(key);
+  });
 }
 
 // 원본 줄 번호 기준으로 재구성한다. 오프셋 추측이나 유사한 문맥 검색을 허용하지 않는다.

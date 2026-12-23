@@ -23,7 +23,7 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Changed
 
-- **Fewer blocked shared-file commits**: Codex `apply_patch` edits are now recognized as direct edits, so their changes are recorded as confirmed. A session that edits its own confirmed change again no longer blocks the commit. Ranges produced by a single edit are confirmed even when that edit changes several places or the file already has estimated changes, so files edited by one session across several tasks can be split by task. Changes that overlap another task, another session, or shell activity stay blocked.
+- **Fewer blocked shared-file commits**: Codex `apply_patch` edits are now recognized as direct edits, so their changes are recorded as confirmed. A session that edits its own confirmed change again no longer blocks the commit. Ranges produced by a single edit are confirmed even when that edit changes several places or the file already has estimated changes, so files edited by one session across several tasks can be split by task. Records of an unfinished task no longer block other tasks once the recorded content has been committed, and a session no longer records other sessions' changes that it notices while reading a file, switching tasks, or ending. Changes that overlap another task, another session, or shell activity stay blocked.
 
 - **Agents ask about completion and commit together**: when reporting finished work, the governance rules now have the agent ask in one question whether the task is complete and whether to commit it. Agreeing to the commit commits only that task (`acm commit --commit=TSK-X`), and an unclear answer never triggers a commit. Non-Git projects are asked about completion only. Run `acm update` to apply the new rules to existing projects.
 
