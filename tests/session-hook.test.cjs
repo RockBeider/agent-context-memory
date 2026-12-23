@@ -9,7 +9,7 @@ const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { selectedProducts, detectSessionProducts, installSessionHooks } = require('../scripts/acm/session-adapters.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
 const { launchRequest, parseLaunch } = require('../scripts/acm/session-launch.cjs');
-const { describeSessions } = require('../scripts/acm/session-adapters.cjs');
+const { describeSessions, normalizeSessionEvent } = require('../scripts/acm/session-adapters.cjs');
 const { getViewerItemDetail, listViewerItems, buildViewerSnapshot, searchViewerItems } = require('../scripts/acm/viewer/read-model.cjs');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-session-'));
@@ -111,6 +111,24 @@ try {
     tool_response: { stdout: 'private-text' }, transcript_path: path.join(root, 'private.jsonl') };
   const run = input => spawnSync(process.execPath, [path.join(ROOT_DIR, 'bin/agent-context-memory.js'), 'hook', 'codex'],
     { cwd: root, input: JSON.stringify(input), encoding: 'utf8' });
+  const start = cli.tool_input.command;
+  const compound = start + '; rg -n settings';
+  const success = '[태스크 갱신] ' + first.code + ': 첫 작업 [진행 중]\n검색 결과';
+  const event = (command, tool_response = success) => ({ ...cli, tool_input: { command }, tool_response });
+  for (const input of [
+    event(compound, '검색 결과'), event(compound, success.replace(first.code, second.code)),
+    event(compound, { exit_code: 1, stdout: success }), event(compound, success.replace('진행 중', '완료')),
+    event('echo "' + compound + '"'), event('false && ' + start), event(start + ' | echo text'),
+    event(start + '; acm task update ' + second.code + ' --status=in_progress'),
+  ]) assert.ok(!normalizeSessionEvent('codex', input)?.taskId);
+  assert.ok(!normalizeSessionEvent('claude-code', event(compound)).taskId);
+  assert.equal(normalizeSessionEvent('codex', event(start + '\r\ngit status')).taskId, first.code);
+  assert.equal(normalizeSessionEvent('codex', event(start + ' && git status', {
+    stdout: '[Task Updated] ' + first.code + ': Task [In Progress]\r\n',
+  })).taskId, first.code);
+  assert.equal(run(event(compound)).stdout.trim(), '{}');
+  const card = listViewerItems(root, { tab: 'tasks' }).items.find(i => i.uid === first.uid);
+  assert.equal(card.sessionSummary.label, 'Codex');
   assert.equal(run(cli).stdout.trim(), '{}');
   assert.equal(store.listTaskSessions(first.code).length, 1);
   const tool = (tool_name, file_path, agent = 'codex') => assert.ok(report(agent,

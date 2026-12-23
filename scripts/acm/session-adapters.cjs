@@ -153,6 +153,24 @@ function removeSessionHooks(root, ownership, dryRun) {
   return installSessionHooks(root, Object.keys(ownership || {}), ownership, { remove: true, dryRun });
 }
 
+function cliStartTask(agent, command, response) {
+  const line = command.trim();
+  const match = /^(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)([ \t][^;&|\r\n]*)/i.exec(line);
+  if (!match || !/(?:^|\s)--status(?:=|\s+)in_progress(?:\s|$)/.test(match[2])) return null;
+  const rest = line.slice(match[0].length);
+  if (!rest) return match[1];
+
+  // 복합 명령의 종료 코드는 뒤따르는 검색 등의 결과일 수 있다.
+  // 첫 명령이 단순한 상태 전환이고 Codex 출력에서 그 성공을 확인할 때만 연결한다.
+  if (agent !== 'codex' || !/^(?:;|&&|\r?\n)/.test(rest) ||
+      !/^--status(?:=|[ \t]+)in_progress$/.test(match[2].trim()) ||
+      /\btask\s+update\b/i.test(rest)) return null;
+  const output = typeof response === 'string' ? response : response?.stdout;
+  if (typeof output !== 'string') return null;
+  const updated = /^\[(?:태스크 갱신|Task Updated)\] (TSK-[\w-]+): [^\r\n]* \[(?:진행 중|In Progress)\](?:\r?\n|$)/.exec(output);
+  return updated && updated[1].toUpperCase() === match[1].toUpperCase() ? updated[1] : null;
+}
+
 function normalizeSessionEvent(agent, payload) {
   const spec = adapters.get(agent);
   const copilot = agent === 'vscode-chat';
@@ -181,9 +199,9 @@ function normalizeSessionEvent(agent, payload) {
     event.source = 'mcp';
     event.rootDir = input.rootDir;
   } else if (payload.tool_name === spec.shell && typeof input?.command === 'string') {
-    const match = /^\s*(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)(\s+[^;&|\r\n]*)$/i.exec(input.command);
-    if (match && /(?:^|\s)--status(?:=|\s+)in_progress(?:\s|$)/.test(match[2])) {
-      event.taskId = match[1];
+    const taskId = cliStartTask(agent, input.command, response);
+    if (taskId) {
+      event.taskId = taskId;
       event.source = 'cli';
     }
   }
