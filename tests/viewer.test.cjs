@@ -3777,6 +3777,52 @@ async function runTests() {
 
           const emptyAll = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
           assert.strictEqual(emptyAll.json.canCommit, false);
+
+          // 보류된 공유 파일: HTTP로 구간 확인 -> 승인 -> 커밋
+          {
+            const { report } = require('../scripts/acm/session-hook.cjs');
+            fs.writeFileSync(path.join(gDir, 'shared.txt'), 'one\ntwo\n');
+            git(['add', 'shared.txt']);
+            git(['commit', '-m', 'shared']);
+            const hs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+            let held;
+            try {
+              const fields = { status: 'in_progress', purpose: 'p', results: ['r'], targets: ['shared.txt'] };
+              held = hs.upsertTask({ title: 'Held commit task', ...fields });
+              hs.upsertTask({ title: 'Sharing task', ...fields });
+            } finally {
+              hs.close();
+            }
+            const shell = (command) =>
+              assert.ok(
+                report('claude-code', {
+                  session_id: 'held', hook_event_name: 'PostToolUse', cwd: gDir, tool_name: 'Bash', tool_input: { command }, tool_response: {},
+                }, gDir)
+              );
+            shell(`acm task update ${held.code} --status=in_progress`);
+            fs.writeFileSync(path.join(gDir, 'shared.txt'), 'ONE\ntwo\n');
+            shell('sed -i ...');
+            const rs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+            try {
+              rs.upsertTask({ code: held.code, status: 'ready' });
+            } finally {
+              rs.close();
+            }
+            const body = { mode: 'single', idOrCode: held.code };
+            const heldPv = await post(srv, '/api/tasks/commit-preview', body);
+            assert.strictEqual(heldPv.json.canCommit, false, heldPv.text);
+            const [{ approval: approve, holds }] = heldPv.json.precheckBlocked;
+            assert.deepStrictEqual(holds[0].lines, ['-one', '+ONE']);
+            const approvedPv = await post(srv, '/api/tasks/commit-preview', { ...body, approve });
+            assert.strictEqual(approvedPv.json.canCommit, true, approvedPv.text);
+            assert.strictEqual((await post(srv, '/api/tasks/commit', { ...body, approve })).status, 400);
+            const refused = await post(srv, '/api/tasks/commit', { ...body, confirm: true });
+            assert.strictEqual(refused.status, 400);
+            assert.strictEqual(refused.json.code, 'COMMIT_GIT_FAILED', 'The dialog reloads the preview on COMMIT_* errors');
+            const approved = await post(srv, '/api/tasks/commit', { ...body, approve, confirm: true });
+            assert.strictEqual(approved.status, 200, approved.text);
+            assert.strictEqual(git(['show', 'HEAD:shared.txt']).stdout, 'ONE\ntwo\n');
+          }
         } finally {
           await srv.close();
         }
@@ -3797,6 +3843,33 @@ async function runTests() {
         assert.ok(BUNDLE_JS.includes('/api/tasks/commit-preview'));
         assert.ok(UI_COPY.en.commitTask && UI_COPY.ko.commitTask);
         assert.ok(UI_COPY.en.commitSuccessAll && UI_COPY.ko.commitSuccessAll);
+
+        const { commitHoldState } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const state = (preview) => JSON.parse(JSON.stringify(commitHoldState(preview)));
+        const holds = [{ reason: 'estimated', text: 't', file: 'a.txt' }];
+        const pick = (preview) => {
+          const { held, approval, bundleWith, stale, unneeded, canFallback } = state(preview);
+          return [held, approval, bundleWith, stale, unneeded, canFallback];
+        };
+        const blockedBy = (entry, mode = 'single') => ({ mode, canCommit: false, precheckBlocked: [{ code: 'TSK-A', ...entry }] });
+        assert.deepStrictEqual(pick(null), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick({ mode: 'single', canCommit: true }), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick({ mode: 'single', canCommit: false }), [false, null, null, false, false, true]);
+        assert.deepStrictEqual(pick(blockedBy({ message: 'marker' })), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c' })), [true, 'c', null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c', approvalMismatch: true })), [true, 'c', null, true, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, bundleWith: 'TSK-B' })), [true, null, 'TSK-B', false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds })), [true, null, null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds: [], approvalMismatch: true })), [false, null, null, false, true, false]);
+        assert.deepStrictEqual(
+          pick(blockedBy({ holds, approval: 'c', bundleWith: 'TSK-B' }, 'all')),
+          [true, null, null, false, false, false],
+          'Batch previews never offer approval or bundling'
+        );
+        const modalSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'CommitModal.jsx'), 'utf-8');
+        const modalKeys = [...new Set([...modalSrc.matchAll(/copy\.(\w+)/g)].map((m) => m[1]))];
+        for (const key of modalKeys) assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `Missing copy: ${key}`);
+        assert.ok(BUNDLE_JS.includes('commit-hold-diff') && BUNDLE_JS.includes('approvalMismatch'), 'Bundle missing held range review');
       } finally {
         for (const d of [gDir, ngDir]) {
           try {

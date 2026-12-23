@@ -1679,6 +1679,22 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
 }
 
 /**
+ * 보류된 공유 파일의 승인 코드(approve)와 묶을 태스크(withCode). 표시한 구간에만 유효하므로 일괄 커밋에는 쓸 수 없다.
+ * 묶을 태스크도 커밋 자격을 먼저 확인해 정확한 사유를 돌려준다.
+ */
+function readApprovalOptions(resolvedRoot, body, mode, effLang, tr) {
+  const approve = String(body.approve || '').trim() || null;
+  const withId = String(body.withCode || '').trim() || null;
+  if (mode === 'all' && (approve || withId)) {
+    throwWithStatus(tr('viewer.commitApprovalSingleOnly'), 400);
+  }
+  return {
+    approve,
+    withCode: withId ? loadReadyTaskForCommit(resolvedRoot, { idOrCode: withId }, effLang, tr).code : null,
+  };
+}
+
+/**
  * Ready 태스크 커밋 미리보기 (단건 `single` 또는 일괄 `all`). 쓰기 없음.
  */
 function previewViewerTaskCommit(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
@@ -1690,11 +1706,13 @@ function previewViewerTaskCommit(rootDir = process.cwd(), payload = {}, { lang =
   const mode = body.mode === 'all' ? 'all' : 'single';
   assertGitRepoForCommit(resolvedRoot, tr);
 
+  const approval = readApprovalOptions(resolvedRoot, body, mode, effLang, tr);
   if (mode === 'all') {
     return previewTaskCommit(resolvedRoot, { mode: 'all', lang: effLang });
   }
   const existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
   const preview = previewTaskCommit(resolvedRoot, {
+    ...approval,
     idOrCode: existing.code,
     mode: 'single',
     lang: effLang,
@@ -1718,6 +1736,7 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     throwWithStatus(tr('viewer.commitConfirmRequired'), 400);
   }
 
+  const approval = readApprovalOptions(resolvedRoot, body, mode, effLang, tr);
   let existing = null;
   if (mode === 'single') {
     existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
@@ -1738,6 +1757,7 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   let result;
   try {
     result = executeTaskCommit(resolvedRoot, {
+      ...approval,
       idOrCode: existing ? existing.code : null,
       mode,
       customMessage: mode === 'single' ? body.customMessage : null,

@@ -1322,6 +1322,8 @@ ACM Stdio MCP 서버
       '[오류] Git 저장소가 아닌 워크스페이스에서는 커밋을 실행할 수 없습니다.',
     commitNotReady:
       '[오류] 태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitApprovalSingleOnly:
+      '[오류] 승인 코드와 태스크 묶기는 단독 커밋에만 사용할 수 있습니다. 보류된 태스크를 하나씩 커밋하세요.',
     commitInProgress:
       '[오류] 이 워크스페이스에서 다른 커밋이 이미 실행 중입니다. 잠시 후 다시 시도하세요.',
     commitEmptyMessage: '[오류] 커밋 메시지는 비어 있을 수 없습니다.',

@@ -1327,6 +1327,8 @@ Options:
       '[Error] Commit is unavailable because this workspace is not a Git repository.',
     commitNotReady:
       '[Error] Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitApprovalSingleOnly:
+      '[Error] Approval codes and task bundling work only when committing a single task. Commit the held tasks one at a time.',
     commitInProgress:
       '[Error] Another commit is already running in this workspace. Please retry shortly.',
     commitEmptyMessage: '[Error] Commit message must not be empty.',

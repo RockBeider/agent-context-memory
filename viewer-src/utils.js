@@ -957,6 +957,31 @@ export function createAutoRefreshController(options = {}) {
 }
 
 /**
+ * 커밋 미리보기의 보류 상태. 승인과 묶기는 표시한 구간에만 유효하므로 단독 커밋에서만 돌려준다.
+ * unneeded: 보낸 승인 코드가 더 이상 필요하지 않아 코드 없이 다시 확인하면 되는 상태.
+ */
+export function commitHoldState(preview) {
+  const items = (preview && Array.isArray(preview.precheckBlocked) ? preview.precheckBlocked : []).map((b) => ({
+    code: b.code,
+    message: b.message || '',
+    holds: Array.isArray(b.holds) ? b.holds : [],
+  }));
+  const single = Boolean(preview) && preview.mode !== 'all';
+  const target = single && items.length > 0 ? preview.precheckBlocked[0] : {};
+  const mismatch = Boolean(target.approvalMismatch);
+  return {
+    items,
+    held: items.some((i) => i.holds.length > 0),
+    approval: target.approval || null,
+    bundleWith: target.bundleWith || null,
+    stale: mismatch && Boolean(target.approval),
+    unneeded: mismatch && !target.approval && items[0].holds.length === 0,
+    // 사전 검사에서 막힌 변경을 남겨 둔 채 완료 처리하지 않게 한다.
+    canFallback: single && !preview.canCommit && items.length === 0,
+  };
+}
+
+/**
  * 분할 버튼의 기본 에이전트: 마지막으로 성공한 에이전트, 사용할 수 없으면 목록의 첫 사용 가능 에이전트.
  */
 export function pickAgentSession(agents, lastAgentId) {

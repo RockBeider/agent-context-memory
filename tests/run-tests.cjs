@@ -110,6 +110,7 @@ const SUITES = [
       'scripts/acm/session-hook.cjs',
       'scripts/acm/group-status.cjs',
       'scripts/acm/check-git.cjs',
+      'scripts/acm/viewer/read-model.cjs',
       'scripts/acm/locales/',
       'tests/helpers/',
     ],

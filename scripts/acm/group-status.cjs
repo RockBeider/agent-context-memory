@@ -1743,6 +1743,38 @@ function groupMembers(group) {
 
 const HOLD_PREVIEW_LINES = 12;
 const HOLD_PREVIEW_WIDTH = 200;
+// 뷰어는 스크롤해서 볼 수 있으므로 터미널보다 많이 보낸다.
+const HOLD_DETAIL_LINES = 200;
+const HOLD_DETAIL_WIDTH = 2000;
+
+// 터미널 제어 문자가 실행되지 않도록 표시 전에 지운다.
+function holdLines(h, count, width) {
+  return h.lines.slice(0, count).map((l) =>
+    l.slice(0, width).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') + (l.length > width ? '...' : ''));
+}
+
+// 단독 커밋에서 같은 세션이 이어 고친 구간이 있으면 함께 묶을 작업. 없으면 null.
+function bundleCandidate(err, group) {
+  const [first, ...others] = groupMembers(group).map((m) => m.tskId);
+  const crossed = err.holds.find((h) => h.reason === 'crossed');
+  return crossed && !others.length ? crossed.tasks.find((c) => c !== first) : null;
+}
+
+// 뷰어가 문자열을 해석하지 않고 보류 구간을 그릴 수 있게 한다. 줄 정보가 없는 항목은 파일 단위 사유다.
+function serializeHold(h) {
+  const text = tr('groupStatus.partialHold.' + h.reason, { file: h.file, tasks: (h.tasks || []).join(', ') });
+  const item = { reason: h.reason, text, file: h.file || null, tasks: h.tasks || [] };
+  if (!h.lines) return item;
+  return {
+    ...item,
+    whole: Boolean(h.whole),
+    line: h.whole ? null : h.line,
+    removed: h.removed,
+    added: h.added,
+    lines: holdLines(h, HOLD_DETAIL_LINES, HOLD_DETAIL_WIDTH),
+    omitted: Math.max(0, h.lines.length - HOLD_DETAIL_LINES),
+  };
+}
 
 function describePartialError(err, group) {
   if (!err.holds) return err.message;
@@ -1755,16 +1787,14 @@ function describePartialError(err, group) {
       continue;
     }
     lines.push(key(h.whole ? 'whole' : 'at', { file: h.file, line: h.line, removed: h.removed, added: h.added, reason: key(h.reason, { tasks }) }));
-    // 터미널 제어 문자가 실행되지 않도록 표시 전에 지운다.
-    lines.push(...h.lines.slice(0, HOLD_PREVIEW_LINES).map((l) =>
-      '  ' + l.slice(0, HOLD_PREVIEW_WIDTH).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') + (l.length > HOLD_PREVIEW_WIDTH ? '...' : '')));
+    lines.push(...holdLines(h, HOLD_PREVIEW_LINES, HOLD_PREVIEW_WIDTH).map((l) => '  ' + l));
     if (h.lines.length > HOLD_PREVIEW_LINES) lines.push('  ' + key('more', { count: h.lines.length - HOLD_PREVIEW_LINES, file: h.file }));
   }
   const [first, ...others] = groupMembers(group).map((m) => m.tskId);
+  const bundleWith = bundleCandidate(err, group);
   const command = ['acm commit --commit=' + first, ...others.map((c) => '--with=' + c)].join(' ');
-  const crossed = err.holds.find((h) => h.reason === 'crossed');
   if (err.approval) lines.push(key('approve', { command: `${command} --approve=${err.approval}` }));
-  else if (crossed && !others.length) lines.push(key('bundle', { command: `${command} --with=${crossed.tasks.find((c) => c !== first)}` }));
+  else if (bundleWith) lines.push(key('bundle', { command: `${command} --with=${bundleWith}` }));
   else if (!err.approvalMismatch) lines.push(key('hint'));
   return lines.join('\n      ');
 }
@@ -1866,7 +1896,10 @@ function preflightConflictMarkers(groups) {
         if (err.holds) {
           failure.message = tr('groupStatus.partialHold.title', { code: plan.group.tskId, detail: describePartialError(err, plan.group) });
           failure.files = [...new Set(err.holds.map((h) => h.file).filter(Boolean))];
+          failure.holds = err.holds.map(serializeHold);
           if (err.approval) failure.approval = err.approval;
+          else if (bundleCandidate(err, plan.group)) failure.bundleWith = bundleCandidate(err, plan.group);
+          if (err.approvalMismatch) failure.approvalMismatch = true;
         }
         blocked.push(failure);
         continue;
@@ -3093,6 +3126,9 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
             blockedMessage: eligibility.message,
           }
         : {}),
+      ...(!matched && withCode
+        ? { blockedMessage: tr('groupStatus.errNoMatchingGroup', { arg: [idOrCode, withCode].join(' + ') }) }
+        : {}),
     };
   });
 }
@@ -3191,6 +3227,7 @@ function executeTaskCommit(
     }
     committed.push({
       code: target.tskId,
+      ...(target.members ? { codes: groupMembers(target).map((m) => m.tskId) } : {}),
       title: target.rawTitle || target.title,
       sha,
       header: usedHeader,

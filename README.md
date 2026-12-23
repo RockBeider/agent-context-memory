@@ -668,7 +668,9 @@ npx agent-context-memory commit --commit=TSK-K7M2QX --approve=<code>          # 
 npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN         # Show the changes to bundle and the approval code
 ```
 
-A code is valid only for the displayed content and HEAD. If a file or HEAD changes, ACM commits nothing and shows the new content. Files without recorded line ranges, such as bundles and files from large bulk edits, can be approved as a whole only when the recorded shell edits lead to the current content without a gap. Approval works only in the CLI and not with `--all`. Agents can see the code too, so it does not prove that a person reviewed the change. The governance rules tell agents to approve only after showing the changes to you and getting your consent.
+In the viewer, select **Commit** on a `ready` task to see where each held change is, why it is held, and which lines were added or removed. Review them and select **Approve Reviewed Changes**, then check the file list and commit message and select **Commit**. If two tasks edited the same lines in turn, select **Review Together with TSK-Y** first. **Commit All Ready** cannot approve changes; open each held task from there to review it.
+
+A code is valid only for the displayed content and HEAD. If a file or HEAD changes, ACM commits nothing and shows the new content. Files without recorded line ranges, such as bundles and files from large bulk edits, can be approved as a whole only when the recorded shell edits lead to the current content without a gap. Approval does not work with batch commits (`--all`). Agents can see the code too, so it does not prove that a person reviewed the change. The governance rules tell agents to approve only after showing the changes to you and getting your consent.
 
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 

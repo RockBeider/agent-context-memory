@@ -34,6 +34,7 @@ import {
   ensureIndexInListWindow,
   flattenDisplayGroupUids,
   flattenVisibleTaskUids,
+  commitHoldState,
   fmt,
   fmtBytes,
   isSameWorkspacePath,
@@ -285,10 +286,13 @@ export function App({ initialConfig }) {
     loading: false,
     errorMsg: '',
   });
+  const commitPreviewSeqRef = useRef(0);
   const [commitModal, setCommitModal] = useState({
     open: false,
     mode: 'single',
     task: null,
+    withCode: null,
+    approve: null,
     preview: null,
     loadingPreview: false,
     committing: false,
@@ -1853,38 +1857,61 @@ export function App({ initialConfig }) {
 
   async function openCommitModal(mode, task = null) {
     if (effectiveReadOnlyRef.current) return;
-    setCommitModal({
-      open: true,
-      mode,
-      task,
-      preview: null,
-      loadingPreview: true,
-      committing: false,
-      errorMsg: '',
-    });
-    try {
-      const res = await transport.previewTaskCommit({
-        mode,
-        idOrCode: task ? task.uid || task.code : undefined,
+    await loadCommitPreview({ open: true, mode, task, withCode: null, approve: null, preview: null });
+  }
+
+  /**
+   * 커밋 미리보기를 불러온다. base는 현재 창 상태이며, options의 묶을 태스크와 승인 코드로 다시 확인한다.
+   * 다시 확인하지 못하면 이전 화면을 유지하고, 승인 코드는 서버가 받아들인 경우에만 남긴다.
+   */
+  async function loadCommitPreview(base, { withCode = null, approve = null, errorMsg = '' } = {}) {
+    const seq = ++commitPreviewSeqRef.current;
+    const request = (code) =>
+      transport.previewTaskCommit({
+        mode: base.mode,
+        idOrCode: base.task ? base.task.uid || base.task.code : undefined,
+        withCode: withCode || undefined,
+        approve: code || undefined,
       });
-      setCommitModal((prev) => ({ ...prev, preview: res, loadingPreview: false }));
+    setCommitModal({ ...base, loadingPreview: true, committing: false, errorMsg });
+    try {
+      let accepted = approve;
+      let res = await request(accepted);
+      if (accepted && commitHoldState(res).unneeded) {
+        accepted = null;
+        res = await request(null);
+      }
+      if (seq !== commitPreviewSeqRef.current) return;
+      setCommitModal((prev) => ({
+        ...prev,
+        task: prev.task && res.task ? res.task : prev.task,
+        withCode,
+        approve: res.canCommit ? accepted : null,
+        preview: res,
+        loadingPreview: false,
+        // 보류 구간을 새로 표시하면 CLI 명령이 섞인 이전 오류 문구는 필요 없다.
+        errorMsg: commitHoldState(res).held ? '' : errorMsg,
+      }));
     } catch (err) {
+      if (seq !== commitPreviewSeqRef.current) return;
       setCommitModal((prev) => ({
         ...prev,
         loadingPreview: false,
-        errorMsg: err && err.message ? err.message : String(err),
+        errorMsg: errorMsg || (err && err.message ? err.message : String(err)),
       }));
     }
   }
 
   async function handleConfirmCommit({ customMessage } = {}) {
     if (commitModal.committing || commitModal.loadingPreview) return;
-    const { mode, task } = commitModal;
+    const { mode, task, withCode, approve } = commitModal;
     setCommitModal((prev) => ({ ...prev, committing: true, errorMsg: '' }));
     try {
       const res = await transport.commitTask({
         mode,
         idOrCode: task ? task.uid || task.code : undefined,
+        withCode: withCode || undefined,
+        approve: approve || undefined,
         customMessage,
         confirm: true,
       });
@@ -1892,6 +1919,8 @@ export function App({ initialConfig }) {
         open: false,
         mode: 'single',
         task: null,
+        withCode: null,
+        approve: null,
         preview: null,
         loadingPreview: false,
         committing: false,
@@ -1905,16 +1934,21 @@ export function App({ initialConfig }) {
         msg:
           mode === 'all'
             ? fmt(copy.commitSuccessAll, { count: committed.length })
-            : fmt(copy.commitSuccessSingle, { code: first.code || '', sha: first.sha || '' }),
+            : fmt(copy.commitSuccessSingle, {
+                code: (first.codes || [first.code || '']).join(', '),
+                sha: first.sha || '',
+              }),
         isErr: false,
         actionItem: null,
       });
     } catch (err) {
-      setCommitModal((prev) => ({
-        ...prev,
-        committing: false,
-        errorMsg: err && err.message ? err.message : String(err),
-      }));
+      const errorMsg = err && err.message ? err.message : String(err);
+      if (mode !== 'all' && err && err.body && /^COMMIT_/.test(err.body.code || '')) {
+        // 승인한 뒤 내용이 바뀌었으면 현재 구간을 다시 보여 준다. 훅 실패 등은 오류와 편집한 메시지를 유지한다.
+        await loadCommitPreview(commitModal, { withCode, approve, errorMsg });
+        return;
+      }
+      setCommitModal((prev) => ({ ...prev, committing: false, errorMsg }));
       // 일괄 커밋이 도중에 멈춰도 앞서 성공한 커밋은 남으므로 목록과 개요를 새로 고친다(창은 요약을 보여주며 유지).
       const partial = err && err.body && Array.isArray(err.body.committed) && err.body.committed.length > 0;
       if (partial) {
@@ -2544,6 +2578,8 @@ export function App({ initialConfig }) {
         open={commitModal.open}
         mode={commitModal.mode}
         task={commitModal.task}
+        withCode={commitModal.withCode}
+        approve={commitModal.approve}
         preview={commitModal.preview}
         loadingPreview={commitModal.loadingPreview}
         committing={commitModal.committing}
@@ -2553,6 +2589,8 @@ export function App({ initialConfig }) {
           setCommitModal((prev) => (prev.committing ? prev : { ...prev, open: false, errorMsg: '' }))
         }
         onConfirm={handleConfirmCommit}
+        onReview={(options) => loadCommitPreview(commitModal, options)}
+        onOpenTask={(code) => openCommitModal('single', { code })}
         onFallbackComplete={(t) => {
           setCommitModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
           openConfirmModal('complete', t);

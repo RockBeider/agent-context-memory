@@ -5,6 +5,7 @@
  * - 표시한 구간과 HEAD에만 유효한 승인 코드(--approve)
  * - 같은 세션이 이어서 고친 두 작업의 묶음 커밋(--with)
  * - 승인으로 풀 수 없는 구간은 HEAD·인덱스·작업 트리를 바꾸지 않고 계속 보류
+ * - 뷰어에서 같은 승인·묶음 커밋과 구조화된 보류 구간 제공(TSK-NHPVSZ)
  */
 
 const fs = require('fs');
@@ -17,6 +18,7 @@ const { initGitRepoFast, runGroupStatusDirect } = require('./helpers/test-env.cj
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { previewTaskCommit, executeTaskCommit } = require('../scripts/acm/group-status.cjs');
+const { commitViewerTask, previewViewerTaskCommit } = require('../scripts/acm/viewer/read-model.cjs');
 const { findPushedCommits } = require('../scripts/acm/check-git.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
 
@@ -255,6 +257,99 @@ function run() {
     assert.ok(result.ok, JSON.stringify(result));
     assert.deepEqual(e.git('show', '--name-only', '--format=', 'HEAD').trim().split('\n'), names);
     assert.equal(e.git('show', 'HEAD:m8.txt'), 'new m8.txt\n');
+  }
+  const viewerPreview = (e, t, options = {}) => previewViewerTaskCommit(e.dir, { idOrCode: t.code, ...options }, { lang: 'en' });
+  const viewerCommit = (e, t, options = {}) => commitViewerTask(e.dir, { idOrCode: t.code, confirm: true, ...options }, { lang: 'en' });
+  const viewerRefused = (e, action, reason) => {
+    const state = () => [e.git('rev-parse', 'HEAD'), e.git('ls-files', '-s'), e.git('status', '--porcelain'), e.git('diff')];
+    const before = state();
+    assert.throws(action, (err) => err.statusCode === 400 && reason.test(err.message));
+    assert.deepEqual(state(), before);
+  };
+  {
+    // 뷰어: 구조화된 구간을 보여 주고, 승인한 내용과 HEAD가 그대로일 때만 커밋한다.
+    const e = shellCase('viewer');
+    writeFile(e.dir, 'u.txt', 'staged\n');
+    e.git('add', 'u.txt');
+    const [held] = viewerPreview(e, e.a).precheckBlocked;
+    assert.equal(held.holds.length, 1);
+    const { text, ...range } = held.holds[0];
+    assert.match(text, /indirect evidence only/);
+    assert.deepEqual(range, {
+      reason: 'estimated', file: 'a.txt', tasks: [e.a.code], whole: false, line: 1, removed: 1, added: 1, lines: ['-a', '+A'], omitted: 0,
+    });
+    assert.equal(held.bundleWith, undefined);
+    assert.equal(held.approvalMismatch, undefined);
+    viewerRefused(e, () => viewerCommit(e, e.a), /indirect evidence only/);
+    for (const options of [{ approve: held.approval }, { withCode: e.b.code }]) {
+      const body = { mode: 'all', ...options };
+      viewerRefused(e, () => previewViewerTaskCommit(e.dir, body, { lang: 'en' }), /only when committing a single task/);
+      viewerRefused(e, () => commitViewerTask(e.dir, { ...body, confirm: true }, { lang: 'en' }), /only when committing a single task/);
+    }
+    e.git('commit', '-q', '--allow-empty', '--only', '-m', '다른 커밋');
+    viewerRefused(e, () => viewerCommit(e, e.a, { approve: held.approval }), /approval code does not match/);
+    const [stale] = viewerPreview(e, e.a, { approve: held.approval }).precheckBlocked;
+    assert.equal(stale.approvalMismatch, true);
+    assert.notEqual(stale.approval, held.approval);
+    writeFile(e.dir, 'a.txt', e.both.replace('A', 'AAA'));
+    viewerRefused(e, () => viewerCommit(e, e.a, { approve: stale.approval }), /not recorded for any task/);
+    writeFile(e.dir, 'a.txt', e.both);
+    assert.equal(viewerPreview(e, e.a, { approve: stale.approval }).canCommit, true);
+    const result = viewerCommit(e, e.a, { approve: stale.approval });
+    assert.equal(result.committed[0].codes, undefined);
+    assert.equal(e.git('show', 'HEAD:a.txt'), e.own);
+    assert.equal(read(e), e.both);
+    assert.equal(e.git('diff', '--cached', '--name-only').trim(), 'u.txt');
+    assert.equal(taskState(e.dir, e.b.code).status, 'in_progress');
+    e.status(e.b, 'ready');
+    const [unneeded] = viewerPreview(e, e.b, { approve: stale.approval }).precheckBlocked;
+    assert.deepEqual([unneeded.approvalMismatch, unneeded.approval, unneeded.holds], [true, undefined, []]);
+  }
+  {
+    // 뷰어: 묶을 태스크를 제안하고, 준비되지 않았으면 상태를 알리며, 승인하면 두 태스크를 한 커밋으로 완료한다.
+    const e = setup('viewer-bundle');
+    const a = e.task('첫 작업'), b = e.task('둘째 작업');
+    e.hook(a, undefined, 'same');
+    e.edit(a, base.replace('a', 'A'), 'same');
+    e.hook(b, undefined, 'same');
+    e.edit(b, base.replace('a', 'AB'), 'same');
+    e.status(a, 'ready');
+    const [crossed] = viewerPreview(e, a).precheckBlocked;
+    assert.deepEqual([crossed.bundleWith, crossed.approval, crossed.holds[0].reason], [b.code, undefined, 'crossed']);
+    for (const action of [viewerPreview, viewerCommit]) {
+      viewerRefused(e, () => action(e, a, { withCode: b.code }), new RegExp(b.code + ' is .*only \\[Ready\\]'));
+    }
+    e.status(b, 'ready');
+    const self = viewerPreview(e, a, { withCode: a.code });
+    assert.equal(self.canCommit, false);
+    assert.ok(self.blockedMessage.includes(a.code + ' + ' + a.code), self.blockedMessage);
+    const [{ approval, bundleWith }] = viewerPreview(e, a, { withCode: b.code }).precheckBlocked;
+    assert.equal(bundleWith, undefined);
+    const result = viewerCommit(e, a, { withCode: b.code, approve: approval });
+    assert.deepEqual(result.committed[0].codes, [a.code, b.code]);
+    const [first, second] = [a, b].map(t => taskState(e.dir, t.code));
+    assert.deepEqual([first.status, second.status, first.sha], ['done', 'done', second.sha]);
+    assert.equal(e.git('rev-list', '--count', 'HEAD').trim(), '2');
+  }
+  {
+    // 뷰어: 다른 세션과 겹친 구간은 사유만 주고, 긴 구간은 생략한 줄 수를 알린다.
+    const e = setup('viewer-limits');
+    const a = e.task('첫 작업'), b = e.task('둘째 작업'), c = e.task('긴 작업', ['c.txt']), d = e.task('함께 지정한 작업', ['c.txt']);
+    e.hook(a);
+    e.edit(a, base.replace('a', 'A'));
+    e.hook(b);
+    e.edit(b, base.replace('a', 'B'));
+    e.status(a, 'ready');
+    const [held] = viewerPreview(e, a).precheckBlocked;
+    assert.deepEqual([held.holds[0].reason, held.approval, held.bundleWith], ['session', undefined, undefined]);
+    e.hook(c);
+    e.shell(c, { 'c.txt': base + Array.from({ length: 250 }, (_, i) => 'n' + i + '\x1b[31m\n').join('') });
+    e.status(c, 'ready');
+    const [long] = viewerPreview(e, c).precheckBlocked;
+    assert.ok(long.approval, JSON.stringify(long));
+    assert.deepEqual([long.holds[0].added, long.holds[0].lines.length, long.holds[0].omitted], [250, 200, 50]);
+    assert.equal(long.holds[0].lines[0], '+n0[31m', '제어 문자를 지운다');
+    assert.equal(taskState(e.dir, d.code).status, 'in_progress');
   }
   console.log('[PASS] held ranges are committed only with a matching approval code, and crossed tasks only as an explicit bundle');
 }
