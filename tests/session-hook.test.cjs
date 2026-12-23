@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { ROOT_DIR, runCliSpawn } = require('./helpers/test-env.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
 const { saveConfig } = require('../scripts/acm/storage/config.cjs');
-const { selectedProducts, detectSessionProducts, installSessionHooks } = require('../scripts/acm/session-adapters.cjs');
+const { selectedProducts, detectSessionProducts, installSessionHooks, removeSessionHooks } = require('../scripts/acm/session-adapters.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
 const { launchRequest, parseLaunch } = require('../scripts/acm/session-launch.cjs');
 const { describeSessions, normalizeSessionEvent } = require('../scripts/acm/session-adapters.cjs');
@@ -84,6 +84,71 @@ try {
   fs.writeFileSync(settings, 'invalid');
   assert.equal(installSessionHooks(root, products).skipped.length, 1);
   assert.equal(fs.readFileSync(settings, 'utf8'), 'invalid');
+  // matcher가 바뀌면 소유권에 기록된 등록만 갱신하고 제거한다.
+  {
+    const dir = path.join(tmp, 'matcher');
+    const file = path.join(dir, '.claude/settings.local.json');
+    const tools = 'Read|Write|Edit|MultiEdit|read_file|write_file|replace|delete_file|apply_patch|.*acm_task_upsert)$';
+    const current = '^(Bash|PowerShell|NotebookEdit|' + tools;
+    const matchers = () => readJson(file).hooks.PostToolUse.map(g => g.matcher);
+    const user = { theme: 'custom', hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'existing' }] }] } };
+    // 이전 버전이 남긴 설정과 소유권. files가 없는 기록은 파일 도구를 포함하기 전의 설치다.
+    const setup = (matcher, files, change = () => {}) => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(user));
+      const ownership = {};
+      installSessionHooks(dir, ['claude-code'], ownership);
+      assert.deepEqual(matchers(), ['Bash', current]);
+      const { matcher: recorded, ...entry } = ownership['claude-code'].events.PostToolUse;
+      assert.equal(recorded, current);
+      ownership['claude-code'].events.PostToolUse = { ...entry, ...(files && { files }) };
+      const config = readJson(file);
+      config.hooks.PostToolUse[1].matcher = matcher;
+      change(config.hooks.PostToolUse);
+      fs.writeFileSync(file, JSON.stringify(config));
+      return ownership;
+    };
+    for (const [matcher, files] of [['^(Bash|' + tools, true], ['^(Bash|.*acm_task_upsert)$', false]]) {
+      const ownership = setup(matcher, files);
+      const before = [fs.readFileSync(file, 'utf8'), JSON.stringify(ownership)];
+      assert.equal(installSessionHooks(dir, ['claude-code'], ownership, { dryRun: true }).changed.length, 1);
+      assert.equal(removeSessionHooks(dir, ownership, true).changed.length, 1);
+      assert.deepEqual([fs.readFileSync(file, 'utf8'), JSON.stringify(ownership)], before, 'dryRun은 설정과 소유권을 바꾸지 않는다');
+      assert.equal(installSessionHooks(dir, ['claude-code'], ownership).changed.length, 1);
+      assert.deepEqual(matchers(), ['Bash', current]);
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], ownership).changed, []);
+      removeSessionHooks(dir, ownership);
+      assert.deepEqual(readJson(file), user, '갱신 후 제거');
+      removeSessionHooks(dir, setup(matcher, files));
+      assert.deepEqual(readJson(file), user, '갱신 없이 제거');
+    }
+    const old = '^(Bash|' + tools;
+    for (const change of [groups => { groups[1].matcher = 'Bash|Custom'; }, groups => { groups[1].timeout = 5; },
+      groups => { groups.push(structuredClone(groups[1])); }]) {
+      const ownership = setup(old, true, change);
+      const edited = readJson(file).hooks.PostToolUse;
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], ownership).changed, []);
+      removeSessionHooks(dir, ownership);
+      assert.deepEqual(readJson(file).hooks.PostToolUse, edited, '사용자가 고친 등록과 중복 등록은 건드리지 않는다');
+    }
+    setup(old, true);
+    assert.deepEqual(installSessionHooks(dir, ['claude-code'], {}).changed, []);
+    assert.deepEqual(matchers(), ['Bash', old], '소유권 없는 등록은 갱신하지 않는다');
+    // 다른 제품의 matcher는 그대로이므로 이전 소유권의 등록을 다시 쓰지 않는다.
+    const others = {};
+    installSessionHooks(dir, ['codex', 'gemini-cli'], others);
+    assert.equal(readJson(path.join(dir, '.codex/hooks.json')).hooks.PostToolUse[0].matcher, old);
+    assert.equal(readJson(path.join(dir, '.gemini/settings.json')).hooks.AfterTool[0].matcher, old.replace('Bash', 'run_shell_command'));
+    for (const [name, event] of [['codex', 'PostToolUse'], ['gemini-cli', 'AfterTool']]) {
+      const { created, npx } = others[name].events[event];
+      others[name].events[event] = { created, npx, files: true };
+    }
+    assert.deepEqual(installSessionHooks(dir, ['codex', 'gemini-cli'], others).changed, []);
+    removeSessionHooks(dir, others);
+    assert.ok(!fs.existsSync(path.join(dir, '.codex/hooks.json')));
+    assert.ok(!fs.existsSync(path.join(dir, '.gemini/settings.json')));
+  }
 
   saveConfig(root, { storage: { provider: 'sqlite' } });
   store = createMemoryStore(root, { skipWorkspaceRegistry: true, skipMirror: true, skipProjection: true });
@@ -567,6 +632,80 @@ try {
     assert.deepEqual(edited('edit-e', [[39, ' v39', '-v40', '+moved', ' v41']], 'e.txt'), ['confirmed', '40'], '위쪽 줄이 늘어 밀린 편집');
     put('e.txt', lines(80).map((l, i) => (i % 2 ? l : 'n' + l)).join(''));
     assert.notEqual(edited('edit-e', [[1, '-v1', '+nv1', ' v2']], 'e.txt')[0], 'confirmed');
+
+    // Claude Code의 PowerShell 도구. 입력과 응답 형식은 Bash 도구와 같다.
+    const claude = (session_id, input) => report('claude-code', { ...cli, ...input, session_id }, root);
+    const shell = (command, extra) => ({ ...cli, tool_name: 'PowerShell', tool_input: { command },
+      tool_response: { stdout: '', stderr: '', interrupted: false, isImage: false, ...extra } });
+    assert.equal(normalizeSessionEvent('claude-code', shell(start)).taskId, first.code);
+    assert.equal(normalizeSessionEvent('claude-code', shell(start, { interrupted: true })), null);
+    for (const command of [start + '; git status', start + ' | Out-Null', 'Write-Output "' + start + '"']) {
+      assert.ok(!normalizeSessionEvent('claude-code', shell(command)).taskId);
+    }
+    assert.ok(!normalizeSessionEvent('codex', shell(start)).taskId);
+    assert.ok(claude('ps', shell(start)));
+    assert.ok(store.listTaskSessions(first.uid).some(s => s.agent === 'claude-code' && s.sessionId === 'ps' && !s.endedAt));
+    put('ps.txt', lines(60).join(''));
+    commitTracked('ps.txt');
+    assert.ok(claude('ps', shell('git commit')));
+    put('ps.txt', lines(60).join('').replace('v40\n', 'shell\n'));
+    assert.ok(claude('ps', shell("(Get-Content ps.txt) -replace 'v40','shell' | Set-Content ps.txt")));
+    assert.ok(claude('ps', { tool_name: 'Read', tool_input: { file_path: path.join(root, 'ps.txt') } }));
+    assert.deepEqual(rows('ps'), [['ps.txt', 'modify', 'estimated', '40'], ['ps.txt', 'reference', 'confirmed', '']]);
+
+    // NotebookEdit는 notebook_path와 편집 전후의 파일 전문을 전달한다.
+    const book = (...cells) => JSON.stringify({ cells: cells.map(([id, source]) => ({ cell_type: 'code', id, metadata: {}, outputs: [], source })),
+      metadata: {}, nbformat: 4, nbformat_minor: 5 }, null, 1) + '\n';
+    const cells = [['a', 'a = 1'], ['b', 'b = 1'], ['c', 'c = 1'], ['d', 'd = 1']];
+    const notebook = (session_id, original_file, updated_file, error = '') => claude(session_id, { tool_name: 'NotebookEdit',
+      tool_input: { notebook_path: path.join(root, 'n.ipynb'), new_source: '' },
+      tool_response: { new_source: '', error, notebook_path: path.join(root, 'n.ipynb'), original_file, updated_file } });
+    const reset = (session, text) => {
+      put('n.ipynb', text);
+      git('add', 'n.ipynb');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', '노트북 기준', '--allow-empty');
+      assert.ok(claude(session, shell(start)));
+    };
+    let count = 0;
+    for (const eol of ['\n', '\r\n']) {
+      const text = (...list) => book(...list).replace(/\n/g, eol);
+      const base = text(...cells);
+      for (const [label, ...next] of [
+        ['수정', cells[0], ['b', 'b = 2'], cells[2], cells[3]],
+        ['삽입', cells[0], ['new', 'n = 1'], ...cells.slice(1)],
+        ['맨 앞 삽입', ['new', 'n = 1'], ...cells],
+        ['삭제', cells[0], ...cells.slice(2)],
+        ['마지막 삭제', ...cells.slice(0, 3)],
+      ]) {
+        const session = 'nb-' + ++count;
+        reset(session, base);
+        put('n.ipynb', text(...next));
+        assert.ok(notebook(session, base, text(...next)));
+        assert.deepEqual(rows(session).map(r => r.slice(0, 3)), [['n.ipynb', 'modify', 'confirmed']], label);
+        assert.ok(claude(session, { hook_event_name: 'SessionEnd' }));
+      }
+    }
+    const base = book(...cells);
+    reset('nb-error', base);
+    put('n.ipynb', book(['a', 'human'], ...cells.slice(1)));
+    assert.equal(notebook('nb-error', base, base, 'Cell not found'), false);
+    assert.deepEqual(rows('nb-error'), [], '실패한 편집은 기록하지 않는다');
+    // 기존 변경과 떨어진 셀은 따로 확정하고, 같은 줄을 덮은 편집은 확정하지 않는다.
+    const human = book(['a', 'human'], ...cells.slice(1));
+    const apart = book(['a', 'human'], cells[1], cells[2], ['d', 'd = 2']);
+    put('n.ipynb', apart);
+    assert.ok(notebook('nb-error', human, apart));
+    assert.equal(rows('nb-error').at(-1)[2], 'confirmed');
+    assert.ok(!rows('nb-error').at(-1)[3].includes(','), '사람이 고친 셀은 귀속하지 않는다');
+    const covered = book(['a', 'edited'], cells[1], cells[2], ['d', 'd = 2']);
+    put('n.ipynb', covered);
+    assert.ok(notebook('nb-error', apart, covered));
+    assert.notEqual(rows('nb-error').at(-1)[2], 'confirmed');
+    // 보고된 결과와 현재 파일이 다르면 그 사이 다른 변경이 섞인 것이다.
+    reset('nb-mixed', base);
+    put('n.ipynb', book(cells[0], ['b', 'mixed'], cells[2], cells[3]));
+    assert.ok(notebook('nb-mixed', base, book(cells[0], ['b', 'b = 2'], cells[2], cells[3])));
+    assert.equal(rows('nb-mixed').at(-1)[2], 'estimated');
   }
   console.log('세션 연결, 제품 감지, 설정 보존 및 복원 격리 검증 통과');
 } finally {

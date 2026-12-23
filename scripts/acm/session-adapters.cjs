@@ -6,12 +6,21 @@ const { detectAgentSignals } = require('./agent-profiles.cjs');
 // 규칙 파일 프로필과 세션 제품을 분리한다. AGENTS.md 자체는 제품 근거가 아니다.
 const adapters = new Map([
   ['vscode-chat', { file: '.github/hooks/acm.json', profile: 'standard' }],
-  ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', shell: 'Bash', profile: 'claude' }],
-  ['codex', { file: '.codex/hooks.json', post: 'PostToolUse', shell: 'Bash', profile: 'standard' }],
-  ['gemini-cli', { file: '.gemini/settings.json', post: 'AfterTool', shell: 'run_shell_command', profile: 'gemini' }],
+  ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', shells: ['Bash', 'PowerShell'],
+    edits: ['NotebookEdit'], profile: 'claude' }],
+  ['codex', { file: '.codex/hooks.json', post: 'PostToolUse', shells: ['Bash'], profile: 'standard' }],
+  ['gemini-cli', { file: '.gemini/settings.json', post: 'AfterTool', shells: ['run_shell_command'], profile: 'gemini' }],
 ]);
+const fileTools = 'Read|Write|Edit|MultiEdit|read_file|write_file|replace|delete_file|apply_patch';
+const toolMatcher = tools => '^(' + [...tools, '.*acm_task_upsert'].join('|') + ')$';
 for (const [name, spec] of adapters) {
   spec.prompt = name === 'gemini-cli' ? 'BeforeAgent' : 'UserPromptSubmit';
+  if (spec.post) spec.matcher = toolMatcher([...spec.shells, ...spec.edits || [], fileTools]);
+}
+
+// matcher를 기록하기 전의 소유권에는 files 여부만 있다. 당시 matcher는 첫 셸만 포함했다.
+function installedMatcher(spec, entry) {
+  return entry.matcher ?? toolMatcher([spec.shells[0], ...(entry.files ? [fileTools] : [])]);
 }
 
 function detectSessionProducts(root, options = {}) {
@@ -53,11 +62,9 @@ function selectedProducts(root, options) {
   return [...products].filter(name => adapters.has(name));
 }
 
-function sessionGroup(name, spec, event, launcher, files = true) {
-  const group = { hooks: [{ type: 'command', command: launcher + ' hook ' + name }] };
-  if (event === spec.post) group.matcher = '^(' + spec.shell +
-    (files ? '|Read|Write|Edit|MultiEdit|read_file|write_file|replace|delete_file|apply_patch' : '') + '|.*acm_task_upsert)$';
-  return group;
+function sessionGroup(name, npx, matcher) {
+  const launcher = npx ? 'npx --offline -y agent-context-memory' : 'acm';
+  return { hooks: [{ type: 'command', command: launcher + ' hook ' + name }], ...(matcher && { matcher }) };
 }
 
 function installSessionHooks(root, products, ownership = {}, { remove = false, dryRun = false } = {}) {
@@ -80,7 +87,7 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
       if (createdHooks) config.hooks = {};
       if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw Error();
       // npx 설치도 네트워크 재조회 없이 동일한 로컬 패키지를 사용한다.
-      const launcher = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx --offline -y agent-context-memory' : 'acm';
+      const npx = /[\\/]_npx[\\/]/.test(__dirname);
       const previous = ownership[name];
       const owned = { createdFile: !stat, createdHooks, ...previous, events: { ...previous?.events } };
       let changed = false;
@@ -88,33 +95,31 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
         const entry = owned.events[event];
         const groups = config.hooks[event] === undefined ? [] : config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
-        if (entry && event === spec.post && !entry.files) {
-          const command = entry.npx ? 'npx --offline -y agent-context-memory' : 'acm';
-          const legacy = sessionGroup(name, spec, event, command, false);
-          const matches = groups.filter(group => require('node:util').isDeepStrictEqual(group, legacy));
-          if (matches.length !== 1) continue;
-          groups[groups.indexOf(matches[0])] = sessionGroup(name, spec, event, command);
-          owned.events[event] = { ...entry, files: true };
-          changed = true;
-        }
-        if (remove) {
-          if (!entry) continue;
-          const expected = sessionGroup(name, spec, event, entry.npx ? 'npx --offline -y agent-context-memory' : 'acm');
+        const matcher = event === spec.post ? spec.matcher : undefined;
+        if (entry) {
+          // 기록과 정확히 같은 등록이 하나일 때만 갱신하거나 제거한다. 사용자가 수정하거나 지운 등록은 되살리지 않는다.
+          const installed = matcher && installedMatcher(spec, entry);
+          if (!remove && installed === matcher) continue;
+          const expected = sessionGroup(name, entry.npx, installed);
           const matches = groups.filter(group => require('node:util').isDeepStrictEqual(group, expected));
           if (matches.length !== 1) continue;
-          groups.splice(groups.indexOf(matches[0]), 1);
-          if (entry.created && !groups.length) delete config.hooks[event];
+          const index = groups.indexOf(matches[0]);
+          if (remove) {
+            groups.splice(index, 1);
+            if (entry.created && !groups.length) delete config.hooks[event];
+          } else {
+            groups[index] = sessionGroup(name, entry.npx, matcher);
+            owned.events[event] = { ...entry, matcher };
+          }
           changed = true;
           continue;
         }
-        // 사용자가 수정하거나 지운 등록은 업데이트에서 되살리지 않는다.
-        if (entry) continue;
+        if (remove) continue;
         if (groups.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
           h.command === 'npx --offline -y agent-context-memory hook ' + name))) continue;
-        owned.events[event] = { created: config.hooks[event] === undefined, npx: launcher !== 'acm' };
-        if (event === spec.post) owned.events[event].files = true;
+        owned.events[event] = { created: config.hooks[event] === undefined, npx, ...(matcher && { matcher }) };
         config.hooks[event] = groups;
-        groups.push(sessionGroup(name, spec, event, launcher));
+        groups.push(sessionGroup(name, npx, matcher));
         changed = true;
       }
       if (!changed) continue;
@@ -198,7 +203,7 @@ function normalizeSessionEvent(agent, payload) {
     event.taskId = input.idOrCode;
     event.source = 'mcp';
     event.rootDir = input.rootDir;
-  } else if (payload.tool_name === spec.shell && typeof input?.command === 'string') {
+  } else if (spec.shells.includes(payload.tool_name) && typeof input?.command === 'string') {
     const taskId = cliStartTask(agent, input.command, response);
     if (taskId) {
       event.taskId = taskId;

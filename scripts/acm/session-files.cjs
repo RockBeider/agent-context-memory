@@ -85,6 +85,38 @@ function patchPaths({ tool_input: input, tool_response: response }) {
   return [...input.command.matchAll(/^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\r?$/gm)].slice(0, 64).map(m => m[1]);
 }
 
+// NotebookEdit는 패치 대신 편집 전후의 파일 전문을 보고한다. 앞뒤의 같은 줄을 덜어내 한 블록으로 만든다.
+function wholeFileBlock(original, updated) {
+  const split = text => text.replace(/\r?\n$/, '').split(/\r?\n/);
+  const past = split(original), now = split(updated);
+  const limit = Math.min(past.length, now.length);
+  let head = 0, tail = 0;
+  while (head < limit && past[head] === now[head]) head++;
+  while (tail < limit - head && past.at(-1 - tail) === now.at(-1 - tail)) tail++;
+  if (head === past.length && head === now.length) return [];
+  // 셀처럼 비슷한 줄이 반복되면 Git은 같은 추가·삭제를 더 위쪽에 표시할 수 있다. 그 범위까지 문맥에 넣는다.
+  const slide = lines => {
+    const end = lines.length - tail;
+    let k = 0;
+    while (end > head && k < head && lines[head - 1 - k] === lines[end - 1 - k]) k++;
+    return k;
+  };
+  const from = Math.max(head - 1 - Math.max(slide(past), slide(now)), 0);
+  return [{ at: from + 1, lines: [
+    ...now.slice(from, head).map(l => ' ' + l),
+    ...past.slice(head, past.length - tail).map(l => '-' + l),
+    ...now.slice(head, now.length - tail).map(l => '+' + l),
+    ...now.slice(now.length - tail).slice(0, 1).map(l => ' ' + l),
+  ] }];
+}
+
+// 보고된 편집 결과와 현재 파일이 다르면 그 사이 다른 변경이 섞였으므로 직접 편집의 근거로 쓰지 않는다.
+function intact(file, response) {
+  const lf = text => text.replace(/\r\n/g, '\n');
+  return typeof response?.updated_file !== 'string' ||
+    (fs.existsSync(file) && lf(fs.readFileSync(file, 'utf8')) === lf(response.updated_file));
+}
+
 // 편집 도구가 보고한 한 파일의 변경 줄. at은 새 파일의 시작 줄 번호이며 Codex 패치에는 없다.
 function patchBlocks({ tool_name: tool, tool_input: input, tool_response: response }, isTarget) {
   let blocks = [];
@@ -103,6 +135,8 @@ function patchBlocks({ tool_name: tool, tool_input: input, tool_response: respon
     blocks = blocks.filter(b => b.lines.length);
   } else if (Array.isArray(response?.structuredPatch)) {
     blocks = response.structuredPatch.map(h => ({ at: h.newStart, lines: h.lines.filter(l => l[0] !== '\\').map(l => l.replace(/\r$/, '')) }));
+  } else if (typeof response?.original_file === 'string' && typeof response.updated_file === 'string') {
+    blocks = wholeFileBlock(response.original_file, response.updated_file);
   }
   return blocks.every(b => b.lines.every(l => /^[ +-]/.test(l))) ? blocks : [];
 }
@@ -230,11 +264,11 @@ function observe(store, event, cwd, payload) {
     }
     if (old && old.revision === next.revision) {
       const input = payload.tool_input;
-      const raw = input?.file_path ?? input?.path ?? input?.absolute_path;
+      const raw = input?.file_path ?? input?.path ?? input?.absolute_path ?? input?.notebook_path;
       const relative = p => path.relative(root, path.resolve(cwd, p)).split(path.sep).join('/');
       const hint = typeof raw === 'string' ? relative(raw) : '';
       const read = /^(read|read_file)$/i.test(payload.tool_name);
-      const write = /^(write|edit|multiedit|write_file|replace|delete_file)$/i.test(payload.tool_name);
+      const write = /^(write|edit|multiedit|notebookedit|write_file|replace|delete_file)$/i.test(payload.tool_name);
       const written = new Set(payload.tool_name === 'apply_patch' ? patchPaths(payload).map(relative) : write ? [hint] : []);
       // 읽기, 태스크 전환, 세션 종료는 파일을 바꾸지 않는다. 이때 발견한 변경은 다른 작업의 것이므로 기준 상태에만 반영한다.
       const passive = read || event.ended || event.source === 'mcp';
@@ -261,7 +295,7 @@ function observe(store, event, cwd, payload) {
           if (after) after.ranges = (next.revision && !fresh(after) && ++skipped <= 8 && hunks(root, next.revision, p)) || [];
           continue;
         }
-        const direct = written.has(p) && action !== 'reference';
+        const direct = written.has(p) && action !== 'reference' && intact(path.join(root, p), payload.tool_response);
         const removed = direct ? new Map() : undefined;
         const ranges = action === 'reference' ? before?.ranges || [] :
           next.revision && !fresh(after) && changes.length < 8 ? hunks(root, next.revision, p, removed) : [];
