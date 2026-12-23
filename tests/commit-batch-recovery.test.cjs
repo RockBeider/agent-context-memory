@@ -433,16 +433,59 @@ async function run() {
       assert.equal(taskState(e.dir, b.code).status, 'paused');
     }
     {
-      const e = setup('re-edit');
-      const a = e.task('첫 작업'), b = e.task('둘째 작업');
-      e.hook(a);
-      e.edit(a, base.replace('a', 'A'));
-      e.edit(a, base.replace('a', 'AA'));
-      e.hook(b);
-      e.edit(b, base.replace('a', 'AA').replace('9', 'B'));
-      e.status(a, 'ready');
-      e.status(b, 'ready');
-      assertHeld(e, /cannot be attributed/);
+      // 같은 세션이 자기 확정 구간을 다시 고치면 최종 내용만 그 작업에 커밋하고 다른 작업의 구간은 남긴다.
+      const line = (n, text) => source => source.split('\n').map((l, i) => (i === n - 1 ? text : l)).join('\n');
+      const scenarios = {
+        twice: [['a', 1, 'A'], ['a', 1, 'AA'], ['b', 9, 'B']],
+        thrice: [['a', 1, 'A'], ['a', 1, 'AA'], ['a', 1, 'AAA'], ['b', 9, 'B']],
+        between: [['a', 1, 'A'], ['b', 9, 'B'], ['a', 1, 'AA']],
+        grown: [['a', 1, 'A'], ['a', 2, 'A2'], ['b', 9, 'B']],
+      };
+      for (const [name, steps] of Object.entries(scenarios)) {
+        const e = setup('re-edit-' + name);
+        const t = { a: e.task('첫 작업'), b: e.task('둘째 작업') };
+        e.hook(t.a);
+        e.hook(t.b);
+        let own = base, both = base;
+        for (const [who, n, text] of steps) {
+          both = line(n, text)(both);
+          if (who === 'a') own = line(n, text)(own);
+          e.edit(t[who], both);
+        }
+        writeFile(e.dir, 'u.txt', 'staged\n');
+        e.git('add', 'u.txt');
+        e.status(t.a, 'ready');
+        const result = executeTaskCommit(e.dir, { mode: 'all' });
+        assert.ok(result.ok, name + ': ' + JSON.stringify(result));
+        assert.equal(e.git('show', 'HEAD:a.txt'), own, name);
+        assert.equal(fs.readFileSync(path.join(e.dir, 'a.txt'), 'utf8'), both, name);
+        assert.equal(e.git('diff', '--cached', '--name-only').trim(), 'u.txt', name);
+        e.status(t.b, 'ready');
+        assert.ok(executeTaskCommit(e.dir, { mode: 'all' }).ok, name);
+        assert.equal(e.git('show', 'HEAD:a.txt'), both, name);
+      }
+    }
+    {
+      // 다른 세션이나 셸이 끼어든 구간, 원래 값으로 되돌린 구간은 계속 보류한다.
+      const scenarios = {
+        intruded: [['a', 'A'], ['a', 'AA'], ['b', 'B']],
+        shell: [['a', 'A'], ['a', 'AA'], ['shell', 'S'], ['a', 'AAA']],
+        reverted: [['a', 'A'], ['a', 'a']],
+      };
+      for (const [name, steps] of Object.entries(scenarios)) {
+        const e = setup('re-edit-' + name);
+        const a = e.task('첫 작업'), b = e.task('둘째 작업');
+        e.hook(a);
+        e.hook(b);
+        for (const [who, text] of steps) {
+          writeFile(e.dir, 'a.txt', base.replace('a', text));
+          e.hook(who === 'b' ? b : a, who === 'shell' ? undefined : 'a.txt');
+        }
+        e.edit(b, fs.readFileSync(path.join(e.dir, 'a.txt'), 'utf8').replace('9', 'B9'));
+        e.status(a, 'ready');
+        e.status(b, 'ready');
+        assertHeld(e, /cannot be attributed/);
+      }
     }
     {
       const e = setup('todo');

@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { parseRanges } = require('./session-files.cjs');
+const { parseRanges, intersects } = require('./session-files.cjs');
 
 // 보류 사유(reason)는 groupStatus.partialHold의 로케일 키와 같다.
 function hold(reason, file) {
@@ -72,7 +72,9 @@ function prepare(root, bin, file, rows, code) {
   const selected = [];
   const expected = rows.filter(r => r.code === code && r.revision === base);
   ensure(expected.every(r => r.confidence === 'confirmed' && !r.overlap), file, 'unclear');
-  ensure(expected.every(r => JSON.parse(r.ranges).every(c => live.some(h => h.hash === c.hash))), file, 'changed');
+  // 최신순 기록에서 같은 세션이 더 늦게 확정한 구간이 덮은 과거 구간은 대체된 것으로 본다.
+  ensure(expected.every((r, i) => JSON.parse(r.ranges).every(c => live.some(h => h.hash === c.hash) ||
+    expected.slice(0, i).some(n => n.session_key === r.session_key && JSON.parse(n.ranges).some(h => intersects(h, c))))), file, 'changed');
   for (const h of live) {
     const claims = rows.filter(r => r.revision === base && JSON.parse(r.ranges).some(c => c.hash === h.hash));
     ensure(claims.length && claims.every(r => r.confidence === 'confirmed' && !r.overlap &&

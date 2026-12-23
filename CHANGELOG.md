@@ -21,6 +21,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Changed
 
+- **Fewer blocked shared-file commits**: Codex `apply_patch` edits are now recognized as direct edits, so their changes are recorded as confirmed. A session that edits its own confirmed change again no longer blocks the commit. Changes that overlap another session or shell activity stay blocked.
+
 - **Agents ask about completion and commit together**: when reporting finished work, the governance rules now have the agent ask in one question whether the task is complete and whether to commit it. Agreeing to the commit commits only that task (`acm commit --commit=TSK-X`), and an unclear answer never triggers a commit. Non-Git projects are asked about completion only. Run `acm update` to apply the new rules to existing projects.
 
 - **Viewer lists and search include every record**: lists used to stop at 200 records, and archive search only looked through the 1,000 most recent archived records. The viewer now loads every matching record, so sorting and filters cover all of them, and archive search covers the whole archive. Viewer search also returns every match instead of the top 50. Offline HTML snapshots no longer stop at 1,000 records per tab. MCP `acm_viewer_data` `items`/`search` accept `limit: 0` for all records, and the default limits for other callers (`acm_search` and `acm view` included) are unchanged.

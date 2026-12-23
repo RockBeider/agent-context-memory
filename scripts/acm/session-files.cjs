@@ -131,10 +131,10 @@ function observe(store, event, cwd, payload) {
         if (after) after.ranges = ranges || [];
         const prior = before?.ranges || [];
         const delta = (ranges || []).filter(a => !prior.some(b => a.hash === b.hash));
-        const overlap = !!(action !== 'reference' && next.revision && before && (!prior.length || !delta.length ||
-          prior.some(b => !ranges?.some(a => a.hash === b.hash)) ||
-          delta.some(a => prior.some(b => intersects(a, b)))));
-        changes.push({ p, before, after, action, direct, overlap, delta });
+        // 이번 변경으로 사라졌거나 새 구간과 겹치는 이전 구간
+        const replaced = prior.filter(b => !ranges?.some(a => a.hash === b.hash) || delta.some(a => intersects(a, b)));
+        const overlap = !!(action !== 'reference' && next.revision && before && (!prior.length || !delta.length || replaced.length));
+        changes.push({ p, before, after, action, direct, overlap, delta, replaced });
         if (changes.length >= 64) break;
       }
     }
@@ -145,7 +145,7 @@ function observe(store, event, cwd, payload) {
       if (!current || current.state !== link.state) return;
       db.prepare('INSERT OR REPLACE INTO session_baselines VALUES(?,?)').run(link.id, state);
       db.exec('DELETE FROM session_baselines WHERE link NOT IN (SELECT link FROM session_baselines ORDER BY link DESC LIMIT 32)');
-      for (const { p, before, after, action, direct, overlap, delta } of changes) {
+      for (const { p, before, after, action, direct, overlap, delta, replaced } of changes) {
         const ref = action === 'reference';
         const other = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision FROM session_files f JOIN session_events e ON e.id=f.event ' +
           'JOIN task_sessions t ON t.id=e.link WHERE f.path=? AND t.id<>? AND (t.ended_at IS NULL OR ' +
@@ -156,7 +156,14 @@ function observe(store, event, cwd, payload) {
           .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
         const owned = delta.filter(h => !known.has(h.hash));
         if (delta.length && !owned.length && !direct) continue;
-        let conflict = overlap || (delta.length > 0 && !owned.length);
+        const mine = new Set(db.prepare("SELECT f.ranges FROM session_files f JOIN session_events e ON e.id=f.event WHERE e.link=? " +
+          "AND f.path=? AND e.revision=? AND f.confidence='confirmed' AND f.action<>'reference'").all(link.id, p, next.revision)
+          .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
+        // 앞선 구간이 이 작업 구간이나 다른 세션에 모두 확정 귀속되어 있으면 새 단일 구간도 구분할 수 있다.
+        const isolated = owned.length === 1 && (before?.ranges || []).every(h => known.has(h.hash) || mine.has(h.hash));
+        // 직접 편집이 이 작업 구간에서 확정된 구간만 덮었다면 충돌이 아닌 재수정이다.
+        const reedit = direct && isolated && replaced.length > 0 && replaced.every(h => mine.has(h.hash) && !known.has(h.hash));
+        let conflict = (overlap && !reedit) || (delta.length > 0 && !owned.length);
         if (!ref) for (const row of other) {
           const prior = JSON.parse(row.ranges);
           if (owned.length && prior.length && !owned.some(a => prior.some(b => intersects(a, b)))) continue;
@@ -164,13 +171,6 @@ function observe(store, event, cwd, payload) {
           db.prepare("UPDATE session_files SET confidence='unknown', overlap=1 WHERE event=?").run(row.event);
         }
         if (ref && db.prepare("SELECT 1 FROM session_files f JOIN session_events e ON e.id=f.event WHERE link=? AND path=? AND action='reference'").get(link.id, p)) continue;
-        // 앞선 구간이 이 작업 구간이나 다른 세션에 모두 확정 귀속되어 있으면 새 단일 구간도 구분할 수 있다.
-        const settled = new Set(known);
-        for (const r of db.prepare("SELECT f.ranges FROM session_files f JOIN session_events e ON e.id=f.event WHERE e.link=? " +
-          "AND f.path=? AND e.revision=? AND f.confidence='confirmed' AND f.action<>'reference'").all(link.id, p, next.revision)) {
-          for (const h of JSON.parse(r.ranges)) settled.add(h.hash);
-        }
-        const isolated = owned.length === 1 && (before?.ranges || []).every(h => settled.has(h.hash));
         const confidence = ref ? 'confirmed' : conflict ? 'unknown' :
           direct && (isolated || (!other.length && !(next.revision && before) && delta.length <= 1)) ? 'confirmed' : 'estimated';
         const evidence = [direct || ref ? 'hook' : '', next.revision ? 'git' : '',
@@ -197,4 +197,4 @@ function history(store, uid) {
     'WHERE t.task_uid=? ORDER BY e.id DESC LIMIT 100').all(uid);
 }
 
-module.exports = { observe, history, parseRanges };
+module.exports = { observe, history, parseRanges, intersects };

@@ -386,7 +386,11 @@ try {
     track('Edit', { file_path: source });
     assert.equal(history()[0].confidence, 'confirmed');
   }
-  fs.writeFileSync(source, 'A\n2\n3\nshell\n5\nF\n');
+  // 자기 확정 구간의 재수정은 확정으로 유지한다.
+  fs.writeFileSync(source, 'A\n2\n3\n4\n5\nF2\n');
+  track('Edit', { file_path: source });
+  assert.deepEqual([history()[0].confidence, history()[0].overlap], ['confirmed', 0]);
+  fs.writeFileSync(source, 'A\n2\n3\nshell\n5\nF2\n');
   track('Bash', { command: 'echo' });
   assert.equal(history()[0].confidence, 'estimated');
   fs.writeFileSync(source, 'A2\n2\n3\nshell\n5\nF\n');
