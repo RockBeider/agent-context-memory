@@ -116,6 +116,17 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-head-move.test.cjs',
+    tier: 'fast',
+    matches: [
+      'scripts/acm/partial-commit.cjs',
+      'scripts/acm/session-files.cjs',
+      'scripts/acm/session-hook.cjs',
+      'scripts/acm/group-status.cjs',
+      'tests/helpers/',
+    ],
+  },
+  {
     file: 'tests/commit-batch-recovery.test.cjs',
     tier: 'fast',
     matches: [

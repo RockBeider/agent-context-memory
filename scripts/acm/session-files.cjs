@@ -6,11 +6,33 @@ const excluded = /(?:^|\/)(?:\.|node_modules(?:\/|$)|tmp\/|temp\/|coverage\/|__p
 const allowed = p => p && p.length <= 300 && !excluded.test(p) && !path.isAbsolute(p) &&
   !/(^|\/)(?:auth|passwd|api[_-]?key|config\.local|keystore|ssh|certs?)(?:[./_-]|$)|\.(?:crt|der|jks|kdbx|p8|ppk|cache|temp)$/i.test(p);
 
-function git(root, args) {
+function git(root, args, input) {
   const r = spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', ...args], {
-    cwd: root, windowsHide: true, encoding: 'utf8', maxBuffer: 512 * 1024, timeout: 1500,
+    cwd: root, input, windowsHide: true, encoding: 'utf8', maxBuffer: 512 * 1024, timeout: 1500,
   });
   return r.status === 0 ? r.stdout : null;
+}
+
+const isSha = v => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+
+// 구간은 기준 커밋의 파일 내용으로 식별하므로 커밋이 달라도 그 파일이 같으면 이전 기록이 유효하다.
+// [커밋, 경로] 목록을 한 번에 조회해 '커밋:경로' -> 내용 ID로 돌려준다. 커밋에 없는 파일은 'missing'이고,
+// 확인하지 못한 항목은 넣지 않는다. 커밋 자체는 '커밋' -> SHA로 넣는다.
+function contentIds(root, pairs) {
+  const ids = new Map();
+  const revisions = [...new Set(pairs.map(([revision]) => revision))];
+  if (!revisions.length) return ids;
+  const names = [...revisions.map(r => r + '^{commit}'), ...pairs.map(([r, p]) => r + ':' + p)];
+  const lines = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], names.join('\n') + '\n')?.trimEnd().split('\n');
+  if (lines?.length !== names.length) return ids;
+  revisions.forEach((r, i) => { if (lines[i].endsWith(' commit')) ids.set(r, lines[i].split(' ')[0]); });
+  pairs.forEach(([r, p], i) => {
+    const line = lines[revisions.length + i];
+    if (!ids.has(r)) return;
+    if (line.endsWith(' missing')) ids.set(r + ':' + p, 'missing');
+    else if (line.endsWith(' blob')) ids.set(r + ':' + p, line.split(' ')[0]);
+  });
+  return ids;
 }
 
 function snapshot(root) {
@@ -256,13 +278,19 @@ function observe(store, event, cwd, payload) {
     if (!next) return;
     const old = link.state && JSON.parse(link.state);
     const changes = [];
-    // 최초 연결 때 이미 있던 변경 구간은 이후 작업의 근거에서 제외한다.
+    const paths = new Set([...Object.keys(old?.files || {}), ...Object.keys(next.files)]);
+    // HEAD가 이동했어도 두 커밋에서 내용이 같은 파일은 이전 상태와 이어서 비교한다.
+    const comparable = old && old.revision !== next.revision && isSha(old.revision) && isSha(next.revision);
+    const ids = comparable ? contentIds(root, [...paths].flatMap(p => [[old.revision, p], [next.revision, p]])) : new Map();
+    const kept = p => !!old && (old.revision === next.revision ||
+      (ids.has(old.revision + ':' + p) && ids.get(old.revision + ':' + p) === ids.get(next.revision + ':' + p)));
+    // 최초 연결 때 이미 있던 변경 구간과 커밋으로 기준 내용이 바뀐 파일의 구간은 이후 작업의 근거에서 제외한다.
     if (next.revision && old?.revision !== next.revision) {
-      for (const [p, row] of Object.entries(next.files).filter(([, f]) => !/^(?:\?\?|A)/.test(f.status)).slice(0, 8)) {
+      for (const [p, row] of Object.entries(next.files).filter(([p, f]) => !kept(p) && !/^(?:\?\?|A)/.test(f.status)).slice(0, 8)) {
         row.ranges = hunks(root, next.revision, p) || [];
       }
     }
-    if (old && old.revision === next.revision) {
+    if (old && (old.revision === next.revision || comparable)) {
       const input = payload.tool_input;
       const raw = input?.file_path ?? input?.path ?? input?.absolute_path ?? input?.notebook_path;
       const relative = p => path.relative(root, path.resolve(cwd, p)).split(path.sep).join('/');
@@ -273,13 +301,13 @@ function observe(store, event, cwd, payload) {
       // 읽기, 태스크 전환, 세션 종료는 파일을 바꾸지 않는다. 이때 발견한 변경은 다른 작업의 것이므로 기준 상태에만 반영한다.
       const passive = read || event.ended || event.source === 'mcp';
       let skipped = 0;
-      const paths = new Set([...Object.keys(old.files), ...Object.keys(next.files)]);
-      if (read && allowed(hint)) {
+      if (read && allowed(hint) && old.revision === next.revision) {
         const full = path.join(root, hint);
         if (fs.existsSync(full) && fs.realpathSync(full) === full && fs.statSync(full).isFile() &&
             (!next.revision || next.files[hint] || git(root, ['ls-files', '--error-unmatch', '--', hint]) != null)) paths.add(hint);
       }
       for (const p of paths) {
+        if (!kept(p)) continue;
         const before = Object.hasOwn(old.files, p) ? old.files[p] : undefined;
         const after = next.files[p];
         const ref = read && p === hint;
@@ -319,20 +347,41 @@ function observe(store, event, cwd, payload) {
     }
     const state = JSON.stringify(next);
     if (Buffer.byteLength(state) > 262144) return;
+    // 변경된 경로의 이전 기록 중 기준 커밋이 다른 것은 그 커밋의 파일 내용이 지금 기준과 같은지 확인한다.
+    const revisions = db.prepare('SELECT DISTINCT e.revision FROM session_files f JOIN session_events e ON e.id=f.event ' +
+      "WHERE f.path=? AND f.action<>'reference'");
+    const pairs = !isSha(next.revision) ? [] : changes.flatMap(({ p }) => {
+      const others = revisions.all(p).map(r => r.revision).filter(r => r !== next.revision && isSha(r));
+      return others.length ? [next.revision, ...others].map(r => [r, p]) : [];
+    });
+    const recorded = contentIds(root, pairs);
+    // 다른 커밋에서 남긴 기록은 파일 내용이 같고 그 변경이 아직 남아 있을 때만 인정한다. 이미 되돌린 변경이 새 작업을
+    // 막지 않게 하며, 완료된 작업의 기록은 이미 커밋된 변경일 수 있어 제외한다. 남아 있는지 알 수 없으면 인정한다.
+    const current = (r, { p, before, after }) => {
+      if (r.revision === next.revision) return true;
+      const id = recorded.get(r.revision + ':' + p);
+      if (r.status === 'done' || !id || id !== recorded.get(next.revision + ':' + p)) return false;
+      const prior = before?.ranges || [], own = JSON.parse(r.ranges);
+      if (before && (!prior.length || !own.length)) return true;
+      // 이 세션을 시작하기 전에 끝난 세션은 직전 관찰 이후의 변경을 만들 수 없다.
+      return own.some(h => [...prior, ...(r.live && after?.ranges) || []].some(l => l.hash === h.hash));
+    };
     store._runInTx(() => {
-      const current = db.prepare('SELECT state FROM task_sessions LEFT JOIN session_baselines ON link=id WHERE id=? AND ended_at IS NULL').get(link.id);
-      if (!current || current.state !== link.state) return;
+      const latest = db.prepare('SELECT state FROM task_sessions LEFT JOIN session_baselines ON link=id WHERE id=? AND ended_at IS NULL').get(link.id);
+      if (!latest || latest.state !== link.state) return;
       db.prepare('INSERT OR REPLACE INTO session_baselines VALUES(?,?)').run(link.id, state);
       db.exec('DELETE FROM session_baselines WHERE link NOT IN (SELECT link FROM session_baselines ORDER BY link DESC LIMIT 32)');
-      for (const { p, before, after, action, direct, overlap, delta, replaced, proof } of changes) {
+      for (const change of changes) {
+        const { p, before, after, action, direct, overlap, delta, replaced, proof } = change;
         const ref = action === 'reference';
         // 같은 세션이 다른 작업에 다녀와 연결이 새로 생겨도 같은 작업의 기록은 자기 것으로 본다.
-        const past = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision,(t.session_key=c.session_key AND t.task_uid=c.task_uid) own ' +
+        const past = db.prepare('SELECT f.event,f.ranges,f.confidence,e.revision,k.status,(t.session_key=c.session_key AND t.task_uid=c.task_uid) own, ' +
+          '(t.ended_at IS NULL OR t.ended_at >= c.started_at) live ' +
           'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions t ON t.id=e.link JOIN task_sessions c ON c.id=? ' +
-          'WHERE f.path=? AND (t.ended_at IS NULL OR t.ended_at >= c.started_at OR e.revision=?) AND f.action<>?')
-          .all(link.id, p, next.revision, 'reference');
+          'LEFT JOIN tasks k ON k.uid=t.task_uid WHERE f.path=? AND f.action<>?')
+          .all(link.id, p, 'reference').filter(r => r.live || current(r, change));
         const other = past.filter(r => !r.own);
-        const confirmed = rows => new Set(rows.filter(r => r.revision === next.revision && r.confidence === 'confirmed')
+        const confirmed = rows => new Set(rows.filter(r => current(r, change) && r.confidence === 'confirmed')
           .flatMap(r => JSON.parse(r.ranges).map(h => h.hash)));
         // 다른 세션이 이미 보고한 구간을 이번 도구 실행의 변경으로 중복 귀속하지 않는다.
         const known = confirmed(other);
@@ -382,4 +431,4 @@ function history(store, uid) {
     'WHERE t.task_uid=? ORDER BY e.id DESC LIMIT 100').all(uid);
 }
 
-module.exports = { observe, history, parseRanges, intersects };
+module.exports = { observe, history, parseRanges, intersects, contentIds, isSha };

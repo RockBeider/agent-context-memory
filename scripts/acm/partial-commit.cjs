@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { resolveGitExecutable } = require('./check-git.cjs');
-const { parseRanges, intersects } = require('./session-files.cjs');
+const { parseRanges, intersects, contentIds, isSha } = require('./session-files.cjs');
 
 // 보류 사유(reason)는 groupStatus.partialHold의 로케일 키와 같다.
 function hold(reason, file) {
@@ -16,11 +16,32 @@ function ensure(ok, file, reason) {
 
 function evidence(store) {
   if (!store.db) return []; // Markdown 저장소에는 세션 이력이 없다.
-  return dropCommitted(store.rootDir, store.db.prepare(
+  return alignRevisions(store.rootDir, dropCommitted(store.rootDir, store.db.prepare(
     'SELECT t.code, t.status, ts.session_key, f.path, f.ranges, f.confidence, f.overlap, f.previous, f.current, e.revision, e.evidence ' +
     'FROM session_files f JOIN session_events e ON e.id=f.event JOIN task_sessions ts ON ts.id=e.link ' +
     "JOIN tasks t ON t.uid=ts.task_uid WHERE f.action<>'reference' ORDER BY e.id DESC"
-  ).all());
+  ).all()));
+}
+
+// 기준 커밋이 달라도 그 파일의 내용이 같으면 구간을 그대로 비교할 수 있으므로 기준 커밋을 하나로 맞춘다.
+// 내용이 다르거나 Git으로 확인하지 못한 기록은 그대로 두어 이후 검사에서 보류한다.
+function alignRevisions(root, rows) {
+  rows = rows.map(r => ({ ...r, origin: r.revision })); // 실제로 기록된 커밋
+  const open = rows.filter(r => r.status !== 'done' && isSha(r.revision));
+  if (!open.length) return rows;
+  const key = r => r.revision + ':' + r.path;
+  const ids = contentIds(root, [...new Map(open.flatMap(r => [[key(r), [r.revision, r.path]], ['HEAD:' + r.path, ['HEAD', r.path]]])).values()]);
+  const bases = new Map(); // 경로와 내용 -> 대표 커밋. 현재 HEAD와 같으면 HEAD, 아니면 가장 최근 기록의 커밋
+  const aligned = new Map();
+  for (const r of open) {
+    const id = ids.get(key(r));
+    if (!id || id === 'missing') continue;
+    const content = id + ':' + r.path;
+    if (!bases.has(content)) bases.set(content, ids.get('HEAD:' + r.path) === id ? ids.get('HEAD') : r.revision);
+    aligned.set(key(r), bases.get(content));
+  }
+  // 완료된 작업의 기록은 미완료 기록과 같은 커밋에 있던 것만 함께 옮겨 겹침 판정을 유지한다.
+  return rows.map(r => (aligned.has(key(r)) ? { ...r, revision: aligned.get(key(r)) } : r));
 }
 
 // 미완료 작업의 기록이라도 당시 파일 내용 전체가 이후 커밋에 그대로 들어갔으면 남은 변경이 아니므로 근거에서 뺀다.
@@ -97,7 +118,10 @@ function judge(h, at, stale, codes, targets) {
     return { kind: codes.includes(first.code) ? 'own' : 'other', tasks: [first.code] };
   }
   // 덮인 이전 기록까지 봐야 다른 작업의 구간을 다시 고친 경우를 단독 기록으로 오인하지 않는다.
-  const near = at.filter(r => r.ranges.some(c => c.hash === h.hash || intersects(c, h)));
+  // 다른 커밋에서 기록된 구간은 겹침이 관찰되지 않았다면 이 변경 전에 이미 되돌린 것이다.
+  const covered = claims.some(r => r.overlap || r.confidence === 'unknown');
+  const near = at.filter(r => claims.includes(r) || ((covered || claims.some(c => c.origin === r.origin)) &&
+    r.ranges.some(c => c.hash === h.hash || intersects(c, h))));
   const tasks = [...new Set(near.map(r => r.code))];
   const foreign = r => r.session_key !== first.session_key;
   if (near.some(foreign) || (near.some(r => r.confidence === 'unknown') && stale.some(r => foreign(r) && r.status !== 'done'))) {
@@ -146,7 +170,9 @@ function prepare(root, bin, file, rows, { codes, targets = [] }) {
   ensure(head.every(h => work.some(w => w.hash === h.hash) && staged.some(s => s.hash === h.hash)), file, 'changed');
   const at = rows.filter(r => r.revision === base).map(r => ({ ...r, ranges: JSON.parse(r.ranges) }));
   const stale = rows.filter(r => r.revision !== base);
-  const expected = at.filter(r => codes.includes(r.code));
+  // 이전 커밋에서 기록했지만 지금은 남아 있지 않은 변경은 확인 대상이 아니다.
+  const expected = at.filter(r => codes.includes(r.code)).filter((r, i, own) => r.origin === own[0].origin ||
+    r.ranges.some(c => live.some(h => h.hash === c.hash)));
   // 자기 기록에 확정이 아닌 것이 섞여 있으면 확정 구간도 함께 확인받는다.
   const doubtful = !expected.every(firm);
   const judged = live.map(h => {
