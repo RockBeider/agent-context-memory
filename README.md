@@ -560,7 +560,7 @@ flowchart TD
 
 ### Agent session linking
 
-Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to review work intervals and copy a resume command. In trusted VS Code workspaces with the Claude Code or Codex extension installed, **Open session** opens the existing conversation inside the IDE. **Resume in terminal** runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
+Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to check session IDs and copy a resume command. In trusted VS Code workspaces with the Claude Code or Codex extension installed, **Open session** opens the existing conversation inside the IDE. Without the extension, the same button runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
 
 For SQLite projects, `acm init` adds session hooks for Claude Code, Codex, Gemini CLI and VS Code Chat (Copilot) detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini,copilot`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation. VS Code Chat uses `.github/hooks/acm.json`.
 
@@ -582,7 +582,7 @@ ACM compares Git status and HEAD-relative hunks at repository roots, or file has
 
 #### Read and search linked conversations
 
-In a SQLite project, open **Linked sessions → View conversation** in task details. Read-only viewers and offline snapshots exclude this feature. Run `acm task transcript <task-code> --json` to list choices when several sessions are linked. A session reused across tasks can contain conversations from those other tasks.
+In a SQLite project, run `acm task transcript <task-code> --json` to list choices when several sessions are linked. A session reused across tasks can contain conversations from those other tasks.
 
 ```sh
 acm task transcript <task-code> --agent=codex --session=<session-id> --search="test" --limit=30 --json
@@ -595,7 +595,7 @@ acm task transcript <task-code> --agent=codex --session=<session-id> --search="t
 
 #### Session storage and sanitized sharing
 
-Open **Session storage and sharing** in SQLite task details to inspect project usage, session copies and cleanup previews. Policy changes apply to the entire project.
+In SQLite task details, open **Linked sessions → ···** to manage session copies and prepare a handoff summary from a checkpoint. Use **Session storage settings** in viewer settings for project-wide policy, usage and cleanup previews.
 
 | Mode | Compressed quota | Retention | Collection |
 |---|---:|---:|---|

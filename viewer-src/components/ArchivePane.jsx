@@ -72,7 +72,7 @@ export function ArchiveSettings({ copy, request, onChanged, onClose, project }) 
       <div class="modal-card">
         <div class="modal-head">
           <h3 id="archive-title">{t.settings}</h3>
-          <button type="button" class="btn btn-icon btn-ghost" aria-label={copy.transcript.close}
+          <button type="button" class="btn btn-icon btn-ghost" aria-label={t.close}
             disabled={busy && !!status} onClick={onClose}><X size={16} /></button>
         </div>
         <div class="modal-body archive-pane">
@@ -114,32 +114,19 @@ export function ArchiveSettings({ copy, request, onChanged, onClose, project }) 
   );
 }
 
-export function ArchivePane({ task, labels: t, request, onOpenSettings, revision }) {
-  const [open, setOpen] = useState(false);
-  return <details class="doc-section archive-pane" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary>{t.title}</summary>
-    {open && <SessionActions key={revision} task={task} labels={t} request={request} onOpenSettings={onOpenSettings} />}
-  </details>;
-}
-
-function SessionActions({ task, labels: t, request, onOpenSettings }) {
+export function SessionActions({ task, labels: t, request }) {
   const { status, approved, button, run, review, note, clearReview, busy } = useArchive(request, t);
   const [selection, setSelection] = useState([]);
-  return <>
+  return <div class="archive-pane session-management">
     <div role="status">{busy ? t.loading : note}</div>
     {status && <>
-      <div class="archive-row">
-        <strong>{t.mode} · {t[status.policy.mode]}</strong>
-        {button(t.settings, onOpenSettings)}
-      </div>
-      {!task.sessions?.length && !task.hasCheckpoint && <div>{t.empty}</div>}
       {(task.sessions || []).map(({ agent, sessionId, label }) => {
         const match = item => item.agent === agent && item.session === sessionId;
         const copies = status.items.filter(match);
         const base = { idOrCode: task.uid, agent, sessionId };
         const files = [...new Set((task.fileHistory || []).filter(f => f.agent === agent &&
           f.sessionId === sessionId && f.confidence === 'confirmed').map(f => f.path))];
-        return <div class="archive-session">
+        return <div class="archive-session" key={agent + ':' + sessionId}>
           <strong>{label} · {sessionId}</strong>
           {copies.length ? copies.map(c => <div>{t[c.kind]} {c.name} · {size(c.size)}</div>) : <div>{t.none}</div>}
           <div class="archive-row">
@@ -160,5 +147,5 @@ function SessionActions({ task, labels: t, request, onOpenSettings }) {
       {review}
       {approved && <textarea readOnly rows={6} value={JSON.stringify(approved, null, 2)} />}
     </>}
-  </>;
+  </div>;
 }

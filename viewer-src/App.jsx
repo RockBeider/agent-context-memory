@@ -2459,16 +2459,9 @@ export function App({ initialConfig }) {
           sessionOpeners={hostCapabilities.sessionOpeners}
           lastAgentId={lastAgentId}
           onRunInAgentSession={handleRunInAgentSession}
-          sessionArchive={transport.sessionArchive}
+          sessionArchive={onOpenArchiveSettings && transport.sessionArchive}
           archiveRevision={archiveRevision}
-          onOpenArchiveSettings={onOpenArchiveSettings}
           handoffRoot={rootDir}
-          loadTranscript={async (task, options) => {
-            const workspace = rootDirRef.current;
-            const page = await transport.loadTranscript(task.uid, options);
-            if (workspace !== rootDirRef.current || page?.taskCode !== task.code) throw Error(copy.handoffChanged);
-            return page;
-          }}
           loadHandoff={async task => {
             const workspace = rootDirRef.current;
             const data = await transport.loadDetail('task', task.uid, true);

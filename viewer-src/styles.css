@@ -5,14 +5,19 @@
  * MCP App 호스트 주입 CSS 변수를 최우선 존중하며 다크/라이트 모드를 지원한다.
  */
 
-.linked-session, .linked-session-actions, .linked-session-badge {
+.linked-session-heading, .linked-session-actions, .linked-session-badge {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
+.linked-session-heading { justify-content: space-between; }
+.linked-session-actions { flex-wrap: nowrap; }
+.linked-session-actions > .btn { flex: 1 1 0; min-width: 0; }
 .linked-session {
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
   padding: 9px 0;
   border-bottom: 1px solid var(--border);
 }
@@ -20,7 +25,6 @@
 .linked-session-info {
   display: grid;
   gap: 3px;
-  flex: 1 1 140px;
   min-width: 0;
   font-size: 12px;
   color: var(--muted);
@@ -44,19 +48,13 @@
 }
 .archive-dialog small { color: var(--muted); line-height: 1.6; }
 .archive-dialog .modal-body > * { flex-shrink: 0; }
-details.archive-pane > * { margin-block: 8px; }
-.archive-pane summary { cursor: pointer; font-weight: 600; }
+.session-management { font-size: 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
 .archive-pane pre { white-space: pre-wrap; max-height: 18rem; overflow: auto; }
 .archive-pane textarea { width: 100%; }
 .archive-pane select, .archive-pane input[type=number] { background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 5px; border-radius: 5px; }
 .archive-pane input[type=number] { width: 6rem; }
 .archive-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-block: 6px; }
 .archive-session { border-top: 1px solid var(--border); padding-top: 8px; }
-.transcript { max-height: 26rem; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
-.transcript form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.transcript input[type=search] { min-width: 0; flex: 1 1 120px; }
-.transcript pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); font-family: inherit; }
-.transcript article { border-top: 1px solid var(--border); padding-top: 8px; }
 .linked-session-info strong { color: var(--fg); }
 .linked-session-info code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .linked-session-badge { font-size: 11px; color: var(--muted); margin-top: 4px; }

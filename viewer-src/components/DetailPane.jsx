@@ -10,7 +10,6 @@
  */
 
 import { RelatedRecords } from './RelatedRecords.jsx';
-import { ArchivePane } from './ArchivePane.jsx';
 import { LinkedSessions } from './LinkedSessions.jsx';
 import { DetailHeader } from './DetailHeader.jsx';
 import { AgentLauncher } from './AgentLauncher.jsx';
@@ -139,9 +138,7 @@ export function DetailPane({
   lastAgentId = null,
   onRunInAgentSession = null,
   loadHandoff,
-  loadTranscript,
   sessionArchive,
-  onOpenArchiveSettings,
   archiveRevision,
   handoffRoot,
   onSessionAction = null,
@@ -770,14 +767,11 @@ export function DetailPane({
           )}
 
           {item.kind === 'task' && !isExternalSource && (
-            <LinkedSessions key={handoffRoot + ':' + item.uid} loadTranscript={!config.readOnly && config.mode !== 'snapshot' && loadTranscript} task={item} copy={copy} busy={dispatching}
+            <LinkedSessions key={handoffRoot + ':' + item.uid} archive={sessionArchive} archiveRevision={archiveRevision}
+              task={item} copy={copy} busy={dispatching}
               canResume={config.mode === 'vscode' && !config.readOnly} openers={sessionOpeners}
               onAction={onSessionAction} />
           )}
-
-          {item.kind === 'task' && !isExternalSource && !config.readOnly && config.mode !== 'snapshot' && sessionArchive && onOpenArchiveSettings &&
-            <ArchivePane key={handoffRoot + ':' + item.uid} task={item} labels={copy.archivePane} request={sessionArchive}
-              onOpenSettings={onOpenArchiveSettings} revision={archiveRevision} />}
 
           {item.hasCheckpoint && !isExternalSource && !config.readOnly && loadHandoff &&
             ['todo', 'paused', 'in_progress'].includes(item.status) && !item.archivedAt && (
