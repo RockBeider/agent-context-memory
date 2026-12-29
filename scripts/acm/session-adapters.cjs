@@ -6,7 +6,7 @@ const { detectAgentSignals } = require('./agent-profiles.cjs');
 // 규칙 파일 프로필과 세션 제품을 분리한다. AGENTS.md 자체는 제품 근거가 아니다.
 const adapters = new Map([
   ['vscode-chat', { file: '.github/hooks/acm.json', profile: 'standard' }],
-  ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', shells: ['Bash', 'PowerShell'],
+  ['claude-code', { file: '.claude/settings.local.json', post: 'PostToolUse', failure: 'PostToolUseFailure', shells: ['Bash', 'PowerShell'],
     edits: ['NotebookEdit'], profile: 'claude' }],
   ['codex', { file: '.codex/hooks.json', post: 'PostToolUse', shells: ['Bash'], profile: 'standard' }],
   ['gemini-cli', { file: '.gemini/settings.json', post: 'AfterTool', shells: ['run_shell_command'], profile: 'gemini' }],
@@ -16,6 +16,8 @@ const toolMatcher = tools => '^(' + [...tools, '.*acm_task_upsert'].join('|') + 
 for (const [name, spec] of adapters) {
   spec.prompt = name === 'gemini-cli' ? 'BeforeAgent' : 'UserPromptSubmit';
   if (spec.post) spec.matcher = toolMatcher([...spec.shells, ...spec.edits || [], fileTools]);
+  // 실패한 편집과 MCP 호출은 쓰지 않으므로 셸만 등록한다.
+  if (spec.failure) spec.failureMatcher = '^(' + spec.shells.join('|') + ')$';
 }
 
 // matcher를 기록하기 전의 소유권에는 files 여부만 있다. 당시 matcher는 첫 셸만 포함했다.
@@ -90,12 +92,14 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
       const npx = /[\\/]_npx[\\/]/.test(__dirname);
       const previous = ownership[name];
       const owned = { createdFile: !stat, createdHooks, ...previous, events: { ...previous?.events } };
+      const registered = groups => groups?.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
+        h.command === 'npx --offline -y agent-context-memory hook ' + name));
       let changed = false;
-      for (const event of [spec.post, 'SessionEnd', spec.prompt].filter(Boolean)) {
+      for (const event of [spec.post, spec.failure, 'SessionEnd', spec.prompt].filter(Boolean)) {
         const entry = owned.events[event];
         const groups = config.hooks[event] === undefined ? [] : config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
-        const matcher = event === spec.post ? spec.matcher : undefined;
+        const matcher = event === spec.post ? spec.matcher : event === spec.failure ? spec.failureMatcher : undefined;
         if (entry) {
           // 기록과 정확히 같은 등록이 하나일 때만 갱신하거나 제거한다. 사용자가 수정하거나 지운 등록은 되살리지 않는다.
           const installed = matcher && installedMatcher(spec, entry);
@@ -115,8 +119,9 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
           continue;
         }
         if (remove) continue;
-        if (groups.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
-          h.command === 'npx --offline -y agent-context-memory hook ' + name))) continue;
+        if (registered(groups)) continue;
+        // 사용자가 도구 실행 등록을 지운 설치에는 나중에 추가된 실패 이벤트도 등록하지 않는다.
+        if (event === spec.failure && previous?.events?.[spec.post] && !registered(config.hooks[spec.post])) continue;
         owned.events[event] = { created: config.hooks[event] === undefined, npx, ...(matcher && { matcher }) };
         config.hooks[event] = groups;
         groups.push(sessionGroup(name, npx, matcher));
@@ -158,12 +163,29 @@ function removeSessionHooks(root, ownership, dryRun) {
   return installSessionHooks(root, Object.keys(ownership || {}), ownership, { remove: true, dryRun });
 }
 
+const updatedLine = /^\[(?:태스크 갱신|Task Updated)\] (TSK-[\w-]+): [^\r\n]* \[(?:진행 중|In Progress)\](?:\r?\n|$)/;
+
+// Codex와 Gemini CLI는 실패한 명령도 성공과 같은 이벤트로 보낸다. Codex는 종료 코드 없이 출력만 전달하므로
+// 갱신에 성공한 출력이 있어야 하고, Gemini CLI는 본문의 종료 코드로 구분한다.
+function updateFailed(agent, code, response) {
+  if (agent === 'gemini-cli') {
+    return /^(?:(?:Exit Code|Signal): |Command was (?:automatically )?cancelled)/m.test(response?.llmContent);
+  }
+  if (agent !== 'codex' || typeof response !== 'string') return false;
+  const same = value => String(value).toUpperCase() === code.toUpperCase();
+  for (const [, updated] of response.matchAll(new RegExp(updatedLine, 'gm'))) if (same(updated)) return false;
+  try {
+    const { ok, task } = JSON.parse(response.slice(response.indexOf('{')));
+    return !(ok && same(task.code) && task.status === 'in_progress');
+  } catch { return true; }
+}
+
 function cliStartTask(agent, command, response) {
   const line = command.trim();
   const match = /^(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)([ \t][^;&|\r\n]*)/i.exec(line);
   if (!match || !/(?:^|\s)--status(?:=|\s+)in_progress(?:\s|$)/.test(match[2])) return null;
   const rest = line.slice(match[0].length);
-  if (!rest) return match[1];
+  if (!rest) return updateFailed(agent, match[1], response) ? null : match[1];
 
   // 복합 명령의 종료 코드는 뒤따르는 검색 등의 결과일 수 있다.
   // 첫 명령이 단순한 상태 전환이고 Codex 출력에서 그 성공을 확인할 때만 연결한다.
@@ -172,7 +194,7 @@ function cliStartTask(agent, command, response) {
       /\btask\s+update\b/i.test(rest)) return null;
   const output = typeof response === 'string' ? response : response?.stdout;
   if (typeof output !== 'string') return null;
-  const updated = /^\[(?:태스크 갱신|Task Updated)\] (TSK-[\w-]+): [^\r\n]* \[(?:진행 중|In Progress)\](?:\r?\n|$)/.exec(output);
+  const updated = updatedLine.exec(output);
   return updated && updated[1].toUpperCase() === match[1].toUpperCase() ? updated[1] : null;
 }
 
@@ -192,19 +214,25 @@ function normalizeSessionEvent(agent, payload) {
     return { agent, sessionId: id, ...(launch ? { launch } : { resume: true }), ...transcript };
   }
   const ended = name === 'SessionEnd' || (copilot && name === 'sessionEnd');
-  if (!ended && (!spec.post || name !== spec.post)) return null;
+  const failure = Boolean(spec.failure) && name === spec.failure;
+  if (!ended && !failure && (!spec.post || name !== spec.post)) return null;
   const event = { agent, sessionId: id, ended, ...transcript };
   if (ended) return event;
+  // 실패하거나 중단된 셸도 그 전에 파일을 바꿨을 수 있어 변경만 관찰하고 태스크는 연결하지 않는다.
+  // 종료 코드가 없는 실패는 셸을 시작하지 못한 것이므로, 이때 발견한 변경은 이 세션의 것이 아니다.
+  const shell = spec.shells.includes(payload.tool_name);
+  if (failure) return shell && (payload.is_interrupt === true || /^Exit code -?\d+/.test(payload.error)) ? event : null;
   const input = payload.tool_input;
   const response = payload.tool_response;
   const exitCode = response?.exit_code ?? response?.exitCode ?? response?.metadata?.exit_code;
-  if (response?.isError || response?.error || (exitCode != null && Number(exitCode) !== 0) ||
-      response?.interrupted || payload.error) return null;
+  const stopped = (exitCode != null && Number(exitCode) !== 0) || response?.interrupted;
+  if (shell && stopped) return event;
+  if (response?.isError || response?.error || stopped || payload.error) return null;
   if (/(?:^|_+)acm_task_upsert$/.test(payload.tool_name) && input?.status === 'in_progress') {
     event.taskId = input.idOrCode;
     event.source = 'mcp';
     event.rootDir = input.rootDir;
-  } else if (spec.shells.includes(payload.tool_name) && typeof input?.command === 'string') {
+  } else if (shell && typeof input?.command === 'string') {
     const taskId = cliStartTask(agent, input.command, response);
     if (taskId) {
       event.taskId = taskId;

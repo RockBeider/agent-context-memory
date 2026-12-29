@@ -133,8 +133,68 @@ try {
       assert.deepEqual(readJson(file).hooks.PostToolUse, edited, '사용자가 고친 등록과 중복 등록은 건드리지 않는다');
     }
     setup(old, true);
-    assert.deepEqual(installSessionHooks(dir, ['claude-code'], {}).changed, []);
+    installSessionHooks(dir, ['claude-code'], {});
     assert.deepEqual(matchers(), ['Bash', old], '소유권 없는 등록은 갱신하지 않는다');
+
+    // 실패 이벤트가 없던 설치에는 셸 전용 등록을 추가하고, 소유권에 기록된 등록만 제거한다.
+    const failure = () => readJson(file).hooks.PostToolUseFailure;
+    const added = [{ hooks: [{ type: 'command', command: 'acm hook claude-code' }], matcher: '^(Bash|PowerShell)$' }];
+    const upgrade = (change = () => {}, userFailure) => {
+      const ownership = setup(current, false);
+      ownership['claude-code'].events.PostToolUse.matcher = current;
+      delete ownership['claude-code'].events.PostToolUseFailure;
+      const config = readJson(file);
+      assert.deepEqual(config.hooks.PostToolUseFailure, added);
+      delete config.hooks.PostToolUseFailure;
+      if (userFailure) config.hooks.PostToolUseFailure = userFailure;
+      change(config.hooks);
+      fs.writeFileSync(file, JSON.stringify(config));
+      return ownership;
+    };
+    {
+      const ownership = upgrade();
+      const before = [fs.readFileSync(file, 'utf8'), JSON.stringify(ownership)];
+      assert.equal(installSessionHooks(dir, ['claude-code'], ownership, { dryRun: true }).changed.length, 1);
+      assert.deepEqual([fs.readFileSync(file, 'utf8'), JSON.stringify(ownership)], before);
+      assert.equal(installSessionHooks(dir, ['claude-code'], ownership).changed.length, 1);
+      assert.deepEqual(failure(), added);
+      assert.deepEqual(matchers(), ['Bash', current]);
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], ownership).changed, []);
+      removeSessionHooks(dir, ownership);
+      assert.deepEqual(readJson(file), user, '실패 이벤트 추가 후 제거');
+    }
+    {
+      const mine = [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'existing' }] }];
+      const ownership = upgrade(() => {}, mine);
+      installSessionHooks(dir, ['claude-code'], ownership);
+      assert.deepEqual(failure(), [...mine, ...added], '사용자의 실패 이벤트 등록 뒤에 추가한다');
+      removeSessionHooks(dir, ownership);
+      assert.deepEqual(failure(), mine);
+    }
+    {
+      // 추가된 등록을 사용자가 고치면 갱신도 제거도 하지 않고, 지우면 되살리지 않는다.
+      const ownership = upgrade();
+      installSessionHooks(dir, ['claude-code'], ownership);
+      const config = readJson(file);
+      config.hooks.PostToolUseFailure[0].timeout = 5;
+      fs.writeFileSync(file, JSON.stringify(config));
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], ownership).changed, []);
+      const kept = structuredClone(ownership);
+      removeSessionHooks(dir, kept);
+      assert.deepEqual(failure(), config.hooks.PostToolUseFailure);
+      delete config.hooks.PostToolUseFailure;
+      fs.writeFileSync(file, JSON.stringify(config));
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], ownership).changed, []);
+    }
+    {
+      const edited = upgrade(hooks => { hooks.PostToolUse[1].timeout = 5; });
+      installSessionHooks(dir, ['claude-code'], edited);
+      assert.deepEqual(failure(), added);
+      assert.equal(readJson(file).hooks.PostToolUse[1].timeout, 5);
+      const removed = upgrade(hooks => { hooks.PostToolUse.pop(); });
+      assert.deepEqual(installSessionHooks(dir, ['claude-code'], removed).changed, []);
+      assert.equal(failure(), undefined, '도구 실행 등록을 지운 설치에는 실패 이벤트를 추가하지 않는다');
+    }
     // 다른 제품의 matcher는 그대로이므로 이전 소유권의 등록을 다시 쓰지 않는다.
     const others = {};
     installSessionHooks(dir, ['codex', 'gemini-cli'], others);
@@ -216,7 +276,11 @@ try {
   assert.equal(store.listActivity([first.uid]).size, 0);
   assert.ok(report('codex', cli, root));
   assert.equal(store.listTaskSessions(first.code).length, 1);
-  assert.equal(report('codex', { ...cli, tool_response: { exit_code: 1 } }, root), false);
+  // 실패한 셸은 변경만 관찰하고 태스크를 연결하지 않는다.
+  const failedLink = { ...cli, tool_input: { command: start.replace(first.code, second.code) }, tool_response: { exit_code: 1 } };
+  assert.ok(report('codex', failedLink, root));
+  assert.equal(report('codex', { ...failedLink, session_id: 'never-linked' }, root), false);
+  assert.deepEqual(store.listTaskSessions(second.code), []);
   assert.equal(report('codex', { ...cli, cwd: homeDir }, root), false);
   const mcp = id => ({ ...cli, tool_name: 'mcp__acm__acm_task_upsert', tool_input: { idOrCode: id, status: 'in_progress' } });
   assert.equal(report('codex', mcp(pending.code), root), false);
@@ -552,6 +616,90 @@ try {
     assert.deepEqual(names(), ['source.txt:reference', 'own.txt:create']);
     for (const name of ['foreign-1.txt', 'foreign-2.txt', 'foreign-3.txt', 'foreign-4.txt', 'own.txt']) fs.unlinkSync(path.join(root, name));
   }
+  // 실패한 셸이 바꾼 파일은 추정으로 한 번 기록한다. 페이로드는 Claude Code 2.1.358, Codex 0.180.0, Gemini CLI 0.74.1에서 확인한 형식이다.
+  {
+    const rows = session => store.db.prepare('SELECT f.path, f.action, f.confidence FROM session_files f JOIN session_events e ON e.id=f.event ' +
+      'JOIN task_sessions t ON t.id=e.link JOIN sessions s ON s.id=t.session_key WHERE s.session_id=? ORDER BY e.id').all(session)
+      .map(r => [r.path, r.action, r.confidence].join(':'));
+    const linked = session => store.db.prepare('SELECT k.code FROM task_sessions t JOIN sessions s ON s.id=t.session_key JOIN tasks k ON k.uid=t.task_uid ' +
+      'WHERE s.session_id=? AND t.ended_at IS NULL').all(session).map(r => r.code);
+    const send = (session_id, input, agent = 'claude-code') => report(agent, { ...cli, session_id, ...input }, root);
+    const fail = (tool_name, tool_input, extra) => ({ hook_event_name: 'PostToolUseFailure', tool_name, tool_input,
+      tool_response: undefined, error: 'Exit code 3\n\n\n(Bash returned no output)', is_interrupt: false, ...extra });
+    const readSource = { tool_name: 'Read', tool_input: { file_path: source } };
+    const end = { hook_event_name: 'SessionEnd', tool_name: undefined, tool_input: undefined };
+    const put = (name, text = name) => fs.writeFileSync(path.join(root, name), text);
+    git('checkout', '-q', '--', 'source.txt');
+    store.upsertTask({ code: second.code, status: 'in_progress' });
+    const toSecond = 'acm task update ' + second.code + ' --status=in_progress --parent=TSK-NOPE00';
+
+    assert.equal(send('failed', fail('Bash', { command: 'false' })), false, '연결되지 않은 세션은 만들지 않는다');
+    assert.ok(send('failed', {}));
+    put('f1.txt');
+    assert.ok(send('failed', fail('Bash', { command: 'echo > f1.txt; exit 3' })));
+    assert.ok(send('failed', readSource));
+    put('f2.txt');
+    assert.ok(send('failed', fail('PowerShell', { command: 'exit 3' }, { error: 'Exit code 3' })));
+    put('f3.txt');
+    assert.ok(send('failed', fail('Bash', { command: 'sleep 9' }, { error: 'aborted', is_interrupt: true })));
+    const own = ['f1.txt:create:estimated', 'source.txt:reference:confirmed', 'f2.txt:create:estimated', 'f3.txt:create:estimated'];
+    assert.deepEqual(rows('failed'), own);
+    // 실패한 전환 명령은 연결을 바꾸지 않는다.
+    assert.ok(send('failed', fail('Bash', { command: toSecond }, { error: 'Exit code 1\n[Error] Parent task not found' })));
+    assert.deepEqual(linked('failed'), [first.code]);
+    // 시작하지 못한 셸, 실패한 직접 편집과 MCP 호출 때 발견한 변경은 이 도구의 것이 아니다.
+    put('f4.txt');
+    for (const input of [fail('Bash', { command: 'x' }, { error: 'spawn failed' }), fail('Bash', { command: 'x' }, { error: undefined }),
+      fail('Write', { file_path: path.join(root, 'f4.txt') }), fail('mcp__acm__acm_task_upsert', { idOrCode: second.code, status: 'in_progress' })]) {
+      assert.equal(normalizeSessionEvent('claude-code', { ...cli, ...input }), null);
+      assert.equal(send('failed', input), false);
+    }
+    assert.ok(send('failed', end));
+    assert.deepEqual(rows('failed'), own);
+
+    // 다른 세션이 확정한 구간은 실패한 셸에 귀속하지 않는다.
+    const shared = path.join(root, 'shared.txt');
+    put('shared.txt', '1\n2\n3\n4\n5\n6\n');
+    git('add', 'shared.txt');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', '공유 파일');
+    assert.ok(send('failed-a', {}));
+    assert.ok(send('failed-b', { tool_input: { command: 'acm task update ' + second.code + ' --status=in_progress' } }));
+    put('shared.txt', 'B\n2\n3\n4\n5\n6\n');
+    assert.ok(send('failed-b', { tool_name: 'Edit', tool_input: { file_path: shared },
+      tool_response: { structuredPatch: [{ newStart: 1, lines: ['-1', '+B', ' 2'] }] } }));
+    put('shared.txt', 'B\n2\n3\n4\n5\nshell\n');
+    assert.ok(send('failed-a', fail('Bash', { command: 'exit 3' })));
+    assert.deepEqual(rows('failed-b'), ['shared.txt:modify:confirmed']);
+    assert.deepEqual(rows('failed-a'), ['shared.txt:modify:estimated']);
+    assert.deepEqual(JSON.parse(store.db.prepare('SELECT ranges FROM session_files ORDER BY event DESC').get().ranges).map(h => h.start), [6]);
+
+    // Codex와 Gemini CLI는 실패도 성공과 같은 이벤트로 보낸다. 변경은 기록하고 실패한 명령으로는 연결하지 않는다.
+    const gemini = (command, body) => ({ hook_event_name: 'AfterTool', tool_name: 'run_shell_command', tool_input: { command },
+      tool_response: { llmContent: '<untrusted_context>\n' + body + '\nProcess Group PGID: 1\n</untrusted_context>', returnDisplay: '' } });
+    const codex = (command, tool_response) => ({ tool_input: { command }, tool_response });
+    const error = '[Error] Parent task not found or deleted: TSK-NOPE00';
+    const ok = '[Task Updated] ' + first.code + ': A [In Progress]';
+    for (const [agent, session, link, broken, change] of [
+      ['codex', 'failed-codex', codex(start, ok + '\n'), codex(toSecond, error + '\n'), codex('exit 3', '')],
+      ['gemini-cli', 'failed-gemini', gemini(start, 'Output: ' + ok), gemini(toSecond, 'Output: ' + error + '\nExit Code: 1'),
+        gemini('exit 3', 'Output: (empty)\nExit Code: 3')],
+    ]) {
+      assert.ok(send(session, link, agent));
+      assert.ok(send(session, broken, agent));
+      assert.deepEqual(linked(session), [first.code], agent);
+      put(session + '.txt');
+      assert.ok(send(session, change, agent));
+      assert.deepEqual(rows(session), [session + '.txt:create:estimated']);
+    }
+    const codexTask = output => normalizeSessionEvent('codex', { ...cli, ...codex(start + ' --json', output) }).taskId;
+    assert.equal(codexTask(JSON.stringify({ ok: true, task: { code: first.code, status: 'in_progress' } }, null, 2)), first.code);
+    for (const output of ['', 'database is locked', JSON.stringify({ ok: false, error }), ok.replace(first.code, second.code),
+      JSON.stringify({ ok: true, task: { code: second.code, status: 'in_progress' } })]) assert.equal(codexTask(output), undefined, output);
+    assert.equal(normalizeSessionEvent('codex', { ...cli, ...codex(start, 'npm warn\n' + ok) }).taskId, first.code);
+    assert.equal(normalizeSessionEvent('gemini-cli', { ...cli, ...gemini(start, 'Command was cancelled by user before it could complete.') }).taskId, undefined);
+    for (const name of ['f1', 'f2', 'f3', 'f4', 'failed-codex', 'failed-gemini']) fs.unlinkSync(path.join(root, name + '.txt'));
+    git('checkout', '-q', '--', 'shared.txt');
+  }
   // Codex apply_patch: 실제 페이로드(0.179.0)처럼 경로는 패치 본문에만 있고 응답은 문자열이다.
   {
     const lines = n => Array.from({ length: n }, (_, i) => 'v' + (i + 1) + '\n');
@@ -687,7 +835,7 @@ try {
     const shell = (command, extra) => ({ ...cli, tool_name: 'PowerShell', tool_input: { command },
       tool_response: { stdout: '', stderr: '', interrupted: false, isImage: false, ...extra } });
     assert.equal(normalizeSessionEvent('claude-code', shell(start)).taskId, first.code);
-    assert.equal(normalizeSessionEvent('claude-code', shell(start, { interrupted: true })), null);
+    assert.ok(!normalizeSessionEvent('claude-code', shell(start, { interrupted: true })).taskId);
     for (const command of [start + '; git status', start + ' | Out-Null', 'Write-Output "' + start + '"']) {
       assert.ok(!normalizeSessionEvent('claude-code', shell(command)).taskId);
     }

@@ -47,6 +47,10 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - Resuming an agent session that had ended no longer loses its task link and file history. When you send a prompt after resuming, the session is linked again to the task it had when it ended, if that task is still `in_progress`. Changes made between the end and the resume are not recorded as the session's own. For existing installs without the prompt hook, run `acm update` to apply this.
 
+- Fixed files going missing from the session file history in Claude Code when a shell command changed them and then exited with a non-zero code. They are now recorded as estimated. On existing installs, run `acm update` to add the `PostToolUseFailure` hook. Hook registrations you edited are left alone, and the hook is not added if you removed ACM's `PostToolUse` registration.
+
+- Fixed a failed `acm task update ... --status=in_progress` linking the session to that task in Codex and Gemini CLI. Codex does not report exit codes, so ACM now links only when the output shows the update succeeded. Commands that discard their output no longer link.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added
