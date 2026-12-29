@@ -578,6 +578,15 @@ ACM stores a single-use token hash locally with its workspace, task, product and
 
 ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json` and `.github/hooks/acm.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache. When hooks installed by ACM need to cover more tools, `acm update` updates them. Entries that you edited or that have no ownership record are left unchanged.
 
+You can also install or remove only the hooks. Rule files and templates are not touched, and it works in the ACM source repository, where `acm init` and `acm update` are blocked.
+
+```bash
+acm hook install --agent=claude,codex   # --dry-run to preview, --json for machine-readable output
+acm hook uninstall                      # removes only the entries ACM installed
+```
+
+Without `--agent`, install targets the products detected in the project or runtime, and uninstall targets the products with an ownership record. `acm hook install` reinstalls entries you deleted. If an entry has no ownership record but is identical to the one ACM creates, it is recorded as ACM's. Entries you edited are left unchanged. After `acm hook uninstall`, `acm update` does not bring the hooks back.
+
 When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. Switching tasks or ending the session closes the work interval. When you resume an ended session and send a prompt, it is linked again to the task it had when it ended, if that task is still `in_progress`. Changes made between the end and the resume are not added to its file history. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
 
 SQLite sessions with post-tool hooks track files from the time they are linked. **File history** in task details shows the latest 100 creations, edits, deletions, reads and inferred artifacts. For direct edits, including Codex `apply_patch` and Claude Code `NotebookEdit`, ACM undoes the reported edit and compares the result with the base commit; ranges produced by that edit alone are confirmed. When it cannot compare them, it relies on the event and file state. Indirect evidence such as shell activity, including the Claude Code `PowerShell` tool, is estimated, and ambiguous or overlapping changes are marked unknown. Files changed by a shell command that then exits with a non-zero code are also recorded as estimated, and a failed command never links a task. For Claude Code hooks installed by an earlier version, run `acm update` to apply this. Changes first noticed when a session reads a file, switches tasks, or ends are not added to its history. Review **Targets candidates** before use. ACM does not stage them automatically. MCP-only activity is temporary and cannot be resumed.

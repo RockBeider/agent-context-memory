@@ -479,6 +479,16 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/session-hooks-cli.test.cjs',
+    tier: 'fast',
+    matches: [
+      'scripts/acm/session-hooks-cli.cjs',
+      'scripts/acm/session-adapters.cjs',
+      'scripts/acm/session-hook.cjs',
+      'bin/agent-context-memory.js',
+    ],
+  },
+  {
     file: 'tests/session-resume.test.cjs',
     tier: 'fast',
     matches: [

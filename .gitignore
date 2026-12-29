@@ -14,6 +14,11 @@
 # Local AI Agent & IDE Overrides
 *.local.md
 /.geminiignore
+# Session hooks installed per machine by `acm hook install`
+/.claude/settings.local.json
+/.codex/hooks.json
+/.gemini/settings.json
+/.github/hooks/acm.json
 
 # Dependencies
 node_modules/

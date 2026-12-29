@@ -570,6 +570,15 @@ SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확�
 
 설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다. ACM이 설치한 hook의 대상 도구가 늘어나면 `acm update`로 갱신합니다. 직접 수정한 등록이나 소유권 기록이 없는 등록은 바꾸지 않습니다.
 
+hook만 따로 설치하거나 제거할 수도 있습니다. 규칙 파일과 템플릿은 바꾸지 않으며, `acm init`과 `acm update`가 차단되는 ACM 소스 저장소에서도 사용할 수 있습니다.
+
+```bash
+acm hook install --agent=claude,codex   # --dry-run으로 미리보기, --json으로 결과 출력
+acm hook uninstall                      # ACM이 설치한 등록만 제거
+```
+
+`--agent`를 생략하면 설치는 프로젝트와 실행 환경에서 감지한 제품, 제거는 소유권이 기록된 제품이 대상입니다. `acm hook install`은 지운 등록을 다시 설치하고, 소유권 기록이 없어도 ACM이 만드는 것과 똑같은 등록이면 ACM의 것으로 기록합니다. 직접 수정한 등록은 그대로 둡니다. `acm hook uninstall`로 제거한 hook은 이후 `acm update`가 다시 설치하지 않습니다.
+
 VS Code 뷰어의 실행 버튼은 마지막으로 성공한 에이전트로 새 세션을 엽니다. 다른 에이전트는 옆의 화살표 메뉴에서 선택하면 바로 실행됩니다. 설치되지 않은 에이전트는 메뉴에 비활성 상태로 표시됩니다.
 
 로컬 Windows에서 Codex 확장을 설치한 경우 메뉴에서 **Codex**를 선택하면 사이드바에 새 대화가 열립니다. 뷰어는 Windows PowerShell과 UI Automation으로 포커스된 빈 Codex 입력창에만 프롬프트를 채웁니다. 작성 중인 초안이 있거나 입력이 확인되지 않으면 사이드바를 확인하세요. PATH에 Codex CLI가 있으면 **Codex CLI**로 터미널을 따로 열 수 있습니다. 사이드바를 지원하지 않는 환경에서는 **Codex**가 터미널을 엽니다. Codex와 Gemini CLI 터미널에서는 입력창이 준비되면 **프롬프트 채우기**를 선택하세요.

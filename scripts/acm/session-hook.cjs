@@ -57,4 +57,4 @@ async function runHook(agent) {
   process.stdout.write('{}\n');
 }
 
-module.exports = { report, runHook };
+module.exports = { report, runHook, workspace };

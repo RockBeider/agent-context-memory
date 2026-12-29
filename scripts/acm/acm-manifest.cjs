@@ -61,6 +61,7 @@ const RUNTIME_RELATIVE_FILES = [
   'agent-profiles.cjs',
   'session-adapters.cjs',
   'session-hook.cjs',
+  'session-hooks-cli.cjs',
   'session-files.cjs',
   'session-launch.cjs',
   'sync-agent-rules.cjs',

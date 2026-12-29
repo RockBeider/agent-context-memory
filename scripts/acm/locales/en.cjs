@@ -32,6 +32,8 @@ Usage:
 
 Commands:
   hook <agent>                Link agent hook events from stdin to a local task
+  hook install [options]      Install session hooks only and record ownership (--agent=claude,codex,gemini,copilot --dry-run --json)
+  hook uninstall [options]    Remove only the session hooks ACM installed (edited entries are kept)
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
   update [path] [options]     Non-destructively migrate/update ACM project setup while preserving data & [KEEP] files
@@ -104,6 +106,25 @@ Examples:
   npx agent-context-memory uninstall --dry-run
   npx agent-context-memory uninstall --non-interactive
 `,
+  },
+
+  hookCli: {
+    changedInstall: '[Hooks installed] {{file}}',
+    changedUninstall: '[Hooks removed] {{file}}',
+    previewInstall: '[Preview] Hooks would be installed or updated in {{file}}',
+    previewUninstall: '[Preview] Hooks would be removed from {{file}}',
+    adopted: '[Ownership] {{file}}: ACM hooks are already installed. The file content does not change.',
+    kept: '[Kept] {{file}}: entries you edited or that have no ownership record are left unchanged.',
+    skipped: '[Skipped] {{file}}: it is a link or cannot be parsed as JSON, so it was not changed.',
+    unchanged: '[No changes] Agents: {{agents}}',
+    trust: 'Restart the agent. It may ask you to trust the project or approve the hooks.',
+    noWorkspace: '[Error] ACM config ({{file}}) was not found. Run "acm init" first.',
+    sqliteRequired: '[Error] Session hooks require SQLite storage.',
+    noMeta: '[Error] Install metadata (meta.json) is missing, so ownership cannot be recorded. Run "acm update" first.',
+    ownershipUnreadable: '[Error] The ownership record cannot be read or saved: {{file}}',
+    invalidAgent: '[Error] Unsupported agent: {{agent}} (use claude, codex, gemini or copilot).',
+    noAgent: '[Error] No supported agent was detected in this project. Specify one, for example --agent=claude,codex.',
+    unknownOption: '[Error] Unknown option: {{option}}',
   },
 
   install: {
@@ -255,7 +276,7 @@ Examples:
     updateDone: '[ACM Update] Upgraded to v{{to}} (Global Engine Mode): {{removedRuntime}} legacy runtime file(s) pruned / {{removedScripts}} legacy script(s) cleaned / {{skipped}} preserved.',
     updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
     updateException: '[Error] Exception during runtime update:',
-    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files.',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files. To install session hooks only, run "acm hook install".',
     updateCancelled: '[Cancelled] ACM update cancelled; existing project files were left untouched.',
     mirrorPromptMessage: 'Select external shadow mirror backup policy (~/.acm/mirrors/):',
     mirrorOptionRawLabel: 'Enable shadow mirror - keep full original content (Recommended)',
@@ -309,7 +330,7 @@ Examples:
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory Uninstall & Rollback',
-    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself. Running uninstall here is blocked to protect canonical repository files.',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself. Running uninstall here is blocked to protect canonical repository files. To remove session hooks only, run "acm hook uninstall".',
     bannerTarget: '  Target : {{dir}}',
     bannerMode: '  Mode   : {{mode}}',
     modeDryRun: 'Simulation mode (--dry-run)',

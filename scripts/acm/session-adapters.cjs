@@ -69,8 +69,26 @@ function sessionGroup(name, npx, matcher) {
   return { hooks: [{ type: 'command', command: launcher + ' hook ' + name }], ...(matcher && { matcher }) };
 }
 
-function installSessionHooks(root, products, ownership = {}, { remove = false, dryRun = false } = {}) {
-  const result = { changed: [], skipped: [] };
+// 소유권 기록이 없지만 ACM이 만드는 것과 똑같은 등록 하나를 찾아 소유권 항목을 만든다.
+function adoptable(spec, name, matcher, groups) {
+  const matchers = [matcher];
+  // 이전 버전이 설치한 도구 실행 등록도 인수한 뒤 최신 matcher로 갱신한다.
+  if (matcher && matcher === spec.matcher) matchers.push(...[true, false].map(files => installedMatcher(spec, { files })));
+  for (const installed of matchers) {
+    for (const npx of [false, true]) {
+      const expected = sessionGroup(name, npx, installed);
+      if (groups.filter(group => require('node:util').isDeepStrictEqual(group, expected)).length === 1) {
+        return { created: groups.length === 1, npx, ...(installed && { matcher: installed }) };
+      }
+    }
+  }
+  return undefined;
+}
+
+// explicit: 사용자가 훅 설치·제거를 직접 실행한 경우다. 지워진 등록을 다시 만들고, 소유권이 없어도 ACM이 만드는 것과
+// 똑같은 등록은 소유권을 기록한다(adopted). 제거할 때 남겨 둔 등록은 kept로 알린다.
+function installSessionHooks(root, products, ownership = {}, { remove = false, dryRun = false, explicit = false } = {}) {
+  const result = { changed: [], skipped: [], ...(explicit && { adopted: [], kept: [] }) };
   for (const name of products) {
     const spec = adapters.get(name);
     if (!spec) continue;
@@ -90,23 +108,43 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
       if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) throw Error();
       // npx 설치도 네트워크 재조회 없이 동일한 로컬 패키지를 사용한다.
       const npx = /[\\/]_npx[\\/]/.test(__dirname);
-      const previous = ownership[name];
+      // 사용자가 명령 경로를 바꾼 등록도 이 제품의 훅으로 본다.
+      const linked = groups => Array.isArray(groups) &&
+        groups.some(group => group?.hooks?.some?.(h => new RegExp('\\bhook ' + name + '\\b').test(h?.command)));
+      const fresh = explicit && !remove && !Object.values(config.hooks).some(linked);
+      const previous = fresh ? undefined : ownership[name];
       const owned = { createdFile: !stat, createdHooks, ...previous, events: { ...previous?.events } };
       const registered = groups => groups?.some(group => group.hooks?.some(h => h.command === 'acm hook ' + name ||
         h.command === 'npx --offline -y agent-context-memory hook ' + name));
-      let changed = false;
+      let changed = false, adopted = false, kept = false;
       for (const event of [spec.post, spec.failure, 'SessionEnd', spec.prompt].filter(Boolean)) {
-        const entry = owned.events[event];
+        let entry = owned.events[event];
         const groups = config.hooks[event] === undefined ? [] : config.hooks[event];
         if (!Array.isArray(groups)) throw Error();
         const matcher = event === spec.post ? spec.matcher : event === spec.failure ? spec.failureMatcher : undefined;
+        if (explicit && !remove) {
+          if (entry && !linked(groups)) {
+            delete owned.events[event];
+            entry = undefined;
+          }
+          if (!entry) {
+            entry = adoptable(spec, name, matcher, groups);
+            if (entry) {
+              owned.events[event] = entry;
+              adopted = true;
+            }
+          }
+        }
         if (entry) {
           // 기록과 정확히 같은 등록이 하나일 때만 갱신하거나 제거한다. 사용자가 수정하거나 지운 등록은 되살리지 않는다.
           const installed = matcher && installedMatcher(spec, entry);
           if (!remove && installed === matcher) continue;
           const expected = sessionGroup(name, entry.npx, installed);
           const matches = groups.filter(group => require('node:util').isDeepStrictEqual(group, expected));
-          if (matches.length !== 1) continue;
+          if (matches.length !== 1) {
+            kept ||= linked(groups);
+            continue;
+          }
           const index = groups.indexOf(matches[0]);
           if (remove) {
             groups.splice(index, 1);
@@ -118,18 +156,36 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
           changed = true;
           continue;
         }
-        if (remove) continue;
-        if (registered(groups)) continue;
+        if (remove) {
+          kept ||= linked(groups);
+          continue;
+        }
+        if (registered(groups) || (explicit && linked(groups))) {
+          kept = true;
+          continue;
+        }
         // 사용자가 도구 실행 등록을 지운 설치에는 나중에 추가된 실패 이벤트도 등록하지 않는다.
-        if (event === spec.failure && previous?.events?.[spec.post] && !registered(config.hooks[spec.post])) continue;
+        if (!explicit && event === spec.failure && previous?.events?.[spec.post] && !registered(config.hooks[spec.post])) continue;
         owned.events[event] = { created: config.hooks[event] === undefined, npx, ...(matcher && { matcher }) };
         config.hooks[event] = groups;
         groups.push(sessionGroup(name, npx, matcher));
         changed = true;
       }
-      if (!changed) continue;
+      if (explicit && kept) result.kept.push(spec.file);
+      if (adopted) {
+        result.adopted.push(spec.file);
+        // 파일에 ACM 등록만 있으면 제거할 때 빈 설정을 남기지 않는다.
+        if (Object.keys(config.hooks).every(event => owned.events[event]?.created)) {
+          owned.createdHooks = true;
+          owned.createdFile = Object.keys(config).length === 1;
+        }
+      }
       if (dryRun) {
-        result.changed.push(spec.file);
+        if (changed) result.changed.push(spec.file);
+        continue;
+      }
+      if (!changed) {
+        if (adopted) ownership[name] = owned;
         continue;
       }
       if (remove && owned.createdHooks && !Object.keys(config.hooks).length) delete config.hooks;

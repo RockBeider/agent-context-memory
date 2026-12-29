@@ -330,6 +330,7 @@ const KNOWN_COMMANDS = new Set([
   'audit',
   'audit-push',
   ...DB_COMMANDS,
+  'hook',
   'view',
   'ui',
   'mcp',
@@ -407,7 +408,7 @@ function ensureGit(actionName, explicitLang = null) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args[0] === 'hook') {
+  if (args[0] === 'hook' && !['install', 'uninstall'].includes(args[1])) {
     return require('../scripts/acm/session-hook.cjs').runHook(args[1]);
   }
   const { lang: parsedLang, invalid: invalidLang } = parseLangFlag(args);
@@ -591,6 +592,11 @@ async function main() {
       const { checkGitEnvironment, printGitNotice } = require('../scripts/acm/check-git.cjs');
       const status = checkGitEnvironment();
       printGitNotice(status, resolveLanguage(process.cwd(), effectiveLang));
+      break;
+    }
+
+    case 'hook': {
+      runEngine('session-hooks-cli.cjs', args.slice(1), effectiveLang);
       break;
     }
 

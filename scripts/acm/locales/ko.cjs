@@ -32,6 +32,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
 
 명령어:
   hook <agent>            에이전트 hook의 세션 정보를 표준 입력으로 받아 로컬 태스크에 연결
+  hook install [옵션]     세션 hook만 설치하고 소유권 기록 (--agent=claude,codex,gemini,copilot --dry-run --json)
+  hook uninstall [옵션]   ACM이 설치한 세션 hook만 제거 (직접 수정한 등록은 유지)
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
   update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 프로젝트 설정·레거시 자산을 비파괴 업그레이드
@@ -104,6 +106,25 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   npx agent-context-memory uninstall --dry-run
   npx agent-context-memory uninstall --non-interactive
 `,
+  },
+
+  hookCli: {
+    changedInstall: '[훅 설치] {{file}}',
+    changedUninstall: '[훅 제거] {{file}}',
+    previewInstall: '[미리보기] 훅을 설치하거나 갱신할 파일: {{file}}',
+    previewUninstall: '[미리보기] 훅을 제거할 파일: {{file}}',
+    adopted: '[소유권 확인] {{file}}: 이미 설치된 ACM 훅입니다. 파일 내용은 바뀌지 않습니다.',
+    kept: '[유지] {{file}}: 직접 수정했거나 소유권 기록이 없는 등록은 그대로 둡니다.',
+    skipped: '[건너뜀] {{file}}: 링크이거나 JSON으로 읽을 수 없어 바꾸지 않았습니다.',
+    unchanged: '[변경 없음] 대상: {{agents}}',
+    trust: '에이전트를 다시 시작하십시오. 프로젝트나 훅을 신뢰하도록 승인해야 할 수 있습니다.',
+    noWorkspace: '[오류] ACM 설정({{file}})을 찾지 못했습니다. 먼저 "acm init"을 실행하십시오.',
+    sqliteRequired: '[오류] 세션 훅은 SQLite 저장소에서만 동작합니다.',
+    noMeta: '[오류] 설치 정보(meta.json)가 없어 소유권을 기록할 수 없습니다. 먼저 "acm update"를 실행하십시오.',
+    ownershipUnreadable: '[오류] 소유권 기록을 읽거나 저장할 수 없습니다: {{file}}',
+    invalidAgent: '[오류] 지원하지 않는 에이전트입니다: {{agent}} (claude, codex, gemini, copilot 중에서 지정하십시오.)',
+    noAgent: '[오류] 이 프로젝트에서 사용하는 에이전트를 찾지 못했습니다. --agent=claude,codex처럼 지정하십시오.',
+    unknownOption: '[오류] 알 수 없는 옵션입니다: {{option}}',
   },
 
   install: {
@@ -255,7 +276,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     updateDone: '[ACM 업데이트] v{{to}} (글로벌 엔진 모드) 업그레이드 완료: 구 런타임 {{removedRuntime}}건 정리 / 구 스크립트 {{removedScripts}}건 제거 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
-    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다. 세션 hook만 설치하려면 "acm hook install"을 실행하십시오.',
     updateCancelled: '[취소] ACM 업데이트를 취소했습니다. 기존 프로젝트 파일은 그대로 유지됩니다.',
     mirrorPromptMessage: '외부 섀도 미러 백업 정책(~/.acm/mirrors/)을 선택하세요:',
     mirrorOptionRawLabel: '외부 미러 자동 백업 사용 - 원문 그대로 보관 (권장)',
@@ -309,7 +330,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory 제거(Uninstall) 및 롤백 시작',
-    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다.',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다. 세션 hook만 제거하려면 "acm hook uninstall"을 실행하십시오.',
     bannerTarget: '  대상 경로 : {{dir}}',
     bannerMode: '  실행 모드 : {{mode}}',
     modeDryRun: '시뮬레이션 모드 (--dry-run)',

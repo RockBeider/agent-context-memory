@@ -23,6 +23,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - **Viewer list "Show more"**: task, pattern, ADR, and archive lists, and their search results, show the first `viewer.listInitialSize` records and add `viewer.listPageSize` records each time you click **Show more** at the bottom. The button hides once the last record is shown. Both default to 100 (10 to 1000) and are set separately with `acm config set`. The footer shows how many records are displayed out of the total.
 
+- **Install or remove only the session hooks (`acm hook install`, `acm hook uninstall`)**: add or remove session hooks without touching rule files or templates. Supports `--agent`, `--dry-run` and `--json`, and works in the ACM source repository, where `init` and `update` are blocked. Entries you edited are left unchanged.
+
 ### Changed
 
 - **Fewer blocked shared-file commits**: Codex `apply_patch` edits are now recognized as direct edits, so their changes are recorded as confirmed. A session that edits its own confirmed change again no longer blocks the commit. Ranges produced by a single edit are confirmed even when that edit changes several places or the file already has estimated changes, so files edited by one session across several tasks can be split by task. Records of an unfinished task no longer block other tasks once the recorded content has been committed, and a session no longer records other sessions' changes that it notices while reading a file, switching tasks, or ending. Changes that overlap another task, another session, or shell activity stay blocked.
