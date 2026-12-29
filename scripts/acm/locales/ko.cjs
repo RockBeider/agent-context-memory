@@ -1006,8 +1006,9 @@ ACM 메모리 DB CLI
   --include-global                 현재 프로젝트 검색에 ~/.acm/global/ 포함
   --project=<idOrName>             전 프로젝트 검색 시 특정 프로젝트 ID 또는 이름으로 필터
   --limit=10                       최대 결과 수
-  --budget=0                       토큰 예산 상한 (0 = 무제한)
+  --budget=0                       출력 전체의 토큰 예산 (0 = 무제한). 넘치는 결과는 빼고 건수를 표시
   --json                           JSON 형식으로 출력
+  --detail=full|summary            --json 출력의 기록 상세 수준 (기본값: full)
 `,
     migrateHelp: `
 사용법: acm migrate --to=<sqlite|markdown> [옵션]
@@ -1054,6 +1055,8 @@ ACM 메모리 DB CLI
     searchHeader: '[검색: "{{query}}"] - {{count}}건 일치:',
     searchScopeHeader: '[검색: "{{query}}"] (범위={{scope}}) - {{count}}건 일치:',
     invalidScope: '[오류] 유효하지 않은 scope 값입니다: "{{scope}}".',
+    searchOmitted: '(토큰 예산 때문에 {{count}}건을 표시하지 않았습니다.)',
+    invalidSearchDetail: '[오류] 유효하지 않은 상세 수준입니다: "{{detail}}". summary, full 중 하나를 지정하십시오.',
     invalidSearchScope: '[오류] 유효하지 않은 검색 범위입니다: "{{scope}}". project, global, all 중 하나를 지정하십시오.',
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',

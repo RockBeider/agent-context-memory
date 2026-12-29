@@ -1039,7 +1039,7 @@ All 18 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, commits not recorded as done, cleanup suggestions, Git state, and sync status |
-| `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*` with token budget packing |
+| `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*`. Returns summaries by default and complete records with `detail: 'full'`. `tokenBudget` limits the whole response (2.5 characters per token), and results that do not fit are counted in `omittedByBudget`. An empty response already takes about 50 tokens, more with `global`/`all` scope |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | Manage local copies and prepare sanitized text |
 | `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | Read or search a linked local conversation |
@@ -1180,7 +1180,8 @@ npx agent-context-memory adr add "Adopt Local SQLite" \
   --task=TSK-K7M29A --area="scripts/acm/storage/" --branch=main
 
 # Token-budgeted FTS5 BM25 & Daemonless Cross-Project Search
-npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1500 --json
+npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1500 --json   # full records; the budget covers the whole output
+npx agent-context-memory search "atomic commit" --json --detail=summary                      # short summaries
 npx agent-context-memory search "retry backoff" --global
 npx agent-context-memory search "retry backoff" --include-global
 npx agent-context-memory search "oauth" --all-projects --project=my-app

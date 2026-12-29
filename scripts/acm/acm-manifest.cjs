@@ -73,6 +73,7 @@ const RUNTIME_RELATIVE_FILES = [
   'token-stats.cjs',
   'knowledge-advisor.cjs',
   'task-relations.cjs',
+  'search-response.cjs',
   'mcp-server.cjs',
   'ide-plugin-sync.cjs',
   'cli-viewer.cjs',

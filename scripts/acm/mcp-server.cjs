@@ -44,6 +44,7 @@ const {
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
 const { taskRelations, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
+const { normalizeSearchDetail, buildSearchResponse } = require('./search-response.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -130,7 +131,7 @@ const TOOLS = [
   {
     name: 'acm_search',
     description:
-      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and token budget packing.',
+      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and a token budget. Returns summaries by default. For full content use acm_task_list (idOrCode) for a task or acm_pattern_get for a pattern; for an ADR or a record from another project, search its code again with the same scope, its kind, and detail="full".',
     inputSchema: {
       type: 'object',
       properties: {
@@ -167,7 +168,14 @@ const TOOLS = [
         tokenBudget: {
           type: 'integer',
           minimum: 0,
-          description: 'Optional approximate token budget cap (0 = unlimited).',
+          description:
+            'Optional token budget for the whole response, estimated at 2.5 characters per token (0 = unlimited). Results that do not fit are skipped and counted in omittedByBudget; an empty response already takes about 50 tokens (more with global/all scope).',
+        },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'full'],
+          description:
+            '"summary" (default) returns kind, code, title, task status, update date, a short summary, and a match excerpt when the query appears only in other fields. "full" returns complete records.',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -1737,24 +1745,28 @@ function executeToolCall(name, rawArgs, ctx) {
       includeGlobal: Boolean(args.includeGlobal),
       lang: effectiveLang,
     });
+    // 저장소에서는 예산 없이 받고, 예산은 실제 응답 크기를 기준으로 buildSearchResponse에서만 적용한다.
+    const detail = normalizeSearchDetail(args.detail, 'summary', effectiveLang);
     if (searchScope !== 'project' || includeGlobal) {
       const res = searchAcrossScopes(effectiveRootDir, query, {
         kind: args.kind || 'all',
         limit: args.limit !== undefined ? Number(args.limit) : 10,
-        tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
         searchScope,
         includeGlobal,
         projectFilter: args.projectId ? String(args.projectId).trim() : null,
         lang: effectiveLang,
       });
-      return {
-        query,
-        searchScope: res.searchScope,
-        includeGlobal: res.includeGlobal,
-        count: res.count,
-        sources: res.sources,
-        results: res.results,
-      };
+      return buildSearchResponse(
+        {
+          query,
+          searchScope: res.searchScope,
+          includeGlobal: res.includeGlobal,
+          detail,
+          sources: res.sources,
+        },
+        res.results,
+        { query, detail, tokenBudget: args.tokenBudget }
+      );
     }
   }
 
@@ -1894,14 +1906,13 @@ function executeToolCall(name, rawArgs, ctx) {
         const results = store.search(query, {
           kind: args.kind || 'all',
           limit: args.limit !== undefined ? Number(args.limit) : 10,
-          tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
         });
-        return {
+        const detail = normalizeSearchDetail(args.detail, 'summary', effectiveLang);
+        return buildSearchResponse({ query, searchScope: 'project', detail }, results, {
           query,
-          searchScope: 'project',
-          count: results.length,
-          results,
-        };
+          detail,
+          tokenBudget: args.tokenBudget,
+        });
       }
 
       case 'acm_session_archive':

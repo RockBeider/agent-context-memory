@@ -41,6 +41,7 @@ const requiredFiles = [
   'scripts/acm/backup-archive.cjs',
   'scripts/acm/backup-git.cjs',
   'scripts/acm/acm-db-cli.cjs',
+  'scripts/acm/search-response.cjs',
   'scripts/acm/mcp-server.cjs',
   'scripts/acm/cli-viewer.cjs',
   'scripts/acm/ui-viewer.cjs',

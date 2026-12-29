@@ -106,6 +106,7 @@ const {
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
 const { taskRelations, relationLines, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
+const { normalizeSearchDetail, packWithinBudget, buildSearchResponse } = require('./search-response.cjs');
 
 const VALUE_FLAGS = new Set([
   'mode', 'max-mib', 'types', 'overflow', 'review', 'fields', 'path',
@@ -139,6 +140,7 @@ const VALUE_FLAGS = new Set([
   'agent', 'cursor', 'search',
   'budget',
   'token-budget',
+  'detail',
   'query',
   'to',
   'format',
@@ -1586,13 +1588,14 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
       ? Number(flags['token-budget'])
       : 0;
 
+  const detail = normalizeSearchDetail(flags.detail, 'full', lang);
   const { searchScope, includeGlobal } = normalizeSearchScope(flags.scope, { ...flags, lang });
   const projectFilter = flags.project || flags['project-id'] || null;
 
+  // 예산은 저장소 검색이 아니라 실제 출력 크기를 기준으로 아래에서 적용한다.
   const res = searchAcrossScopes(rootDir, query, {
     kind,
     limit,
-    tokenBudget,
     searchScope,
     includeGlobal,
     projectFilter,
@@ -1603,43 +1606,40 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
     searchScope === 'project' && !includeGlobal && !projectFilter;
 
   if (flags.json) {
+    const base = isDefaultProjectOnly
+      ? { provider: res.provider, query }
+      : {
+          provider: res.provider,
+          searchScope: res.searchScope,
+          includeGlobal: res.includeGlobal,
+          query,
+          sources: res.sources,
+        };
+    // 기본 출력(full)은 기존 형식을 그대로 유지한다.
+    if (detail !== 'full') base.detail = detail;
+    emitOutput(flags, buildSearchResponse(base, res.results, { query, detail, tokenBudget }));
+    return 0;
+  }
+
+  const render = (results, omitted) => {
+    const lines = [];
     if (isDefaultProjectOnly) {
-      emitOutput(flags, {
-        provider: res.provider,
-        query,
-        count: res.count,
-        results: res.results,
-      });
+      lines.push(tr('dbCli.searchHeader', { query, count: results.length }));
     } else {
-      emitOutput(flags, {
-        provider: res.provider,
-        searchScope: res.searchScope,
-        includeGlobal: res.includeGlobal,
-        query,
-        count: res.count,
-        sources: res.sources,
-        results: res.results,
-      });
+      const scopeLabel =
+        res.searchScope === 'project' && res.includeGlobal ? 'project+global' : res.searchScope;
+      lines.push(tr('dbCli.searchScopeHeader', { query, scope: scopeLabel, count: results.length }));
     }
-    return 0;
-  }
-
-  if (isDefaultProjectOnly) {
-    console.log(tr('dbCli.searchHeader', { query, count: res.count }));
-  } else {
-    const scopeLabel =
-      res.searchScope === 'project' && res.includeGlobal ? 'project+global' : res.searchScope;
-    console.log(tr('dbCli.searchScopeHeader', { query, scope: scopeLabel, count: res.count }));
-  }
-
-  if (res.results.length === 0) {
-    console.log(`  ${tr('dbCli.noResults')}`);
-    return 0;
-  }
-  for (const r of res.results) {
-    const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(r);
-    console.log(`- ${badge}[${r.kind}] ${r.code}: ${r.title}`);
-  }
+    for (const r of results) {
+      const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(r);
+      lines.push(`- ${badge}[${r.kind}] ${r.code}: ${r.title}`);
+    }
+    if (omitted > 0) lines.push(`  ${tr('dbCli.searchOmitted', { count: omitted })}`);
+    else if (results.length === 0) lines.push(`  ${tr('dbCli.noResults')}`);
+    return `${lines.join('\n')}\n`;
+  };
+  const packed = packWithinBudget(res.results, tokenBudget, render);
+  console.log(render(packed.items, packed.omitted).trimEnd());
   return 0;
 }
 

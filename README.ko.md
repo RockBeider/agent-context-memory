@@ -1039,7 +1039,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | 도구명 | 주요 파라미터 | 기능 요약 |
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 완료로 기록되지 않은 커밋, 정리 제안, Git 상태 및 동기화 이력 조회 |
-| `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색 및 토큰 예산 기반 패킹 |
+| `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색. 기본 응답은 요약이고 `detail: 'full'`이면 전체 기록을 반환. `tokenBudget`은 응답 전체에 적용되며(2.5자당 1토큰), 넘쳐서 빠진 결과는 `omittedByBudget`에 건수로 표시. 빈 응답도 약 50토큰이며 `global`/`all` 범위에서는 더 큼 |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`) |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | 로컬 보관 관리 및 정제본 생성 |
 | `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | 연결된 로컬 대화 조회 및 검색 |
@@ -1180,7 +1180,8 @@ npx agent-context-memory adr add "로컬 SQLite 도입" \
   --task=TSK-K7M29A --area="scripts/acm/storage/" --branch=main
 
 # 토큰 예산 기반 FTS5 BM25 및 무데몬 전 프로젝트 통합 검색
-npx agent-context-memory search "원자 커밋" --kind=all --limit=10 --budget=1500 --json
+npx agent-context-memory search "원자 커밋" --kind=all --limit=10 --budget=1500 --json   # 전체 기록, 예산은 출력 전체에 적용
+npx agent-context-memory search "원자 커밋" --json --detail=summary                      # 짧은 요약
 npx agent-context-memory search "재시도 백오프" --global
 npx agent-context-memory search "재시도 백오프" --include-global
 npx agent-context-memory search "oauth" --all-projects --project=my-app

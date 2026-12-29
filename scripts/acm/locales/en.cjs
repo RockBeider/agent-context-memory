@@ -1008,8 +1008,9 @@ Options:
   --include-global                 Include ~/.acm/global/ alongside current project search
   --project=<idOrName>             Filter cross-project search by projectId or name
   --limit=10                       Max number of results
-  --budget=0                       Token budget cap (0 = unlimited)
+  --budget=0                       Token budget for the whole output (0 = unlimited). Results that do not fit are skipped and counted
   --json                           Output machine-readable JSON
+  --detail=full|summary            Record detail in --json output (default: full)
 `,
     migrateHelp: `
 Usage: acm migrate --to=<sqlite|markdown> [options]
@@ -1056,6 +1057,8 @@ Options:
     searchHeader: '[Search: "{{query}}"] - {{count}} match(es):',
     searchScopeHeader: '[Search: "{{query}}"] (scope={{scope}}) - {{count}} match(es):',
     invalidScope: '[Error] Invalid scope: "{{scope}}".',
+    searchOmitted: '({{count}} more match(es) left out by the token budget.)',
+    invalidSearchDetail: '[Error] Invalid search detail: "{{detail}}". Expected summary or full.',
     invalidSearchScope: '[Error] Invalid search scope: "{{scope}}". Expected project, global, or all.',
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
