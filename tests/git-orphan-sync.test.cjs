@@ -65,6 +65,61 @@ async function runTests() {
     assert.strictEqual(res2.redactedCount, 0, 'Scrubber should be idempotent on already redacted text');
     assert.strictEqual(res2.text, res1.text);
 
+    // 형식별 가림. 가짜 값도 저장소 비밀 검사에 걸리지 않도록 실행할 때 조립한다.
+    const fake = (n) => 'aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY'.repeat(3).slice(0, n);
+    const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', fake(43)].join('.');
+    const pw = 'hunter2secret';
+    const leaks = [
+      ['aws_secret_access_key = ' + fake(40), fake(40), 'GENERIC_SECRET_ASSIGN'],
+      ['AWS_SECRET_ACCESS_KEY=' + fake(40), fake(40), 'GENERIC_SECRET_ASSIGN'],
+      ['{"SecretAccessKey": "' + fake(40) + '"}', fake(40), 'GENERIC_SECRET_ASSIGN'],
+      ['토큰은 ' + jwt + ' 입니다', jwt, 'JWT'],
+      ['npm_' + fake(36), fake(36), 'NPM_TOKEN'],
+      ['sk_' + 'live_' + fake(24), fake(24), 'STRIPE_KEY'],
+      ['rk_' + 'test_' + fake(24), fake(24), 'STRIPE_KEY'],
+      ['whsec_' + fake(32), fake(32), 'STRIPE_KEY'],
+      ['glpat-' + fake(20), fake(20), 'GITLAB_TOKEN'],
+      ['GOCSPX-' + fake(28), fake(28), 'GOOGLE_OAUTH_SECRET'],
+      ['NPM_TOKEN=' + fake(20), fake(20), 'GENERIC_SECRET_ASSIGN'],
+      ['export GITHUB_TOKEN="' + fake(20) + '"', fake(20), 'GENERIC_SECRET_ASSIGN'],
+      ['{"GITLAB_TOKEN": "' + fake(20) + '"}', fake(20), 'GENERIC_SECRET_ASSIGN'],
+      ['{"password": "' + pw + '"}', pw, 'GENERIC_SECRET_ASSIGN'],
+      ["{'apiKey': '" + pw + "'}", pw, 'GENERIC_SECRET_ASSIGN'],
+      ['{"password": "$ecret12345"}', '$ecret12345', 'GENERIC_SECRET_ASSIGN'],
+      ['{"password": "ab,c};d]ef12"}', 'd]ef12', 'GENERIC_SECRET_ASSIGN'],
+      [JSON.stringify({ password: 'hunt"er2secret' }), 'er2secret', 'GENERIC_SECRET_ASSIGN'],
+      [JSON.stringify({ body: JSON.stringify({ password: pw }) }), pw, 'GENERIC_SECRET_ASSIGN'],
+      ['PASSWORD=$ecret1234', '$ecret1234', 'GENERIC_SECRET_ASSIGN'],
+      ['DB_PASSWORD=${DB_PASSWORD:-' + pw + '}', pw, 'GENERIC_SECRET_ASSIGN'],
+      ['DB_PASSWORD=${DB_PASSWORD:' + pw + '}', pw, 'GENERIC_SECRET_ASSIGN'],
+    ];
+    for (const [input, secret, type] of leaks) {
+      const res = scrubText(input);
+      assert.ok(!res.text.includes(secret), `${type} leaked: ${res.text}`);
+      assert.deepStrictEqual([res.redactedCount, res.types], [1, [type]], res.text);
+      assert.strictEqual(scrubText(res.text).text, res.text, 'must be idempotent: ' + res.text);
+      if (input.startsWith('{"')) assert.doesNotThrow(() => JSON.parse(res.text), 'JSON must stay valid: ' + res.text);
+    }
+
+    // 일반 문장, 화면 문구, 환경 변수 참조는 그대로 둔다.
+    for (const input of [
+      '비밀번호는 8자 이상이어야 합니다',
+      'sk_live_ 또는 npm_ 로 시작하는 키, eyJ로 시작하는 토큰',
+      '{"password": "Enter your password"}',
+      '{"password": "비밀번호를입력하세요"}',
+      '{"properties":{"password":{"type":"string"}}}',
+      '{"tokenBudget": 12345678}',
+      'npm_config_registry=https://registry.npmjs.org',
+      '{"GITHUB_TOKEN": "${env:GITHUB_TOKEN}", "apiKey": "${input:api_key}"}',
+      'NPM_TOKEN=$NPM_TOKEN',
+      'NPM_TOKEN: ${{ secrets.NPM_TOKEN }}',
+      'GITHUB_TOKEN=<your-token-here>',
+      'OPENAI_API_KEY=${OPENAI_API_KEY}',
+      'AWS_SECRET_ACCESS_KEY: "${AWS_SECRET}"',
+    ]) {
+      assert.strictEqual(scrubText(input).text, input);
+    }
+
     // Immutable metadata preservation check
     const recInput = {
       uid: '01ABCDEF1234567890GHJKMNPQ',
