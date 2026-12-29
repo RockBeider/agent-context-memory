@@ -1841,7 +1841,7 @@ export function App({ initialConfig }) {
         if (res.overview) applyOverview(res.overview);
         await loadList(tab, statusFilter, query, res.task ? res.task.uid : task.uid);
         setBanner({
-          msg: fmt(copy.taskCompletedBanner, { code: task.code }),
+          msg: [fmt(copy.taskCompletedBanner, { code: task.code }), saveWarningText(res)].filter(Boolean).join(' '),
           isErr: false,
           actionItem: null,
         });
@@ -1902,9 +1902,10 @@ export function App({ initialConfig }) {
     }
   }
 
-  async function handleConfirmCommit({ customMessage } = {}) {
+  // options로 묶을 태스크와 승인 코드를 주면 현재 창의 값 대신 쓴다(함께 커밋 대기 등록과 해제).
+  async function handleConfirmCommit({ customMessage, ...options } = {}) {
     if (commitModal.committing || commitModal.loadingPreview) return;
-    const { mode, task, withCode, approve } = commitModal;
+    const { mode, task, withCode, approve } = { ...commitModal, ...options };
     setCommitModal((prev) => ({ ...prev, committing: true, errorMsg: '' }));
     try {
       const res = await transport.commitTask({
@@ -1930,9 +1931,11 @@ export function App({ initialConfig }) {
       await loadList(tab, statusFilter, query, null);
       const committed = Array.isArray(res.committed) ? res.committed : [];
       const first = committed[0] || {};
+      const join = res.joined || res.released;
       setBanner({
-        msg:
-          mode === 'all'
+        msg: join
+          ? fmt(res.joined ? copy.commitJoinSaved : copy.commitJoinReleased, { code: join.code, target: join.with })
+          : mode === 'all'
             ? fmt(copy.commitSuccessAll, { count: committed.length })
             : fmt(copy.commitSuccessSingle, {
                 code: (first.codes || [first.code || '']).join(', '),

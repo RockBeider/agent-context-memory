@@ -368,6 +368,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 진행 중인 태스크와 함께 커밋하는 규칙 추가 전 영문·한글 본문 (00d571e)
+  '709b9f3132c5b39c5c4162880c19921c1a9d7a61133793b8cf8d0eb0692d70d4',
+  'c4cfe7bed60640c8d6a445e6d7012a92b85f04e568ffa8a1e4b292bbbd029c3e',
   // 보류된 공유 파일의 승인 규칙 추가 전 영문·한글 본문 (307b136)
   '87aeac3c59a858c1413e30c76e4431238929dc369480b06fdb6769a4eb9ffd37',
   '374ab193930b494b8c79f213eecfcd810183e056b3e43cca562f4e884305558d',

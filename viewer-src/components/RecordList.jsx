@@ -38,7 +38,11 @@ function formatRecordCardMeta(item, copy, { hideGroupName = false } = {}) {
     targetSummary = copy.notStartedMeta || 'not started';
   }
 
-  const parts = [hideGroupName ? '' : item.groupName, targetSummary, item.owner]
+  const joinSummary = [
+    item.commitWith && fmt(copy.commitWithMeta, { code: item.commitWith }),
+    item.commitWaiters && fmt(copy.commitWaitersMeta, { codes: item.commitWaiters.join(', ') }),
+  ].filter(Boolean).join(' · ');
+  const parts = [joinSummary, hideGroupName ? '' : item.groupName, targetSummary, item.owner]
     .map((v) => String(v || '').trim())
     .filter(Boolean);
 

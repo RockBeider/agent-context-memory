@@ -3859,6 +3859,7 @@ async function runTests() {
         assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c' })), [true, 'c', null, false, false, false]);
         assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c', approvalMismatch: true })), [true, 'c', null, true, false, false]);
         assert.deepStrictEqual(pick(blockedBy({ holds, bundleWith: 'TSK-B' })), [true, null, 'TSK-B', false, false, false]);
+        assert.strictEqual(state(blockedBy({ holds, bundleWith: 'TSK-B', bundleDefers: true })).bundleDefers, true);
         assert.deepStrictEqual(pick(blockedBy({ holds })), [true, null, null, false, false, false]);
         assert.deepStrictEqual(pick(blockedBy({ holds: [], approvalMismatch: true })), [false, null, null, false, true, false]);
         assert.deepStrictEqual(

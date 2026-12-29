@@ -99,4 +99,20 @@ function relationLines(summary, lang) {
   return lines;
 }
 
-module.exports = { taskRefs, relationKey, attachRelations, taskRelations, relationLines };
+// 함께 커밋 대기 중인 태스크에 상대 코드를 붙인다. 로컬 정보라 저장된 태스크와 동기화 대상에는 넣지 않는다.
+function attachCommitJoins(store, tasks) {
+  const joins = new Map((store.listCommitJoins?.() || []).map((j) => [j.code, j.targetCode]));
+  return joins.size ? tasks.map((task) => (joins.has(task.code) ? { ...task, commitWith: joins.get(task.code) } : task)) : tasks;
+}
+
+// 방금 저장한 변경으로 풀린 함께 커밋 대기. 한 번만 알린다.
+function releasedJoinWarnings(store, lang) {
+  const { t } = require('./i18n.cjs');
+  return (store.releasedCommitJoins?.splice(0) || []).map(({ code, targetCode }) => ({
+    code: 'COMMIT_JOIN_RELEASED',
+    taskCode: code,
+    message: t('storage.commitJoinReleased', { code, target: targetCode }, lang),
+  }));
+}
+
+module.exports = { taskRefs, relationKey, attachRelations, taskRelations, relationLines, attachCommitJoins, releasedJoinWarnings };

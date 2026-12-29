@@ -175,7 +175,7 @@ function run() {
     assert.equal(held.approval, undefined, '단독 승인 코드는 주지 않는다');
     assert.ok(held.error.includes(`acm commit --commit=${a.code} --with=${b.code}`), held.error);
     refused(e, a, { approve: 'abcdefabcdef' }, /one session edited this range/);
-    assert.equal(commit(e, a, { withCode: b.code }).ok, false, 'ready가 아닌 작업과는 묶지 않는다');
+    refused(e, a, { withCode: b.code }, /Nothing is committed now/); // 진행 중인 작업과는 바로 묶지 않고 대기만 등록한다.
     e.status(b, 'ready');
     e.status(c, 'ready');
     refused(e, a, { withCode: c.code }, /one session edited this range|overlaps/);
@@ -306,7 +306,7 @@ function run() {
     assert.deepEqual([unneeded.approvalMismatch, unneeded.approval, unneeded.holds], [true, undefined, []]);
   }
   {
-    // 뷰어: 묶을 태스크를 제안하고, 준비되지 않았으면 상태를 알리며, 승인하면 두 태스크를 한 커밋으로 완료한다.
+    // 뷰어: 묶을 태스크를 제안하고, 진행 중이면 대기 등록을 안내하며, 승인하면 두 태스크를 한 커밋으로 완료한다.
     const e = setup('viewer-bundle');
     const a = e.task('첫 작업'), b = e.task('둘째 작업');
     e.hook(a, undefined, 'same');
@@ -316,8 +316,11 @@ function run() {
     e.status(a, 'ready');
     const [crossed] = viewerPreview(e, a).precheckBlocked;
     assert.deepEqual([crossed.bundleWith, crossed.approval, crossed.holds[0].reason], [b.code, undefined, 'crossed']);
+    assert.equal(viewerPreview(e, a, { withCode: b.code }).defersTo, b.code);
+    viewerRefused(e, () => viewerCommit(e, a, { withCode: b.code }), /Nothing is committed now/);
+    e.status(b, 'paused');
     for (const action of [viewerPreview, viewerCommit]) {
-      viewerRefused(e, () => action(e, a, { withCode: b.code }), new RegExp(b.code + ' is .*only \\[Ready\\]'));
+      viewerRefused(e, () => action(e, a, { withCode: b.code }), new RegExp(b.code + ' is '));
     }
     e.status(b, 'ready');
     const self = viewerPreview(e, a, { withCode: a.code });
@@ -332,7 +335,7 @@ function run() {
     assert.equal(e.git('rev-list', '--count', 'HEAD').trim(), '2');
   }
   {
-    // 뷰어: 다른 세션과 겹친 구간은 사유만 주고, 긴 구간은 생략한 줄 수를 알린다.
+    // 뷰어: 다른 세션과 겹친 구간은 단독 승인 없이 함께 커밋할 작업만 제안하고, 긴 구간은 생략한 줄 수를 알린다.
     const e = setup('viewer-limits');
     const a = e.task('첫 작업'), b = e.task('둘째 작업'), c = e.task('긴 작업', ['c.txt']), d = e.task('함께 지정한 작업', ['c.txt']);
     e.hook(a);
@@ -341,7 +344,7 @@ function run() {
     e.edit(b, base.replace('a', 'B'));
     e.status(a, 'ready');
     const [held] = viewerPreview(e, a).precheckBlocked;
-    assert.deepEqual([held.holds[0].reason, held.approval, held.bundleWith], ['session', undefined, undefined]);
+    assert.deepEqual([held.holds[0].reason, held.approval, held.bundleWith], ['session', undefined, b.code]);
     e.hook(c);
     e.shell(c, { 'c.txt': base + Array.from({ length: 250 }, (_, i) => 'n' + i + '\x1b[31m\n').join('') });
     e.status(c, 'ready');

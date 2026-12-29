@@ -5,6 +5,7 @@
  * - 단건: 변경 파일 목록 + 편집 가능한 커밋 메시지
  * - 일괄: 커밋 예정 Ready 태스크 목록
  * - 보류: 공유 파일 구간의 위치·사유·내용과 승인 또는 묶기(단건만)
+ * - 함께 커밋 대기: 진행 중인 태스크에 커밋을 넘기기, 대기 해제, 일괄 커밋에서 제외된 태스크
  * 샌드박스 MCP App iframe 호환을 위해 window.confirm 대신 모달 UI를 사용한다.
  */
 
@@ -100,11 +101,20 @@ export function CommitModal({
   const busy = loadingPreview || committing;
   const hold = commitHoldState(preview);
   const showHolds = Boolean(preview) && !loadingPreview && !canCommit && hold.held;
-  const codes = [task && task.code, withCode || hold.bundleWith].filter(Boolean).join(', ');
+  const code = task ? task.code : '';
+  const members = (preview && preview.group && preview.group.members) || [];
+  const deferred = preview && Array.isArray(preview.deferred) ? preview.deferred : [];
+  // 이미 다른 태스크에 커밋을 넘긴 상태와, 지금 넘기려는 상태
+  const waitingFor = preview && !loadingPreview ? preview.commitWith : null;
+  const defersTo = preview ? preview.defersTo : null;
+  const partners = members.length > 0 ? members.map((m) => m.code).filter((c) => c !== code) : [withCode].filter(Boolean);
+  const codes = [code, ...(partners.length > 0 ? partners : [hold.bundleWith])].filter(Boolean).join(', ');
   let heldHint = copy.commitHeldBlocked;
   if (isAll) heldHint = copy.commitHeldAll;
   else if (hold.stale) heldHint = copy.commitHeldStale;
-  else if (hold.approval) heldHint = copy.commitHeldApprovable;
+  else if (hold.approval && defersTo) heldHint = fmt(copy.commitHeldDefer, { code, target: defersTo });
+  else if (hold.approval) heldHint = members.length > 0 ? copy.commitHeldJoined : copy.commitHeldApprovable;
+  else if (hold.bundleDefers) heldHint = fmt(copy.commitHeldJoin, { code, target: hold.bundleWith });
   else if (hold.bundleWith) heldHint = fmt(copy.commitHeldBundle, { codes });
   const submitDisabled = busy || !canCommit || (!isAll && !customMessage.trim());
 
@@ -137,11 +147,15 @@ export function CommitModal({
             <div class="confirm-target-box">
               <div class="confirm-target-top">
                 <span class="code-chip">{task.code}</span>
-                {withCode && <span class="code-chip">{withCode}</span>}
+                {partners.map((c) => <span class="code-chip" key={c}>{c}</span>)}
                 <span class="status-pill tone-neutral">{task.statusLabel || task.status}</span>
               </div>
               <div class="confirm-target-title">{task.title}</div>
-              {withCode && <div class="modal-hint">{fmt(copy.commitBundleHint, { codes })}</div>}
+              {partners.length > 0 && (
+                <div class="modal-hint">
+                  {defersTo ? fmt(copy.commitDeferHint, { target: defersTo }) : fmt(copy.commitBundleHint, { codes })}
+                </div>
+              )}
             </div>
           )}
 
@@ -175,7 +189,30 @@ export function CommitModal({
             </>
           )}
 
-          {preview && !loadingPreview && !canCommit && !hold.held && (
+          {deferred.length > 0 && !loadingPreview && (
+            <div class="commit-held-task">
+              <div class="modal-hint">{copy.commitDeferredHint}</div>
+              {deferred.map((d) => (
+                <div class="commit-group-top" key={d.code}>
+                  <span class="code-chip">{d.code}</span>
+                  <button type="button" class="btn" disabled={busy} onClick={() => onOpenTask(d.code)}>
+                    {copy.commitOpenHeldBtn}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {waitingFor && (
+            <div class="notice-box warn">
+              <AlertTriangle size={14} class="icon" />
+              <span>
+                {fmt(preview.commitWithReady ? copy.commitWaitingReady : copy.commitWaiting, { code, target: waitingFor })}
+              </span>
+            </div>
+          )}
+
+          {preview && !loadingPreview && !canCommit && !hold.held && !waitingFor && deferred.length === 0 && (
             <div class="notice-box warn">
               <AlertTriangle size={14} class="icon" />
               <span>
@@ -243,6 +280,11 @@ export function CommitModal({
           <button type="button" class="btn" onClick={onClose} disabled={committing}>
             {copy.cancel}
           </button>
+          {waitingFor && (
+            <button type="button" class="btn" disabled={busy} onClick={() => onConfirm({ withCode: 'none', approve: null })}>
+              {copy.commitReleaseBtn}
+            </button>
+          )}
           {!isAll && withCode && (
             <button type="button" class="btn" disabled={busy} onClick={() => onReview({})}>
               {fmt(copy.commitBundleCancelBtn, { code: task ? task.code : '' })}
@@ -259,7 +301,23 @@ export function CommitModal({
               <span>{copy.commitFallbackCompleteBtn}</span>
             </button>
           )}
-          {showHolds && (hold.approval || hold.bundleWith) ? (
+          {waitingFor ? (
+            preview.commitWithReady && (
+              <button type="button" class="btn btn-primary" disabled={busy} onClick={() => onOpenTask(waitingFor)}>
+                <span>{fmt(copy.commitOpenTargetBtn, { code: waitingFor })}</span>
+              </button>
+            )
+          ) : showHolds && hold.approval && defersTo ? (
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={busy}
+              onClick={() => onConfirm({ withCode: defersTo, approve: hold.approval })}
+            >
+              <CheckCircle2 size={13} class="icon" />
+              <span>{committing ? copy.committingBtn : fmt(copy.commitDeferBtn, { code: defersTo })}</span>
+            </button>
+          ) : showHolds && (hold.approval || hold.bundleWith) ? (
             <button
               type="button"
               class="btn btn-primary"

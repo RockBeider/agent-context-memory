@@ -649,7 +649,7 @@ New checkpoints record the branch and referenced file hashes locally. Handoff co
 
 For shared files tracked by SQLite sessions, the CLI, viewer and MCP compare recorded changes against Git again before committing. The preview shows the original line number and removed and added line counts. Each ready task gets its own commit through a temporary index. Other sessions’ edits stay in the working tree and separate staged changes remain staged. When two or more unfinished tasks, including paused ones, target the same path, ACM never assigns the whole file to one of them automatically, even without session records. This also applies when one task targets a directory and another targets a file inside it. Tasks that have not started count only if they have recorded changes.
 
-Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. A session that switches between tasks and edits separate ranges still gets one commit per task. When a session directly edits a confirmed change of the same task again, the change stays confirmed and the final content is committed. Changes that overlap another task, another session, or shell activity, or that restore the original text, stay blocked. Nearly simultaneous edits to one file by two sessions are also blocked; check the file, because the agents' edit tools may have overwritten one of the changes. Missing evidence, changed hunks, incompatible staging, new or deleted files, binary files and renames block splitting, and ACM lists each path with the reason. If a path has no recorded changes, keep it in the Targets of one task only and the whole file is committed with that task. If another unfinished task has recorded changes to the path, it stays blocked even after you adjust the Targets, unless you can approve it as described below. A record no longer blocks commits once a later commit contains exactly the recorded file content. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
+Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. A session that switches between tasks and edits separate ranges still gets one commit per task. When a session directly edits a confirmed change of the same task again, the change stays confirmed and the final content is committed. Recorded changes remain valid when HEAD moves because only other files were committed. If a commit changes the shared file itself, records from before and after it are not compared, so a commit may be held. Changes that overlap another task, another session, or shell activity, or that restore the original text, stay blocked. Nearly simultaneous edits to one file by two sessions are also blocked; check the file, because the agents' edit tools may have overwritten one of the changes. Missing evidence, changed hunks, incompatible staging, new or deleted files, binary files and renames block splitting, and ACM lists each path with the reason. If a path has no recorded changes, keep it in the Targets of one task only and the whole file is committed with that task. If another unfinished task has recorded changes to the path, it stays blocked even after you adjust the Targets, unless you can approve it as described below. A record no longer blocks commits once a later commit contains exactly the recorded file content. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
 
 ##### Reviewing and committing held changes
 
@@ -659,8 +659,9 @@ When a commit is held, ACM shows each change with its line, content, recorded ta
 | :--- | :--- |
 | Recorded by one session of this task only, but with indirect evidence such as a shell edit | Commit it to this task with the displayed `--approve=<code>` |
 | Recorded only as an estimate for one other task whose Targets do not include the file | Commit it to this task with the displayed `--approve=<code>` |
-| One session edited the same lines for two tasks in turn | When both tasks are `ready`, bundle them with `--with=TSK-Y` and approve the displayed code to make one commit |
-| Overlaps another session, is not recorded for any task, or changed after it was recorded | Cannot be approved |
+| Changes of two tasks overlap, whether one session edited both in turn or different sessions did | When both tasks are `ready`, bundle them with `--with=TSK-Y` and approve the displayed code to make one commit. If TSK-Y is still in progress, register a joint commit as described below |
+| Has no recorded ranges, such as a bundle rebuilt from the shell, but the recorded file contents form an unbroken chain from HEAD to the current file | Review the whole file and approve the displayed code. If several tasks built it, bundle them with `--with=TSK-Y` |
+| Overlaps a task you are not committing together, is not recorded for any task, or changed after it was recorded | Cannot be approved |
 
 ```bash
 npx agent-context-memory commit --commit=TSK-K7M2QX                          # Show held changes and the approval code
@@ -668,7 +669,24 @@ npx agent-context-memory commit --commit=TSK-K7M2QX --approve=<code>          # 
 npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN         # Show the changes to bundle and the approval code
 ```
 
-In the viewer, select **Commit** on a `ready` task to see where each held change is, why it is held, and which lines were added or removed. Review them and select **Approve Reviewed Changes**, then check the file list and commit message and select **Commit**. If two tasks edited the same lines in turn, select **Review Together with TSK-Y** first. **Commit All Ready** cannot approve changes; open each held task from there to review it.
+In the viewer, select **Commit** on a `ready` task to see where each held change is, why it is held, and which lines were added or removed. Review them and select **Approve Reviewed Changes**, then check the file list and commit message and select **Commit**. If changes of two tasks overlap, select **Review Together with TSK-Y** first. **Commit All Ready** cannot approve changes; open each held task from there to review it.
+
+##### Committing together with a task in progress
+
+If a finished task overlaps TSK-Y, which is still in progress, and the changes cannot be separated, you can register the whole finished task to go into the commit of TSK-Y. Registering commits nothing, and the task stays `ready`.
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN                    # Show the overlap and the approval code
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN --approve=<code>   # Register the joint commit
+npx agent-context-memory commit --commit=TSK-P4R8ZN                                      # Once TSK-P4R8ZN is ready, review the changes of both tasks
+npx agent-context-memory commit --commit=TSK-P4R8ZN --approve=<code>                     # Make one commit and complete both tasks
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=none                          # Cancel the registration
+```
+
+- `--all` skips the waiting task, and the other task once it is ready. Remaining tasks are committed as usual.
+- Pausing the other task or completing it separately ends the wait and shows a notice. Resuming the waiting task also ends it.
+- You cannot register tasks that can be committed separately, a parent and its subtask, or a task that is already waiting for another commit.
+- The registration stays in the SQLite store on this computer and is never synced. In the viewer, use **Commit Later with TSK-Y** and **Stop Waiting** in the commit window.
 
 A code is valid only for the displayed content and HEAD. If a file or HEAD changes, ACM commits nothing and shows the new content. Files without recorded line ranges, such as bundles and files from large bulk edits, can be approved as a whole only when the recorded shell edits lead to the current content without a gap. Approval does not work with batch commits (`--all`). Agents can see the code too, so it does not prove that a person reviewed the change. The governance rules tell agents to approve only after showing the changes to you and getting your consent.
 

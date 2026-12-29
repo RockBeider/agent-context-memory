@@ -14,6 +14,7 @@
  *   node scripts/acm/group-status.cjs --compact            : Compact 1-line summary (low-token agent view)
  *   node scripts/acm/group-status.cjs --commit=<num|TSK-X> : Commit a specific group or TSK ID and auto-archive
  *     [--with=<TSK-Y>] [--approve=<code>]                 : Bundle a crossed task / approve the displayed ranges
+ *       (an in-progress TSK-Y takes the commit over instead; --with=none cancels it)
  *   node scripts/acm/group-status.cjs --all                : Sequentially commit all [Ready] tasks and auto-archive
  */
 
@@ -931,11 +932,13 @@ function loadTasksFromStore() {
         openChildrenByParent.get(key).push(task.code);
       }
       const records = partial.evidence(store);
+      const joins = new Map((store.listCommitJoins?.() || []).map((j) => [j.code, j.targetCode]));
       return tasks.map((task) => {
         const parsed = parseCode(task.code, 'TSK');
         const canonicalStatus = normalizeTaskStatus(task.status);
         return {
           parentCode: task.parentCode || null,
+          commitWith: joins.get(task.code) || null,
           openSubtasks: openChildrenByParent.get(String(task.code).toUpperCase()) || [],
           source: 'sqlite',
           records,
@@ -1087,6 +1090,13 @@ function classifyChanges() {
         });
       }
     }
+  }
+
+  // 함께 커밋할 상대는 변경 파일이 없거나 Targets가 비어 있어도 골라야 하므로 그룹과 별도로 전달한다.
+  const openTasks = activeTasks.map(({ tskId, rawTitle, canonicalStatus, commitWith }) => ({ tskId, rawTitle, canonicalStatus, commitWith }));
+  for (const g of groups) {
+    g.commitWith = openTasks.find((t) => t.tskId === g.tskId)?.commitWith || null;
+    g.openTasks = openTasks;
   }
 
   // Phase 2: Auxiliary buckets for unmapped files
@@ -1260,6 +1270,7 @@ function autoCompleteTask(group, sha) {
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
       out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
+      for (const w of require('./task-relations.cjs').releasedJoinWarnings(store, ACTIVE_LANG)) out.log(w.message);
       if (pushState === 'pending') out.log(tr('groupStatus.pushPendingHint', { tskId: group.tskId }));
     } catch (err) {
       out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
@@ -1753,11 +1764,27 @@ function holdLines(h, count, width) {
     l.slice(0, width).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') + (l.length > width ? '...' : ''));
 }
 
-// 단독 커밋에서 같은 세션이 이어 고친 구간이 있으면 함께 묶을 작업. 없으면 null.
+// 커밋 자격을 확인할 작업. 커밋을 넘기기만 할 때는 상대가 아직 진행 중이어도 된다.
+function eligibleMembers(group) {
+  return group.defer ? [group] : groupMembers(group);
+}
+
+// 단독으로 나눌 수 없는 커밋을 함께 처리할 작업. 실제로 묶어 보아 모든 보류가 승인 대상으로 바뀔 때만 제안한다.
 function bundleCandidate(err, group) {
-  const [first, ...others] = groupMembers(group).map((m) => m.tskId);
-  const crossed = err.holds.find((h) => h.reason === 'crossed');
-  return crossed && !others.length ? crossed.tasks.find((c) => c !== first) : null;
+  if (err.candidate !== undefined) return err.candidate;
+  err.candidate = null;
+  if (group.members || err.approval || !group.openTasks) return null;
+  for (const code of err.peers || []) {
+    const peer = group.openTasks.find((t) => t.tskId === code);
+    if (!peer || peer.commitWith || code === group.tskId) continue;
+    const waiters = group.openTasks.filter((t) => t.commitWith === code);
+    try {
+      preparePartial({ ...group, ranges: undefined, approve: null, members: [group, peer, ...waiters] });
+    } catch (trial) {
+      if (trial.approval) return (err.candidate = peer);
+    }
+  }
+  return null;
 }
 
 // 뷰어가 문자열을 해석하지 않고 보류 구간을 그릴 수 있게 한다. 줄 정보가 없는 항목은 파일 단위 사유다.
@@ -1791,11 +1818,13 @@ function describePartialError(err, group) {
     if (h.lines.length > HOLD_PREVIEW_LINES) lines.push('  ' + key('more', { count: h.lines.length - HOLD_PREVIEW_LINES, file: h.file }));
   }
   const [first, ...others] = groupMembers(group).map((m) => m.tskId);
-  const bundleWith = bundleCandidate(err, group);
-  const command = ['acm commit --commit=' + first, ...others.map((c) => '--with=' + c)].join(' ');
-  if (err.approval) lines.push(key('approve', { command: `${command} --approve=${err.approval}` }));
-  else if (bundleWith) lines.push(key('bundle', { command: `${command} --with=${bundleWith}` }));
-  else if (!err.approvalMismatch) lines.push(key('hint'));
+  const peer = bundleCandidate(err, group);
+  const command = ['acm commit --commit=' + first, ...others.filter((c) => c === group.withCode).map((c) => '--with=' + c)].join(' ');
+  if (err.approval) {
+    lines.push(key(group.defer ? 'approveJoin' : 'approve', { command: `${command} --approve=${err.approval}`, code: first, target: group.defer }));
+  } else if (peer) {
+    lines.push(key(peer.canonicalStatus === 'ready' ? 'bundle' : 'join', { command: `${command} --with=${peer.tskId}`, code: first, target: peer.tskId }));
+  } else if (!err.approvalMismatch && !err.joinError) lines.push(key('hint'));
   return lines.join('\n      ');
 }
 
@@ -1806,13 +1835,22 @@ function approvalCode(group, plans, review) {
     const full = path.join(GIT_TOPLEVEL, f.file);
     return [f.file, fs.existsSync(full) && fs.statSync(full).isFile() ? digest(fs.readFileSync(full)) : null];
   });
-  return digest(JSON.stringify([getHeadSha(), groupMembers(group).map((m) => m.tskId), rest,
+  return digest(JSON.stringify([getHeadSha(), groupMembers(group).map((m) => m.tskId), group.defer || null, rest,
     plans.map((p) => [p.file, p.mode, digest(p.content)]), review])).slice(0, 12);
 }
 
+const JOIN_WAITING_ERROR_CODE = 'COMMIT_JOIN_WAITING';
+
+// 커밋을 넘긴 작업은 상대 작업의 커밋에서만 처리한다. 상대가 준비됐으면 실행할 명령을 알려 준다.
+function describeJoinWaiting(group) {
+  const ready = group.openTasks.find((t) => t.tskId === group.commitWith)?.canonicalStatus === 'ready';
+  return tr(ready ? 'groupStatus.joinWaitingReady' : 'groupStatus.joinWaiting', { code: group.tskId, target: group.commitWith });
+}
+
 function preparePartial(group) {
+  if (group.commitWith) throw Error(describeJoinWaiting(group));
   const files = precheckTargetFiles(group).filter(f => f.partial);
-  if (!files.length) {
+  if (!files.length && !group.joined) {
     if (group.members) throw Object.assign(Error('partial hold'), { holds: [{ reason: 'bundleUnneeded' }] });
     if (group.approve) throw Object.assign(Error('partial hold'), { holds: [], approvalMismatch: true });
     return [];
@@ -1825,13 +1863,18 @@ function preparePartial(group) {
   }
   const store = createMemoryStore(ROOT_DIR, { skipProjection: true });
   try {
+    if (group.defer) {
+      try { store.setCommitJoin(group.tskId, group.defer, { lang: ACTIVE_LANG, dryRun: true }); }
+      catch (err) { throw Object.assign(err, { joinError: true }); }
+    }
     const rows = partial.evidence(store);
+    const peers = new Set();
     const plans = [];
     const holds = [];
     const review = [];
     for (const f of files) {
       const own = rows.filter(r => r.path === f.file);
-      const scope = { codes: groupMembers(group).map(m => m.tskId), targets: f.targetCodes };
+      const scope = { codes: groupMembers(group).map(m => m.tskId), targets: f.targetCodes, everything: group.joined };
       try {
         const plan = partial.prepare(GIT_TOPLEVEL, getGitBin(), f.file, own, scope);
         review.push(...plan.review);
@@ -1840,17 +1883,27 @@ function preparePartial(group) {
         plans.push(plan);
       } catch (err) {
         if (!err.holds) throw err;
-        const file = err.holds.every(h => ['unsupported', 'noEvidence', 'unrecorded'].includes(h.reason)) &&
+        const splittable = ['unsupported', 'noEvidence', 'unrecorded', ...(group.members ? ['changed', 'session'] : [])];
+        const file = err.holds.every(h => splittable.includes(h.reason)) &&
           partial.whole(GIT_TOPLEVEL, getGitBin(), f.file, own, scope);
         if (file) review.push(file);
-        else holds.push(...err.holds);
+        else {
+          holds.push(...err.holds);
+          for (const r of own) if (r.status !== 'done') peers.add(r.code);
+        }
       }
     }
     // 보류된 경로를 한 번에 모두 보여준다.
-    if (holds.length) throw Object.assign(Error('partial hold'), { holds });
+    if (holds.length) throw Object.assign(Error('partial hold'), { holds, peers });
     // 겹친 구간이 없는 작업은 묶지 않고 각각 커밋한다.
-    if (group.members && !review.some(h => h.reason === 'bundled')) {
+    if (group.members && !group.joined && !review.some(h => ['bundled', 'joined'].includes(h.reason))) {
       throw Object.assign(Error('partial hold'), { holds: [{ reason: 'bundleUnneeded' }] });
+    }
+    // 넘겨받은 커밋은 넘긴 뒤 내용이 달라졌을 수 있으므로 나뉜 구간과 단독 파일까지 모두 확인받는다.
+    if (group.joined) {
+      for (const f of precheckTargetFiles(group).filter(f => !f.partial)) {
+        review.push({ reason: 'joinedFile', file: f.file, tasks: group.members.filter(m => precheckTargetFiles(m).some(x => x.file === f.file)).map(m => m.tskId) });
+      }
     }
     const approval = review.length ? approvalCode(group, plans, review) : null;
     if ((group.approve || null) !== approval) {
@@ -1894,11 +1947,16 @@ function preflightConflictMarkers(groups) {
       } catch (err) {
         const failure = gitFailed(plan, describePartialError(err, plan.group));
         if (err.holds) {
-          failure.message = tr('groupStatus.partialHold.title', { code: plan.group.tskId, detail: describePartialError(err, plan.group) });
+          const title = err.approval && plan.group.members ? (plan.group.defer ? 'deferTitle' : 'joinTitle') : 'title';
+          failure.message = tr('groupStatus.partialHold.' + title, { code: plan.group.tskId, detail: describePartialError(err, plan.group) });
           failure.files = [...new Set(err.holds.map((h) => h.file).filter(Boolean))];
           failure.holds = err.holds.map(serializeHold);
           if (err.approval) failure.approval = err.approval;
-          else if (bundleCandidate(err, plan.group)) failure.bundleWith = bundleCandidate(err, plan.group);
+          else if (bundleCandidate(err, plan.group)) {
+            failure.bundleWith = bundleCandidate(err, plan.group).tskId;
+            // 진행 중인 작업이면 바로 커밋하지 않고 함께 커밋 대기로 넘긴다.
+            if (bundleCandidate(err, plan.group).canonicalStatus !== 'ready') failure.bundleDefers = true;
+          }
           if (err.approvalMismatch) failure.approvalMismatch = true;
         }
         blocked.push(failure);
@@ -2096,7 +2154,35 @@ function serializeCommittedGroup(g, sha) {
  * @param {{ onStart?: (count: number) => void }} [options] 사전 검사를 통과해 첫 커밋을 시작하기 직전에 호출
  */
 function runReadyBatch(groups, { onStart } = {}) {
-  const { ordered, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
+  const { ready, deferred } = splitJoined(groups);
+  return { ...runSplitBatch(ready, onStart), deferred };
+}
+
+/**
+ * 일괄 커밋에서 뺄 작업을 가른다. 함께 커밋하기로 한 작업은 내용을 확인해야 하므로 양쪽을 모두 빼고,
+ * 그 작업을 기다려야 하는 상위 작업도 빼서 나머지 작업의 커밋을 막지 않는다.
+ */
+function splitJoined(groups) {
+  let ready = groups.filter(isReadyTaskGroup);
+  const deferred = [];
+  const take = (test, describe) => {
+    for (const g of ready.filter(test)) deferred.push({ code: g.tskId, message: describe(g) });
+    ready = ready.filter((g) => !test(g));
+  };
+  const waiters = (g) => (g.openTasks || []).filter((t) => t.commitWith === g.tskId).map((t) => t.tskId);
+  take((g) => g.commitWith, describeJoinWaiting);
+  take((g) => waiters(g).length, (g) => tr('groupStatus.joinReview', { code: g.tskId, codes: waiters(g).join(', ') }));
+  const held = new Set(deferred.map((d) => d.code));
+  take((g) => (g.openSubtasks || []).some((c) => held.has(c)), (g) => tr('groupStatus.joinParent', { code: g.tskId }));
+  return { ready, deferred };
+}
+
+function formatDeferred(deferred) {
+  return [tr('groupStatus.joinSkipped'), ...deferred.map((d) => '  - ' + d.message)].join('\n');
+}
+
+function runSplitBatch(ready, onStart) {
+  const { ordered, blocked } = planReadyBatch(ready);
   if (ordered.length === 0) return { ok: false, stage: 'empty', committed: [] };
   if (blocked.length > 0) {
     return { ok: false, stage: 'subtasks', code: OPEN_SUBTASKS_ERROR_CODE, blocked, committed: [] };
@@ -2197,7 +2283,8 @@ function executeCommitGroup(group, { customMessage } = {}) {
   if (!isTaskGroup(group) || !group.tskId) {
     return fail(UNLINKED_GROUP_ERROR_CODE, tr('groupStatus.unlinkedGroupCommitBlocked', { title: group ? group.title : '' }));
   }
-  const failed = groupMembers(group).find((m) => !readCommitEligibility(m.tskId)?.ok);
+  if (group.commitWith) return fail(JOIN_WAITING_ERROR_CODE, describeJoinWaiting(group));
+  const failed = eligibleMembers(group).find((m) => !readCommitEligibility(m.tskId)?.ok);
   if (failed) {
     const eligibility = readCommitEligibility(failed.tskId);
     return fail(
@@ -2210,6 +2297,21 @@ function executeCommitGroup(group, { customMessage } = {}) {
           }
         : {}
     );
+  }
+  if (group.defer) {
+    // 확인한 내용이 그대로일 때만 커밋을 넘긴다. HEAD, 인덱스, 작업 트리는 바꾸지 않는다.
+    let store = null;
+    try {
+      preparePartial(group);
+      store = createMemoryStore(ROOT_DIR, { skipProjection: true });
+      store.setCommitJoin(group.tskId, group.defer, { lang: ACTIVE_LANG });
+    } catch (err) {
+      return fail(COMMIT_GIT_FAILED_ERROR_CODE, describePartialError(err, group), err.approval ? { approval: err.approval } : {});
+    } finally {
+      if (store) store.close();
+    }
+    out.log(tr('groupStatus.joinSaved', { code: group.tskId, target: group.defer }));
+    return 'joined';
   }
   let msg = group.message;
   if (customMessage !== undefined && customMessage !== null) {
@@ -2527,7 +2629,8 @@ function executeCommitGroup(group, { customMessage } = {}) {
   out.log(tr('groupStatus.commitHeader', { header: msg.header }));
 
   const knowledgeCandidate = assessKnowledgeCandidate(group);
-  for (const member of groupMembers(group)) autoCompleteTask(member, fullSha);
+  // 넘겨받은 쪽을 마지막에 완료해야 함께 커밋한 작업의 대기가 풀린 것으로 처리되지 않는다.
+  for (const member of [...groupMembers(group)].reverse()) autoCompleteTask(member, fullSha);
   if (knowledgeCandidate) {
     group.knowledgeHints = serializeHints({ candidates: knowledgeCandidate });
     for (const line of formatCandidateLines(knowledgeCandidate, tr)) out.log(line);
@@ -2674,6 +2777,12 @@ function main() {
     process.exit(1);
   }
 
+  if (withCode === 'none' && commitArg) {
+    const released = releaseJoin(commitArg.slice('--commit='.length).trim());
+    (released.ok ? console.log : console.error)(released.message);
+    process.exit(released.ok ? 0 : 1);
+  }
+
   const { groups, totalFiles, isNonGit } = classifyChanges();
 
   if (!commitArg && !isAll) {
@@ -2706,8 +2815,10 @@ function main() {
   }
 
   if (!commitArg && !isAll && groups.some(g => isReadyTaskGroup(g) && g.files.some(f => f.partial))) {
-    const blocked = preflightBatch(groups.filter(isReadyTaskGroup));
+    const { ready, deferred } = splitJoined(groups);
+    const blocked = preflightBatch(ready);
     if (blocked.length) console.error(formatPrecheckBlocked(blocked));
+    if (deferred.length) console.log(formatDeferred(deferred));
   }
 
   // 1) --compact mode
@@ -2767,7 +2878,7 @@ function main() {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: commitArg }));
       process.exit(1);
     }
-    const group = withCode || approve ? withApproval(groups, targetGroup, { withCode, approve }) : targetGroup;
+    const group = withApproval(groups, targetGroup, { withCode, approve });
     if (!group) {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: `--with=${withCode}` }));
       process.exit(1);
@@ -2787,6 +2898,7 @@ function main() {
         console.log('=======================================================\n');
       },
     });
+    if (batch.deferred.length) console.log(formatDeferred(batch.deferred));
 
     if (batch.stage === 'subtasks') {
       console.error('=======================================================');
@@ -2860,6 +2972,7 @@ function main() {
       })
     );
     console.log(tr('groupStatus.reportSource', { source: g.source }));
+    if (g.commitWith) console.log('  ' + describeJoinWaiting(g));
     if (g.purpose) console.log(tr('groupStatus.reportPurpose', { purpose: g.purpose }));
     console.log('-------------------------------------------------------');
     fileList.forEach((f) => {
@@ -2935,6 +3048,7 @@ function main() {
       const batch = runReadyBatch(groups, {
         onStart: (count) => console.log(tr('groupStatus.promptAllStart', { count })),
       });
+      if (batch.deferred.length) console.log(formatDeferred(batch.deferred));
       if (batch.stage === 'empty') {
         console.error(tr('groupStatus.promptNoReady'));
         process.exit(1);
@@ -2962,7 +3076,7 @@ function main() {
       process.exit(1);
     }
 
-    const sha = executeCommitGroup(groups[num - 1]);
+    const sha = executeCommitGroup(withApproval(groups, groups[num - 1]));
     process.exit(sha ? 0 : 1);
   });
 }
@@ -2976,6 +3090,9 @@ function serializeGroupPreview(g) {
     status: g.canonicalStatus,
     purpose: g.purpose || '',
     sharedOnly: Boolean(g.sharedOnly),
+    ...(g.joined
+      ? { members: g.members.map((m) => ({ code: m.tskId, title: m.rawTitle || m.title, files: precheckTargetFiles(m).map((f) => f.file) })) }
+      : {}),
     files: fileList.map((f) => ({
       code: f.code,
       file: f.file,
@@ -3010,16 +3127,48 @@ function findReadyGroup(groups, idOrCode) {
   return null;
 }
 
+// --with에 지정한 진행 중 작업. 변경 파일이 연결되지 않은 작업도 찾는다.
+function findDeferTarget(target, idOrCode) {
+  const { exactCode, prefixQuery } = normalizeCodeInput(String(idOrCode).trim(), 'TSK');
+  const matches = (target.openTasks || []).filter((t) => t.canonicalStatus === 'in_progress' &&
+    (exactCode ? t.tskId.toUpperCase() === exactCode.toUpperCase() : prefixQuery && t.tskId.toUpperCase().startsWith(prefixQuery)));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** 함께 커밋 대기를 푼다. 변경 파일이 없어도 풀 수 있도록 저장소에서 직접 찾는다. */
+function releaseJoin(idOrCode) {
+  const store = createMemoryStore(ROOT_DIR, { skipProjection: true });
+  try {
+    const released = store.clearCommitJoin?.(idOrCode);
+    return released
+      ? { ok: true, released: { code: released.code, with: released.targetCode }, message: tr('groupStatus.joinCleared', { code: released.code, target: released.targetCode }) }
+      : { ok: false, message: tr('groupStatus.joinNone', { code: idOrCode }) };
+  } finally {
+    store.close();
+  }
+}
+
 /**
- * 단독 커밋 대상에 묶을 작업(withCode)과 승인 코드(approve)를 붙인다. 묶을 작업을 찾지 못하면 null.
- * 푸시 확인이 제목의 [TSK-XXXXXX] 태그를 쓰므로 묶음 제목에는 두 작업의 코드를 모두 넣는다.
+ * 단독 커밋 대상에 묶을 작업(withCode)과 승인 코드(approve), 이 작업에 커밋을 넘긴 작업을 붙인다.
+ * withCode가 진행 중인 작업이면 커밋하지 않고 그 작업에 넘기도록 표시한다(defer). 묶을 작업을 찾지 못하면 null.
+ * 푸시 확인이 제목의 [TSK-XXXXXX] 태그를 쓰므로 묶음 제목에는 모든 작업의 코드를 넣는다.
  */
 function withApproval(groups, target, { withCode = null, approve = null } = {}) {
   if (!target) return null;
-  if (!withCode) return approve ? { ...target, approve } : target;
-  const other = findReadyGroup(groups, withCode);
-  if (!other || other.tskId === target.tskId) return null;
-  const members = [target, other];
+  if (!isTaskGroup(target) || target.commitWith) return target;
+  const waitersOf = (code) => groups.filter((g) => isReadyTaskGroup(g) && g.commitWith === code);
+  const waiters = waitersOf(target.tskId);
+  if (!withCode && !waiters.length) return approve ? { ...target, approve } : target;
+  const other = withCode ? findReadyGroup(groups, withCode) : null;
+  if (withCode && !other) {
+    const open = findDeferTarget(target, withCode);
+    if (!open || open.tskId === target.tskId) return null;
+    return { ...target, approve, withCode: open.tskId, defer: open.tskId, members: [target, open, ...waitersOf(open.tskId)] };
+  }
+  if (other && (other.tskId === target.tskId || (other.commitWith && other.commitWith !== target.tskId))) return null;
+  const extra = other && !waiters.includes(other) ? [other, ...waitersOf(other.tskId)] : [];
+  const members = [target, ...waiters, ...extra];
+  const rest = members.slice(1);
   const title = (g) => (g.rawTitle || g.title || '').replace(/^\[TSK-[A-Z0-9]+\]\s*/i, '');
   const prefix = target.message.header.split(': ')[0];
   const header = `${prefix}: ${members.map((g) => `[${g.tskId}]`).join('')} ${members.map(title).join(' / ')}`;
@@ -3028,8 +3177,11 @@ function withApproval(groups, target, { withCode = null, approve = null } = {}) 
     ...target,
     members,
     approve,
-    title: `${target.title} + [${other.tskId}] ${title(other)}`,
-    files: [...target.files, ...other.files.filter((f) => !target.files.some((t) => t.file === f.file))],
+    withCode: extra.length ? other.tskId : null,
+    joined: members.length > (extra.length ? 2 : 1),
+    title: [target.title, ...rest.map((g) => `[${g.tskId}] ${title(g)}`)].join(' + '),
+    sharedOnly: false,
+    files: [...new Map(members.flatMap(precheckTargetFiles).map((f) => [f.file, f])).values()],
     message: { header, body, full: `${header}\n\n${body}` },
   };
 }
@@ -3053,7 +3205,8 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
       };
     }
     if (mode === 'all') {
-      const { ordered: readyGroups, blocked } = planReadyBatch(groups.filter(isReadyTaskGroup));
+      const { ready, deferred } = splitJoined(groups);
+      const { ordered: readyGroups, blocked } = planReadyBatch(ready);
       const preservedFiles = groups
         .filter((g) => !isReadyTaskGroup(g))
         .flatMap((g) => (g.files || []).map((f) => f.file));
@@ -3078,6 +3231,7 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
         totalDirtyFiles: totalFiles,
         readyGroups: readyGroups.map(serializeGroupPreview),
         preservedFiles,
+        ...(deferred.length ? { deferred, ...(readyGroups.length ? {} : { blockedMessage: formatDeferred(deferred) }) } : {}),
         ...(isBlocked ? { blocked, blockedMessage: formatBlockedBatch(blocked) } : {}),
         ...(isPrecheckBlocked
           ? {
@@ -3088,13 +3242,13 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
       };
     }
     const matched = withApproval(groups, findReadyGroup(groups, idOrCode), { withCode, approve });
-    const included = matched ? groupMembers(matched).map((g) => g.tskId) : [];
+    const included = matched ? eligibleMembers(matched).map((g) => g.tskId) : [];
     const preservedFiles = groups
       .filter((g) => !g.tskId || !included.includes(g.tskId))
       .flatMap((g) => (g.files || []).map((f) => f.file));
     const checks = included.map(readCommitEligibility);
     const eligibility = checks.find((c) => !c?.ok) || checks[0] || null;
-    const errors = eligibility?.ok && (precheckTargetFiles(matched).some(f => f.partial) || approve || matched.members)
+    const errors = eligibility?.ok && (precheckTargetFiles(matched).some(f => f.partial) || approve || matched.members || matched.commitWith)
       ? preflightConflictMarkers([matched]) : [];
     const group = matched ? serializeGroupPreview(matched) : null;
     const ineligible = Boolean(eligibility && !eligibility.ok);
@@ -3114,6 +3268,10 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
             ? 'clean_working_tree'
             : 'no_matched_files',
       totalDirtyFiles: totalFiles,
+      ...(matched?.defer ? { defersTo: matched.defer } : {}),
+      ...(matched?.commitWith
+        ? { commitWith: matched.commitWith, commitWithReady: matched.openTasks.some((t) => t.tskId === matched.commitWith && t.canonicalStatus === 'ready') }
+        : {}),
       group,
       files: group ? group.files : [],
       sharedOnly: group ? group.sharedOnly : false,
@@ -3141,6 +3299,10 @@ function executeTaskCommit(
   { idOrCode = null, mode = 'single', customMessage = null, lang = null, withCode = null, approve = null } = {}
 ) {
   return withContext(rootDir, { lang, silent: true }, () => {
+    if (withCode === 'none' && mode !== 'all') {
+      const { message, ...result } = releaseJoin(idOrCode);
+      return { ...result, mode: 'single', committed: [], ...(result.ok ? { message } : { error: message }) };
+    }
     const { groups, isNonGit } = classifyChanges();
     if (isNonGit) {
       return { ok: false, committed: [], error: tr('groupStatus.nonGitCommitBlocked') };
@@ -3153,8 +3315,9 @@ function executeTaskCommit(
 
     if (mode === 'all') {
       const batch = runReadyBatch(groups);
+      const deferred = batch.deferred.length ? { deferred: batch.deferred } : {};
       if (batch.stage === 'empty') {
-        return { ok: false, committed, error: tr('groupStatus.errNoReadyAll') };
+        return { ok: false, committed, ...deferred, error: batch.deferred.length ? formatDeferred(batch.deferred) : tr('groupStatus.errNoReadyAll') };
       }
       if (batch.stage === 'subtasks') {
         return {
@@ -3188,7 +3351,7 @@ function executeTaskCommit(
           error: formatBatchIncomplete(batch),
         };
       }
-      return { ok: true, mode: 'all', committed: batch.committed, preservedFiles };
+      return { ok: true, mode: 'all', committed: batch.committed, preservedFiles, ...deferred };
     }
 
     const target = withApproval(groups, findReadyGroup(groups, idOrCode), { withCode, approve });
@@ -3224,6 +3387,9 @@ function executeTaskCommit(
         ...(target.lastError && target.lastError.indexState ? { indexState: target.lastError.indexState } : {}),
         error: errorText(tr('viewer.commitFailed', { detail: target.title })),
       };
+    }
+    if (target.defer) {
+      return { ok: true, mode: 'single', committed, joined: { code: target.tskId, with: target.defer }, message: tr('groupStatus.joinSaved', { code: target.tskId, target: target.defer }), preservedFiles };
     }
     committed.push({
       code: target.tskId,

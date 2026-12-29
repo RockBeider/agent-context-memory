@@ -43,7 +43,7 @@ const {
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
-const { taskRelations } = require('./task-relations.cjs');
+const { taskRelations, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -1913,7 +1913,7 @@ function executeToolCall(name, rawArgs, ctx) {
           const id = String(args.idOrCode).trim();
           const task = id && store.getTask(id);
           if (!task || task.deletedAt) throw new Error(effectiveTr('dbCli.notFound', { id }));
-          return { provider: config.storage.provider, count: 1, tasks: [{ ...task, ...taskRelations(store, task) }] };
+          return { provider: config.storage.provider, count: 1, tasks: [{ ...attachCommitJoins(store, [task])[0], ...taskRelations(store, task) }] };
         }
         const tasks = store.listTasks({
           status: args.status,
@@ -1926,7 +1926,7 @@ function executeToolCall(name, rawArgs, ctx) {
         return {
           provider: config.storage.provider,
           count: tasks.length,
-          tasks,
+          tasks: attachCommitJoins(store, tasks),
           cleanupSuggestions,
         };
       }
@@ -1977,7 +1977,7 @@ function executeToolCall(name, rawArgs, ctx) {
           changed: fields.results !== undefined || fields.targets !== undefined,
           lang: effectiveLang,
         });
-        const warnings = [...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings];
+        const warnings = [...releasedJoinWarnings(store, effectiveLang), ...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings];
         if (warnings.length > 0) {
           result.warnings = warnings;
         }
@@ -2012,10 +2012,12 @@ function executeToolCall(name, rawArgs, ctx) {
             approved: args.approved === true,
           },
         });
+        const released = releasedJoinWarnings(store, effectiveLang);
         return {
           completed: true,
           completionType: task.completionType || null,
           task,
+          ...(released.length ? { warnings: released } : {}),
         };
       }
 
@@ -2084,10 +2086,12 @@ function executeToolCall(name, rawArgs, ctx) {
         }
 
         const deleted = store.deleteTask(target.uid, { lang: effectiveLang });
+        const released = releasedJoinWarnings(store, effectiveLang);
         return {
           deleted: true,
           task: deleted,
           notice,
+          ...(released.length ? { warnings: released } : {}),
         };
       }
 

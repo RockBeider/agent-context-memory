@@ -974,6 +974,8 @@ export function commitHoldState(preview) {
     held: items.some((i) => i.holds.length > 0),
     approval: target.approval || null,
     bundleWith: target.bundleWith || null,
+    // 묶을 태스크가 아직 진행 중이면 커밋하지 않고 함께 커밋 대기로 등록한다.
+    bundleDefers: Boolean(target.bundleDefers),
     stale: mismatch && Boolean(target.approval),
     unneeded: mismatch && !target.approval && items[0].holds.length === 0,
     // 사전 검사에서 막힌 변경을 남겨 둔 채 완료 처리하지 않게 한다.

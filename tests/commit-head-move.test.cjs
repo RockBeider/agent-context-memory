@@ -7,73 +7,8 @@
  * - 이미 되돌린 변경의 옛 기록은 새 작업을 막지 않는다.
  */
 
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
 const assert = require('assert');
-const { execFileSync } = require('child_process');
-
-const { initGitRepoFast } = require('./helpers/test-env.cjs');
-const { saveConfig } = require('../scripts/acm/storage/config.cjs');
-const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
-const { executeTaskCommit } = require('../scripts/acm/group-status.cjs');
-const { report } = require('../scripts/acm/session-hook.cjs');
-
-console.log('=== Starting Commit HEAD Move Tests ===');
-
-const tempDirs = [];
-const base = 'a\n2\n3\n4\n5\n6\n7\n8\n9\n';
-const line = (text, n, value) => text.split('\n').map((l, i) => (i === n - 1 ? value : l)).join('\n');
-
-function setup(name) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `acm-head-move-${name}-`));
-  tempDirs.push(dir);
-  initGitRepoFast(dir, { branch: 'main' });
-  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).replace(/\r\n/g, '\n');
-  const write = (file, text) => fs.writeFileSync(path.join(dir, file), text);
-  const read = () => fs.readFileSync(path.join(dir, 'a.txt'), 'utf8');
-  write('.gitignore', '.agents/\n');
-  for (const file of ['a.txt', 'b.txt']) write(file, base);
-  git('add', '.');
-  git('commit', '-qm', '기준');
-  saveConfig(dir, { storage: { provider: 'sqlite', markdownProjection: false }, language: 'en' });
-  const withStore = (fn) => {
-    const store = createMemoryStore(dir, { lang: 'en', skipProjection: true });
-    try { return fn(store); } finally { store.close(); }
-  };
-  const task = (title, targets = ['a.txt']) => withStore((s) => s.upsertTask({
-    title, status: 'in_progress', targets, purpose: title, results: [targets[0] + ': ' + title] })).code;
-  const status = (code, value) => withStore((s) => s.upsertTask({ code, status: value }));
-  const send = (session, payload) => report('claude-code', { session_id: session, hook_event_name: 'PostToolUse', cwd: dir, tool_response: {}, ...payload }, dir);
-  const link = (code, session = code) => assert.ok(send(session, { tool_name: 'Bash', tool_input: { command: 'acm task update ' + code + ' --status=in_progress' } }));
-  const edit = (session, n, value) => {
-    const old = read();
-    write('a.txt', line(old, n, value));
-    assert.ok(send(session, { tool_name: 'Edit', tool_input: { file_path: 'a.txt' },
-      tool_response: { structuredPatch: [{ newStart: n, lines: ['-' + old.split('\n')[n - 1], '+' + value] }] } }));
-  };
-  const shell = (session, text) => {
-    if (text !== undefined) write('a.txt', text);
-    assert.ok(send(session, { tool_name: 'Bash', tool_input: { command: 'build' } }));
-  };
-  // a.txt와 무관한 커밋으로 HEAD만 옮긴다.
-  let moves = 0;
-  const move = () => { write('b.txt', base + ++moves + '\n'); git('commit', '-qm', '다른 파일', '--', 'b.txt'); };
-  const rows = (code) => withStore((s) => s.db.prepare('SELECT f.confidence FROM session_files f JOIN session_events e ON e.id=f.event ' +
-    "JOIN task_sessions t ON t.id=e.link JOIN tasks k ON k.uid=t.task_uid WHERE k.code=? AND f.path='a.txt' AND f.action<>'reference' ORDER BY e.id")
-    .all(code).map((r) => r.confidence));
-  const commit = (code, options = {}) => executeTaskCommit(dir, { idOrCode: code, lang: 'en', ...options });
-  const refused = (code, reason, options) => {
-    const state = () => [git('rev-parse', 'HEAD'), git('ls-files', '-s'), git('status', '--porcelain'), git('diff')];
-    const before = state();
-    const result = commit(code, options);
-    assert.equal(result.ok, false, JSON.stringify(result));
-    assert.match(result.error, reason);
-    assert.deepEqual(state(), before);
-    return result;
-  };
-  return { dir, git, write, read, task, status, send, link, edit, shell, move, rows, commit, refused };
-}
+const { base, line, setup, runScenarios } = require('./helpers/shared-file-repo.cjs');
 
 const scenarios = {
   // 확정 구간을 남긴 뒤 HEAD가 이동하고 다른 작업이 연결되거나(linked), 먼저 연결된 작업이 바로 수정한다(first).
@@ -213,15 +148,4 @@ const scenarios = {
   },
 };
 
-try {
-  for (const [name, run] of Object.entries(scenarios)) {
-    run();
-    console.log('[PASS] ' + name);
-  }
-  console.log('=== Commit HEAD Move Tests Passed ===');
-} catch (err) {
-  console.error(err);
-  process.exitCode = 1;
-} finally {
-  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-}
+runScenarios('Commit HEAD Move', scenarios);

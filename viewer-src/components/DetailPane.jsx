@@ -304,6 +304,10 @@ export function DetailPane({
       props.push({ k: copy.pushStateLabel || 'Push', v: String(item.pushedAt).slice(0, 10) });
     }
   }
+  if (item.commitWith) props.push({ k: copy.commitJoinLabel, v: fmt(copy.commitWithMeta, { code: item.commitWith }) });
+  if (item.commitWaiters) {
+    props.push({ k: copy.commitJoinLabel, v: fmt(copy.commitWaitersMeta, { codes: item.commitWaiters.join(', ') }) });
+  }
   if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });

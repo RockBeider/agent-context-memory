@@ -1101,7 +1101,7 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
-const { taskRefs, relationKey, attachRelations } = require('../task-relations.cjs');
+const { taskRefs, relationKey, attachRelations, releasedJoinWarnings } = require('../task-relations.cjs');
 
 function buildProjectDetail(store, kind, record, lang) {
   if (!record || record.deletedAt) return null;
@@ -1129,10 +1129,22 @@ function buildProjectDetail(store, kind, record, lang) {
   return detail;
 }
 
+// 함께 커밋 대기: 넘긴 작업에는 상대 코드를, 넘겨받은 작업에는 기다리는 작업들의 코드를 붙인다.
+function attachCommitWith(store, items) {
+  for (const join of store.listCommitJoins?.() || []) {
+    for (const item of items) {
+      if (item.kind !== 'task') continue;
+      if (item.code === join.code) item.commitWith = join.targetCode;
+      if (item.code === join.targetCode) (item.commitWaiters ||= []).push(join.code);
+    }
+  }
+}
+
 // 목록에서는 세션 식별자와 경로 없이 최근 활동과 제품만 한 번에 읽는다.
 function attachSessionSummaries(store, items) {
   const tasks = new Map(items.filter(item => item.kind === 'task').map(item => [item.uid, item]));
   if (!tasks.size || !store.listTaskSessions) return;
+  attachCommitWith(store, items);
   for (const [uid, activity] of store.listActivity?.([...tasks.keys()]) || []) {
     tasks.get(uid).mcpActivity = activity;
   }
@@ -1176,7 +1188,7 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
     normalizeRecordForViewer('task', child, effLang, null, hierarchyCtx)
   );
 
-  return {
+  const detail = {
     ...dto,
     sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
     hasCheckpoint: Boolean(store.listTaskSessions &&
@@ -1186,6 +1198,8 @@ function buildViewerTaskDetail(store, task, effLang, tasks) {
     parentTask,
     subtasks,
   };
+  attachCommitWith(store, [detail]);
+  return detail;
 }
 
 /**
@@ -1379,6 +1393,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   let saved = null;
   let openSubtasksWarning = null;
   let readyWarnings = [];
+  let releasedWarnings = [];
   try {
     const lookupId = payload.idOrCode || payload.uid || payload.code || null;
     let existing = null;
@@ -1420,6 +1435,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 
     // 저장소 계층에서도 일반 등록·수정을 통한 done 지정을 막는다.
     saved = store.upsertTask(input, { lang: effLang, enforceLifecycleGuard: true });
+    releasedWarnings = releasedJoinWarnings(store, effLang);
     openSubtasksWarning = buildOpenSubtasksWarning(store, saved, effLang);
     readyWarnings = buildReadyTaskWarnings(resolvedRoot, saved, {
       previousStatus: existing ? existing.status : null,
@@ -1434,8 +1450,8 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     ok: true,
     task: normalizeRecordForViewer('task', saved, effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
-    ...(openSubtasksWarning || readyWarnings.length > 0
-      ? { warnings: [...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings] }
+    ...(openSubtasksWarning || readyWarnings.length > 0 || releasedWarnings.length > 0
+      ? { warnings: [...releasedWarnings, ...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings] }
       : {}),
   };
 }
@@ -1517,6 +1533,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
 
   const store = createMemoryStore(resolvedRoot, { lang: effLang });
   let completed = null;
+  let released = [];
   try {
     const existing = store.getTask(lookupId);
     if (!existing || existing.deletedAt) {
@@ -1543,6 +1560,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
         approved: payload.confirm === true,
       },
     });
+    released = releasedJoinWarnings(store, effLang);
   } finally {
     store.close();
   }
@@ -1550,6 +1568,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   return {
     ok: true,
     task: normalizeRecordForViewer('task', completed, effLang),
+    ...(released.length ? { warnings: released } : {}),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
 }
@@ -1642,7 +1661,7 @@ function assertGitRepoForCommit(resolvedRoot, tr) {
   }
 }
 
-function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
+function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr, { allowOpen = false } = {}) {
   const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
   if (!lookupId) {
     throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
@@ -1653,6 +1672,7 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
     if (!existing || existing.deletedAt) {
       throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404, { code: COMMIT_ELIGIBILITY_CODES.NOT_FOUND });
     }
+    if (allowOpen && normalizeTaskStatus(existing.status) === 'in_progress') return existing;
     if (normalizeTaskStatus(existing.status) !== 'ready') {
       throwWithStatus(
         tr('viewer.commitNotReady', {
@@ -1680,7 +1700,7 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
 
 /**
  * 보류된 공유 파일의 승인 코드(approve)와 묶을 태스크(withCode). 표시한 구간에만 유효하므로 일괄 커밋에는 쓸 수 없다.
- * 묶을 태스크도 커밋 자격을 먼저 확인해 정확한 사유를 돌려준다.
+ * 묶을 태스크도 커밋 자격을 먼저 확인해 정확한 사유를 돌려준다. 진행 중인 태스크에는 커밋을 넘기고, none이면 대기를 푼다.
  */
 function readApprovalOptions(resolvedRoot, body, mode, effLang, tr) {
   const approve = String(body.approve || '').trim() || null;
@@ -1690,7 +1710,8 @@ function readApprovalOptions(resolvedRoot, body, mode, effLang, tr) {
   }
   return {
     approve,
-    withCode: withId ? loadReadyTaskForCommit(resolvedRoot, { idOrCode: withId }, effLang, tr).code : null,
+    withCode: !withId || withId === 'none' ? withId
+      : loadReadyTaskForCommit(resolvedRoot, { idOrCode: withId }, effLang, tr, { allowOpen: true }).code,
   };
 }
 
@@ -1785,6 +1806,9 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     ok: true,
     mode,
     committed: result.committed || [],
+    ...(result.joined ? { joined: result.joined } : {}),
+    ...(result.released ? { released: result.released } : {}),
+    ...(result.deferred ? { deferred: result.deferred } : {}),
     preservedFiles: result.preservedFiles || [],
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };

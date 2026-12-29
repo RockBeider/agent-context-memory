@@ -105,8 +105,8 @@ function compose(base, ranges, file) {
 
 const firm = r => r.confidence === 'confirmed' && !r.overlap;
 // 커밋에 넣는 구간, 사용자 승인이 필요한 구간, 승인으로도 풀 수 없는 구간
-const INCLUDED = ['own', 'estimated', 'bundled', 'reassigned'];
-const REVIEWED = ['estimated', 'bundled', 'reassigned', 'left'];
+const INCLUDED = ['own', 'estimated', 'bundled', 'joined', 'reassigned'];
+const REVIEWED = ['estimated', 'bundled', 'joined', 'reassigned', 'left'];
 const HELD = ['unrecorded', 'session', 'crossed'];
 
 // 구간 하나의 귀속을 판정한다. at은 기준 커밋이 같은 기록, stale은 기준 커밋이 다른 기록이다.
@@ -124,8 +124,11 @@ function judge(h, at, stale, codes, targets) {
     r.ranges.some(c => c.hash === h.hash || intersects(c, h))));
   const tasks = [...new Set(near.map(r => r.code))];
   const foreign = r => r.session_key !== first.session_key;
-  if (near.some(foreign) || (near.some(r => r.confidence === 'unknown') && stale.some(r => foreign(r) && r.status !== 'done'))) {
-    return { kind: 'session', tasks };
+  const distant = near.some(r => r.confidence === 'unknown') ? stale.filter(r => foreign(r) && r.status !== 'done') : [];
+  if (near.some(foreign) || distant.length) {
+    // 겹친 작업을 모두 함께 커밋하면 누구의 변경인지 나눌 필요가 없다.
+    const joined = codes.length > 1 && [...near, ...distant].every(r => codes.includes(r.code));
+    return { kind: joined ? 'joined' : 'session', tasks };
   }
   if (tasks.length > 1) return { kind: tasks.every(c => codes.includes(c)) ? 'bundled' : tasks.some(c => codes.includes(c)) ? 'crossed' : 'left', tasks };
   if (codes.includes(tasks[0])) return { kind: 'estimated', tasks };
@@ -133,8 +136,8 @@ function judge(h, at, stale, codes, targets) {
 }
 
 // codes: 함께 커밋할 작업, targets: 이 파일을 Targets로 지정한 미완료 작업
-// 승인이 필요한 구간은 review로 돌려주고, 승인으로도 풀 수 없으면 예외로 보류한다.
-function prepare(root, bin, file, rows, { codes, targets = [] }) {
+// 승인이 필요한 구간은 review로 돌려주고, 승인으로도 풀 수 없으면 예외로 보류한다. everything이면 확정 구간도 돌려준다.
+function prepare(root, bin, file, rows, { codes, targets = [], everything = false }) {
   const git = (...args) => execFileSync(bin, ['--literal-pathspecs', ...args], {
     cwd: root, encoding: 'utf8', maxBuffer: 2097152, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -187,7 +190,9 @@ function prepare(root, bin, file, rows, { codes, targets = [] }) {
   }
   // 최신순 기록에서 같은 세션이 더 늦게 고친 구간이 덮었거나, 확인이 필요한 구간으로 남은 과거 구간은 대체된 것으로 본다.
   ensure(expected.every((r, i) => r.ranges.every(c => live.some(h => h.hash === c.hash) ||
-    expected.slice(0, i).some(n => n.session_key === r.session_key && n.ranges.some(h => intersects(h, c))) ||
+    expected.slice(0, i).some(n => (n.session_key === r.session_key || codes.length > 1) && n.ranges.some(h => intersects(h, c))) ||
+    // 함께 커밋할 다른 작업이 이 구간을 원래 내용으로 되돌렸다.
+    expected.slice(0, i).some(n => n.code !== r.code && n.overlap && !n.ranges.length) ||
     judged.some(h => !['own', 'other'].includes(h.kind) && intersects(h, c)))), file, 'changed');
   const held = pick(HELD);
   if (held.length) throw Object.assign(hold(held[0].kind, file), { holds: held.map(describe) });
@@ -196,22 +201,33 @@ function prepare(root, bin, file, rows, { codes, targets = [] }) {
   }
   return { file, mode, content: compose(original, head.concat(selected), file),
     index: compose(original, staged.concat(selected), file),
-    review: pick(REVIEWED).map(describe),
+    review: pick(everything ? [...REVIEWED, 'own'] : REVIEWED).map(describe),
     ranges: selected.map(({ start, size, length }) => ({ start, size, length })) };
 }
 
-// 구간으로 나눌 수 없는 파일. 한 작업이 간접 근거로 남긴 기록이 기준 커밋부터 현재 내용까지 해시로 이어질 때만
-// 파일 전체를 승인 대상으로 삼는다. 직접 편집 기록은 출처 불명의 변경을 빼고 남기므로 근거로 쓰지 않는다.
+// 구간으로 나눌 수 없는 파일. 한 작업, 또는 함께 커밋할 작업들이 간접 근거로 남긴 기록이 기준 커밋부터 현재 내용까지
+// 해시로 이어질 때만 파일 전체를 승인 대상으로 삼는다. 직접 편집 기록은 출처 불명의 변경을 빼고 남기므로 근거로 쓰지 않는다.
 function whole(root, bin, file, rows, { codes, targets = [] }) {
   const git = (...args) => execFileSync(bin, ['--literal-pathspecs', ...args], {
     cwd: root, encoding: 'utf8', maxBuffer: 16777216, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const chain = rows.filter(r => r.status !== 'done' || r.revision === rows[0].revision).reverse();
   const [first] = chain;
-  const own = first && codes.includes(first.code);
-  if (!first || (!own && targets.includes(first.code)) || first.previous || !chain.every((r, i) =>
-    r.code === first.code && r.session_key === first.session_key && r.revision === first.revision &&
-    r.confidence === 'estimated' && !r.evidence.includes('hook') && (!i || r.previous === chain[i - 1].current))) return null;
+  if (!first) return null;
+  const own = codes.includes(first.code);
+  const tasks = [...new Set(chain.map(r => r.code))];
+  const joined = codes.length > 1 && tasks.every(c => codes.includes(c));
+  if (!joined && ((!own && targets.includes(first.code)) ||
+    !chain.every(r => r.code === first.code && r.session_key === first.session_key))) return null;
+  // 같은 변경을 여러 세션이 차례로 관찰할 수 있으므로 각 기록은 앞서 기록된 내용 중 하나에서 이어지면 된다.
+  // 이전 내용이 없으면 그 세션이 기준 커밋 상태에서 처음 관찰한 것이다.
+  const known = new Set(), seen = new Set();
+  for (const r of chain) {
+    const linked = r.previous ? known.has(r.previous) : !seen.has(r.session_key) || known.has(null);
+    if (!linked || r.revision !== first.revision || r.evidence.includes('hook')) return null;
+    known.add(r.current);
+    seen.add(r.session_key);
+  }
   try {
     const full = path.join(root, file);
     const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(full)).digest('hex');
@@ -221,7 +237,7 @@ function whole(root, bin, file, rows, { codes, targets = [] }) {
     const lines = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '-U0', 'HEAD', '--', file)
       .split(/^@@ .*$/m).slice(1).flatMap(part => part.split('\n').filter(l => /^[+-]/.test(l)));
     const count = sign => lines.filter(l => l[0] === sign).length;
-    return { reason: own ? 'estimated' : 'reassigned', whole: digest, file, tasks: [first.code], removed: count('-'), added: count('+'), lines };
+    return { reason: tasks.length > 1 ? 'joined' : own ? 'estimated' : 'reassigned', whole: digest, file, tasks, removed: count('-'), added: count('+'), lines };
   } catch { return null; }
 }
 

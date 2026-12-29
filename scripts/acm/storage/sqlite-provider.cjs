@@ -443,6 +443,11 @@ class SqliteProvider {
           DELETE FROM session_baselines WHERE link=NEW.id;
         END;
 
+      -- 다른 작업의 커밋에 함께 넣기로 한 ready 작업. 작업 트리에 묶인 정보라 동기화하지 않는다.
+      CREATE TABLE IF NOT EXISTS commit_joins (
+        task_uid TEXT PRIMARY KEY, target_uid TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS sync_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         direction TEXT NOT NULL,
@@ -851,7 +856,70 @@ class SqliteProvider {
       (SELECT 1 FROM tasks WHERE uid=session_checkpoints.task_uid AND deleted_at IS NULL);
       DELETE FROM task_sessions WHERE NOT EXISTS
       (SELECT 1 FROM tasks WHERE uid=task_sessions.task_uid AND deleted_at IS NULL);
-      DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM task_sessions WHERE session_key=sessions.id);`);
+      DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM task_sessions WHERE session_key=sessions.id);
+      DELETE FROM commit_joins WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=commit_joins.task_uid AND status='ready' AND deleted_at IS NULL) OR NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=commit_joins.target_uid AND status IN ('in_progress','ready') AND deleted_at IS NULL);`);
+  }
+
+  /** 함께 커밋 대기 목록: code(먼저 끝난 작업) -> targetCode(커밋을 넘겨받은 작업) */
+  listCommitJoins() {
+    this.open();
+    return this.db.prepare('SELECT a.code, b.code AS targetCode, b.status AS targetStatus FROM commit_joins j ' +
+      'JOIN tasks a ON a.uid=j.task_uid JOIN tasks b ON b.uid=j.target_uid ORDER BY j.created_at, a.code').all().map((r) => ({ ...r }));
+  }
+
+  /** ready 작업의 커밋을 다른 작업에 넘긴다. dryRun이면 가능한지만 확인한다. */
+  setCommitJoin(idOrCode, targetIdOrCode, { lang: rawLang, dryRun = false } = {}) {
+    const lang = resolveLanguage(this.rootDir, rawLang);
+    return this._runInTx(() => {
+      const [task, target] = [idOrCode, targetIdOrCode].map((id) => {
+        const found = this.getTask(id);
+        if (!found || found.deletedAt) throw new Error(t('dbCli.notFound', { id }, lang));
+        return found;
+      });
+      const vars = { code: task.code, target: target.code };
+      const joins = this.listCommitJoins();
+      if (task.uid === target.uid || task.status !== 'ready' || !['in_progress', 'ready'].includes(target.status)) {
+        throw new Error(t('storage.commitJoinStatus', vars, lang));
+      }
+      if (task.parentUid === target.uid || target.parentUid === task.uid) {
+        throw new Error(t('storage.commitJoinParent', vars, lang));
+      }
+      // 넘긴 커밋이 다시 넘어가면 사용자가 확인한 상대와 달라지므로 한 단계만 허용한다.
+      if (joins.some((j) => j.code === target.code || j.targetCode === task.code)) {
+        throw new Error(t('storage.commitJoinChained', vars, lang));
+      }
+      if (!dryRun) {
+        this.db.prepare('INSERT OR REPLACE INTO commit_joins VALUES(?,?,?)').run(task.uid, target.uid, new Date().toISOString());
+      }
+      return { code: task.code, targetCode: target.code };
+    });
+  }
+
+  /** 함께 커밋 대기를 푼다. 대기 중이 아니면 null. */
+  clearCommitJoin(idOrCode) {
+    return this._runInTx(() => {
+      const task = this.getTask(idOrCode);
+      const join = task && this.listCommitJoins().find((j) => j.code === task.code);
+      if (!join) return null;
+      this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(task.uid);
+      return join;
+    });
+  }
+
+  // 넘긴 작업이 ready에서 벗어나거나 상대가 보류·삭제·완료되면 대기를 푼다. 다시 커밋해야 하는 작업만 알린다.
+  _releaseCommitJoins(uid, state) {
+    const rows = this.db.prepare('SELECT j.task_uid, j.target_uid, a.code, b.code AS targetCode FROM commit_joins j ' +
+      'JOIN tasks a ON a.uid=j.task_uid JOIN tasks b ON b.uid=j.target_uid WHERE j.task_uid=? OR j.target_uid=?').all(uid, uid);
+    for (const row of rows) {
+      const isTarget = row.target_uid === uid;
+      if (isTarget ? ['in_progress', 'ready'].includes(state) : state === 'ready') continue;
+      this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(row.task_uid);
+      if (isTarget || !['done', 'deleted'].includes(state)) {
+        (this.releasedCommitJoins ||= []).push({ code: row.code, targetCode: row.targetCode });
+      }
+    }
   }
 
   getTask(idOrCode, options = {}) {
@@ -1160,6 +1228,7 @@ class SqliteProvider {
         this.db.prepare('UPDATE task_sessions SET ended_at=? WHERE task_uid=? AND ended_at IS NULL')
           .run(new Date().toISOString(), uid);
       }
+      this._releaseCommitJoins(uid, deletedAt ? 'deleted' : status);
 
       // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색되도록 두 토큰을 모두 색인한다.
       const shaTokens =
@@ -1553,6 +1622,7 @@ class SqliteProvider {
         )
         .run(now, now, task.uid);
       this.db.prepare('DELETE FROM memory_fts WHERE uid = ?').run(task.uid);
+      this._releaseCommitJoins(task.uid, 'deleted');
       this._pruneSessions();
 
       return {
@@ -2477,7 +2547,7 @@ class SqliteProvider {
       if (strategy === 'replace') {
         this.db.exec('DELETE FROM mcp_activity');
         if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
-          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches;');
+          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches; DELETE FROM commit_joins;');
         }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');

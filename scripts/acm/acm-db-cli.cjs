@@ -105,7 +105,7 @@ const {
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
-const { taskRelations, relationLines } = require('./task-relations.cjs');
+const { taskRelations, relationLines, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
 
 const VALUE_FLAGS = new Set([
   'mode', 'max-mib', 'types', 'overflow', 'review', 'fields', 'path',
@@ -384,7 +384,7 @@ function structuredErrorFields(err) {
  * @param {{ rootDir?: string, previousStatus?: string|null, changed?: boolean }} [ready]
  */
 function buildTaskWarningOutput(store, task, lang, ready = null) {
-  const warnings = [];
+  const warnings = releasedJoinWarnings(store, lang);
   const openSubtasks = buildOpenSubtasksWarning(store, task, lang);
   if (openSubtasks) warnings.push(openSubtasks);
   if (ready && ready.rootDir) {
@@ -533,6 +533,8 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           .filter((item) => isTaskPushPending(item) && !item.archivedAt);
         tasks = [...tasks, ...pendingDone];
       }
+      tasks = attachCommitJoins(store, tasks);
+      const joinSuffix = (item) => (item.commitWith ? ` (${tr('dbCli.commitWith', { target: item.commitWith })})` : '');
       const allTasksForHygiene = store.listTasks({ includeDone: true });
       const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
 
@@ -579,21 +581,21 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           const progSuffix = sum ? ` [${sum.done}/${sum.total}]` : '';
           const groupPrefix = task.groupName ? `[${task.groupName}] ` : '';
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
-          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
+          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}${joinSuffix(task)}`);
           const subs = childrenByParent.get(task.uid) || [];
           if (hasCustomSubtaskOrder(subs)) {
             subs.sort((a, b) => compareSubtasksByOrder(a, b, false));
           }
           for (const subTask of subs) {
             const subStatus = toTaskDisplayStatus(subTask, lang);
-            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
+            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}${joinSuffix(subTask)}`);
           }
         }
       } else {
         for (const task of tasks) {
           const displayStatus = toTaskDisplayStatus(task, lang);
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
-          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}`);
+          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}${joinSuffix(task)}`);
         }
       }
       for (const line of buildCleanupSuggestionLines(cleanupSuggestions, lang, tr)) {
@@ -608,11 +610,12 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
         return 1;
       }
-      const task = store.getTask(id);
-      if (!task || task.deletedAt) {
+      const found = store.getTask(id);
+      if (!found || found.deletedAt) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
+      const [task] = attachCommitJoins(store, [found]);
       const subtasks = store.listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid });
       const doneSubCount = subtasks.filter((s) => s.status === 'done').length;
       const subtaskSummary =
@@ -633,6 +636,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         `  CommitSHA : ${task.commitSha || '-'}`,
         `  PushState : ${task.pushState ? `${task.pushState}${task.pushedAt ? ` (${task.pushedAt})` : ''}` : '-'}`,
       ];
+      if (task.commitWith) lines.push(`  CommitWith: ${task.commitWith}`);
       if (task.completionType) {
         lines.push(`  Completion: ${task.completionType}${task.completionReason ? ` (${task.completionReason})` : ''}`);
       }
@@ -771,7 +775,9 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           approved: Boolean(flags.approved),
         },
       });
-      emitOutput(flags, { ok: true, task: completed }, [
+      const releasedOnComplete = releasedJoinWarnings(store, lang);
+      emitOutput(flags, { ok: true, task: completed, ...(releasedOnComplete.length ? { warnings: releasedOnComplete } : {}) }, [
+        ...releasedOnComplete.map((w) => w.message),
         tr('dbCli.taskCompleted', {
           code: completed.code,
           title: completed.title,
@@ -981,14 +987,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       }
 
       const deleted = store.deleteTask(target.uid, { lang });
+      const releasedOnDelete = releasedJoinWarnings(store, lang);
       emitOutput(
         flags,
-        { ok: true, deleted: true, task: deleted, notice },
-        tr('dbCli.taskDeleted', {
-          code: deleted.code,
-          title: deleted.title,
-          status: toDisplayStatus(deleted.status, lang),
-        })
+        { ok: true, deleted: true, task: deleted, notice, ...(releasedOnDelete.length ? { warnings: releasedOnDelete } : {}) },
+        [
+          tr('dbCli.taskDeleted', {
+            code: deleted.code,
+            title: deleted.title,
+            status: toDisplayStatus(deleted.status, lang),
+          }),
+          ...releasedOnDelete.map((w) => w.message),
+        ]
       );
       return 0;
     }

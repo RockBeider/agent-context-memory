@@ -127,6 +127,20 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-join.test.cjs',
+    tier: 'fast',
+    matches: [
+      'scripts/acm/partial-commit.cjs',
+      'scripts/acm/session-files.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/task-relations.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/locales/',
+      'tests/helpers/',
+    ],
+  },
+  {
     file: 'tests/commit-batch-recovery.test.cjs',
     tier: 'fast',
     matches: [
