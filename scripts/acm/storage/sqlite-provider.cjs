@@ -31,6 +31,7 @@ const {
   isExternalDbPath,
   resolveDefaultAuthor,
   normalizeRetentionConfig,
+  realDir,
 } = require('./config.cjs');
 const {
   isTaskDeletable,
@@ -813,7 +814,7 @@ class SqliteProvider {
       const now = Date.now();
       this.db.prepare('DELETE FROM session_launches WHERE expires_at<=?').run(now);
       this.db.prepare('INSERT INTO session_launches(hash, root, task_uid, agent, expires_at) VALUES(?,?,?,?,?)')
-        .run(hash, fs.realpathSync(this.rootDir), task.uid, agent, now + 600000);
+        .run(hash, realDir(this.rootDir), task.uid, agent, now + 600000);
       return task.code;
     });
   }
@@ -829,7 +830,7 @@ class SqliteProvider {
       let task;
       if (launch) {
         const row = this.db.prepare('SELECT task_uid FROM session_launches WHERE hash=? AND root=? AND agent=? AND expires_at>?')
-          .get(launch.hash, fs.realpathSync(this.rootDir), agent, Date.now());
+          .get(launch.hash, realDir(this.rootDir), agent, Date.now());
         if (!row || ended) return false;
         task = this.getTask(row.task_uid);
         if (!launchable(task) || task.uid !== row.task_uid || task.code !== launch.code) return false;

@@ -814,7 +814,21 @@ function resolveDefaultAuthor(config) {
   return String(process.env.ACM_AUTHOR || (config && config.author) || '').trim();
 }
 
+/**
+ * 같은 폴더인지 비교할 때 쓰는 실제 경로. Windows의 fs.realpathSync는 입력한 대소문자(d:와 D:)를 그대로 돌려주므로
+ * 디스크에 저장된 표기를 쓴다. 대소문자를 구분하는 폴더가 있어 소문자로 바꿔 비교하지 않는다.
+ */
+function realDir(dir) {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    // 실제 표기를 얻지 못하는 드라이브에서는 드라이브 문자만 맞춘다.
+    return fs.realpathSync(dir).replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+  }
+}
+
 module.exports = {
+  realDir,
   DEFAULT_CONFIG,
   RETENTION_KEYS,
   MIN_VIEWER_REFRESH_SEC,

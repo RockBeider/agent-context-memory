@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { ROOT_DIR, runCliSpawn } = require('./helpers/test-env.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
-const { saveConfig } = require('../scripts/acm/storage/config.cjs');
+const { saveConfig, realDir } = require('../scripts/acm/storage/config.cjs');
 const { selectedProducts, detectSessionProducts, installSessionHooks, removeSessionHooks } = require('../scripts/acm/session-adapters.cjs');
 const { report } = require('../scripts/acm/session-hook.cjs');
 const { launchRequest, parseLaunch } = require('../scripts/acm/session-launch.cjs');
@@ -395,6 +395,55 @@ try {
   ].join(''), path.join(ROOT_DIR, 'bin/agent-context-memory.js')], { cwd: root, input: JSON.stringify(submit(issue())) });
   assert.equal(race.status, 0);
   assert.equal(store.listTaskSessions(task.uid).filter(s => s.sessionId.startsWith('race')).length, 1);
+  // 경로의 대소문자 표기가 달라도 같은 폴더면 연결하고(TSK-AN99Z0), 다른 프로젝트는 계속 거부한다.
+  {
+    const launches = () => store.db.prepare('SELECT COUNT(*) AS n FROM session_launches').get().n;
+    const pending = launches();
+    const linked = id => store.listTaskSessions(task.uid).some(s => s.sessionId === id);
+    const launchFrom = (issued, cwd, dir, id) => report('codex',
+      { ...submit(launchRequest({ agent: 'codex', taskUid: task.uid, rootDir: issued }), id), cwd }, dir);
+    const switchFrom = (cwd, rootDir, dir, id) => report('codex',
+      { ...mcp(task.code), session_id: id, cwd, tool_input: { ...mcp(task.code).tool_input, rootDir } }, dir);
+    const spellings = process.platform === 'win32'
+      ? [root[0].toUpperCase() + root.slice(1), root[0].toLowerCase() + root.slice(1), path.join(tmp, 'PROJECT')]
+      : [root];
+    let n = 0;
+    for (const a of spellings) for (const b of spellings) {
+      const label = a + ' / ' + b;
+      const ids = [1, 2, 3].map(() => 'spelling-' + ++n);
+      assert.ok(launchFrom(a, b, b, ids[0]), '토큰: ' + label);
+      assert.ok(launchFrom(a, b, a, ids[1]), '훅 cwd: ' + label);
+      assert.ok(switchFrom(a, b, a, ids[2]), 'MCP rootDir: ' + label);
+      assert.ok(ids.every(linked), label);
+    }
+    assert.equal(launches(), pending, '연결한 토큰은 남지 않는다');
+    const token = launchRequest({ agent: 'claude-code', taskUid: task.uid, rootDir: spellings[0] });
+    const cwd = spellings.at(-1);
+    const hook = spawnSync(process.execPath, [path.join(ROOT_DIR, 'bin/agent-context-memory.js'), 'hook', 'claude-code'],
+      { cwd, input: JSON.stringify({ ...submit(token, 'spelling-process'), cwd }) });
+    assert.equal(hook.status, 0);
+    assert.ok(linked('spelling-process'), '실제 훅 프로세스');
+
+    const another = path.join(tmp, 'other-project');
+    fs.mkdirSync(another);
+    saveConfig(another, { storage: { provider: 'sqlite', markdownProjection: false } });
+    createMemoryStore(another, { skipProjection: true }).close();
+    assert.equal(launchFrom(root, another, another, 'elsewhere'), false);
+    assert.equal(launchFrom(root, another, root, 'elsewhere'), false);
+    assert.equal(switchFrom(root, another, root, 'elsewhere'), false);
+    assert.ok(!linked('elsewhere'));
+    assert.equal(launches(), pending + 2, '거부한 토큰은 쓰지 않는다');
+    store.db.exec('DELETE FROM session_launches');
+
+    // 실제 표기를 얻지 못하는 드라이브에서도 드라이브 문자는 맞춘다.
+    const { native } = fs.realpathSync;
+    fs.realpathSync.native = () => { throw Error('unsupported'); };
+    try {
+      assert.equal(new Set(spellings.slice(0, 2).map(realDir)).size, 1);
+    } finally {
+      fs.realpathSync.native = native;
+    }
+  }
   store.upsertTask({ code: other.code, status: 'paused' });
   assert.ok(report('codex', submit(issue('codex', other.uid), 'paused'), root));
   assert.equal(store.getTask(other.uid).status, 'paused');

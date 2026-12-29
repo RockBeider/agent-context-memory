@@ -43,6 +43,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - `acm commit --commit=TSK-X` and `acm commit --all` no longer ignore `--dry-run` and commit for real. They now show only the tasks, files, commit messages, and hold reasons, and change nothing, including `--with` registration and release. The exit code matches the real run. Git commit hooks are not run in a preview.
 
+- On Windows, sessions are now linked to their task even when paths to the same folder differ only in letter case, such as `d:\` and `D:\`. Previously, sessions started from the viewer and MCP task switches could stay unlinked without any notice.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

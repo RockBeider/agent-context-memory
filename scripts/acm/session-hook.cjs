@@ -18,10 +18,10 @@ function report(agent, payload, dir = process.cwd()) {
   const root = workspace(dir);
   if (!root) return false;
   const cwd = fs.realpathSync(path.resolve(dir, payload.cwd || '.'));
-  if (workspace(cwd) !== root || (event.rootDir && fs.realpathSync(path.resolve(cwd, event.rootDir)) !== root)) {
-    return false;
-  }
-  const { loadConfig, resolveStoragePath } = require('./storage/config.cjs');
+  const { loadConfig, resolveStoragePath, realDir } = require('./storage/config.cjs');
+  const isRoot = target => realDir(target) === realDir(root);
+  const project = workspace(cwd);
+  if (!project || !isRoot(project) || (event.rootDir && !isRoot(path.resolve(cwd, event.rootDir)))) return false;
   const { storage } = loadConfig(root);
   if (storage.provider !== 'sqlite' || !fs.existsSync(resolveStoragePath(root, storage.dbPath))) return false;
   const { createMemoryStore } = require('./storage/memory-store.cjs');
