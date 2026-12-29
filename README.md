@@ -595,7 +595,7 @@ acm task transcript <task-code> --agent=codex --session=<session-id> --search="t
 
 #### Session storage and sanitized sharing
 
-In SQLite task details, open **Linked sessions → ···** to manage session copies and prepare a handoff summary from a checkpoint. Use **Session storage settings** in viewer settings for project-wide policy, usage and cleanup previews.
+In SQLite task details, open **Linked sessions → ···** to manage session copies and prepare a handoff summary from a checkpoint. Use **More → ACM settings → Session storage settings** for project-wide policy, usage and cleanup previews.
 
 | Mode | Compressed quota | Retention | Collection |
 |---|---:|---:|---|

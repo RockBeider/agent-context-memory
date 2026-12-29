@@ -3020,10 +3020,16 @@ async function runTests() {
             headerSrc.includes('${syncTimeText} (${autoRefreshIntervalText})'),
           'Meta auto-refresh row must display sync time with polling interval'
         );
-        assert.ok(headerSrc.includes('class="menu-item-row"'), 'Refresh and auto-refresh toggle must share a menu row');
+        const settingsPanelSrc = headerSrc.slice(headerSrc.indexOf('{moreOpen && settingsOpen'), headerSrc.indexOf('{moreOpen && !settingsOpen'));
+        const moreMenuSrc = headerSrc.slice(headerSrc.indexOf('{moreOpen && !settingsOpen'));
+        assert.ok(settingsPanelSrc.includes('{refreshSwitch}'), 'Auto-refresh toggle must be in ACM settings');
+        assert.ok(!moreMenuSrc.includes('{refreshSwitch}'), 'More menu must not duplicate the auto-refresh toggle');
+        assert.match(settingsPanelSrc, /class="menu-divider"[^>]*\/>\s*<button[^>]*onOpenArchiveSettings\}>\s*<span>/, 'Session storage settings must follow a divider and have no icon');
+        assert.strictEqual(UI_COPY.ko.viewerSettings, 'ACM 설정');
+        assert.strictEqual(UI_COPY.en.viewerSettings, 'ACM settings');
         assert.ok(headerSrc.includes('id="viewerSettingsBtn"') && headerSrc.includes('class="more-popover viewer-settings"'));
         assert.ok(headerSrc.includes('id="refreshBtn"'), 'Refresh button id must be present');
-        assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present in More popover');
+        assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present');
         assert.ok(headerSrc.includes('role="switch"'), 'Auto-refresh toggle must use switch role');
         assert.ok(!headerSrc.includes('role="menuitemcheckbox"'), 'Standalone menuitemcheckbox auto-refresh button must be removed');
         assert.ok(
@@ -3037,10 +3043,10 @@ async function runTests() {
         );
         assert.ok(!cssSrc.includes('.header-sync-time'), 'Header sync time styles must be removed');
         assert.ok(
-          cssSrc.includes('.menu-item-row') &&
+          cssSrc.includes('.menu-divider') &&
             cssSrc.includes('.menu-toggle-btn') &&
             cssSrc.includes('.toggle-track'),
-          'Popover row and toggle switch CSS classes must be defined'
+          'Menu divider and toggle switch CSS classes must be defined'
         );
         assert.ok(
           cssSrc.includes('"brand ws actions"') &&

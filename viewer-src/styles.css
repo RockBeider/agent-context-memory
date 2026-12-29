@@ -30,7 +30,6 @@
   color: var(--muted);
 }
 .archive-pane { overflow-wrap: anywhere; }
-.archive-settings-link { border-top: 1px solid var(--border); }
 .archive-dialog fieldset {
   display: grid;
   gap: 12px;
@@ -1008,21 +1007,6 @@ button, input, select, textarea {
 
 .menu-item-label {
   flex: 1;
-}
-
-.menu-item-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-}
-
-.menu-item-inline {
-  width: auto;
-  flex: 1 1 auto;
-  min-width: 0;
-  justify-content: flex-start;
 }
 
 .menu-toggle-btn {

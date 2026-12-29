@@ -441,10 +441,12 @@ export function TopHeader({
               sortKey, taskViewMode, onSelectSortKey, onSelectTaskViewMode, theme, onToggleTheme }}
               mode={config.mode} showTheme={features.themeToggle} />
             {onOpenArchiveSettings && (
-              <button type="button" class="menu-item archive-settings-link" onClick={onOpenArchiveSettings}>
-                <Database size={14} class="icon" />
-                <span>{copy.archivePane.settings}</span>
-              </button>
+              <>
+                <div class="menu-divider" role="separator" />
+                <button type="button" class="menu-item" onClick={onOpenArchiveSettings}>
+                  <span>{copy.archivePane.settings}</span>
+                </button>
+              </>
             )}
           </div>
         )}
@@ -540,21 +542,18 @@ export function TopHeader({
             )}
 
             {config.mode !== 'snapshot' && (
-              <div class="menu-item-row">
-                <button
-                  type="button"
-                  id="refreshBtn"
-                  class="menu-item menu-item-inline"
-                  onClick={() => {
-                    onCloseMore();
-                    onRefresh();
-                  }}
-                >
-                  <RefreshCw size={14} class="icon" />
-                  <span>{copy.refresh}</span>
-                </button>
-                {refreshSwitch}
-              </div>
+              <button
+                type="button"
+                id="refreshBtn"
+                class="menu-item"
+                onClick={() => {
+                  onCloseMore();
+                  onRefresh();
+                }}
+              >
+                <RefreshCw size={14} class="icon" />
+                <span>{copy.refresh}</span>
+              </button>
             )}
 
             {!config.readOnly && (
