@@ -1430,7 +1430,7 @@ Setup Options:
   --json                    Output machine-readable JSON
 
 Push / Pull Options:
-  --strategy=<merge|replace>  (pull) Merge via LWW (default) or replace local records
+  --strategy=<merge|replace>  (pull) Merge (default) or replace local records
   --apply-root-rules          (pull) Allow overwriting Git-tracked root rule files (AGENTS.md, etc.)
   --no-backup                 (pull) Skip creating .acm-backup-cloud-*.zip before applying
   --force                     (push) Force overwrite remote without pulling remote changes first
@@ -1443,6 +1443,9 @@ Push / Pull Options:
   In an interactive terminal, push/pull (merge) first show the differences between local and remote
   and let you pick: all local, all remote, item by item, or newer-wins. Recommended side: push=local,
   pull=remote. Records that exist on only one side are always merged automatically.
+  With SQLite storage, records edited on both sides since the last sync are merged field by field.
+  Fields changed differently on both sides use the latest edit, and the discarded value is reported as
+  a conflict. Auto-merge is recommended when such records exist. local / remote apply to whole records.
 
 Logout Options:
   --revoke                    (google-drive) Also revoke ACM's access in your Google account. This signs out
@@ -1651,6 +1654,14 @@ Profile Usage (github-vault, google-drive, local-folder):
     diffNewerSame: 'same time',
     diffSideLocal: 'Local',
     diffSideRemote: 'Remote',
+    diffSideAuto: 'Auto-merge',
+    diffFieldConflict: 'changed on both sides',
+    diffAutoMerge: '      auto-merge: the two sides changed different fields',
+    diffAutoMergeOverlap: '      auto-merge: overlapping field(s) ({{fields}}) use the latest edit',
+    fieldConflictHeader: '[Cloud Conflicts] {{count}} field(s) were changed differently on both sides (latest edit wins):',
+    fieldConflictLine: '  - [{{kind}}] {{code}} "{{title}}" | {{field}} | used: {{kept}}',
+    fieldConflictKept: '      used:      {{value}}',
+    fieldConflictDiscarded: '      discarded: {{value}}',
     diffConfigHeader: '  Shared config differences ({{count}}):',
     diffFilesSummary: '  Custom config files: {{changed}} changed / {{localOnly}} local-only / {{remoteOnly}} remote-only',
     diffFileLine: '  - {{path}} (local {{localSize}} / remote {{remoteSize}}, local-only lines {{localLines}} / remote-only lines {{remoteLines}})',
@@ -1666,6 +1677,7 @@ Profile Usage (github-vault, google-drive, local-folder):
     diffBulkRemote: 'Use the remote version for all',
     diffBulkEach: 'Choose item by item',
     diffBulkNewer: 'Newer wins (records by edit time; config/files: push=local, pull=remote)',
+    diffBulkAuto: 'Auto-merge (keep fields changed on one side, latest edit for overlapping fields; config/files: push=local, pull=remote)',
     diffBulkCancel: 'Cancel',
     diffRecommendedHint: 'recommended',
     diffPromptItem: '[{{index}}/{{total}}] {{label}}: which version should be used?',

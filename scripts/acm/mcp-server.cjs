@@ -784,7 +784,7 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records by latest edit, config/files push=local, pull=remote). github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. Every provider supports profiles of this project (profile_list, profile_create, profile_clone, profile_rename, profile_switch, profile_reset, profile_delete): profile IDs are issued automatically (6-char code, "default" is the original slot; never pass profileId to profile_create), push/pull always target the current profile, and profile_switch backs up then REPLACES local memory with the target profile (unlike merge pull, nothing is merged, so unpushed local changes stay only in the backup); profile_switch/profile_reset/profile_delete require confirm: true (or dryRun) after explicit user approval. github-vault profiles share state with branch_* actions. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records edited on both sides since the last sync are merged field by field on SQLite storage, otherwise the latest edit wins; config/files push=local, pull=remote). In diff, autoMerge marks records merged this way and overlapFields lists fields changed differently on both sides; recommend newer when autoMerge is true, because local/remote replaces the whole record. push/pull results list fieldConflicts with the discarded values: show them to the user. github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. Every provider supports profiles of this project (profile_list, profile_create, profile_clone, profile_rename, profile_switch, profile_reset, profile_delete): profile IDs are issued automatically (6-char code, "default" is the original slot; never pass profileId to profile_create), push/pull always target the current profile, and profile_switch backs up then REPLACES local memory with the target profile (unlike merge pull, nothing is merged, so unpushed local changes stay only in the backup); profile_switch/profile_reset/profile_delete require confirm: true (or dryRun) after explicit user approval. github-vault profiles share state with branch_* actions. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -820,7 +820,7 @@ const TOOLS = [
           type: 'string',
           enum: ['newer', 'local', 'remote'],
           description:
-            'push/pull(merge): side for differing items not listed in choices. newer (default) = latest edit wins for records, config/files follow the direction (push=local, pull=remote).',
+            'push/pull(merge): side for differing items not listed in choices. newer (default) = field-level merge for records edited on both sides since the last sync (latest edit wins per overlapping field), latest edit wins for other records, config/files follow the direction (push=local, pull=remote). local/remote replace whole records.',
         },
         choices: {
           type: 'object',
@@ -2247,6 +2247,7 @@ function formatToolCallError(id, err) {
             {
               error: err && err.message ? err.message : String(err),
               ...structuredTaskErrorFields(err),
+              ...(err && err.fieldConflicts ? { fieldConflicts: err.fieldConflicts } : {}),
             },
             null,
             2

@@ -110,6 +110,335 @@ function setupSqliteProject(dir, opts = {}) {
   store.close();
 }
 
+/**
+ * 두 PC(A, B)가 같은 local-folder 볼트를 쓰는 상황을 만든다. 레코드 하나를 양쪽이 같은 내용으로 가진 상태에서 시작한다.
+ */
+async function createTwoPcs(tempRoots, { autoScrub = true, task = {} } = {}) {
+  const vault = makeTempDir('acm-merge-vault-');
+  tempRoots.push(vault);
+  const createPc = async (name) => {
+    const dir = makeTempDir('acm-merge-' + name + '-');
+    tempRoots.push(dir);
+    initGitRepo(dir, 'git@github.com:Test/' + path.basename(vault) + '.git');
+    setupSqliteProject(dir);
+    await setupCloudSync(dir, { provider: 'local-folder', folderPath: vault, includeCustomConfig: false, autoScrub });
+    const withStore = (fn) => {
+      const store = createMemoryStore(dir, { skipProjection: true });
+      try {
+        return fn(store);
+      } finally {
+        store.close();
+      }
+    };
+    return {
+      dir,
+      withStore,
+      // 수정 시각은 테스트가 직접 정해 실행 속도와 무관하게 순서를 고정한다.
+      edit: (code, second, fields) =>
+        withStore((s) => s.upsertTask({ code, ...fields, updatedAt: at(second) }, { skipValidation: true, allowDone: true })),
+      get: (code) => withStore((s) => s.getTask(code, { includeDeleted: true })),
+      push: (opts) => pushCloudSync(dir, { lang: 'ko', ...opts }),
+      pull: (opts) => pullCloudSync(dir, { lang: 'ko', noBackup: true, ...opts }),
+      basePath: () => {
+        const stateDir = path.join(dir, '.agents', 'acm', 'local', 'cloud-sync');
+        const name = fs.existsSync(stateDir) && fs.readdirSync(stateDir).find((f) => f.endsWith('.base.json'));
+        return name ? path.join(stateDir, name) : null;
+      },
+    };
+  };
+  const A = await createPc('a');
+  const B = await createPc('b');
+  const { code } = A.withStore((s) =>
+    s.upsertTask({
+      title: '원제목', purpose: '원목적', results: ['원결과'], status: 'in_progress', updatedAt: at(0), ...task,
+    })
+  );
+  await A.push();
+  await B.pull();
+  const content = (pc) => {
+    const { title, purpose, results, status, owner, commitSha, updatedAt, deletedAt } = pc.get(code);
+    return { title, purpose, results, status, owner, commitSha, updatedAt, deletedAt };
+  };
+  const assertSame = (label) => assert.deepStrictEqual(content(A), content(B), label + ': 두 PC의 내용이 같아야 한다');
+  return { A, B, code, assertSame };
+}
+
+function at(second) {
+  return new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+}
+
+// 양쪽이 서로 다른 필드를 고친 레코드의 필드별 병합(SQLite)
+async function runFieldMergeScenarios(tempRoots) {
+  console.log('[M1] different fields survive on both PCs in any push/pull order');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, 20, { results: ['B결과'] });
+    const preview = await B.push({ dryRun: true });
+    assert.strictEqual(B.get(code).purpose, '원목적', 'dry-run must not change local records');
+    assert.strictEqual(preview.diff.records.conflicts[0].autoMerge, true);
+    assert.deepStrictEqual(preview.diff.records.conflicts[0].overlapFields, []);
+    assert.strictEqual(preview.diff.summary.recordsAutoMerge, 1);
+    const fieldSides = Object.fromEntries(preview.diff.records.conflicts[0].fields.map((f) => [f.field, f.merge]));
+    assert.deepStrictEqual(fieldSides, { purpose: 'remote', results: 'local' });
+    const pushed = await B.push();
+    assert.deepStrictEqual([pushed.conflictsResolved, pushed.fieldConflicts], [0, []]);
+    await A.pull();
+    assertSame('각각 push');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).results], ['A목적', ['B결과']]);
+
+    // 먼저 고친 쪽이 나중에 push
+    B.edit(code, 30, { results: ['B결과2'] });
+    A.edit(code, 40, { purpose: 'A목적2' });
+    await A.push();
+    await B.push();
+    await A.pull();
+    assertSame('순서 반대');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).results], ['A목적2', ['B결과2']]);
+
+    // B가 pull로 받은 뒤 A가 다시 고침
+    B.edit(code, 50, { owner: 'B담당' });
+    A.edit(code, 60, { purpose: 'A목적3' });
+    await A.push();
+    await B.pull();
+    A.edit(code, 70, { title: 'A제목' });
+    await A.push();
+    assert.strictEqual((await B.push()).fieldConflicts.length, 0);
+    await A.pull();
+    assertSame('pull 뒤 다시 수정');
+    const final = A.get(code);
+    assert.deepStrictEqual([final.purpose, final.owner, final.title], ['A목적3', 'B담당', 'A제목']);
+  }
+
+  console.log('[M2] the same field: latest edit wins and the discarded value is reported');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적', owner: 'A담당' });
+    await A.push();
+    B.edit(code, 20, { purpose: 'B목적', results: ['B결과'] });
+    const diff = await diffCloudSync(B.dir, { direction: 'push' });
+    assert.deepStrictEqual(diff.diff.records.conflicts[0].overlapFields, ['purpose']);
+    const dry = await B.push({ dryRun: true });
+    const res = await B.push();
+    assert.deepStrictEqual(dry.fieldConflicts, res.fieldConflicts, 'dry-run must report the same conflicts');
+    assert.strictEqual(res.conflictsResolved, 1);
+    const [conflict] = res.fieldConflicts;
+    assert.deepStrictEqual(
+      [conflict.code, conflict.field, conflict.kept, conflict.keptValue, conflict.discardedValue],
+      [code, 'purpose', 'local', 'B목적', 'A목적']
+    );
+    await A.pull();
+    assertSame('같은 필드');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).owner, A.get(code).results], ['B목적', 'A담당', ['B결과']]);
+
+    // 한쪽을 직접 고르면 레코드 전체에 적용하고 필드 충돌로 보고하지 않는다.
+    A.edit(code, 30, { purpose: 'A목적4', title: 'A제목' });
+    await A.push();
+    B.edit(code, 40, { purpose: 'B목적4' });
+    const chosen = await B.push({ choices: { [code]: 'remote' } });
+    assert.deepStrictEqual(chosen.fieldConflicts, []);
+    assert.deepStrictEqual([B.get(code).purpose, B.get(code).title], ['A목적4', 'A제목']);
+
+    // 뷰어에는 요약만 전달한다.
+    const { cloudViewerPayload } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const viewer = cloudViewerPayload({ ...res, fieldConflicts: [{ ...conflict, discardedValue: 'x'.repeat(500) }] });
+    assert.deepStrictEqual(Object.keys(viewer.fieldConflicts[0]), ['kind', 'code', 'field', 'kept', 'discarded']);
+    assert.strictEqual(viewer.fieldConflicts[0].discarded.length, 200);
+  }
+
+  console.log('[M3] status fields move as one group');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.withStore((s) => s.completeTask(code, 'abc1234def', { lang: 'ko' }));
+    const done = A.get(code);
+    assert.strictEqual(done.status, 'done');
+    await A.push();
+    B.withStore((s) => s.upsertTask({ code, status: 'paused', purpose: 'B목적', updatedAt: new Date(Date.parse(done.updatedAt) + 1000).toISOString() }));
+    const res = await B.push();
+    assert.deepStrictEqual(res.fieldConflicts.map((c) => [c.field, c.keptValue.status, c.discardedValue.status, c.discardedValue.commitSha]),
+      [['status', 'paused', 'done', 'abc1234def']]);
+    const merged = B.get(code);
+    assert.deepStrictEqual([merged.status, merged.commitSha, merged.completedAt], ['paused', null, null], 'done 전용 필드가 섞이면 안 된다');
+    await A.pull();
+    assertSame('상태 묶음');
+  }
+
+  console.log('[M4] delete vs. edit keeps the latest side and reports a conflict');
+  for (const [deletedAt, keptDeleted] of [[20, true], [5, false]]) {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, deletedAt, { deletedAt: at(deletedAt) });
+    const res = await B.push();
+    assert.strictEqual(res.fieldConflicts.length, 1);
+    const [conflict] = res.fieldConflicts;
+    assert.strictEqual(conflict.field, 'deletedAt');
+    if (keptDeleted) assert.deepStrictEqual(conflict.discardedFields, { purpose: 'A목적' });
+    else assert.strictEqual(conflict.discardedValue, at(deletedAt));
+    assert.strictEqual(Boolean(B.get(code).deletedAt), keptDeleted);
+    await A.pull();
+    assertSame('삭제와 수정');
+  }
+
+  console.log('[M5] redacted values are not treated as edits and local originals stay');
+  {
+    const secret = 'ghp_' + 'a1B2c3D4e5'.repeat(4).slice(0, 36);
+    const { A, B, code } = await createTwoPcs(tempRoots, { task: { purpose: '토큰 ' + secret } });
+    assert.ok(!B.get(code).purpose.includes(secret), 'uploaded value must be redacted');
+    B.edit(code, 10, { results: ['B결과'] });
+    await B.push();
+    A.edit(code, 20, { title: 'A제목' });
+    const res = await A.push();
+    assert.deepStrictEqual(res.fieldConflicts, []);
+    const local = A.get(code);
+    assert.deepStrictEqual([local.purpose, local.results, local.title], ['토큰 ' + secret, ['B결과'], 'A제목']);
+    await B.pull();
+    assert.ok(!B.get(code).purpose.includes(secret));
+    assert.strictEqual(B.get(code).title, 'A제목');
+
+    // 양쪽이 고친 필드의 로컬 값에 비밀이 있으면 충돌 보고에도 마스킹한 값만 나온다.
+    B.edit(code, 30, { purpose: 'B목적' });
+    await B.push();
+    A.edit(code, 25, { purpose: '새 토큰 ' + secret });
+    const reported = await A.pull();
+    assert.strictEqual(reported.fieldConflicts.length, 1);
+    assert.ok(!JSON.stringify(reported).includes(secret));
+  }
+
+  console.log('[M6] record-level LWW stays when there is no usable saved content');
+  {
+    const lwwCase = async (label, prepare) => {
+      const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+      A.edit(code, 10, { purpose: 'A목적' });
+      await A.push();
+      B.edit(code, 20, { results: ['B결과'] });
+      await prepare({ A, B, code });
+      const res = await B.push();
+      assert.deepStrictEqual([res.conflictsResolved, res.fieldConflicts], [0, []], label);
+      assert.deepStrictEqual([B.get(code).purpose, B.get(code).results], ['원목적', ['B결과']], label);
+      await A.pull();
+      assertSame(label);
+    };
+    await lwwCase('원본 없음', ({ B }) => fs.rmSync(B.basePath()));
+    await lwwCase('손상된 원본', ({ B }) => fs.writeFileSync(B.basePath(), '{'));
+    await lwwCase('다른 계보', ({ B }) => {
+      const base = JSON.parse(fs.readFileSync(B.basePath(), 'utf-8'));
+      fs.writeFileSync(B.basePath(), JSON.stringify({ ...base, lineage: 'other' }));
+    });
+    await lwwCase('마지막 동기화 기록과 불일치', ({ B }) => {
+      const base = JSON.parse(fs.readFileSync(B.basePath(), 'utf-8'));
+      fs.writeFileSync(B.basePath(), JSON.stringify({ ...base, revision: base.revision + 1 }));
+    });
+
+    // 한쪽만 고쳤으면 그쪽 내용을 그대로 쓰고 수정 시각도 바꾸지 않는다.
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    await B.push();
+    assertSame('한쪽만 수정');
+    assert.strictEqual(B.get(code).updatedAt, at(10));
+
+    // 백업 복원처럼 원본보다 오래된 로컬 레코드는 수정으로 보지 않는다.
+    B.edit(code, 0, { purpose: '원목적' });
+    A.edit(code, 30, { title: 'A제목' });
+    await A.push();
+    await B.push();
+    assertSame('오래된 로컬');
+    assert.strictEqual(B.get(code).purpose, 'A목적');
+
+    // 프로필을 초기화하면 원본도 지운다.
+    const cloud = require('../scripts/acm/cloud/cloud-sync.cjs');
+    assert.ok(B.basePath());
+    await cloud.resetCloudProfile(B.dir, { profileId: 'default' });
+    assert.strictEqual(B.basePath(), null);
+    // 다른 PC에 남은 원본은 새 계보에 쓰지 않는다.
+    B.edit(code, 40, { results: ['B결과'] });
+    await B.push();
+    A.edit(code, 50, { owner: 'A담당' });
+    await A.push();
+    assert.deepStrictEqual([A.get(code).results, A.get(code).owner], [['원결과'], 'A담당']);
+  }
+
+  console.log('[M7] a push that retries after CONFLICT keeps every edit and every report');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 20, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, 10, { purpose: 'B목적', results: ['B결과'] });
+    const original = LocalFolderProvider.prototype.writeProject;
+    LocalFolderProvider.prototype.writeProject = async function (...args) {
+      LocalFolderProvider.prototype.writeProject = original;
+      A.edit(code, 30, { title: 'A제목' });
+      await A.push();
+      return original.apply(this, args);
+    };
+    let res;
+    try {
+      res = await B.push();
+    } finally {
+      LocalFolderProvider.prototype.writeProject = original;
+    }
+    assert.strictEqual(res.retries, 1);
+    assert.deepStrictEqual(res.fieldConflicts.map((c) => [c.field, c.kept, c.discardedValue]), [['purpose', 'remote', 'B목적']]);
+    await A.pull();
+    assertSame('재시도');
+    const final = A.get(code);
+    assert.deepStrictEqual([final.purpose, final.results, final.title], ['A목적', ['B결과'], 'A제목']);
+
+    // 병합 결과가 로컬에 남은 채 업로드가 실패하면 오류에 버려진 값을 담는다.
+    A.edit(code, 60, { purpose: 'A목적2' });
+    await A.push();
+    B.edit(code, 50, { purpose: 'B목적2', owner: 'B담당' });
+    LocalFolderProvider.prototype.writeProject = async () => {
+      throw new Error('disk full');
+    };
+    try {
+      await assert.rejects(B.push(), (err) => err.message === 'disk full' && err.fieldConflicts[0].discardedValue === 'B목적2');
+    } finally {
+      LocalFolderProvider.prototype.writeProject = original;
+    }
+    await B.push();
+    await A.pull();
+    assertSame('실패 후 재실행');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).owner], ['A목적2', 'B담당']);
+  }
+
+  console.log('[M8] patterns and ADRs merge by field, Markdown storage keeps its own state only');
+  {
+    const { A, B } = await createTwoPcs(tempRoots);
+    const pattern = A.withStore((s) => s.upsertPattern({ title: '패턴', category: 'x', summary: '원요약', solution: '원해법', updatedAt: at(0) }));
+    const adr = A.withStore((s) => s.upsertAdr({ title: '결정', context: '원배경', decision: '원결정', updatedAt: at(0) }));
+    await A.push();
+    await B.pull();
+    A.withStore((s) => {
+      s.upsertPattern({ uid: pattern.uid, summary: 'A요약', updatedAt: at(10) });
+      s.upsertAdr({ uid: adr.uid, context: 'A배경', updatedAt: at(10) });
+    });
+    await A.push();
+    B.withStore((s) => {
+      s.upsertPattern({ uid: pattern.uid, solution: 'B해법', updatedAt: at(20) });
+      s.upsertAdr({ uid: adr.uid, decision: 'B결정', updatedAt: at(20) });
+    });
+    await B.push();
+    await A.pull();
+    for (const pc of [A, B]) {
+      const [p, a] = pc.withStore((s) => [s.getPattern(pattern.uid), s.getAdr(adr.uid)]);
+      assert.deepStrictEqual([p.summary, p.solution, a.context, a.decision], ['A요약', 'B해법', 'A배경', 'B결정']);
+    }
+
+    const { mergeSnapshots } = require('../scripts/acm/cloud/merge-engine.cjs');
+    const rec = (second, fields) => ({ uid: 'u1', code: 'TSK-AAAAAA', title: 't', purpose: 'o', owner: '', status: 'todo', createdAt: at(0), updatedAt: at(second), ...fields });
+    const merged = mergeSnapshots(
+      { tasks: [rec(20, { owner: 'L' })] },
+      { schemaVersion: 'markdown', tasks: [rec(10, { purpose: 'R' })] },
+      { syncBase: { tasks: [rec(0, {})] } }
+    );
+    assert.deepStrictEqual([merged.tasks[0].purpose, merged.fieldConflicts], ['o', []], 'Markdown merges stay record-level');
+  }
+  console.log('[PASS] M. Field-level merge scenarios verified.');
+}
+
 function setupMarkdownProject(dir, opts = {}) {
   saveConfig(dir, {
     version: 1,
@@ -1999,6 +2328,7 @@ async function main() {
     // G. google-drive Provider (appDataFolder, OAuth PKCE, fetchImpl mock) + archive limits
     // ------------------------------------------------------------------
     await runGoogleDriveScenarios(tempRoots);
+    await runFieldMergeScenarios(tempRoots);
 
     console.log('[PASS] All cloud-sync test assertions passed.');
   } finally {

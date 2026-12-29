@@ -11,6 +11,7 @@ export function CloudSyncConfirm({ copy, preview, busy, profile, onPrefer, onCan
   const { direction, prefer, result } = preview;
   const action = direction === 'push' ? copy.cloudPush : copy.cloudPull;
   const { summary, conflicts = [] } = result.diff || {};
+  const fieldConflicts = result.fieldConflicts || [];
   const sides = { local: copy.cloudLocal, remote: copy.cloudRemote, same: copy.cloudEqual };
   const rows = [
     [copy.cloudUploading, result.pushed],
@@ -55,12 +56,26 @@ export function CloudSyncConfirm({ copy, preview, busy, profile, onPrefer, onCan
               <ul class="cloud-conflicts">
                 {conflicts.map((item) => (
                   <li>{item.kind} · {item.code} {item.title}
-                    <small>{copy.cloudNewerSide} · {sides[item.newer]}</small>
+                    <small>{copy.cloudNewerSide} · {sides[item.newer]}
+                      {prefer === 'newer' && item.autoMerge && ' · ' + copy.cloudAutoMerge}</small>
                   </li>
                 ))}
               </ul>
               {summary.recordConflicts > conflicts.length &&
                 <small>+{summary.recordConflicts - conflicts.length} {copy.cloudMore}</small>}
+            </section>
+          )}
+          {fieldConflicts.length > 0 && (
+            <section>
+              <strong>{copy.cloudFieldConflict}</strong>
+              <ul class="cloud-conflicts">
+                {fieldConflicts.map((item) => (
+                  <li key={item.kind + item.code + item.field}>{item.kind} · {item.code} · {item.field}
+                    <small>{copy.cloudNewerSide} · {sides[item.kept]}</small>
+                    <small>{copy.cloudDiscarded} · {item.discarded}</small>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
         </div>

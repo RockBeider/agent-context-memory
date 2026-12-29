@@ -1425,7 +1425,7 @@ setup 옵션:
   --json                    JSON 형식으로 출력
 
 push / pull 옵션:
-  --strategy=<merge|replace>  (pull) LWW 병합(기본값) 또는 로컬 레코드 교체
+  --strategy=<merge|replace>  (pull) 병합(기본값) 또는 로컬 레코드 교체
   --apply-root-rules          (pull) Git 추적 중인 루트 규칙 파일(AGENTS.md 등) 덮어쓰기 허용
   --no-backup                 (pull) 적용 전 .acm-backup-cloud-*.zip 사전 백업 생성 건너뛰기
   --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
@@ -1438,6 +1438,9 @@ push / pull 옵션:
   대화형 터미널에서 push/pull(merge)은 먼저 로컬과 원격의 차이를 보여주고 '모두 로컬 / 모두 원격 /
   항목별 선택 / 최근 수정 우선' 중에서 고르게 합니다. 권장 쪽: push=로컬, pull=원격.
   한쪽에만 있는 레코드는 항상 자동으로 합칩니다.
+  SQLite 저장소에서는 마지막 동기화 이후 양쪽이 모두 고친 레코드를 필드별로 합칩니다. 양쪽이 다르게
+  바꾼 필드는 최근 수정 쪽을 쓰고 버려진 값을 충돌로 표시합니다. 이런 레코드가 있으면 자동 병합을
+  권장합니다. local / remote를 고르면 레코드 전체에 적용합니다.
 
 logout 옵션:
   --revoke                    (google-drive) Google 계정에서 ACM 접근 권한까지 철회합니다. 같은 Google 계정을
@@ -1642,6 +1645,14 @@ profile 사용법 (github-vault, google-drive, local-folder):
     diffNewerSame: '동일 시각',
     diffSideLocal: '로컬',
     diffSideRemote: '원격',
+    diffSideAuto: '자동 병합',
+    diffFieldConflict: '양쪽 수정',
+    diffAutoMerge: '      자동 병합 가능: 양쪽이 바꾼 필드가 겹치지 않습니다',
+    diffAutoMergeOverlap: '      자동 병합 가능: 겹친 필드({{fields}})는 최근 수정 쪽을 씁니다',
+    fieldConflictHeader: '[Cloud 충돌] 양쪽이 다르게 바꾼 필드 {{count}}건 (최근 수정 쪽 사용):',
+    fieldConflictLine: '  - [{{kind}}] {{code}} "{{title}}" | {{field}} | 사용: {{kept}}',
+    fieldConflictKept: '      사용한 값: {{value}}',
+    fieldConflictDiscarded: '      버려진 값: {{value}}',
     diffConfigHeader: '  공유 설정 차이 {{count}}건:',
     diffFilesSummary: '  커스텀 설정 파일: 변경 {{changed}}개 / 로컬에만 {{localOnly}}개 / 원격에만 {{remoteOnly}}개',
     diffFileLine: '  - {{path}} (로컬 {{localSize}} / 원격 {{remoteSize}}, 로컬에만 있는 줄 {{localLines}} / 원격에만 있는 줄 {{remoteLines}})',
@@ -1657,6 +1668,7 @@ profile 사용법 (github-vault, google-drive, local-folder):
     diffBulkRemote: '모두 원격 버전 사용',
     diffBulkEach: '항목별로 선택',
     diffBulkNewer: '최근 수정 우선 (레코드는 수정 시각 기준, 설정·파일은 push=로컬 / pull=원격)',
+    diffBulkAuto: '자동 병합 (한쪽만 바꾼 필드는 모두 유지, 겹친 필드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격)',
     diffBulkCancel: '취소',
     diffRecommendedHint: '권장',
     diffPromptItem: '[{{index}}/{{total}}] {{label}}: 어느 쪽 버전을 사용할까요?',

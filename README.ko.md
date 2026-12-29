@@ -899,7 +899,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 | **저장 위치** | `~/.acm/mirrors/<projectId>/` (또는 `mirror.dir`) | 프로젝트 Git orphan 브랜치 (`acm-memory`) | 별도 Private GitHub Vault, Google Drive `appDataFolder` 또는 로컬 클라우드 동기화 폴더 |
 | **프로젝트 Git 영향** | 영향 없음 (프로젝트 외부 저장·비-Git 폴더 동일 지원) | 프로젝트 `origin`에 격리된 orphan 브랜치 푸시 | 프로젝트 Git 이력 무오염 (비-Git 폴더에서도 동작) |
 | **동기화 범위** | 프로젝트 전체 스냅샷 (`tasks`, `patterns`, `adrs`, `configSnapshot`) | 공유 프로젝트 패턴, ADR, `done` 태스크만 (`global` 제외) | 전체 메모리(`todo`/`in_progress`/`ready` 포함), `config.json`, 선택적 커스텀 규칙 |
-| **안전장치 &amp; 마스킹** | SHA-256 + `history/` 로테이션 + 빈 덮어쓰기 차단; 기본 원문(`mirror.autoScrub: false`, `--scrub` 선택) | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber (`sync.autoScrub: true`) | 레코드 단위 LWW 병합, SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber (`online.autoScrub: true`) |
+| **안전장치 &amp; 마스킹** | SHA-256 + `history/` 로테이션 + 빈 덮어쓰기 차단; 기본 원문(`mirror.autoScrub: false`, `--scrub` 선택) | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber (`sync.autoScrub: true`) | 레코드 단위 LWW 병합(양쪽이 고친 레코드는 필드별 병합), SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber (`online.autoScrub: true`) |
 
 <details>
 <summary><strong>보안, 자동 백업 및 충돌 방지 정책</strong></summary>
@@ -911,7 +911,8 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 - **아웃바운드 Secret Scrubber 정책**: `acm sync`와 `acm cloud` 업로드 시에는 레코드와 선택적 커스텀 설정 파일의 민감 토큰·키를 기본 마스킹하며(`--no-scrub`으로 해제), 로컬 외부 섀도 미러는 복구 완전성을 위해 기본적으로 원문을 유지합니다(`--scrub` 또는 `mirror.autoScrub: true`로 마스킹 가능).
 - **Pull 전 자동 백업 & 루트 규칙 파일 보호**: `acm cloud pull` 실행 시 반영 전 `.acm-backup-cloud-*.zip`을 생성하며(`--no-backup`으로 생략 가능), Git이 추적 중인 루트 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`)은 `--apply-root-rules`를 명시하지 않으면 덮어쓰지 않고 보호합니다.
 - **레코드 단위 LWW & SHA-256 무결성 검증**: 체크섬으로 스냅샷 무결성을 검증한 뒤 최신 수정 시각 기준(LWW, `--strategy=merge` 기본)으로 병합하며, 원격과 정확히 일치시킬 때는 `--strategy=replace`를 지원합니다.
-- **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
+- **두 PC에서 고친 레코드의 필드별 병합**: SQLite 저장소에서는 마지막으로 확인한 원격 내용을 `.agents/acm/local/cloud-sync/`에 보관합니다. 그 이후 두 PC가 같은 레코드를 고쳤으면 한쪽만 바꾼 필드는 모두 남깁니다. 양쪽이 다르게 바꾼 필드는 최근 수정 쪽을 쓰고 버려진 값을 충돌(`fieldConflicts`)로 보고합니다. 상태·커밋·완료 필드는 한 묶음으로 처리하며 부모 필드도 같습니다. 한쪽이 레코드를 삭제했으면 최근 수정 쪽을 쓰고 충돌로 보고합니다. 업그레이드 후 첫 동기화에는 비교할 내용이 없어 레코드 단위 LWW로 병합합니다. Markdown 저장소가 관련된 병합도 레코드 단위로 유지합니다.
+- **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 필드별로 합칠 수 있는 레코드가 있으면 자동 병합(`newer`)을 권장합니다. `local`과 `remote`는 레코드 전체를 바꿉니다. 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
 - **github-vault 브랜치 프로필**: `acm cloud branch`로 금고 저장소의 브랜치를 프로필처럼 관리합니다. 프로필 이름은 직접 입력하지 않고 `create` 시 고유한 `<projectId>--<6자 코드>`(예: `my-app-1a2b3c4d--K7M29A`)로 자동 발급되며, `list`는 기본·현재 브랜치와 이 프로젝트의 프로필만 보여주고(`--all`로 전체), `switch`/`delete`에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다. 생성(`create`, 현재 브랜치 복제 또는 `--empty`)·전환(`switch`, 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로 교체하고 슬롯이 없으면 로컬 유지)·리셋(`reset`, 현재 프로젝트 슬롯만 삭제하거나 `--all`로 브랜치 전체를 빈 초기 커밋으로 재설정)·삭제(`delete`, 현재 사용 중이거나 기본 브랜치는 불가)할 수 있습니다. 데이터를 바꾸는 작업은 확인을 거치며 비대화형에서는 `--yes`가 필요합니다.
 - **모든 Provider 공통 클라우드 프로필**: `acm cloud profile`로 github-vault, google-drive, local-folder 어디서든 이 프로젝트의 메모리를 프로필별로 따로 보관합니다. ID는 6자 코드로 자동 발급되며 `default`는 원래 저장 위치입니다. 동작은 `list`, `create`(빈 프로필, `--from=<ID>`로 복제), `clone`, `rename --name=`, `switch`, `reset`(프로필의 원격 데이터 비우기), `delete`(기본·현재 프로필 불가)입니다. `push`/`pull`은 항상 현재 프로필을 대상으로 합니다. 전환은 병합 Pull이 **아닙니다**. 로컬 파일을 백업한 뒤 로컬 메모리를 대상 프로필 데이터로 교체하고(프로필이 비어 있으면 그대로 유지), 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다. github-vault의 프로필은 `acm cloud branch`가 다루는 브랜치와 같으므로 두 명령이 서로의 전환 결과를 그대로 봅니다. 모든 뷰어(브라우저, VS Code 사이드바·에디터 탭, MCP App)의 Cloud Sync 화면은 현재 프로젝트의 프로필 카드를 다른 원격 프로젝트와 구분해 보여 주고, 전환·초기화·삭제 전에 예상 결과를 확인받습니다.
 
@@ -1340,7 +1341,7 @@ npx agent-context-memory cloud logout --provider=google-drive --revoke   # Googl
 | `--strategy=<merge\|replace>` | `pull` | 레코드 단위 LWW 병합(기본) 또는 로컬 기록을 원격으로 덮어쓰기 |
 | `--apply-root-rules`, `--no-backup` | `pull` | Git 추적 루트 규칙 파일 덮어쓰기 허용 / Pull 전 `.acm-backup-cloud-*.zip` 생략 |
 | `--force` | `push` | 원격 변경 선병합 없이 원격 스냅샷 강제 덮어쓰기 |
-| `--prefer=<newer\|local\|remote>` | `push`, `pull` | 차이 항목을 프롬프트 없이 결정 (기본 `newer`: 레코드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격) |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | 차이 항목을 프롬프트 없이 결정 (기본 `newer`: 양쪽이 고친 레코드는 필드별 병합, 그 외 레코드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격) |
 | `--direction=<push\|pull>` | `diff` | 권장 쪽을 정하는 비교 방향 (기본: `push`) |
 | `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | 복제 원본 브랜치 / 빈 브랜치로 생성 / 생성 후 전환 / 새 프로필 발급·생성 후 전환 |
 | `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | 전체 브랜치 표시(list)·브랜치 전체 리셋(reset) / 확인 프롬프트 생략 (비대화형에서 필수) |

@@ -223,6 +223,64 @@ function saveMarkdownSyncState(rootDir, target, { provider, ref, revision, snaps
   fs.writeFileSync(statePath, JSON.stringify(payload, null, 2) + '\n', 'utf-8');
 }
 
+function getSyncBasePath(rootDir, target) {
+  return path.join(path.resolve(rootDir), '.agents', 'acm', 'local', 'cloud-sync', target + '.base.json');
+}
+
+/**
+ * SQLite 모드의 필드별 병합 기준(마지막으로 확인한 원격 내용)을 읽는다.
+ * 계보가 다르거나 마지막 동기화 기록과 맞지 않으면(초기화, DB 복원, 이전 버전으로 동기화 등) 쓰지 않는다.
+ */
+function loadSyncBase(rootDir, store, target, manifest) {
+  if (store.providerName !== 'sqlite' || !manifest) return null;
+  try {
+    const base = JSON.parse(fs.readFileSync(getSyncBasePath(rootDir, target), 'utf-8'));
+    const last = store.getLastOnlineSync(target);
+    if (base.lineage !== lineageOf(manifest) || !last) return null;
+    if (Number(last.revision) !== base.revision || (last.ref || null) !== base.ref) return null;
+    return base;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 원격에 실제로 있는 내용(push는 업로드한 스냅샷, pull은 받은 스냅샷)을 다음 병합의 기준으로 저장한다.
+ * 동기화는 이미 끝났으므로 저장에 실패해도 오류로 만들지 않는다. 이때 남은 이전 기준은 loadSyncBase가 거른다.
+ */
+function saveSyncBase(rootDir, store, target, { ref, manifest, filesMap }) {
+  const basePath = getSyncBasePath(rootDir, target);
+  const tmpPath = basePath + '.' + process.pid + '.tmp';
+  try {
+    if (store.providerName !== 'sqlite') {
+      fs.rmSync(basePath, { force: true });
+      return;
+    }
+    const snapshot = parseJsonFile(filesMap, 'memory-snapshot.json') || {};
+    fs.mkdirSync(path.dirname(basePath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify({
+      lineage: lineageOf(manifest),
+      revision: Number(manifest.revision) || 0,
+      ref: ref || null,
+      schemaVersion: snapshot.schemaVersion,
+      tasks: snapshot.tasks || [],
+      patterns: snapshot.patterns || [],
+      adrs: snapshot.adrs || [],
+    }), 'utf-8');
+    fs.renameSync(tmpPath, basePath);
+  } catch (_) {
+    try { fs.rmSync(tmpPath, { force: true }); } catch (_) {}
+  }
+}
+
+/**
+ * 사용자가 쪽을 직접 고른 레코드는 통째로 바뀌므로 필드 충돌 보고에서 뺀다.
+ */
+function unresolvedFieldConflicts(merged, diff, sides) {
+  const chosen = new Set(diff.records.conflicts.filter((item) => sides.get(item.key)).map((item) => item.uid));
+  return merged.fieldConflicts.filter((conflict) => !chosen.has(conflict.uid));
+}
+
 function parseJsonFile(filesMap, name) {
   return filesMap && filesMap[name] ? JSON.parse(filesMap[name].toString('utf-8')) : null;
 }
@@ -268,7 +326,7 @@ function collectLocalCustomEntries(rootDir, cfg, autoScrub) {
 /**
  * 원격 스냅샷과 로컬 상태의 차이를 계산한다(direction: push | pull).
  */
-function buildCloudDiff({ resolvedRoot, cfg, localSnap, remote, direction, includeCustomFiles, autoScrub }) {
+function buildCloudDiff({ resolvedRoot, cfg, localSnap, remote, direction, includeCustomFiles, autoScrub, syncBase = null }) {
   const remoteSnap = parseJsonFile(remote && remote.filesMap, 'memory-snapshot.json') || {};
   const remoteShared = parseJsonFile(remote && remote.filesMap, 'config-shared.json');
   let localCustom = null;
@@ -286,6 +344,7 @@ function buildCloudDiff({ resolvedRoot, cfg, localSnap, remote, direction, inclu
     remoteCustomEntries: remoteCustom,
     storageProvider: cfg.storage.provider,
     autoScrub,
+    syncBase,
   });
   diff.direction = direction;
   return { diff, remoteSnap, remoteShared, remoteCustom: remoteCustom || new Map() };
@@ -777,6 +836,10 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
     let lastError = null;
     // 첫 시도에서 본 원격 계보. 재시도 중 계보가 바뀌었으면(초기화·삭제 후 재작성) 자동 병합하지 않고 충돌로 멈춘다.
     let startLineage;
+    // 재시도에서는 앞 시도에서 이미 합친 원격 내용이 병합 기준이 되고, 필드 충돌은 시도마다 모아 보고한다.
+    let syncBase = null;
+    const fieldConflicts = new Map();
+    let mergedLocally = false;
 
     for (let attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
       const remote = await provider.readProject(projectId);
@@ -793,7 +856,8 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
 
       const mdState = store.providerName !== 'sqlite' ? loadMarkdownSyncState(resolvedRoot, connection.target) : null;
       const localSnap = store.exportSnapshot({ includeDeleted: true });
-      const preview = checkViewerPreview(options, 'push', resolvedRoot, cfg, connection, remote, localSnap, includeCustomConfig);
+      if (attempt === 0) syncBase = loadSyncBase(resolvedRoot, store, connection.target, remote && remote.manifest);
+      const preview = checkViewerPreview(options, 'push', resolvedRoot, cfg, connection, remote, localSnap, includeCustomConfig, syncBase);
       let outboundSnap = localSnap;
       let pulledCount = 0;
       let conflictsResolved = 0;
@@ -813,6 +877,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           direction: 'push',
           includeCustomFiles: includeCustomConfig,
           autoScrub,
+          syncBase,
         });
         diff = built.diff;
         remoteCustom = built.remoteCustom;
@@ -821,10 +886,16 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         const merged = mergeSnapshots(localSnap, built.remoteSnap, {
           storageProvider: cfg.storage.provider,
           baselineSnapshot: mdState ? mdState.baselineSnapshot : null,
+          syncBase,
+          autoScrub,
         });
         recordChoicesApplied = applyRecordChoices(merged, diff, sides);
         pulledCount = merged.pulledCount;
-        conflictsResolved = merged.conflictsResolved;
+        for (const conflict of unresolvedFieldConflicts(merged, diff, sides)) {
+          fieldConflicts.set(conflict.uid + ':' + conflict.field, conflict);
+        }
+        conflictsResolved = merged.conflictsResolved + fieldConflicts.size;
+        if (syncBase) syncBase = built.remoteSnap;
         outboundSnap = {
           schemaVersion: localSnap.schemaVersion,
           tasks: merged.tasks,
@@ -840,6 +911,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
             lang,
             markdownProjection: cfg.storage.markdownProjection !== false,
           });
+          mergedLocally = true;
         }
       }
 
@@ -883,6 +955,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           pushed: pushedCount,
           pulled: pulledCount,
           conflictsResolved,
+          fieldConflicts: [...fieldConflicts.values()],
           includeCustomConfig,
           redactedCount: payload.redactedCount,
           redactedTypes: payload.redactedTypes,
@@ -923,6 +996,9 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
             snapshot: outboundSnap,
           });
         }
+        saveSyncBase(resolvedRoot, store, connection.target, {
+          ref: writeRes.ref, manifest: payload.manifest, filesMap: payload.filesMap,
+        });
 
         // 업로드가 끝난 뒤 '원격 채택'을 고른 공유 설정·커스텀 파일을 로컬에도 반영해 양쪽을 일치시킨다.
         let rulesSyncInfo = null;
@@ -954,6 +1030,7 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
           pushed: pushedCount,
           pulled: pulledCount,
           conflictsResolved,
+          fieldConflicts: [...fieldConflicts.values()],
           includeCustomConfig,
           redactedCount: payload.redactedCount,
           redactedTypes: payload.redactedTypes,
@@ -962,8 +1039,10 @@ async function pushCloudSync(rootDir = process.cwd(), options = {}) {
         };
       } catch (err) {
         lastError = err;
+        // 병합 결과는 이미 로컬에 있으므로 업로드가 실패해도 버려진 값을 알린다.
+        if (err && mergedLocally && fieldConflicts.size > 0) err.fieldConflicts = [...fieldConflicts.values()];
         // 초기화·삭제가 감지된 push는 자동 병합·재시도하지 않는다. 사용자가 새 push를 실행해야 저장된다.
-        if (err && err.remoteReset) throw remoteResetError(lang, err);
+        if (err && err.remoteReset) throw Object.assign(remoteResetError(lang, err), { fieldConflicts: err.fieldConflicts });
         if (err && err.code === 'CONFLICT' && !force && attempt < MAX_CONFLICT_RETRIES) {
           continue;
         }
@@ -1032,9 +1111,11 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
     let finalRecords;
     let pulledCount = 0;
     let conflictsResolved = 0;
+    let fieldConflicts = [];
+    const syncBase = strategy === 'merge' ? loadSyncBase(resolvedRoot, store, connection.target, remote.manifest) : null;
 
     const hasCustomZip = Boolean(remote.filesMap['custom-config.zip']) && options.skipCustomConfig !== true;
-    const preview = checkViewerPreview(options, 'pull', resolvedRoot, cfg, connection, remote, localSnap, hasCustomZip);
+    const preview = checkViewerPreview(options, 'pull', resolvedRoot, cfg, connection, remote, localSnap, hasCustomZip, syncBase);
     const online = normalizeOnlineConfig(cfg.online);
     const { diff } = buildCloudDiff({
       resolvedRoot,
@@ -1044,6 +1125,7 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
       direction: 'pull',
       includeCustomFiles: hasCustomZip,
       autoScrub: online.autoScrub !== false,
+      syncBase,
     });
     // replace는 원격 전체 채택이 명시된 전략이므로 선택을 적용하지 않는다(차이는 보고만 한다).
     const sides =
@@ -1065,11 +1147,14 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
       const merged = mergeSnapshots(localSnap, remoteSnap, {
         storageProvider: cfg.storage.provider,
         baselineSnapshot: mdState ? mdState.baselineSnapshot : null,
+        syncBase,
+        autoScrub: online.autoScrub !== false,
       });
       recordChoicesApplied = applyRecordChoices(merged, diff, sides);
       finalRecords = merged;
       pulledCount = merged.pulledCount;
-      conflictsResolved = merged.conflictsResolved;
+      fieldConflicts = unresolvedFieldConflicts(merged, diff, sides);
+      conflictsResolved = merged.conflictsResolved + fieldConflicts.length;
     }
 
     const filePlan = planFileChoices(diff, sides, 'pull');
@@ -1087,6 +1172,7 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
         ref: remote.ref,
         pulled: pulledCount,
         conflictsResolved,
+        fieldConflicts,
         hasCustomConfig: hasCustomZip,
         diff,
         choices: {
@@ -1156,6 +1242,7 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
         snapshot: finalRecords,
       });
     }
+    saveSyncBase(resolvedRoot, store, connection.target, remote);
 
     return {
       ok: true,
@@ -1168,6 +1255,7 @@ function applyCloudPull(resolvedRoot, cfg, connection, remote, options, switchin
       ref: remote.ref,
       pulled: pulledCount,
       conflictsResolved,
+      fieldConflicts,
       backupPath: backup ? backup.filename : null,
       customConfigRestored: customConfigReport ? customConfigReport.restoredFiles : [],
       customConfigMergedRootRules: customConfigReport ? customConfigReport.mergedRootRules : [],
@@ -1210,10 +1298,12 @@ async function diffCloudSync(rootDir = process.cwd(), options = {}) {
   const store = createMemoryStore(resolvedRoot, { config: cfg, skipProjection: true, lang });
   let localSnap;
   let lastOnlineSync = null;
+  let syncBase = null;
   try {
     localSnap = store.exportSnapshot({ includeDeleted: true });
     lastOnlineSync = typeof store.getLastOnlineSync === 'function'
       ? store.getLastOnlineSync(target) : loadMarkdownSyncState(resolvedRoot, target);
+    syncBase = loadSyncBase(resolvedRoot, store, target, remote && remote.manifest);
   } finally {
     store.close();
   }
@@ -1235,6 +1325,7 @@ async function diffCloudSync(rootDir = process.cwd(), options = {}) {
     direction,
     includeCustomFiles: Boolean(remote) && includeCustomFiles,
     autoScrub,
+    syncBase,
   });
 
   return {
@@ -1803,15 +1894,22 @@ function viewerTarget({ folderPath, repo, branch, account }) {
 
 // Only the viewer bridge receives summaries. CLI and acm_cloud_sync retain full diffs.
 function cloudViewerPayload(result) {
-  const { diff, customConfigReport, choices, remoteManifest, ref, rulesSync, online, ...data } = result;
+  const { diff, customConfigReport, choices, remoteManifest, ref, rulesSync, online, fieldConflicts, ...data } = result;
   if (data.configured) data.target = viewerTarget(data);
   if (diff && diff.summary) {
     data.diff = {
       summary: diff.summary,
-      conflicts: diff.records.conflicts.slice(0, 20).map(({ kind, code, title, newer }) =>
-        ({ kind, code, title, newer })),
+      conflicts: diff.records.conflicts.slice(0, 20).map(({ kind, code, title, newer, autoMerge }) =>
+        ({ kind, code, title, newer, autoMerge })),
     };
   } else if (diff) data.diff = diff;
+  if (Array.isArray(fieldConflicts)) {
+    data.fieldConflicts = fieldConflicts.slice(0, 20).map(({ kind, code, field, kept, discardedValue, discardedFields }) => {
+      const value = discardedFields || discardedValue;
+      const text = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+      return { kind, code, field, kept, discarded: text.length > 200 ? text.slice(0, 197) + '...' : text };
+    });
+  }
   return sanitizeCloudViewerResult(data);
 }
 
@@ -1823,14 +1921,14 @@ function viewerSyncOptions(body) {
 }
 
 // Bind confirmation to the exact inputs read by the sync engine, before any local merge.
-function checkViewerPreview(options, direction, root, cfg, connection, remote, snapshot, custom) {
+function checkViewerPreview(options, direction, root, cfg, connection, remote, snapshot, custom, syncBase) {
   if (!options.viewer) return {};
   const { projectId, provider, folderPath, account } = connection;
   const target = viewerTarget({ folderPath, account, repo: provider.repo, branch: provider.branch });
   const { exportedAt, ...records } = snapshot;
   const hash = require('node:crypto').createHash('sha256');
   hash.update(JSON.stringify([direction, root, cfg, projectId, target, remote?.manifest, records,
-    options.prefer, options.strategy, options.force, custom]));
+    options.prefer, options.strategy, options.force, custom, syncBase && [syncBase.revision, syncBase.ref]]));
   if (custom) {
     const entries = collectLocalCustomEntries(root, cfg, normalizeOnlineConfig(cfg.online).autoScrub !== false);
     for (const [name, bytes] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
@@ -2074,6 +2172,7 @@ async function clearCloudProfile(rootDir, options, remove) {
     try {
       store.clearOnlineSync?.(target);
       fs.rmSync(getCloudStatePath(ctx.root, target), { force: true });
+      fs.rmSync(getSyncBasePath(ctx.root, target), { force: true });
     } finally { store.close(); }
   }
   return { ok: true, profileId: profile.id, dryRun: Boolean(options.dryRun), deleted: remove && !options.dryRun };

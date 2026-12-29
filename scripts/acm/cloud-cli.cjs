@@ -542,10 +542,18 @@ function configDetailLines(item) {
   return [`        L: ${shortValue(item.local)}`, `        R: ${shortValue(item.remote)}`];
 }
 
-function recordDetailLines(item) {
+function recordDetailLines(item, tr) {
   const lines = [];
+  if (item.autoMerge) {
+    lines.push(
+      item.overlapFields.length > 0
+        ? tr('cloud.diffAutoMergeOverlap', { fields: item.overlapFields.join(', ') })
+        : tr('cloud.diffAutoMerge')
+    );
+  }
   for (const f of item.fields.slice(0, MAX_REPORT_FIELDS)) {
-    lines.push(`      ${f.field}`);
+    const merge = f.merge ? ` (${f.merge === 'conflict' ? tr('cloud.diffFieldConflict') : sideLabel(f.merge, tr)})` : '';
+    lines.push(`      ${f.field}${merge}`);
     lines.push(`        L: ${shortValue(f.local)}`);
     lines.push(`        R: ${shortValue(f.remote)}`);
   }
@@ -602,7 +610,7 @@ function renderDiffReport(plan, tr) {
         newer: sideLabel(item.newer, tr),
       })
     );
-    lines.push(...recordDetailLines(item));
+    lines.push(...recordDetailLines(item, tr));
   }
   if (diff.config.length > 0) {
     lines.push(tr('cloud.diffConfigHeader', { count: diff.config.length }));
@@ -674,24 +682,28 @@ async function resolveSyncChoicesInteractively(rootDir, flags, tr, lang, directi
   const items = plan.choiceItems;
   if (items.length === 0) return {};
 
-  const recommended = direction === 'push' ? 'local' : 'remote';
+  // 한쪽을 통째로 고르면 다른 쪽 수정이 사라지므로, 자동 병합할 레코드가 있으면 자동 병합을 권장한다.
+  const autoMergeCount = items.filter((item) => item.autoMerge).length;
+  const recommended = autoMergeCount > 0 ? 'newer' : direction === 'push' ? 'local' : 'remote';
   const clack = await loadClack();
   const bulkChoices = [
     { value: 'local', label: tr('cloud.diffBulkLocal') },
     { value: 'remote', label: tr('cloud.diffBulkRemote') },
   ];
   // 방향별 권장 쪽(push=로컬, pull=원격)을 맨 앞(기본값)에 둔다.
-  if (recommended === 'remote') bulkChoices.reverse();
+  if (direction === 'pull') bulkChoices.reverse();
+  const newerChoice = { value: 'newer', label: tr(autoMergeCount > 0 ? 'cloud.diffBulkAuto' : 'cloud.diffBulkNewer') };
+  if (recommended === 'newer') bulkChoices.unshift(newerChoice);
   bulkChoices[0].hint = tr('cloud.diffRecommendedHint');
+  bulkChoices.push({ value: 'each', label: tr('cloud.diffBulkEach') });
+  if (recommended !== 'newer') bulkChoices.push(newerChoice);
   bulkChoices.push(
-    { value: 'each', label: tr('cloud.diffBulkEach') },
-    { value: 'newer', label: tr('cloud.diffBulkNewer') },
     { value: 'cancel', label: tr('cloud.diffBulkCancel') }
   );
 
   const bulk = await promptSelect(
     clack,
-    tr('cloud.diffPromptBulk', { count: items.length, direction, recommended: sideLabel(recommended, tr) }),
+    tr('cloud.diffPromptBulk', { count: items.length, direction, recommended: recommended === 'newer' ? tr('cloud.diffSideAuto') : sideLabel(recommended, tr) }),
     bulkChoices
   );
   if (!bulk || bulk === 'cancel') return { cancelled: true };
@@ -700,7 +712,7 @@ async function resolveSyncChoicesInteractively(rootDir, flags, tr, lang, directi
   const choices = {};
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (item.type === 'record') console.log(recordDetailLines(item).join('\n'));
+    if (item.type === 'record') console.log(recordDetailLines(item, tr).join('\n'));
     else if (item.type === 'config') console.log(configDetailLines(item).join('\n'));
     else if (item.remoteOnly) console.log(tr('cloud.diffFileRemoteOnlyPush', { path: item.path }));
     else console.log(fileDetailLines(item, tr).join('\n'));
@@ -712,6 +724,7 @@ async function resolveSyncChoicesInteractively(rootDir, flags, tr, lang, directi
       { value: 'remote', label: tr('cloud.diffSideRemote'), hint: remoteHint },
     ];
     if (item.defaultSide === 'remote') sideChoices.reverse();
+    if (item.autoMerge) sideChoices.unshift({ value: 'auto', label: tr('cloud.diffSideAuto'), hint: tr('cloud.diffRecommendedHint') });
     sideChoices.push({ value: 'cancel', label: tr('cloud.diffBulkCancel') });
     const picked = await promptSelect(
       clack,
@@ -719,9 +732,33 @@ async function resolveSyncChoicesInteractively(rootDir, flags, tr, lang, directi
       sideChoices
     );
     if (!picked || picked === 'cancel') return { cancelled: true };
-    choices[item.key] = picked;
+    // 자동 병합은 선택을 넘기지 않아 기본 병합 결과를 그대로 쓴다.
+    if (picked !== 'auto') choices[item.key] = picked;
   }
   return { choices };
+}
+
+/**
+ * 양쪽이 같은 필드를 다르게 바꾼 충돌을 버려진 값과 함께 보여준다. 값을 되살릴 수 있도록 길이를 줄이지 않는다.
+ */
+function fieldConflictLines(fieldConflicts, tr) {
+  if (!Array.isArray(fieldConflicts) || fieldConflicts.length === 0) return [];
+  const fullValue = (value) => JSON.stringify(value === undefined ? null : value);
+  const lines = [tr('cloud.fieldConflictHeader', { count: fieldConflicts.length })];
+  for (const c of fieldConflicts) {
+    lines.push(
+      tr('cloud.fieldConflictLine', {
+        kind: c.kind,
+        code: c.code || c.uid,
+        title: c.title,
+        field: c.field,
+        kept: sideLabel(c.kept, tr),
+      })
+    );
+    lines.push(tr('cloud.fieldConflictKept', { value: fullValue(c.keptValue) }));
+    lines.push(tr('cloud.fieldConflictDiscarded', { value: fullValue(c.discardedFields || c.discardedValue) }));
+  }
+  return lines;
 }
 
 function choiceSummaryLine(result, tr, direction) {
@@ -1376,6 +1413,7 @@ async function main() {
         );
         const summary = choiceSummaryLine(result, tr, 'push');
         if (summary) lines.push(summary);
+        lines.push(...fieldConflictLines(result.fieldConflicts, tr));
         emitResult(flags, result, lines);
         break;
       }
@@ -1424,6 +1462,7 @@ async function main() {
         );
         const pullSummary = choiceSummaryLine(result, tr, 'pull');
         if (pullSummary) lines.push(pullSummary);
+        lines.push(...fieldConflictLines(result.fieldConflicts, tr));
         if (Array.isArray(result.skippedRootRules) && result.skippedRootRules.length > 0) {
           lines.push(
             tr('cloud.pullSkippedRootRules', {
@@ -1495,10 +1534,12 @@ async function main() {
           ok: false,
           error: msg,
           code: (err && err.code) || 'CLOUD_ERROR',
+          ...(err && err.fieldConflicts ? { fieldConflicts: err.fieldConflicts } : {}),
         })
       );
     } else {
       console.error(msg);
+      for (const line of fieldConflictLines(err && err.fieldConflicts, tr)) console.error(line);
     }
     process.exit(1);
   }
