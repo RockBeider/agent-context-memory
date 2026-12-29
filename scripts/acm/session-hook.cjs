@@ -19,9 +19,17 @@ function report(agent, payload, dir = process.cwd()) {
   if (!root) return false;
   const cwd = fs.realpathSync(path.resolve(dir, payload.cwd || '.'));
   const { loadConfig, resolveStoragePath, realDir } = require('./storage/config.cjs');
-  const isRoot = target => realDir(target) === realDir(root);
+  const isRoot = target => {
+    try { return realDir(target) === realDir(root); } catch { return false; }
+  };
   const project = workspace(cwd);
-  if (!project || !isRoot(project) || (event.rootDir && !isRoot(path.resolve(cwd, event.rootDir)))) return false;
+  if (!project || !isRoot(project)) return false;
+  if (event.rootDir && !isRoot(path.resolve(cwd, event.rootDir))) {
+    if (event.source !== 'cli') return false;
+    // cd로 다른 프로젝트에 가서 실행한 전환이다. 태스크는 연결하지 않고 파일 변경만 관찰한다.
+    delete event.taskId;
+    delete event.source;
+  }
   const { storage } = loadConfig(root);
   if (storage.provider !== 'sqlite' || !fs.existsSync(resolveStoragePath(root, storage.dbPath))) return false;
   const { createMemoryStore } = require('./storage/memory-store.cjs');

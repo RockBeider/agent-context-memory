@@ -221,37 +221,53 @@ function removeSessionHooks(root, ownership, dryRun) {
 
 const updatedLine = /^\[(?:태스크 갱신|Task Updated)\] (TSK-[\w-]+): [^\r\n]* \[(?:진행 중|In Progress)\](?:\r?\n|$)/;
 
-// Codex와 Gemini CLI는 실패한 명령도 성공과 같은 이벤트로 보낸다. Codex는 종료 코드 없이 출력만 전달하므로
-// 갱신에 성공한 출력이 있어야 하고, Gemini CLI는 본문의 종료 코드로 구분한다.
-function updateFailed(agent, code, response) {
-  if (agent === 'gemini-cli') {
-    return /^(?:(?:Exit Code|Signal): |Command was (?:automatically )?cancelled)/m.test(response?.llmContent);
-  }
-  if (agent !== 'codex' || typeof response !== 'string') return false;
+const startCommand = /^(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)([ \t](?:\d?>&\d|[^;&|\r\n])*)/i;
+const cdCommand = /^(?:cd|Set-Location(?:[ \t]+-(?:Literal)?Path)?)[ \t]+("[^"\r\n]*"|'[^'\r\n]*'|[^\s"';&|]+)[ \t]*(?:&&|;|\r?\n)\s*/i;
+
+// 묶은 명령은 뒤따르는 명령도 같은 문구를 출력할 수 있어 첫 결과만 인정한다.
+function updateSucceeded(code, output, compound) {
+  if (typeof output !== 'string') return false;
   const same = value => String(value).toUpperCase() === code.toUpperCase();
-  for (const [, updated] of response.matchAll(new RegExp(updatedLine, 'gm'))) if (same(updated)) return false;
+  const text = compound ? output.replace(/^(?:npm [^\r\n]*\r?\n)+/, '') : output;
+  for (const [, updated] of text.matchAll(new RegExp(updatedLine, compound ? 'g' : 'gm'))) if (same(updated)) return true;
   try {
-    const { ok, task } = JSON.parse(response.slice(response.indexOf('{')));
-    return !(ok && same(task.code) && task.status === 'in_progress');
-  } catch { return true; }
+    const { ok, task } = JSON.parse(new RegExp('^\\{[\\s\\S]*?\\n\\}', compound ? '' : 'm').exec(text)[0]);
+    return Boolean(ok && same(task.code) && task.status === 'in_progress');
+  } catch { return false; }
+}
+
+function cdTarget(agent, quoted, response) {
+  const dir = quoted.replace(/^(["'])(.*)\1$/, '$2');
+  if (/^~(?=[\\/]|$)/.test(dir)) return path.join(require('node:os').homedir(), dir.slice(1));
+  // Claude Code의 cwd는 명령이 끝난 뒤의 위치라 하위 폴더에서 올라온 경우 이미 이동한 곳을 가리킨다.
+  // 허용 폴더를 벗어나 되돌린 경우는 제외한다.
+  if (agent === 'claude-code' && /^\.\.(?:[\\/]\.\.)*[\\/]?$/.test(dir) &&
+      !/^Shell cwd was reset to /m.test(response?.stderr)) return '.';
+  // Git Bash의 드라이브 경로
+  return process.platform === 'win32' ? dir.replace(/^\/([a-z])(?=\/|$)/i, '$1:/') : dir;
 }
 
 function cliStartTask(agent, command, response) {
   const line = command.trim();
-  const match = /^(?:acm|agent-context-memory|npx\s+(?:-y\s+)?agent-context-memory)\s+task\s+update\s+(TSK-[\w-]+)([ \t][^;&|\r\n]*)/i.exec(line);
+  const cd = cdCommand.exec(line);
+  const start = cd ? line.slice(cd[0].length) : line;
+  const match = startCommand.exec(start);
   if (!match || !/(?:^|\s)--status(?:=|\s+)in_progress(?:\s|$)/.test(match[2])) return null;
-  const rest = line.slice(match[0].length);
-  if (!rest) return updateFailed(agent, match[1], response) ? null : match[1];
-
-  // 복합 명령의 종료 코드는 뒤따르는 검색 등의 결과일 수 있다.
-  // 첫 명령이 단순한 상태 전환이고 Codex 출력에서 그 성공을 확인할 때만 연결한다.
-  if (agent !== 'codex' || !/^(?:;|&&|\r?\n)/.test(rest) ||
-      !/^--status(?:=|[ \t]+)in_progress$/.test(match[2].trim()) ||
-      /\btask\s+update\b/i.test(rest)) return null;
-  const output = typeof response === 'string' ? response : response?.stdout;
-  if (typeof output !== 'string') return null;
-  const updated = updatedLine.exec(output);
-  return updated && updated[1].toUpperCase() === match[1].toUpperCase() ? updated[1] : null;
+  const [, taskId] = match;
+  const rest = start.slice(match[0].length);
+  // Gemini CLI는 실패한 명령도 성공과 같은 이벤트로 보내고 본문의 종료 코드로 구분한다.
+  if (agent === 'gemini-cli' &&
+      /^(?:(?:Exit Code|Signal): |Command was (?:automatically )?cancelled)/m.test(response?.llmContent)) return null;
+  const output = agent === 'gemini-cli' ? /^Output: ([\s\S]*)/m.exec(response?.llmContent)?.[1]
+    : typeof response === 'string' ? response : response?.stdout;
+  if (!cd && !rest) {
+    // Codex는 실패도 종료 코드 없이 출력만 전달하므로 갱신에 성공한 출력이 있어야 한다.
+    return agent === 'codex' && typeof response === 'string' && !updateSucceeded(taskId, output) ? null : { taskId };
+  }
+  // 묶은 명령의 종료 코드는 다른 명령의 결과일 수 있어 출력에서 성공을 확인한다. 전환이 둘 이상이면 연결하지 않는다.
+  if ((rest && !/^(?:;|&&|\|\|?|\r?\n)/.test(rest)) || /\btask\s+update\b/i.test(rest) ||
+      !updateSucceeded(taskId, output, true)) return null;
+  return { taskId, ...(cd && { rootDir: cdTarget(agent, cd[1], response) }) };
 }
 
 function normalizeSessionEvent(agent, payload) {
@@ -289,11 +305,8 @@ function normalizeSessionEvent(agent, payload) {
     event.source = 'mcp';
     event.rootDir = input.rootDir;
   } else if (shell && typeof input?.command === 'string') {
-    const taskId = cliStartTask(agent, input.command, response);
-    if (taskId) {
-      event.taskId = taskId;
-      event.source = 'cli';
-    }
+    const started = cliStartTask(agent, input.command, response);
+    if (started) Object.assign(event, started, { source: 'cli' });
   }
   if (event.source && (typeof event.taskId !== 'string' || !event.taskId.trim())) return null;
   return event;

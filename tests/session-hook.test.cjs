@@ -243,10 +243,11 @@ try {
   for (const input of [
     event(compound, '검색 결과'), event(compound, success.replace(first.code, second.code)),
     event(compound, { exit_code: 1, stdout: success }), event(compound, success.replace('진행 중', '완료')),
-    event('echo "' + compound + '"'), event('false && ' + start), event(start + ' | echo text'),
+    event('echo "' + compound + '"'), event('false && ' + start), event(start + ' & echo text'),
     event(start + '; acm task update ' + second.code + ' --status=in_progress'),
   ]) assert.ok(!normalizeSessionEvent('codex', input)?.taskId);
-  assert.ok(!normalizeSessionEvent('claude-code', event(compound)).taskId);
+  assert.equal(normalizeSessionEvent('claude-code', event(compound)).taskId, first.code);
+  assert.equal(normalizeSessionEvent('codex', event(start + ' | echo text')).taskId, first.code);
   assert.equal(normalizeSessionEvent('codex', event(start + '\r\ngit status')).taskId, first.code);
   assert.equal(normalizeSessionEvent('codex', event(start + ' && git status', {
     stdout: '[Task Updated] ' + first.code + ': Task [In Progress]\r\n',
@@ -699,6 +700,85 @@ try {
     assert.equal(normalizeSessionEvent('gemini-cli', { ...cli, ...gemini(start, 'Command was cancelled by user before it could complete.') }).taskId, undefined);
     for (const name of ['f1', 'f2', 'f3', 'f4', 'failed-codex', 'failed-gemini']) fs.unlinkSync(path.join(root, name + '.txt'));
     git('checkout', '-q', '--', 'shared.txt');
+  }
+  // cd나 다른 명령과 묶은 전환. 페이로드는 Claude Code 2.1.358, Codex 0.180.0, Gemini CLI 0.74.1에서 확인한 형식이다.
+  {
+    const ok = '[태스크 갱신] ' + first.code + ': 첫 작업 [진행 중]';
+    const reset = '\nShell cwd was reset to ' + root;
+    const products = {
+      'claude-code': (command, stdout, stderr = '') => ({ tool_input: { command }, tool_response: { stdout, stderr, interrupted: false, isImage: false } }),
+      codex: (command, out) => ({ tool_input: { command }, tool_response: out + '\n' }),
+      'gemini-cli': (command, out, code) => ({ hook_event_name: 'AfterTool', tool_name: 'run_shell_command', tool_input: { command },
+        tool_response: { llmContent: '<untrusted_context>\nOutput: ' + out + (code ? '\nExit Code: ' + code : '') + '\nProcess Group PGID: 1\n</untrusted_context>' } }),
+    };
+    // 같은 태스크 코드가 있는 다른 프로젝트
+    const other = root + '-other';
+    fs.mkdirSync(path.join(other, '.agents/acm'), { recursive: true });
+    fs.copyFileSync(path.join(root, '.agents/acm/config.json'), path.join(other, '.agents/acm/config.json'));
+    fs.mkdirSync(path.join(root, 'cd-sub'));
+    const linked = session => store.db.prepare('SELECT k.code FROM task_sessions t JOIN sessions s ON s.id=t.session_key JOIN tasks k ON k.uid=t.task_uid ' +
+      'WHERE s.session_id=? AND t.ended_at IS NULL').all(session).map(r => r.code).join();
+    const json = JSON.stringify({ ok: true, task: { code: first.code, status: 'in_progress', results: ['a'] } }, null, 2);
+    const cd = 'cd "' + root + '" && ';
+    const drive = '/' + root[0].toLowerCase() + root.slice(2).replace(/\\/g, '/');
+    const toSecond = 'acm task update ' + second.code + ' --status=in_progress';
+    try {
+      for (const [agent, make] of Object.entries(products)) {
+        const session = 'cd-' + agent;
+        const payload = (...args) => ({ ...cli, session_id: session, tool_response: undefined, ...make(...args) });
+        const parsed = (...args) => normalizeSessionEvent(agent, payload(...args)).taskId;
+        // 두 번째 태스크에 연결해 두고, 묶은 명령이 연결을 옮기는지 본다. 경로 비교가 필요한 명령만 훅 전체를 실행한다.
+        const target = (...args) => {
+          if (linked(session) !== second.code) assert.ok(report(agent, payload(toSecond, ok.replace(first.code, second.code)), root));
+          assert.ok(report(agent, payload(...args), root), args[0]);
+          return linked(session);
+        };
+        for (const [command, output = ok] of [
+          [cd + start], [cd + start + '; git status', ok + '\n M a.txt'], ["cd '" + root + "'; " + start], ['cd "' + root + '"\n' + start + '\nls', ok + '\r\na.txt'],
+          ["Set-Location -LiteralPath '" + root + "'; " + start], ['cd . && ' + start],
+          ...(process.platform === 'win32' ? [['cd "' + drive + '" && ' + start]] : []),
+        ]) assert.equal(target(command, output), first.code, agent + ': ' + command);
+        for (const [command, output = ok] of [
+          [start + ' | head -3'], [start + ' 2>&1 | tail -5'], [cd + start + ' 2>&1'], [start + ' || echo fail'], [start + '; ls', ok + '\na.txt'],
+          [cd + start + ' --json; ls', json + '\na.txt'], [cd + start + ' --owner=me && ls'], [cd + start + '; ls', 'npm warn old\n' + ok],
+        ]) assert.equal(parsed(command, output), first.code, agent + ': ' + command);
+        for (const [command, output = ok] of [
+          // 실패했거나 성공을 확인할 수 없는 출력
+          [cd + start + '; echo x', '[Error] Parent task not found\nx'], [cd + start + '; cat log', '[Error] database is locked\n' + ok], [cd + start + ' > log', ''],
+          [cd + start, ok.replace(first.code, second.code)], [cd + start, ok.replace('진행 중', '완료')],
+          [cd + start + ' --json; ls', json.replace('true', 'false')], [start + ' | head -2', json.split('\n').slice(0, 2).join('\n')],
+          // 인용, 조건부, 백그라운드, 여러 전환
+          ["echo '" + cd + start + "'"], ['false && ' + start], ['true && ' + start], [cd + 'false && ' + start], ['cd "' + root + '" || ' + start],
+          ['if ($true) { ' + start + ' }'], [start + ' & ls'], [start + '; ' + toSecond], [cd + start + ' && ' + toSecond],
+        ]) assert.equal(parsed(command, output), undefined, agent + ': ' + command);
+        for (const [command, output = ok] of [
+          // 다른 프로젝트, 하위 폴더, 없는 경로
+          ['cd "' + other + '" && ' + start], ['cd "' + other + '"; ' + start + '; ls'], ['cd ../' + path.basename(other) + ' && ' + start],
+          ["Set-Location '" + other + "'; " + start], ['cd cd-sub && ' + start], ['cd "' + path.join(root, 'none') + '"; ' + start],
+        ]) assert.equal(target(command, output), second.code, agent + ': ' + command);
+      }
+      // 다른 프로젝트로 간 명령이 바꾼 파일도 이력에는 남긴다. 연결되지 않은 세션은 만들지 않는다.
+      const claude = (session_id, input) => report('claude-code', { ...cli, session_id, ...input }, root);
+      const away = products['claude-code']('cd "' + other + '" && ' + start, ok, reset);
+      assert.equal(claude('cd-away', away), false);
+      assert.ok(claude('cd-away', products['claude-code'](toSecond, '')));
+      fs.writeFileSync(path.join(root, 'away.txt'), 'x\n');
+      assert.ok(claude('cd-away', away));
+      assert.equal(linked('cd-away'), second.code);
+      assert.ok(store.db.prepare("SELECT 1 FROM session_files WHERE path='away.txt'").get());
+      fs.unlinkSync(path.join(root, 'away.txt'));
+      // Claude Code의 cwd는 실행 후 위치다. 하위 폴더에서 올라오면 연결하고, 프로젝트 밖으로 나가 되돌아온 경우는 연결하지 않는다.
+      const up = stderr => normalizeSessionEvent('claude-code', { ...cli, ...products['claude-code']('cd .. && ' + start, ok, stderr) }).rootDir;
+      assert.equal(up(''), '.');
+      assert.equal(up(reset), '..');
+      assert.ok(claude('cd-up', products['claude-code']('cd .. && ' + start, ok)));
+      assert.equal(linked('cd-up'), first.code);
+      // Gemini CLI는 묶은 명령이 실패하면 종료 코드를 본문에 남긴다.
+      assert.equal(normalizeSessionEvent('gemini-cli', { ...cli, tool_response: undefined, ...products['gemini-cli'](cd + start + '; exit 3', ok, 3) }).taskId, undefined);
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+      fs.rmdirSync(path.join(root, 'cd-sub'));
+    }
   }
   // Codex apply_patch: 실제 페이로드(0.179.0)처럼 경로는 패치 본문에만 있고 응답은 문자열이다.
   {
