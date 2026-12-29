@@ -45,6 +45,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - On Windows, sessions are now linked to their task even when paths to the same folder differ only in letter case, such as `d:\` and `D:\`. Previously, sessions started from the viewer and MCP task switches could stay unlinked without any notice.
 
+- Resuming an agent session that had ended no longer loses its task link and file history. When you send a prompt after resuming, the session is linked again to the task it had when it ended, if that task is still `in_progress`. Changes made between the end and the resume are not recorded as the session's own. For existing installs without the prompt hook, run `acm update` to apply this.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

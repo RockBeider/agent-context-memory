@@ -824,7 +824,13 @@ class SqliteProvider {
     return this.db.prepare('DELETE FROM session_launches WHERE hash=?').run(hash).changes === 1;
   }
 
-  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended, launch }) {
+  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended, launch, resume }) {
+    if (resume) {
+      // 도구 실행 이벤트는 종료 뒤 늦게 도착할 수 있고 이미 파일을 바꾼 뒤라, 재개는 프롬프트로만 판단한다.
+      taskId = this._resumableTask(agent, sessionId);
+      if (!taskId) return false;
+      source = 'resume';
+    }
     return this._runInTx(() => {
       const now = new Date().toISOString();
       let task;
@@ -866,6 +872,14 @@ class SqliteProvider {
       if (launch && !this.revokeLaunch(launch.hash)) throw new Error('세션 연결을 완료하지 못했습니다.');
       return true;
     });
+  }
+
+  /** 종료된 세션이 끝날 때까지 연결돼 있던 작업. 아직 진행 중일 때만 돌려준다. */
+  _resumableTask(agent, sessionId) {
+    this.open();
+    return this.db.prepare('SELECT t.task_uid AS uid FROM sessions s JOIN task_sessions t ON t.session_key=s.id AND t.ended_at=s.ended_at ' +
+      "JOIN tasks k ON k.uid=t.task_uid WHERE s.agent=? AND s.session_id=? AND k.status='in_progress' AND k.deleted_at IS NULL " +
+      'ORDER BY t.id DESC LIMIT 1').get(agent, sessionId)?.uid;
   }
 
   listTaskSessions(idOrCode) {

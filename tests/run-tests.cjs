@@ -479,6 +479,17 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/session-resume.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/session-hook.cjs',
+      'scripts/acm/session-files.cjs',
+      'scripts/acm/session-adapters.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+    ],
+  },
+  {
     file: 'tests/commit-dry-run.test.cjs',
     tier: 'fast',
     matches: [

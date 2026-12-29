@@ -187,8 +187,9 @@ function normalizeSessionEvent(agent, payload) {
   if (name === spec.prompt || (copilot && (name === 'userPromptSubmitted' ||
       (!name && payload.sessionId && typeof payload.prompt === 'string')))) {
     const launch = require('./session-launch.cjs').parseLaunch(payload.prompt);
-    if (!launch || typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return null;
-    return { agent, sessionId: id, launch, ...transcript };
+    if (typeof payload.cwd !== 'string' || !path.isAbsolute(payload.cwd)) return null;
+    // 토큰이 없는 프롬프트는 종료된 세션을 재개했는지 확인하는 데만 쓴다.
+    return { agent, sessionId: id, ...(launch ? { launch } : { resume: true }), ...transcript };
   }
   const ended = name === 'SessionEnd' || (copilot && name === 'sessionEnd');
   if (!ended && (!spec.post || name !== spec.post)) return null;
