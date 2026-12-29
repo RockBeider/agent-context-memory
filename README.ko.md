@@ -556,6 +556,8 @@ flowchart TD
 
 > **커밋 완료와 완료**: 원격이 설정된 저장소에서 `acm commit`하거나 `acm task complete --sha`, MCP `acm_task_complete`, 뷰어로 커밋 완료한 태스크는 먼저 `커밋 완료`(푸시 대기)로 표시됩니다. 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 자동으로 `완료`로 바뀌고, 그때부터 뷰어의 커밋 SHA가 원격 커밋 페이지로 연결됩니다(푸시 전 링크는 404가 되므로 연결하지 않습니다). 네트워크 없이 로컬 원격 추적 ref로 판정하며, rebase·amend로 SHA가 바뀌어도 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 SHA를 갱신합니다. 태그 없이 squash된 경우 `acm task pushed <코드>`로 직접 처리할 수 있습니다. 저장 상태값은 그대로 `done`이므로 이전 버전 ACM과도 호환됩니다.
 
+> **커밋은 됐는데 완료 기록에 실패한 경우**: DB 오류 등으로 완료를 기록하지 못하면 커밋은 그대로 두고 종료 코드 1로 끝나며, 복구 명령을 표시합니다. 다시 커밋하지 말고 원인을 해결한 뒤 `acm task complete <코드> --sha=<SHA>`를 실행하세요. 이후에도 `acm status`와 MCP `acm_status`(`unrecordedCommits`)가 커밋 제목의 `[TSK-XXXXXX]` 태그로 이런 태스크를 찾아 알려 줍니다. 커밋 제목에서 태그를 지웠다면 찾을 수 없습니다. `acm commit --all`은 그 자리에서 멈추며, 완료를 기록한 뒤 다시 실행하면 남은 작업을 커밋합니다.
+
 <br/>
 
 ### 에이전트 세션 연결
@@ -1023,7 +1025,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 | 도구명 | 주요 파라미터 | 기능 요약 |
 | :--- | :--- | :--- |
-| `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 정리 제안, Git 상태 및 동기화 이력 조회 |
+| `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 완료로 기록되지 않은 커밋, 정리 제안, Git 상태 및 동기화 이력 조회 |
 | `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색 및 토큰 예산 기반 패킹 |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`) |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | 로컬 보관 관리 및 정제본 생성 |

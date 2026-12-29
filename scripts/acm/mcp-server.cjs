@@ -61,7 +61,7 @@ const {
   isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('./viewer/read-model.cjs');
-const { buildReadyTaskWarnings } = require('./group-status.cjs');
+const { buildReadyTaskWarnings, getUnrecordedCommits } = require('./group-status.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
   viewerCloudAccount,
@@ -118,7 +118,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes unrecordedCommits (ready tasks whose commit exists but was not recorded as done; record with acm_task_complete and the commitSha after checking the commit) only when found. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1803,6 +1803,11 @@ function executeToolCall(name, rawArgs, ctx) {
                 completedAt: task.completedAt || null,
               }))
             : [];
+        // 커밋은 됐지만 완료 기록에 실패한 태스크. 찾았을 때만 응답에 넣는다.
+        const unrecordedCommits =
+          gitEnv.available && gitEnv.isRepo && activeTasks.some((task) => task.status === 'ready')
+            ? getUnrecordedCommits(effectiveRootDir, { lang: effectiveLang })
+            : [];
         const payload = {
           provider: stats.provider,
           rootDir: effectiveRootDir,
@@ -1811,6 +1816,7 @@ function executeToolCall(name, rawArgs, ctx) {
           activeTasks,
           pushPendingTasks,
           pushConfirmed: pushReconcile ? pushReconcile.pushed : [],
+          ...(unrecordedCommits.length > 0 ? { unrecordedCommits } : {}),
           cleanupSuggestions,
           syncConfig: config.sync,
           onlineConfig: {

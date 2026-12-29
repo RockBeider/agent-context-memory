@@ -39,6 +39,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - Records are no longer lost to `database is locked` or `duplicate column name` errors when several processes (agent sessions, hooks, CLI, MCP) open the same SQLite store at once. Creating a new store also waits up to 5 seconds for the other process to finish.
 
+- `acm commit` no longer ends successfully when the commit was created but the task could not be recorded as done. It now exits with code 1 and prints the recovery command, and `--all` stops at that point. `acm status` and MCP `acm_status` report commits that were not recorded as done, and the viewer shows the error and recovery command instead of a success message.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

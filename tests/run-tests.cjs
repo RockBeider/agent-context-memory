@@ -479,6 +479,20 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-completion-failure.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/ui-viewer.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+    ],
+  },
+  {
     file: 'tests/sqlite-concurrency.test.cjs',
     tier: 'fast',
     matches: ['scripts/acm/storage/sqlite-provider.cjs', 'scripts/acm/storage/config.cjs'],

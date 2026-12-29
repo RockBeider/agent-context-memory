@@ -1902,6 +1902,20 @@ export function App({ initialConfig }) {
     }
   }
 
+  function resetCommitModal() {
+    setCommitModal({
+      open: false,
+      mode: 'single',
+      task: null,
+      withCode: null,
+      approve: null,
+      preview: null,
+      loadingPreview: false,
+      committing: false,
+      errorMsg: '',
+    });
+  }
+
   // options로 묶을 태스크와 승인 코드를 주면 현재 창의 값 대신 쓴다(함께 커밋 대기 등록과 해제).
   async function handleConfirmCommit({ customMessage, ...options } = {}) {
     if (commitModal.committing || commitModal.loadingPreview) return;
@@ -1916,17 +1930,7 @@ export function App({ initialConfig }) {
         customMessage,
         confirm: true,
       });
-      setCommitModal({
-        open: false,
-        mode: 'single',
-        task: null,
-        withCode: null,
-        approve: null,
-        preview: null,
-        loadingPreview: false,
-        committing: false,
-        errorMsg: '',
-      });
+      resetCommitModal();
       if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, null);
       const committed = Array.isArray(res.committed) ? res.committed : [];
@@ -1951,7 +1955,13 @@ export function App({ initialConfig }) {
         await loadCommitPreview(commitModal, { withCode, approve, errorMsg });
         return;
       }
-      setCommitModal((prev) => ({ ...prev, committing: false, errorMsg }));
+      if (err && err.body && Array.isArray(err.body.unrecorded)) {
+        // 커밋은 이미 만들어졌으므로 다시 커밋하지 않도록 창을 닫고 복구 방법을 알린다.
+        resetCommitModal();
+        setBanner({ msg: errorMsg, isErr: true, actionItem: null });
+      } else {
+        setCommitModal((prev) => ({ ...prev, committing: false, errorMsg }));
+      }
       // 일괄 커밋이 도중에 멈춰도 앞서 성공한 커밋은 남으므로 목록과 개요를 새로 고친다(창은 요약을 보여주며 유지).
       const partial = err && err.body && Array.isArray(err.body.committed) && err.body.committed.length > 0;
       if (partial) {

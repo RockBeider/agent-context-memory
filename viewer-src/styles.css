@@ -1094,6 +1094,12 @@ button, input, select, textarea {
   gap: 8px;
 }
 
+.status-banner-row > span {
+  min-width: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .ws-open-form {
   display: flex;
   align-items: center;

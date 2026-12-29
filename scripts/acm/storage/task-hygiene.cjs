@@ -209,6 +209,7 @@ const STRUCTURED_TASK_ERROR_CODE_RE = /^(?:TASK|COMMIT)_[A-Z0-9_]+$/;
  * 거부 오류에서 API 응답(MCP 도구 결과, 뷰어 HTTP)에 함께 보낼 구조화 필드를 고른다.
  * code는 TASK_*·COMMIT_* 형식일 때만, 목록 필드는 배열일 때만, 객체 필드는 일반 객체일 때만 포함한다.
  * 일괄 커밋이 실행 중 멈춘 경우 committed(성공 SHA)·failed·pending·retry로 결과를 알린다.
+ * 커밋은 됐지만 완료 기록에 실패하면 unrecorded([{ code, sha, message }])를 함께 보낸다.
  */
 function structuredTaskErrorFields(err) {
   if (!err || typeof err !== 'object') return {};
@@ -217,7 +218,7 @@ function structuredTaskErrorFields(err) {
     fields.code = err.code;
     if (typeof err.taskCode === 'string' && err.taskCode) fields.taskCode = err.taskCode;
   }
-  for (const key of ['missing', 'openSubtasks', 'blocked', 'committed', 'pending']) {
+  for (const key of ['missing', 'openSubtasks', 'blocked', 'committed', 'unrecorded', 'pending']) {
     if (Array.isArray(err[key])) fields[key] = err[key];
   }
   for (const key of ['failed', 'retry']) {

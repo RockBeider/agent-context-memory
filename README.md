@@ -556,6 +556,8 @@ flowchart TD
 
 > **Committed vs. Done**: in a repository with a remote, a task committed with `acm commit`, or completed as a commit with `acm task complete --sha`, MCP `acm_task_complete`, or the viewer, is first shown as `Committed` (awaiting push). Once the commit reaches a remote-tracking branch, the next `acm status`, MCP `acm_status`, or viewer refresh marks it `Done` and the viewer starts linking its commit SHA to the remote commit page (unpushed links would return 404, so they are not linked). The check uses local remote-tracking refs without network access, and if a rebase or amend changes the SHA, ACM finds the commit by the `[TSK-XXXXXX]` tag in its subject and updates the SHA. For a squash without the tag, run `acm task pushed <code>`. The stored status stays `done`, so older ACM versions remain compatible.
 
+> **Committed but not recorded as done**: if the completion cannot be stored (for example, a database error), ACM keeps the commit, exits with code 1, and prints the recovery command. Do not commit again; fix the cause, then run `acm task complete <code> --sha=<SHA>`. Until then, `acm status` and MCP `acm_status` (`unrecordedCommits`) find such tasks by the `[TSK-XXXXXX]` tag in the commit subject, so a commit whose tag was removed cannot be found. `acm commit --all` stops at that point; record the completion and run it again to commit the remaining tasks.
+
 <br/>
 
 ### Agent session linking
@@ -1023,7 +1025,7 @@ All 18 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
-| `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, cleanup suggestions, Git state, and sync status |
+| `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, commits not recorded as done, cleanup suggestions, Git state, and sync status |
 | `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*` with token budget packing |
 | `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | Manage local copies and prepare sanitized text |

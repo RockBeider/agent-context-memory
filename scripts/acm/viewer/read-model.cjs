@@ -1797,6 +1797,7 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
       blocked: Array.isArray(result.blocked) ? result.blocked : undefined,
       committed: Array.isArray(result.committed) && result.committed.length > 0 ? result.committed : undefined,
       failed: result.failed || undefined,
+      unrecorded: Array.isArray(result.unrecorded) ? result.unrecorded : undefined,
       pending: Array.isArray(result.pending) ? result.pending : undefined,
       retry: result.retry || undefined,
       indexState: typeof result.indexState === 'string' ? result.indexState : undefined,

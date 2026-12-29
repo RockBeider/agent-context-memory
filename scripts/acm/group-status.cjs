@@ -1256,31 +1256,45 @@ function assessKnowledgeCandidate(group) {
   }
 }
 
+/**
+ * 커밋한 태스크를 완료로 기록한다. 기록하지 못하면 { code, sha, message }를, 그 밖에는 null을 돌려준다.
+ * 커밋은 이미 만들어졌으므로 호출자는 되돌리지 않고 복구 방법을 알려야 한다.
+ */
 function autoCompleteTask(group, sha) {
-  if (!group || !group.tskId || !sha) return;
+  if (!group || !group.tskId || !sha) return null;
 
   const cfg = loadConfig(ROOT_DIR);
   if (cfg.storage && cfg.storage.provider === 'sqlite') {
     let store = null;
+    let recorded = false;
     try {
       store = createMemoryStore(ROOT_DIR, { config: cfg, lang: ACTIVE_LANG });
       // 원격이 있으면 '커밋 완료(푸시 대기)'로 기록하고, 원격 반영은 조회 시점(viewer·status)에 확인한다.
       const pushState = resolveInitialPushState(ROOT_DIR);
-      store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState, completion: { type: 'commit' } });
+      try {
+        store.completeTask(group.tskId, sha, { lang: ACTIVE_LANG, pushState, completion: { type: 'commit' } });
+      } catch (err) {
+        // DB에는 저장하고 Markdown 투영 같은 뒷단계만 실패했으면 완료로 본다.
+        const saved = store.getTask(group.tskId);
+        if (!saved || saved.status !== 'done' || saved.commitSha !== sha) throw err;
+        out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
+      }
+      recorded = true;
       const projMsg =
         cfg.storage.markdownProjection !== false ? tr('groupStatus.autoCompleteSqliteProj') : '';
       out.log(tr('groupStatus.autoCompleteSqlite', { tskId: group.tskId, projMsg }));
       for (const w of require('./task-relations.cjs').releasedJoinWarnings(store, ACTIVE_LANG)) out.log(w.message);
       if (pushState === 'pending') out.log(tr('groupStatus.pushPendingHint', { tskId: group.tskId }));
     } catch (err) {
+      if (!recorded) return { code: group.tskId, sha, message: err.message };
       out.warn(tr('groupStatus.autoCompleteSqliteWarn', { message: err.message }));
     } finally {
       if (store) store.close();
     }
-    return;
+    return null;
   }
 
-  if (!fs.existsSync(TASK_FILE) || !fs.existsSync(TASK_COMPLETED_FILE)) return;
+  if (!fs.existsSync(TASK_FILE) || !fs.existsSync(TASK_COMPLETED_FILE)) return null;
 
   try {
     const taskRaw = fs.readFileSync(TASK_FILE, 'utf-8');
@@ -1318,7 +1332,7 @@ function autoCompleteTask(group, sha) {
         break;
       }
     }
-    if (taskStartIdx === -1) return;
+    if (taskStartIdx === -1) return null;
 
     let subHeaderIdx = -1;
     if (!isMdHeaderTask) {
@@ -1541,10 +1555,70 @@ function autoCompleteTask(group, sha) {
       })
     );
   } catch (err) {
-    out.warn(tr('groupStatus.autoCompleteMdWarn', { message: err.message }));
+    return { code: group.tskId, sha, message: err.message };
+  }
+  return null;
+}
+
+/** 커밋한 태스크들을 완료로 기록하고, 실패한 항목은 group.unrecorded에 남겨 복구 방법과 함께 알린다. */
+function recordCompletion(group, members, sha) {
+  const unrecorded = members.map((member) => autoCompleteTask(member, sha)).filter(Boolean);
+  if (unrecorded.length === 0) return;
+  group.unrecorded = unrecorded;
+  out.error(formatUnrecorded(unrecorded));
+}
+
+function formatUnrecorded(unrecorded) {
+  return [
+    tr('groupStatus.completionFailed', { sha: shortSha(unrecorded[0].sha) }),
+    ...unrecorded.map((u) => tr('groupStatus.completionFailedRow', { code: u.code, message: u.message })),
+    tr('groupStatus.completionRecover'),
+    ...unrecorded.map((u) => `    acm task complete ${u.code} --sha=${u.sha}`),
+  ].join('\n');
+}
+
+/**
+ * 커밋은 있는데 완료로 기록되지 않은 ready 태스크를 찾는다(조회용, 비치명).
+ * @param {object[]} [groups] 이미 계산한 classifyChanges() 결과. 없으면 필요할 때만 계산한다.
+ */
+function listUnrecordedCommits(groups = null) {
+  let store = null;
+  try {
+    store = createMemoryStore(ROOT_DIR, { lang: ACTIVE_LANG, skipProjection: true });
+    const ready = store.listTasks({ status: 'ready' });
+    const isDirty = (task) => {
+      if (!groups) groups = classifyChanges().groups;
+      return groups.some((g) => g.tskId === task.code && ((g.files || []).length > 0 || (g.sharedFiles || []).length > 0));
+    };
+    return checkGitMod.findUnrecordedCommits(ROOT_DIR, ready, isDirty);
+  } catch (err) {
+    if (process.env.ACM_DEBUG === '1') console.error('[ACM unrecorded-commits]', err && err.message ? err.message : err);
+    return [];
+  } finally {
+    if (store) store.close();
   }
 }
 
+/** 기록되지 않은 커밋과 복구 명령을 출력하고, 찾은 건수를 돌려준다. */
+function reportUnrecordedCommits(groups, print = console.error) {
+  const found = listUnrecordedCommits(groups);
+  if (found.length > 0) {
+    print(
+      [
+        tr('groupStatus.unrecordedTitle', { count: found.length }),
+        ...found.map((f) => `    acm task complete ${f.code} --sha=${f.commitSha}`),
+      ].join('\n')
+    );
+  }
+  return found.length;
+}
+
+/** MCP acm_status용. 출력 없이 목록만 돌려준다. */
+function getUnrecordedCommits(rootDir, { lang = null } = {}) {
+  return withContext(rootDir, { lang, silent: true }, () => listUnrecordedCommits());
+}
+
+const COMPLETION_FAILED_ERROR_CODE = 'TASK_COMPLETION_FAILED';
 const UNLINKED_GROUP_ERROR_CODE = 'TASK_UNLINKED_GROUP';
 const COMMIT_PRECHECK_ERROR_CODE = 'COMMIT_PRECHECK_FAILED';
 const COMMIT_CONFLICT_MARKERS_ERROR_CODE = 'COMMIT_CONFLICT_MARKERS';
@@ -2150,6 +2224,7 @@ function serializeCommittedGroup(g, sha) {
  *    (stage 'precheck').
  * 3) 순차 커밋: 실행 중 실패하면(pre-commit 훅 등) executeCommitGroup이 그 작업의 스테이징을 복구하고 여기서 멈춘다.
  *    앞서 성공한 커밋은 유지하고, 성공 SHA·실패·미처리 작업과 재시도 범위를 돌려준다(stage 'run').
+ *    커밋은 됐지만 완료 기록에 실패해도 멈춘다(stage 'record'). 이 작업은 이미 커밋됐으므로 재시도 범위에 넣지 않는다.
  * @param {object[]} groups classifyChanges() 결과 전체
  * @param {{ onStart?: (count: number) => void }} [options] 사전 검사를 통과해 첫 커밋을 시작하기 직전에 호출
  */
@@ -2219,6 +2294,20 @@ function runSplitBatch(ready, onStart) {
       };
     }
     committed.push(serializeCommittedGroup(g, sha));
+    if (g.unrecorded) {
+      const pending = ordered.slice(i + 1).map((p) => ({ code: p.tskId, title: p.rawTitle || p.title }));
+      return {
+        ok: false,
+        stage: 'record',
+        code: COMPLETION_FAILED_ERROR_CODE,
+        committed,
+        unrecorded: g.unrecorded,
+        step: i + 1,
+        total: ordered.length,
+        pending,
+        ...(pending.length > 0 ? { retry: { mode: 'all', codes: pending.map((p) => p.code) } } : {}),
+      };
+    }
   }
   return { ok: true, stage: 'done', committed };
 }
@@ -2234,6 +2323,21 @@ const BATCH_INDEX_STATE_KEYS = Object.freeze({
  * includeDetail이면 실패 원인 본문(훅 출력 등)을 넣는다. CLI는 실행 중에 이미 출력했으므로 생략한다.
  */
 function formatBatchIncomplete(result, { includeDetail = true } = {}) {
+  if (result.stage === 'record') {
+    const { unrecorded, committed, pending } = result;
+    return [
+      tr('groupStatus.batchRecordStopped', { code: unrecorded[0].code, step: result.step, total: result.total }),
+      tr('groupStatus.batchCommittedTitle', { count: committed.length }),
+      ...committed.map((c) => tr('groupStatus.batchCommittedRow', { code: c.code, sha: c.sha, header: c.header })),
+      ...(includeDetail ? [formatUnrecorded(unrecorded)] : []),
+      ...(pending.length > 0
+        ? [
+            tr('groupStatus.batchPendingRow', { count: pending.length, codes: pending.map((p) => p.code).join(', ') }),
+            tr('groupStatus.batchRecordRetry'),
+          ]
+        : [tr('groupStatus.batchPendingNone')]),
+    ].join('\n');
+  }
   const { failed, committed, pending, retry } = result;
   const lines = [tr('groupStatus.batchStopped', { code: failed.code, step: failed.step, total: failed.total })];
   if (committed.length > 0) {
@@ -2270,6 +2374,8 @@ function formatBatchIncomplete(result, { includeDetail = true } = {}) {
  * On failure it returns false and records group.lastError = { code, message, indexState }: a failure after
  * staging (conflict markers, git add/rm, git commit incl. pre-commit hooks) restores the index entries of the
  * commit targets to their state before this call, leaving unrelated staging and earlier commits untouched.
+ * When the commit succeeds but the completion cannot be stored, it still returns the SHA and sets
+ * group.unrecorded = [{ code, sha, message }]; callers must report that as a failure without undoing the commit.
  */
 function executeCommitGroup(group, { customMessage } = {}) {
   // 인덱스를 바꾸기 전에 멈추는 실패: 오류를 남기고 인덱스는 그대로다.
@@ -2336,7 +2442,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
         return fail(COMMIT_GIT_FAILED_ERROR_CODE, tr('groupStatus.sharedMissingSha', { title: group.title }));
       }
       out.log(tr('groupStatus.sharedArchiveLog', { title: group.title, sha }));
-      autoCompleteTask(group, fullSha);
+      recordCompletion(group, [group], fullSha);
       out.log('');
       return sha;
     }
@@ -2630,7 +2736,7 @@ function executeCommitGroup(group, { customMessage } = {}) {
 
   const knowledgeCandidate = assessKnowledgeCandidate(group);
   // 넘겨받은 쪽을 마지막에 완료해야 함께 커밋한 작업의 대기가 풀린 것으로 처리되지 않는다.
-  for (const member of [...groupMembers(group)].reverse()) autoCompleteTask(member, fullSha);
+  recordCompletion(group, [...groupMembers(group)].reverse(), fullSha);
   if (knowledgeCandidate) {
     group.knowledgeHints = serializeHints({ candidates: knowledgeCandidate });
     for (const line of formatCandidateLines(knowledgeCandidate, tr)) out.log(line);
@@ -2801,6 +2907,7 @@ function main() {
 
   if (!commitArg && !isAll) {
     reportPushPendingTasks(isCompact);
+    reportUnrecordedCommits(groups, console.log);
   }
 
   if (totalFiles === 0) {
@@ -2811,6 +2918,8 @@ function main() {
       console.log(tr('groupStatus.cleanBanner'));
       console.log('=======================================================');
     }
+    // 완료 기록에 실패한 커밋을 다시 실행한 경우 성공으로 끝내지 않는다.
+    if ((commitArg || isAll) && reportUnrecordedCommits(groups) > 0 && !isDryRun) process.exit(1);
     process.exit(0);
   }
 
@@ -2876,6 +2985,7 @@ function main() {
 
     if (!targetGroup) {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: commitArg }));
+      reportUnrecordedCommits(groups);
       process.exit(1);
     }
     const group = withApproval(groups, targetGroup, { withCode, approve });
@@ -2884,8 +2994,7 @@ function main() {
       process.exit(1);
     }
     const sha = executeCommitGroup(group);
-    if (!sha) process.exit(1);
-    process.exit(0);
+    process.exit(sha && !group.unrecorded ? 0 : 1);
   }
 
   // 3) --all sequential commit for [Ready] tasks only
@@ -2913,6 +3022,7 @@ function main() {
       console.error(tr('groupStatus.errNoReadyAll'));
       console.error(tr('groupStatus.errNoReadyAllHint1'));
       console.error(tr('groupStatus.errNoReadyAllHint2'));
+      reportUnrecordedCommits(groups);
       console.error('=======================================================\n');
       process.exit(1);
     }
@@ -2925,7 +3035,7 @@ function main() {
       process.exit(1);
     }
 
-    if (batch.stage === 'run') {
+    if (batch.stage === 'run' || batch.stage === 'record') {
       // 실패 원인 본문은 실행 중에 이미 출력했으므로 요약만 낸다.
       console.error('=======================================================');
       console.error(formatBatchIncomplete(batch, { includeDetail: false }));
@@ -3063,7 +3173,7 @@ function main() {
         console.error(formatPrecheckBlocked(batch.blocked));
         process.exit(1);
       }
-      if (batch.stage === 'run') {
+      if (batch.stage === 'run' || batch.stage === 'record') {
         console.error(formatBatchIncomplete(batch, { includeDetail: false }));
         process.exit(1);
       }
@@ -3076,8 +3186,9 @@ function main() {
       process.exit(1);
     }
 
-    const sha = executeCommitGroup(withApproval(groups, groups[num - 1]));
-    process.exit(sha ? 0 : 1);
+    const group = withApproval(groups, groups[num - 1]);
+    const sha = executeCommitGroup(group);
+    process.exit(sha && !group.unrecorded ? 0 : 1);
   });
 }
 
@@ -3337,7 +3448,7 @@ function executeTaskCommit(
           error: `${tr('groupStatus.precheckAbort').trim()}\n${formatPrecheckBlocked(batch.blocked)}`,
         };
       }
-      if (batch.stage === 'run') {
+      if (batch.stage === 'run' || batch.stage === 'record') {
         // 앞서 성공한 커밋(SHA), 실패 작업과 원인·인덱스 상태, 미처리 작업, 재시도 범위를 함께 돌려준다.
         return {
           ok: false,
@@ -3345,6 +3456,7 @@ function executeTaskCommit(
           code: batch.code,
           committed: batch.committed,
           failed: batch.failed,
+          unrecorded: batch.unrecorded,
           pending: batch.pending,
           retry: batch.retry,
           preservedFiles,
@@ -3400,6 +3512,17 @@ function executeTaskCommit(
       fileCount: (target.sharedOnly ? target.sharedFiles || [] : target.files || []).length,
       ...(target.knowledgeHints ? { knowledgeHints: target.knowledgeHints } : {}),
     });
+    if (target.unrecorded) {
+      return {
+        ok: false,
+        mode: 'single',
+        code: COMPLETION_FAILED_ERROR_CODE,
+        committed,
+        unrecorded: target.unrecorded,
+        preservedFiles,
+        error: formatUnrecorded(target.unrecorded),
+      };
+    }
     return { ok: true, mode: 'single', committed, preservedFiles };
   });
 }
@@ -3502,6 +3625,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  getUnrecordedCommits,
   inferCommitScope,
   normalizeCustomCommitMessage,
   previewTaskCommit,
