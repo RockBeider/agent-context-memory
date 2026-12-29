@@ -291,6 +291,45 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
     const totalPackedTokens = budgetHits.reduce((acc, h) => acc + h.estimatedTokens, 0);
     assert.ok(totalPackedTokens <= 120, `Token budget exceeded: ${totalPackedTokens} > 120`);
 
+    // 4-1. 조사가 붙은 한글 단어는 접두로 찾고, 정확히 일치한 결과를 먼저 둔다.
+    {
+      const koDir = path.join(tempDbDir, 'ko-search');
+      saveConfig(koDir, { storage: { provider: 'sqlite', markdownProjection: false } });
+      const ko = createMemoryStore(koDir, { skipProjection: true, skipMirror: true, skipWorkspaceRegistry: true });
+      try {
+        const add = (title, purpose = '') => ko.upsertTask({ title, purpose }).code;
+        const attached = [add('로그인을 재시도하면 실패하는 문제'), add('로그인이 만료된 뒤 갱신'), add('로그인을, 로그인이 로그인은')];
+        // 본문이 길면 bm25 순위가 낮지만 정확히 일치하므로 먼저 나와야 한다.
+        const exact = add('화면 정리', '로그인 ' + '다른 설명 '.repeat(60));
+        const pattern = ko.upsertPattern({ title: '세션에서 로그인만 유지', symptom: 's', solution: 's' }).code;
+        const codes = (query, options) => ko.search(query, options).map((h) => h.code);
+
+        const all = codes('로그인');
+        assert.strictEqual(all[0], exact, '정확히 일치한 결과가 먼저 나와야 한다');
+        assert.deepStrictEqual([...all].sort(), [...attached, exact, pattern].sort(), '조사가 붙은 기록을 중복 없이 모두 찾아야 한다');
+        assert.deepStrictEqual(codes('로그인', { limit: 1 }), [exact]);
+        assert.strictEqual(codes('로그인', { limit: 3 }).length, 3);
+        assert.strictEqual(codes('로그인', { limit: 0, unlimited: true }).length, 5);
+        assert.deepStrictEqual(codes('로그인', { kind: 'pattern' }), [pattern]);
+        assert.deepStrictEqual(codes('로그인 실패'), [attached[0]], '모든 단어를 포함한 기록만 찾아야 한다');
+        assert.deepStrictEqual(codes('"로그인" (만료)'), [attached[1]], '특수문자가 섞여도 찾아야 한다');
+        assert.strictEqual(codes('로그인 없는단어').length, 5, '모두 포함한 기록이 없으면 일부 단어로 찾는다');
+
+        // 한 글자와 영문은 정확히 일치할 때만 찾는다.
+        const [value, , api] = [add('빈 값 처리'), add('값비싼 작업'), add('api 호출'), add('apiary 문서')];
+        assert.deepStrictEqual(codes('값'), [value]);
+        assert.deepStrictEqual(codes('api'), [api]);
+      } finally {
+        ko.close();
+      }
+      const { buildFtsQueries } = require('../scripts/acm/storage/sqlite-provider.cjs');
+      assert.deepStrictEqual(buildFtsQueries('로그인 API'), {
+        andQuery: '"로그인" AND "API"', orQuery: '"로그인" OR "API"',
+        prefixAndQuery: '"로그인"* AND "API"', prefixOrQuery: '"로그인"* OR "API"',
+      });
+      for (const query of ['', '--', '값', 'login fail', 'DB를']) assert.strictEqual(buildFtsQueries(query).prefixAndQuery, null, query);
+    }
+
     // 5. Lease acquire / conflict / release (including prefix lookup)
     const lease1 = store.acquireLease(t1.code.slice(4, 8), 'agent-alpha', 300);
     assert.strictEqual(lease1.acquired, true);

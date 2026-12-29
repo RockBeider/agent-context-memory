@@ -95,19 +95,26 @@ const SQLITE_BUSY = 5;
 
 /**
  * Escapes tokens for FTS5 MATCH queries to prevent syntax errors from -, ., /, :, or quotes.
+ * 조사가 붙은 단어도 찾도록 한글 두 글자 이상으로 끝나는 단어는 접두 검색식을 함께 만든다.
+ * 한 글자와 영문은 접두로 늘어나는 결과가 대부분 다른 단어라 제외한다.
  */
 function buildFtsQueries(rawQuery) {
   const cleaned = String(rawQuery || '').trim();
-  if (!cleaned) return { andQuery: null, orQuery: null };
+  const none = { andQuery: null, orQuery: null, prefixAndQuery: null, prefixOrQuery: null };
+  if (!cleaned) return none;
 
   const rawTokens = cleaned.split(/\s+/).filter(Boolean);
   const validTokens = rawTokens.filter((tok) => /[\p{L}\p{N}]/u.test(tok));
-  if (validTokens.length === 0) return { andQuery: null, orQuery: null };
+  if (validTokens.length === 0) return none;
 
   const quoted = validTokens.map((tok) => `"${tok.replace(/"/g, '""')}"`);
+  const prefixed = quoted.map((q, i) => (/[가-힣]{2}[^\p{L}\p{N}]*$/u.test(validTokens[i]) ? q + '*' : q));
+  const hasPrefix = prefixed.some((q, i) => q !== quoted[i]);
   return {
     andQuery: quoted.join(' AND '),
     orQuery: quoted.length > 1 ? quoted.join(' OR ') : null,
+    prefixAndQuery: hasPrefix ? prefixed.join(' AND ') : null,
+    prefixOrQuery: hasPrefix && quoted.length > 1 ? prefixed.join(' OR ') : null,
   };
 }
 
@@ -2230,7 +2237,7 @@ class SqliteProvider {
     // unlimited는 결과를 화면에서 나눠 보여 주는 뷰어 전용이다. SQLite의 LIMIT -1은 상한 없음이다.
     const maxLimit = unlimited ? -1 : Math.max(1, Math.min(100, Number(limit) || 10));
     const budget = Math.max(0, Number(tokenBudget) || 0);
-    const { andQuery, orQuery } = buildFtsQueries(raw);
+    const { andQuery, orQuery, prefixAndQuery, prefixOrQuery } = buildFtsQueries(raw);
 
     const runFts = (matchExpr) => {
       if (!matchExpr) return [];
@@ -2252,9 +2259,18 @@ class SqliteProvider {
       }
     };
 
-    let rows = runFts(andQuery);
+    // 정확히 일치한 결과를 먼저 두고, 자리가 남을 때만 접두로 찾은 결과를 뒤에 붙인다.
+    const runExactFirst = (exactQuery, prefixQuery) => {
+      const exact = runFts(exactQuery);
+      if (!prefixQuery || (!unlimited && exact.length >= maxLimit)) return exact;
+      const seen = new Set(exact.map((row) => row.uid));
+      const merged = [...exact, ...runFts(prefixQuery).filter((row) => !seen.has(row.uid))];
+      return unlimited ? merged : merged.slice(0, maxLimit);
+    };
+
+    let rows = runExactFirst(andQuery, prefixAndQuery);
     if (rows.length === 0 && orQuery) {
-      rows = runFts(orQuery);
+      rows = runExactFirst(orQuery, prefixOrQuery);
     }
     if (rows.length === 0) {
       const likeTerm = `%${raw}%`;

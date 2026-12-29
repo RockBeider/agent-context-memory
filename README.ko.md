@@ -759,6 +759,7 @@ acm task list --parent=K7M2
 - **외부 섀도 미러 (`~/.acm/mirrors/<projectId>/`)**: SQLite 기록 변경 또는 Markdown 파일 mtime 변경 시 SHA-256 체크섬이 포함된 원자적 JSON 스냅샷(`snapshot.json`, `manifest.json`, 기본 `mirror.maxHistory: 3` 이력 로테이션)을 자동 저장합니다. 빈 스냅샷 덮어쓰기 보호, 손상 시 `history/` 자동 폴백을 제공하며 프로젝트 폴더 삭제 후 재설치(`acm init --restore-mirror`) 시 기억을 자동 복구합니다.
 - **전역 공통 패턴 (`~/.acm/global/`)**: 프로젝트와 무관하게 재사용 가능한 해결 패턴(`scope: 'global'`)을 `memory.db`(또는 원자적 `patterns.json` 폴백)에 저장합니다. 조회 시 빈 DB/폴더를 생성하지 않는 지연 읽기 가드와 `acm pattern promote` / `acm pattern delete --global`을 지원하며, 프로젝트 `acm sync`(`acm-memory`) 팀 브랜치로 유출되지 않도록 차단됩니다.
 - **무데몬 전 프로젝트 통합 검색 &amp; 외부 DB (`--external-db`)**: `acm search --all-projects`와 MCP `acm_search` (`searchScope: 'all'`)는 상주 데몬 없이 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*`를 단일 패스로 스캔·통합 정렬·`uid` 중복 제거(`project > global > mirror`)합니다. `--external-db` 또는 `acm config set storage.dbPath <path|default|external>`로 SQLite DB를 프로젝트 외부(`~/.acm/projects/<projectId>/memory.db` 기본)에 배치하거나 비파괴 이관할 수 있습니다.
+- **한글 검색**: 한글 두 글자 이상의 검색어는 조사가 붙은 단어도 찾습니다. `로그인`으로 검색하면 `로그인을`, `로그인이`도 나오며, 정확히 일치한 결과를 먼저 보여줍니다. 한 글자 검색어와 영문은 단어 전체가 일치할 때 찾습니다.
 - **3축 Secret Scrubber 정책**: 로컬 외부 미러는 복구 완전성을 위해 원문 보존(`mirror.autoScrub: false`)을 기본으로 하고, 팀 Git 동기화(`sync.autoScrub: true`)와 온라인 클라우드 동기화(`online.autoScrub: true`)는 민감정보 자동 마스킹을 기본 적용하며 `--scrub` / `--no-scrub` 및 `acm config set`으로 개별 제어할 수 있습니다.
 
 <details>
