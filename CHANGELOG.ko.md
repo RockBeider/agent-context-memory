@@ -35,6 +35,10 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 - **npm 패키지에 기본 Google OAuth Client 포함**: npm에 게시하는 패키지에 ACM 기본 Google OAuth Client를 포함하므로, Google Cloud Client를 직접 만들지 않아도 `acm cloud setup --provider=google-drive`를 사용할 수 있습니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)가 여전히 우선합니다. Git `dist` 브랜치 설치본은 계속 Client를 직접 지정해야 합니다.
 
+### 수정
+
+- 여러 프로세스(에이전트 세션, 훅, CLI, MCP)가 같은 SQLite 저장소를 동시에 열 때 `database is locked`나 `duplicate column name` 오류로 기록이 저장되지 않던 문제를 고쳤습니다. 새 저장소를 처음 만들 때도 다른 프로세스가 끝날 때까지 최대 5초 기다립니다.
+
 ## [0.8.0] - 2026-12-18
 
 ### 추가

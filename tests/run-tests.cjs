@@ -479,6 +479,11 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/sqlite-concurrency.test.cjs',
+    tier: 'fast',
+    matches: ['scripts/acm/storage/sqlite-provider.cjs', 'scripts/acm/storage/config.cjs'],
+  },
+  {
     file: 'tests/sqlite-storage.test.cjs',
     tier: 'fast',
     matches: [

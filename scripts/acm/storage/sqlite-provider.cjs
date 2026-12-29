@@ -89,6 +89,9 @@ function parseJsonArraySafe(raw) {
   }
 }
 
+const BUSY_TIMEOUT_MS = 5000;
+const SQLITE_BUSY = 5;
+
 /**
  * Escapes tokens for FTS5 MATCH queries to prevent syntax errors from -, ., /, :, or quotes.
  */
@@ -276,12 +279,34 @@ class SqliteProvider {
     }
     this.db = new sqlite.DatabaseSync(this.dbPath);
 
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-
-    this._initSchema();
+    try {
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+      this._enableWal();
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      // 여러 프로세스가 동시에 열어도 테이블 생성과 열 추가는 한 프로세스씩 처리한다.
+      this._runInTx(() => this._initSchema());
+    } catch (err) {
+      // 초기화가 덜 된 연결을 남기면 다음 호출이 그대로 쓰게 된다.
+      try {
+        this.close();
+      } catch (_) {}
+      throw err;
+    }
     return this;
+  }
+
+  /** WAL 전환은 busy_timeout을 따르지 않고 바로 SQLITE_BUSY로 실패할 수 있어 직접 재시도한다. */
+  _enableWal() {
+    const deadline = Date.now() + BUSY_TIMEOUT_MS;
+    for (;;) {
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        return;
+      } catch (err) {
+        if ((err.errcode & 0xff) !== SQLITE_BUSY || Date.now() >= deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+      }
+    }
   }
 
   close() {

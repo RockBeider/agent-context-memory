@@ -35,6 +35,10 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - **Default Google OAuth client in the npm package**: packages published to npm now include ACM's default Google OAuth client, so `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.
 
+### Fixed
+
+- Records are no longer lost to `database is locked` or `duplicate column name` errors when several processes (agent sessions, hooks, CLI, MCP) open the same SQLite store at once. Creating a new store also waits up to 5 seconds for the other process to finish.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added
