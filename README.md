@@ -558,6 +558,8 @@ flowchart TD
 
 > **Committed but not recorded as done**: if the completion cannot be stored (for example, a database error), ACM keeps the commit, exits with code 1, and prints the recovery command. Do not commit again; fix the cause, then run `acm task complete <code> --sha=<SHA>`. Until then, `acm status` and MCP `acm_status` (`unrecordedCommits`) find such tasks by the `[TSK-XXXXXX]` tag in the commit subject, so a commit whose tag was removed cannot be found. `acm commit --all` stops at that point; record the completion and run it again to commit the remaining tasks.
 
+> **Previewing a commit**: add `--dry-run` to `acm commit --commit=TSK-X` or `acm commit --all` to see the tasks, files, commit messages, and any reason a task is held. Nothing changes, including `--with` registration and release (`--with=none`). The exit code matches the real run, so 1 means the commit would be held. Git commit hooks are not run, so a commit that a hook rejects still previews as ready.
+
 <br/>
 
 ### Agent session linking
@@ -1358,6 +1360,7 @@ acm ui                      # Launch one-shot loopback browser viewer
 acm status                  # Preview task groupings & commit messages
 acm status --compact        # One-line summary to save agent tokens
 acm commit                  # Commit all [Ready] tasks atomically & archive them
+acm commit --all --dry-run  # Preview that commit without changing anything
 acm pull                    # Safe remote pull with 3-Way hybrid merge
 acm resolve                 # Verify conflict resolution & complete merge commit
 acm audit                   # Pre-push check for temp files, DB leaks, and conflict markers

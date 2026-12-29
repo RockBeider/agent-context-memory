@@ -479,6 +479,16 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-dry-run.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/storage/task-hygiene.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+    ],
+  },
+  {
     file: 'tests/commit-completion-failure.test.cjs',
     tier: 'fast',
     matches: [

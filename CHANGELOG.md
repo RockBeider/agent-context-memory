@@ -41,6 +41,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - `acm commit` no longer ends successfully when the commit was created but the task could not be recorded as done. It now exits with code 1 and prints the recovery command, and `--all` stops at that point. `acm status` and MCP `acm_status` report commits that were not recorded as done, and the viewer shows the error and recovery command instead of a success message.
 
+- `acm commit --commit=TSK-X` and `acm commit --all` no longer ignore `--dry-run` and commit for real. They now show only the tasks, files, commit messages, and hold reasons, and change nothing, including `--with` registration and release. The exit code matches the real run. Git commit hooks are not run in a preview.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added

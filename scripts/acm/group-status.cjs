@@ -16,6 +16,8 @@
  *     [--with=<TSK-Y>] [--approve=<code>]                 : Bundle a crossed task / approve the displayed ranges
  *       (an in-progress TSK-Y takes the commit over instead; --with=none cancels it)
  *   node scripts/acm/group-status.cjs --all                : Sequentially commit all [Ready] tasks and auto-archive
+ *   Adding --dry-run (or --status) to --commit / --all runs the same checks and changes nothing;
+ *   the exit code matches the real run, except that commit hooks are not run
  */
 
 const fs = require('fs');
@@ -2225,12 +2227,14 @@ function serializeCommittedGroup(g, sha) {
  * 3) 순차 커밋: 실행 중 실패하면(pre-commit 훅 등) executeCommitGroup이 그 작업의 스테이징을 복구하고 여기서 멈춘다.
  *    앞서 성공한 커밋은 유지하고, 성공 SHA·실패·미처리 작업과 재시도 범위를 돌려준다(stage 'run').
  *    커밋은 됐지만 완료 기록에 실패해도 멈춘다(stage 'record'). 이 작업은 이미 커밋됐으므로 재시도 범위에 넣지 않는다.
+ * dryRun이면 2)까지만 실행하고 커밋할 순서를 plan으로 돌려준다(통과하면 stage 'preview').
  * @param {object[]} groups classifyChanges() 결과 전체
- * @param {{ onStart?: (count: number) => void }} [options] 사전 검사를 통과해 첫 커밋을 시작하기 직전에 호출
+ * @param {{ onStart?: (count: number) => void, dryRun?: boolean }} [options] onStart: 사전 검사를 통과해 첫 커밋을 시작하기 직전에 호출
  */
-function runReadyBatch(groups, { onStart } = {}) {
+function runReadyBatch(groups, { onStart, dryRun = false } = {}) {
   const { ready, deferred } = splitJoined(groups);
-  return { ...runSplitBatch(ready, onStart), deferred };
+  if (!dryRun) return { ...runSplitBatch(ready, onStart), deferred };
+  return { ...checkSplitBatch(ready), deferred };
 }
 
 /**
@@ -2256,16 +2260,22 @@ function formatDeferred(deferred) {
   return [tr('groupStatus.joinSkipped'), ...deferred.map((d) => '  - ' + d.message)].join('\n');
 }
 
-function runSplitBatch(ready, onStart) {
+/** 첫 커밋 전의 계획과 사전 검사. 실제 실행과 미리보기가 함께 쓴다. */
+function checkSplitBatch(ready) {
   const { ordered, blocked } = planReadyBatch(ready);
-  if (ordered.length === 0) return { ok: false, stage: 'empty', committed: [] };
-  if (blocked.length > 0) {
-    return { ok: false, stage: 'subtasks', code: OPEN_SUBTASKS_ERROR_CODE, blocked, committed: [] };
-  }
+  const result = { ok: false, committed: [], plan: ordered };
+  if (ordered.length === 0) return { ...result, stage: 'empty' };
+  if (blocked.length > 0) return { ...result, stage: 'subtasks', code: OPEN_SUBTASKS_ERROR_CODE, blocked };
   const precheckBlocked = preflightBatch(ordered);
   if (precheckBlocked.length > 0) {
-    return { ok: false, stage: 'precheck', code: COMMIT_PRECHECK_ERROR_CODE, blocked: precheckBlocked, committed: [] };
+    return { ...result, stage: 'precheck', code: COMMIT_PRECHECK_ERROR_CODE, blocked: precheckBlocked };
   }
+  return { ...result, ok: true, stage: 'preview' };
+}
+
+function runSplitBatch(ready, onStart) {
+  const { plan: ordered, ...checked } = checkSplitBatch(ready);
+  if (!checked.ok) return checked;
   if (typeof onStart === 'function') onStart(ordered.length);
 
   const committed = [];
@@ -2368,6 +2378,45 @@ function formatBatchIncomplete(result, { includeDetail = true } = {}) {
 }
 
 /**
+ * 인덱스를 바꾸기 전에 확인하는 커밋 자격. 태스크에 연결된 그룹만, 원본에서 다시 읽은 자격(ready·3요소·하위 태스크)을
+ * 통과해야 한다. 실제 커밋과 미리보기가 함께 쓴다. 통과하면 null.
+ */
+function commitGate(group) {
+  if (!isTaskGroup(group) || !group.tskId) {
+    return { code: UNLINKED_GROUP_ERROR_CODE, message: tr('groupStatus.unlinkedGroupCommitBlocked', { title: group ? group.title : '' }) };
+  }
+  if (group.commitWith) return { code: JOIN_WAITING_ERROR_CODE, message: describeJoinWaiting(group) };
+  for (const m of eligibleMembers(group)) {
+    const eligibility = readCommitEligibility(m.tskId);
+    if (eligibility?.ok) continue;
+    return {
+      code: eligibility ? eligibility.code : 'TASK_NOT_FOUND',
+      message: tr('groupStatus.commitEligibilityBlocked', { message: eligibility ? eligibility.message : m.tskId }),
+      ...(eligibility?.missing ? { missing: eligibility.missing } : {}),
+      ...(eligibility?.openSubtasks ? { openSubtasks: eligibility.openSubtasks } : {}),
+    };
+  }
+  return null;
+}
+
+/** 단건 커밋이 멈출 사유. 실제 커밋과 같은 검사를 임시 인덱스에서 하고 아무것도 바꾸지 않는다. 커밋 훅은 실행하지 않는다. */
+function checkCommitGroup(group) {
+  const gate = commitGate(group);
+  if (gate) return gate.message;
+  if (group.defer) {
+    // 커밋을 넘길 때는 충돌 마커를 확인하지 않는다. 상대 작업을 커밋할 때 확인한다.
+    try {
+      preparePartial(group);
+      return null;
+    } catch (err) {
+      return describePartialError(err, group);
+    }
+  }
+  const blocked = preflightConflictMarkers([group]);
+  return blocked.length > 0 ? formatPrecheckBlocked(blocked) : null;
+}
+
+/**
  * 8-2. Commits a single task group safely and auto-archives on success.
  * Blocks (no index change, no git commit, no auto-complete) unless the group is linked to a task that,
  * re-read from the canonical store, is `ready` with non-blank Purpose/Results/Targets and no open subtasks.
@@ -2384,25 +2433,11 @@ function executeCommitGroup(group, { customMessage } = {}) {
     if (group) group.lastError = { code, message, indexState: INDEX_STATE.UNCHANGED, ...extra };
     return false;
   };
-  // Ready Gate: 태스크에 연결된 그룹만, 원본에서 다시 읽은 자격(ready·3요소·하위 태스크)을 통과할 때만
-  // 인덱스를 바꾸거나 sharedOnly 자동 완료를 진행한다.
-  if (!isTaskGroup(group) || !group.tskId) {
-    return fail(UNLINKED_GROUP_ERROR_CODE, tr('groupStatus.unlinkedGroupCommitBlocked', { title: group ? group.title : '' }));
-  }
-  if (group.commitWith) return fail(JOIN_WAITING_ERROR_CODE, describeJoinWaiting(group));
-  const failed = eligibleMembers(group).find((m) => !readCommitEligibility(m.tskId)?.ok);
-  if (failed) {
-    const eligibility = readCommitEligibility(failed.tskId);
-    return fail(
-      eligibility ? eligibility.code : 'TASK_NOT_FOUND',
-      tr('groupStatus.commitEligibilityBlocked', { message: eligibility ? eligibility.message : failed.tskId }),
-      eligibility
-        ? {
-            ...(eligibility.missing ? { missing: eligibility.missing } : {}),
-            ...(eligibility.openSubtasks ? { openSubtasks: eligibility.openSubtasks } : {}),
-          }
-        : {}
-    );
+  // Ready Gate: 자격을 통과할 때만 인덱스를 바꾸거나 sharedOnly 자동 완료를 진행한다.
+  const gate = commitGate(group);
+  if (gate) {
+    const { code, message, ...extra } = gate;
+    return fail(code, message, extra);
   }
   if (group.defer) {
     // 확인한 내용이 그대로일 때만 커밋을 넘긴다. HEAD, 인덱스, 작업 트리는 바꾸지 않는다.
@@ -2867,6 +2902,61 @@ function printLanguageDriftWarning() {
   console.log('');
 }
 
+/** 작업 하나의 파일, 구간, 커밋 메시지를 출력한다(상세 보고와 미리보기 공통). */
+function printGroup(g, idx) {
+  const fileList = g.sharedOnly ? g.sharedFiles : g.files;
+  const countLabel = g.sharedOnly
+    ? tr('groupStatus.reportSharedCount', { count: fileList.length })
+    : tr('groupStatus.reportFileCount', { count: fileList.length });
+  console.log('-------------------------------------------------------');
+  console.log(
+    tr('groupStatus.reportGroupHeader', {
+      idx: idx + 1,
+      status: g.status,
+      title: g.title,
+      countLabel,
+    })
+  );
+  console.log(tr('groupStatus.reportSource', { source: g.source }));
+  if (g.commitWith) console.log('  ' + describeJoinWaiting(g));
+  if (g.purpose) console.log(tr('groupStatus.reportPurpose', { purpose: g.purpose }));
+  console.log('-------------------------------------------------------');
+  fileList.forEach((f) => {
+    const renameNotice = f.isRename ? tr('groupStatus.reportRenameSuffix', { oldFile: f.oldFile }) : '';
+    const prefix = g.sharedOnly ? tr('groupStatus.reportSharedTag') : f.code.padEnd(2);
+    console.log(`  ${prefix} ${f.file}${renameNotice}`);
+    for (const h of g.ranges?.get(f.file) || []) console.log(`     L${h.start}  -${h.size} +${h.length}`);
+  });
+  // 커밋을 넘기기만 할 때는 커밋을 만들지 않으므로 메시지가 없다.
+  if (!g.defer) {
+    console.log(tr('groupStatus.reportCommitMsgLabel'));
+    console.log(`  ${g.message.header}`);
+    if (g.message.body) {
+      console.log(
+        g.message.body
+          .split('\n')
+          .map((l) => `  ${l}`)
+          .join('\n')
+      );
+    }
+  }
+  console.log('');
+}
+
+/** --commit 미리보기. 종료 코드는 실제 실행과 같다. */
+function previewCommitGroup(group) {
+  const blocked = checkCommitGroup(group);
+  console.log(
+    group.defer
+      ? tr('groupStatus.previewJoin', { code: group.tskId, target: group.defer })
+      : tr('groupStatus.previewStart', { count: 1 })
+  );
+  printGroup(group, 0);
+  if (blocked) console.error(`${tr('groupStatus.previewBlocked')}\n${blocked}\n`);
+  console.log(tr('groupStatus.dryRunDone'));
+  return blocked ? 1 : 0;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const isDryRun = args.includes('--dry-run') || args.includes('--status');
@@ -2884,7 +2974,7 @@ function main() {
   }
 
   if (withCode === 'none' && commitArg) {
-    const released = releaseJoin(commitArg.slice('--commit='.length).trim());
+    const released = releaseJoin(commitArg.slice('--commit='.length).trim(), { dryRun: isDryRun });
     (released.ok ? console.log : console.error)(released.message);
     process.exit(released.ok ? 0 : 1);
   }
@@ -2919,7 +3009,7 @@ function main() {
       console.log('=======================================================');
     }
     // 완료 기록에 실패한 커밋을 다시 실행한 경우 성공으로 끝내지 않는다.
-    if ((commitArg || isAll) && reportUnrecordedCommits(groups) > 0 && !isDryRun) process.exit(1);
+    if ((commitArg || isAll) && reportUnrecordedCommits(groups) > 0) process.exit(1);
     process.exit(0);
   }
 
@@ -2993,6 +3083,7 @@ function main() {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: `--with=${withCode}` }));
       process.exit(1);
     }
+    if (isDryRun) process.exit(previewCommitGroup(group));
     const sha = executeCommitGroup(group);
     process.exit(sha && !group.unrecorded ? 0 : 1);
   }
@@ -3001,13 +3092,28 @@ function main() {
   if (isAll) {
     const skippedGroups = groups.filter((g) => !isReadyTaskGroup(g));
     const batch = runReadyBatch(groups, {
+      dryRun: isDryRun,
       onStart: (count) => {
         console.log('=======================================================');
         console.log(tr('groupStatus.allStart', { count }));
         console.log('=======================================================\n');
       },
     });
+    if (isDryRun && batch.plan.length > 0) {
+      console.log(tr('groupStatus.previewStart', { count: batch.plan.length }));
+      batch.plan.forEach(printGroup);
+    }
     if (batch.deferred.length) console.log(formatDeferred(batch.deferred));
+
+    if (batch.stage === 'preview') {
+      const kept = skippedGroups.flatMap((g) => g.files.map((f) => f.file));
+      if (kept.length > 0) {
+        console.log(tr('groupStatus.previewKept', { count: kept.length }));
+        kept.forEach((file) => console.log(`  - ${file}`));
+      }
+      console.log(tr('groupStatus.dryRunDone'));
+      process.exit(0);
+    }
 
     if (batch.stage === 'subtasks') {
       console.error('=======================================================');
@@ -3067,42 +3173,7 @@ function main() {
   console.log('=======================================================\n');
   console.log(tr('groupStatus.reportSummary', { totalFiles, groupCount: groups.length }));
 
-  groups.forEach((g, idx) => {
-    const fileList = g.sharedOnly ? g.sharedFiles : g.files;
-    const countLabel = g.sharedOnly
-      ? tr('groupStatus.reportSharedCount', { count: fileList.length })
-      : tr('groupStatus.reportFileCount', { count: fileList.length });
-    console.log('-------------------------------------------------------');
-    console.log(
-      tr('groupStatus.reportGroupHeader', {
-        idx: idx + 1,
-        status: g.status,
-        title: g.title,
-        countLabel,
-      })
-    );
-    console.log(tr('groupStatus.reportSource', { source: g.source }));
-    if (g.commitWith) console.log('  ' + describeJoinWaiting(g));
-    if (g.purpose) console.log(tr('groupStatus.reportPurpose', { purpose: g.purpose }));
-    console.log('-------------------------------------------------------');
-    fileList.forEach((f) => {
-      const renameNotice = f.isRename ? tr('groupStatus.reportRenameSuffix', { oldFile: f.oldFile }) : '';
-      const prefix = g.sharedOnly ? tr('groupStatus.reportSharedTag') : f.code.padEnd(2);
-      console.log(`  ${prefix} ${f.file}${renameNotice}`);
-      for (const h of g.ranges?.get(f.file) || []) console.log(`     L${h.start}  -${h.size} +${h.length}`);
-    });
-    console.log(tr('groupStatus.reportCommitMsgLabel'));
-    console.log(`  ${g.message.header}`);
-    if (g.message.body) {
-      console.log(
-        g.message.body
-          .split('\n')
-          .map((l) => `  ${l}`)
-          .join('\n')
-      );
-    }
-    console.log('');
-  });
+  groups.forEach(printGroup);
 
   console.log('=======================================================');
   console.log(tr('groupStatus.optionsTitle'));
@@ -3247,12 +3318,12 @@ function findDeferTarget(target, idOrCode) {
 }
 
 /** 함께 커밋 대기를 푼다. 변경 파일이 없어도 풀 수 있도록 저장소에서 직접 찾는다. */
-function releaseJoin(idOrCode) {
+function releaseJoin(idOrCode, { dryRun = false } = {}) {
   const store = createMemoryStore(ROOT_DIR, { skipProjection: true });
   try {
-    const released = store.clearCommitJoin?.(idOrCode);
+    const released = store.clearCommitJoin?.(idOrCode, { dryRun });
     return released
-      ? { ok: true, released: { code: released.code, with: released.targetCode }, message: tr('groupStatus.joinCleared', { code: released.code, target: released.targetCode }) }
+      ? { ok: true, released: { code: released.code, with: released.targetCode }, message: tr(dryRun ? 'groupStatus.previewRelease' : 'groupStatus.joinCleared', { code: released.code, target: released.targetCode }) }
       : { ok: false, message: tr('groupStatus.joinNone', { code: idOrCode }) };
   } finally {
     store.close();

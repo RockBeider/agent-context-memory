@@ -922,13 +922,13 @@ class SqliteProvider {
     });
   }
 
-  /** 함께 커밋 대기를 푼다. 대기 중이 아니면 null. */
-  clearCommitJoin(idOrCode) {
+  /** 함께 커밋 대기를 푼다. 대기 중이 아니면 null. dryRun이면 풀릴 대기만 돌려준다. */
+  clearCommitJoin(idOrCode, { dryRun = false } = {}) {
     return this._runInTx(() => {
       const task = this.getTask(idOrCode);
       const join = task && this.listCommitJoins().find((j) => j.code === task.code);
       if (!join) return null;
-      this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(task.uid);
+      if (!dryRun) this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(task.uid);
       return join;
     });
   }
