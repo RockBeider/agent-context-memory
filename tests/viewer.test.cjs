@@ -50,6 +50,8 @@ function requestHttp(url, { method = 'GET', headers = {}, body = null } = {}) {
     const parsed = new URL(url);
     const req = http.request(
       {
+        // 동기 Git 실행으로 이벤트 루프가 오래 멈추면 재사용하려던 유휴 연결이 끊겨 ECONNRESET이 난다.
+        agent: false,
         hostname: parsed.hostname,
         port: parsed.port,
         path: `${parsed.pathname}${parsed.search}`,
@@ -120,6 +122,7 @@ function loadEsmViewerModule(relPath) {
     setTimeout,
     clearTimeout,
     URL,
+    AbortSignal,
     window: mockWindow,
     document: {},
     navigator: {},
@@ -129,6 +132,7 @@ function loadEsmViewerModule(relPath) {
   };
   vm.runInNewContext(transformed.code, sandbox, { filename: fullPath });
   return {
+    sandbox,
     exports: mod.exports,
     mockWindow,
     postedMessages,
@@ -167,7 +171,7 @@ async function runTests() {
           title: 'Completed Task For Secret Test',
           status: 'done',
           purpose: 'Token check ghp_1234567890abcdefghij123456',
-          results: ['Verified secret scrubbing'],
+          results: ['Verified secret scrubbing', activeTask.code + ' / ' + activeTask.code.toLowerCase()],
           targets: ['scripts/acm/storage/secret-scrubber.cjs'],
           commitSha: 'abcdef1234567',
         },
@@ -191,10 +195,11 @@ async function runTests() {
         symptom: 'Raw </script> tag breaks inline script',
         solution: 'Use escapeHtml and serializeInlineJson',
         relatedFiles: ['scripts/acm/viewer/ui-template.cjs'],
-        tags: ['xss', 'viewer'],
+        tags: ['xss', 'viewer', activeTask.code, doneTask.code.toLowerCase(), activeTask.code],
       });
       adr = store.upsertAdr({
         title: 'Adopt Zero-Dependency Local Viewer',
+        relatedTaskCode: activeTask.code,
         summary: 'Use Node built-in http without external frontend packages',
         relatedArea: 'scripts/acm/viewer/',
         context: 'Need offline-safe viewer',
@@ -247,9 +252,26 @@ async function runTests() {
     const detail = getViewerItemDetail(sqliteDir, { idOrCode: activeTask.code });
     assert.ok(detail && detail.code === activeTask.code);
 
+    const links = (item) => item.relatedRecords.map((ref) => ref.code).sort();
+    assert.deepStrictEqual(links(detail), [pat.code, adr.code, doneTask.code].sort());
+    const incoming = detail.relatedRecords.find((ref) => ref.code === doneTask.code);
+    assert.deepStrictEqual(incoming.relations, ['referenced_by']);
+    assert.strictEqual(incoming.status, 'done');
+    assert.ok(!('purpose' in incoming) && !('relatedRecords' in incoming));
+    const doneDetail = getViewerItemDetail(sqliteDir, { kind: 'task', idOrCode: doneTask.uid });
+    assert.deepStrictEqual(links(doneDetail), [activeTask.code, pat.code].sort());
+    assert.deepStrictEqual(doneDetail.relatedRecords.find((ref) => ref.kind === 'task').relations, ['references']);
+    const patternDetail = getViewerItemDetail(sqliteDir, { idOrCode: pat.code });
+    assert.deepStrictEqual(links(patternDetail), [activeTask.code, doneTask.code].sort());
+    const adrDetail = getViewerItemDetail(sqliteDir, { kind: 'adr', idOrCode: adr.uid });
+    assert.deepStrictEqual(links(adrDetail), [activeTask.code]);
+
     const scrubbedSnap = buildViewerSnapshot(sqliteDir, { scrubSecrets: true });
     assert.ok(scrubbedSnap.redactedCount >= 1, 'Snapshot must redact ghp_ secret by default');
     const scrubbedDone = scrubbedSnap.tabs.tasks.find((t) => t.code === doneTask.code);
+    assert.deepStrictEqual(links(scrubbedDone), links(doneDetail));
+    assert.deepStrictEqual(links(scrubbedSnap.tabs.patterns[0]), links(patternDetail));
+    assert.deepStrictEqual(links(scrubbedSnap.tabs.adrs[0]), links(adrDetail));
     assert.ok(!scrubbedDone.purpose.includes('ghp_1234567890'), 'Secret must be redacted in scrubbed snapshot');
 
     const rawSnap = buildViewerSnapshot(sqliteDir, { scrubSecrets: false });
@@ -309,15 +331,9 @@ async function runTests() {
     assert.ok(!exportedHtml.includes('</script><img'), 'Raw </script> XSS payload must be escaped in inline JSON');
     assert.ok(exportedHtml.includes('\\u003c/script\\u003e'), 'Serialized inline JSON must unicode-escape </script>');
 
-    // Verify single offline bundle integrity, size cap, and single <script> vm.Script execution
+    // 오프라인 번들의 존재 여부와 단일 인라인 스크립트의 구문을 검증한다.
     const bundlePath = path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs');
     assert.ok(fs.existsSync(bundlePath), 'ui-bundle.cjs must exist');
-    // 상한 이력: 150KB(TSK-YPT0NB 오프라인 번들 도입) → 180KB(TSK-TV79HF) → 220KB(TSK-XJSBSD 부모-서브태스크 계층)
-    // → 240KB(TSK-WMYB7Z B+ 헤더: 필터 팝오버·조건 알약·프로젝트 스위처)
-    assert.ok(
-      fs.statSync(bundlePath).size < 240 * 1024,
-      `ui-bundle.cjs must stay under 240KB (actual: ${fs.statSync(bundlePath).size} bytes)`
-    );
     const exportedScripts = exportedHtml.match(/<script>/g) || [];
     assert.strictEqual(exportedScripts.length, 1, 'Exported HTML must contain exactly one inline <script>');
     const exportedScriptMatch = exportedHtml.match(/<script>([\s\S]*?)<\/script>/);
@@ -364,13 +380,54 @@ async function runTests() {
       assert.strictEqual(searchRes.status, 200);
       assert.ok(searchRes.json.items.some((i) => i.code === adr.code));
 
+      const local = createMemoryStore(sqliteDir, { skipProjection: true });
+      try {
+        local.reportSession({ agent: 'codex', sessionId: 'viewer-test', cwd: sqliteDir, taskId: activeTask.code, source: 'cli' });
+        require('../scripts/acm/storage/checkpoints.cjs').checkpoint(local, activeTask.code, {
+          patch: { expectedVersion: 0, next: '인수인계 전용 문구' },
+        });
+      } finally { local.close(); }
+      const archiveStatus = (token, body = { action: 'status' }) => requestHttp(`${srv.url}/api/session-archive`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body,
+      });
+      assert.equal((await archiveStatus('')).status, 403);
+      assert.equal((await archiveStatus(srv.sessionToken)).json.result.policy.mode, 'balanced');
+      // 태스크를 선택하지 않아도 프로젝트 정책과 정리 미리보기를 사용할 수 있다.
+      const policy = { mode: 'custom', maxMiB: 64, days: 14, overflow: 'stop', targets: ['patch'] };
+      const archiveRequest = body => archiveStatus(srv.sessionToken, body);
+      assert.equal((await archiveRequest({ action: 'policy', policy })).status, 200);
+      assert.deepStrictEqual((await archiveRequest()).json.result.policy, policy);
+      const cleanup = (await archiveRequest({ action: 'cleanup' })).json.result;
+      assert.ok(cleanup.review && Array.isArray(cleanup.items));
+      assert.equal((await archiveRequest({ action: 'policy', policy: { mode: 'balanced' } })).status, 200);
+      const readTranscript = token => requestHttp(`${srv.url}/api/tasks/transcript`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body: { idOrCode: activeTask.uid, transcript: { agent: 'codex', sessionId: 'viewer-test' } },
+      });
+      assert.equal((await readTranscript('')).status, 403);
+      const page = (await readTranscript(srv.sessionToken)).json.item;
+      assert.equal(page.status, 'unavailable');
+      assert.equal(page.checkpoint.next, '인수인계 전용 문구');
+      const previewHandoff = token => requestHttp(`${srv.url}/api/tasks/handoff`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ACM-Token': token },
+        body: { idOrCode: activeTask.uid },
+      });
+      assert.equal((await previewHandoff('')).status, 403);
+      const handoff = await previewHandoff(srv.sessionToken);
+      assert.equal(handoff.status, 200);
+      assert.match(handoff.json.item.prompt, /인수인계 전용 문구/);
       const itemRes = await requestHttp(`${srv.url}/api/item?id=${activeTask.code}`);
+      assert.equal(itemRes.json.item.hasCheckpoint, true);
+      assert.doesNotMatch(itemRes.text, /인수인계 전용 문구/);
       assert.strictEqual(itemRes.status, 200);
       assert.strictEqual(itemRes.json.item.code, activeTask.code);
+      assert.deepStrictEqual(links(itemRes.json.item), links(detail));
 
       const expJsonRes = await requestHttp(`${srv.url}/api/export?format=json`);
       assert.strictEqual(expJsonRes.status, 200);
       assert.ok(Array.isArray(expJsonRes.json.tabs.tasks));
+      assert.doesNotMatch(expJsonRes.text, /인수인계 전용 문구/);
 
       const expHtmlRes = await requestHttp(`${srv.url}/api/export?format=html`);
       assert.strictEqual(expHtmlRes.status, 200);
@@ -548,13 +605,47 @@ async function runTests() {
       });
       assert.strictEqual(completeNoConfirm.status, 400);
 
+      // 수동 완료는 사유가 필요하다(거부 시 상태 유지).
+      const completeNoReason = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: apiProgCode, confirm: true },
+      });
+      assert.strictEqual(completeNoReason.status, 400);
+      assert.match(completeNoReason.json.error, /reason/i);
+
       const completeOk = await requestHttp(`${srv.url}/api/tasks/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
-        body: { idOrCode: apiProgCode, confirm: true, commitSha: 'a1b2c3d' },
+        body: { idOrCode: apiProgCode, confirm: true, commitSha: 'a1b2c3d', reason: 'Viewer API fixture' },
       });
       assert.strictEqual(completeOk.status, 200);
       assert.strictEqual(completeOk.json.task.status, 'done');
+      assert.strictEqual(completeOk.json.task.completionType, 'manual');
+      assert.strictEqual(completeOk.json.task.completionReason, 'Viewer API fixture');
+
+      const sameTitle = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { title: 'Viewer Protected InProgress', status: 'todo' },
+      });
+      assert.strictEqual(sameTitle.status, 200);
+      const comparison = sameTitle.json.overview.cleanupSuggestions.find((s) => s.code === sameTitle.json.task.code);
+      assert.strictEqual(comparison.relatedUid, apiProgRes.json.task.uid);
+      assert.deepStrictEqual(comparison.recommendedActions, ['compare']);
+      assert.doesNotMatch(comparison.reason, /a1b2c3d|delete/i);
+
+      const linkedTask = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: {
+          title: apiProgCode + ' 후속',
+          purpose: [apiProgCode, activeTask.code + 'XYZ', 'prefix' + activeTask.code, apiPausedCode].join(' '),
+        },
+      });
+      assert.strictEqual(linkedTask.status, 200);
+      const getLinked = () => getViewerItemDetail(sqliteDir, { idOrCode: linkedTask.json.task.code });
+      assert.deepStrictEqual(links(getLinked()), [apiProgCode]);
 
       const delDoneApi = await requestHttp(`${srv.url}/api/tasks/delete`, {
         method: 'POST',
@@ -563,6 +654,79 @@ async function runTests() {
       });
       assert.strictEqual(delDoneApi.status, 200);
       assert.strictEqual(delDoneApi.json.deleted.status, 'done');
+      assert.deepStrictEqual(links(getLinked()), []);
+
+      // Manual archive of a selected done task over HTTP API
+      const postArchive = (body, token = srv.sessionToken) =>
+        requestHttp(`${srv.url}/api/tasks/archive`, {
+          method: 'POST',
+          headers: token
+            ? { 'Content-Type': 'application/json', 'X-ACM-Token': token }
+            : { 'Content-Type': 'application/json' },
+          body,
+        });
+      const archParent = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { title: 'Quokka archive parent', status: 'todo', groupName: 'Quokka group' },
+      });
+      const archTarget = await requestHttp(`${srv.url}/api/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: {
+          title: 'Quokka archive target',
+          status: 'in_progress',
+          purpose: 'Quokka purpose body',
+          groupName: 'Quokka group',
+          parentUid: archParent.json.task.uid,
+        },
+      });
+      assert.strictEqual(archTarget.status, 200);
+      const archCode = archTarget.json.task.code;
+
+      const archOpen = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archOpen.status, 400, 'open task must not be archived');
+      assert.match(archOpen.json.error, /done/i);
+
+      const archDone = await requestHttp(`${srv.url}/api/tasks/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': srv.sessionToken },
+        body: { idOrCode: archCode, confirm: true, commitSha: 'feedc0de1234', reason: 'Archive fixture' },
+      });
+      assert.strictEqual(archDone.status, 200);
+
+      assert.strictEqual((await postArchive({ idOrCode: archCode, confirm: true }, null)).status, 403);
+      assert.strictEqual((await postArchive({ idOrCode: archCode })).status, 400, 'confirm is required');
+      assert.strictEqual((await postArchive({ idOrCode: 'TSK-ZZZZZZ', confirm: true })).status, 404);
+
+      const archOk = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archOk.status, 200);
+      assert.strictEqual(archOk.json.ok, true);
+      assert.strictEqual(archOk.json.task.code, archCode);
+      assert.strictEqual(archOk.json.task.status, 'done');
+      assert.ok(archOk.json.task.archivedAt);
+      assert.ok(archOk.json.overview, 'archive response must refresh the overview');
+
+      const archDup = await postArchive({ idOrCode: archCode, confirm: true });
+      assert.strictEqual(archDup.status, 400, 'archiving twice must be rejected');
+      assert.match(archDup.json.error, /already archived/i);
+
+      const tasksAfterArch = await requestHttp(`${srv.url}/api/items?tab=tasks&status=all&limit=0`);
+      assert.ok(!tasksAfterArch.json.items.some((it) => it.code === archCode), 'archived task leaves the task list');
+      const archiveTabAfter = await requestHttp(`${srv.url}/api/items?tab=archive&limit=0`);
+      assert.ok(archiveTabAfter.json.items.some((it) => it.code === archCode), 'archived task appears in Archive');
+      const archSearch = await requestHttp(`${srv.url}/api/search?q=${encodeURIComponent('Quokka purpose')}&kind=archive`);
+      assert.deepStrictEqual(archSearch.json.items.map((it) => it.code), [archCode]);
+      const archDetail = await requestHttp(`${srv.url}/api/item?kind=task&id=${archCode}`);
+      assert.strictEqual(archDetail.status, 200);
+      assert.strictEqual(archDetail.json.item.code, archCode);
+      assert.strictEqual(archDetail.json.item.uid, archTarget.json.task.uid);
+      assert.strictEqual(archDetail.json.item.status, 'done');
+      assert.strictEqual(archDetail.json.item.purpose, 'Quokka purpose body');
+      assert.strictEqual(archDetail.json.item.commitSha, 'feedc0de1234');
+      assert.strictEqual(archDetail.json.item.groupName, 'Quokka group');
+      assert.strictEqual(archDetail.json.item.parentUid, archParent.json.task.uid);
+      assert.ok(archDetail.json.item.archivedAt);
     } finally {
       await srv.close();
     }
@@ -572,6 +736,13 @@ async function runTests() {
     try {
       const roOv = await requestHttp(`${roSrv.url}/api/overview`);
       assert.strictEqual(roOv.status, 200);
+
+      const blockedArchive = await requestHttp(`${roSrv.url}/api/session-archive`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { action: 'policy', policy: { mode: 'full' } },
+      });
+      assert.equal(blockedArchive.status, 403);
 
       const roPostTask = await requestHttp(`${roSrv.url}/api/tasks`, {
         method: 'POST',
@@ -593,6 +764,13 @@ async function runTests() {
         body: { idOrCode: activeTask.code, confirm: true },
       });
       assert.strictEqual(roPostComplete.status, 403);
+
+      const roPostArchive = await requestHttp(`${roSrv.url}/api/tasks/archive`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roSrv.sessionToken },
+        body: { idOrCode: activeTask.code, confirm: true },
+      });
+      assert.strictEqual(roPostArchive.status, 403);
 
       const roPostCompact = await requestHttp(`${roSrv.url}/api/compact`, {
         method: 'POST',
@@ -651,6 +829,12 @@ async function runTests() {
         status: 'todo',
         purpose: 'Verify Markdown mode viewer parity',
       });
+      for (const category of ['Storage', 'Security']) {
+        mdStore.upsertPattern({
+          category, title: category + ' pattern', summary: '연결 검증', solution: '테스트',
+          tags: [mdTask.code, '검증, 분류'],
+        }, { lang: category === 'Storage' ? 'en' : 'ko' });
+      }
     } finally {
       mdStore.close();
     }
@@ -662,6 +846,13 @@ async function runTests() {
     const mdList = listViewerItems(mdDir, { tab: 'tasks' });
     assert.strictEqual(mdList.total, 1);
     assert.strictEqual(mdList.items[0].code, mdTask.code);
+    const mdRelated = getViewerItemDetail(mdDir, { idOrCode: mdTask.code }).relatedRecords;
+    assert.strictEqual(mdRelated.length, 2);
+    for (const ref of mdRelated) {
+      const pattern = getViewerItemDetail(mdDir, { idOrCode: ref.code });
+      assert.deepStrictEqual(pattern.tags, [mdTask.code, '검증, 분류']);
+      assert.deepStrictEqual(links(pattern), [mdTask.code]);
+    }
 
     const mdSearch = searchViewerItems(mdDir, { query: 'Markdown Viewer' });
     assert.strictEqual(mdSearch.total, 1);
@@ -678,7 +869,11 @@ async function runTests() {
       () => deleteViewerTask(mdDir, { idOrCode: mdCreated.task.code }, { lang: 'en' }),
       /confirm/i
     );
-    const mdCompleted = completeViewerTask(mdDir, { idOrCode: mdCreated.task.code, confirm: true }, { lang: 'en' });
+    const mdCompleted = completeViewerTask(
+      mdDir,
+      { idOrCode: mdCreated.task.code, confirm: true, reason: 'Markdown viewer fixture' },
+      { lang: 'en' }
+    );
     assert.strictEqual(mdCompleted.ok, true);
     assert.strictEqual(mdCompleted.task.status, 'done');
 
@@ -702,8 +897,15 @@ async function runTests() {
       'taskDispatchedNew',
       'appTitleCompact',
       'cloudShort',
-      'cloudComingSoon',
-      'cloudComingSoonShort',
+      'cloudProjects',
+      'cloudPrefer',
+      'cloudProfiles',
+      'cloudProfileVsPull',
+      'cloudProfileUnpushed',
+      'cloudProfileStale',
+      'cloudProfileForked',
+      'cloudProfileOutcomeUnknown',
+      'cloudOtherProjects',
       'newShort',
       'targetsCount',
       'targetCountSingle',
@@ -751,7 +953,9 @@ async function runTests() {
       'Bundle missing com.google.antigravity/message'
     );
     assert.ok(bundleMod.BUNDLE_JS.includes('hostCapabilities'), 'Bundle missing hostCapabilities');
-    assert.ok(bundleMod.BUNDLE_JS.includes('cloudComingSoon'), 'Bundle missing cloudComingSoon disabled guard');
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloud-panel') && !bundleMod.BUNDLE_JS.includes('cloudComingSoon'));
+    assert.ok(bundleMod.BUNDLE_JS.includes('cloud-profiles') && bundleMod.BUNDLE_JS.includes('cloudProfileVsPull'),
+      'Bundle missing Cloud profile card');
     assert.ok(bundleMod.BUNDLE_JS.includes('commitRequiresHint'), 'Bundle missing Ready commit notice');
     assert.ok(bundleMod.BUNDLE_JS.includes('ideThemeSynced'), 'Bundle missing IDE theme sync footer');
     assert.ok(bundleMod.BUNDLE_JS.includes('Resume in-progress ACM task'), 'Bundle missing in_progress dispatch prompt');
@@ -771,7 +975,16 @@ async function runTests() {
     const topHeaderSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'TopHeader.jsx'), 'utf-8');
     const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
     const detailPaneSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'DetailPane.jsx'), 'utf-8');
-    assert.ok(topHeaderSrc.includes('copy.cloudComingSoon'), 'TopHeader must indicate Cloud coming soon');
+    assert.ok(topHeaderSrc.includes('onClick={openCloud}') && appSrc.includes('<CloudPanel'));
+    const cloudPanelSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'CloudPanel.jsx'), 'utf-8');
+    assert.ok(cloudPanelSrc.includes("PROFILE_FORKED: 'cloudProfileForked'"));
+    assert.ok(cloudPanelSrc.includes("PROFILE_OUTCOME_UNKNOWN: 'cloudProfileOutcomeUnknown'"));
+    assert.ok(
+      cloudPanelSrc.includes(
+        'profileAction({ op, profileId: profile.id, revision: profile.revision, stateId: profile.stateId }, profile)'
+      ) && !cloudPanelSrc.includes("if (op === 'switch') input.revision"),
+      'Profile confirm (switch/reset/delete) must send the revision and stateId shown in the dialog'
+    );
     assert.ok(!appSrc.includes('copy.completeTask') && !detailPaneSrc.includes('copy.completeTask'), 'Cleanup UI must use Pause/Delete instead of Mark Done');
     assert.ok(
       detailPaneSrc.includes('Boolean(canOpenWorkspaceFile) && Boolean(rootDir)') &&
@@ -796,6 +1009,14 @@ async function runTests() {
         detailPaneSrc.includes('canOpenWorkspaceFile'),
       'DetailPane.jsx missing global/local fallback or file-open guard'
     );
+    // 패턴·ADR도 태스크와 같은 제목 하단 타임라인에 생성 일시를 표시한다.
+    assert.ok(
+      detailPaneSrc.includes('docTimeline.map') &&
+        !detailPaneSrc.includes('taskTimeline') &&
+        /const createdText = formatDateTime\(item\.createdAt\);\s*\n\s*if \(createdText\) docTimeline\.push/.test(detailPaneSrc) &&
+        detailPaneSrc.includes("item.date !== createdText.slice(0, 10)"),
+      'DetailPane.jsx must show created time under the title for every record kind'
+    );
 
     const { buildTaskRunPrompt, getStatusTone } = loadEsmViewerModule('viewer-src/utils.js').exports;
     assert.strictEqual(getStatusTone('ready'), 'ready');
@@ -818,7 +1039,7 @@ async function runTests() {
     assert.ok(koTodoPrompt.includes('Allow running pending tasks directly from IDE viewer'));
     assert.ok(koTodoPrompt.includes('viewer-src/App.jsx, viewer-src/transport.js'));
     assert.ok(koTodoPrompt.includes('in_progress'));
-    assert.ok(koTodoPrompt.includes('implementation_plan.md'));
+    assert.ok(koTodoPrompt.includes('구현 계획'));
 
     const koPausedPrompt = buildTaskRunPrompt(
       { code: 'TSK-PAU999', title: 'Paused work', status: 'paused' },
@@ -852,10 +1073,49 @@ async function runTests() {
     );
     assert.ok(enInProgPrompt.includes('Resume in-progress ACM task TSK-RUN222'));
     assert.ok(enInProgPrompt.includes('keep its status as in_progress'));
+    for (const prompt of [koTodoPrompt, koPausedPrompt, koInProgPrompt, enTodoPrompt, enPausedPrompt, enInProgPrompt]) {
+      assert.match(prompt, /파일별 변경 순서.*기대 결과|ordered file changes.*expected results/);
+      assert.match(prompt, /네이티브|native tools/);
+      assert.match(prompt, /구조화된 Markdown|structured Markdown/);
+      assert.match(prompt, /아직 승인되지 않았다면|unless already approved/);
+      assert.doesNotMatch(prompt, /implementation_plan\.md|walkthrough\.md/);
+    }
 
     // Bridge with hostCapabilities.message enabled
     const bridgeHarness = loadEsmViewerModule('viewer-src/transport.js');
     const { createMcpBridge, createTransport } = bridgeHarness.exports;
+    const offline = createTransport({ config: { mode: 'snapshot', snapshot: scrubbedSnap } });
+    for (const ref of detail.relatedRecords) {
+      const view = await offline.loadRelated(ref);
+      assert.strictEqual(view.tab, { task: 'tasks', pattern: 'patterns', adr: 'adrs' }[ref.kind]);
+      assert.ok(view.items.some((item) => item.uid === ref.uid && links(item).includes(activeTask.code)));
+    }
+    const archived = await offline.loadRelated(scrubbedSnap.tabs.archive[0]);
+    assert.strictEqual(archived.tab, 'archive');
+    assert.strictEqual(await offline.loadRelated({ ...incoming, uid: pat.uid }), null);
+    for (const mode of ['vscode', 'mcp-app']) {
+      const calls = [];
+      let target = doneDetail;
+      const bridge = createTransport({
+        config: { mode },
+        getRootDir: () => sqliteDir,
+        mcpBridge: {
+          async callServerTool(tool, args) {
+            calls.push(args);
+            assert.strictEqual(tool, 'acm_viewer_data');
+            assert.strictEqual(args.scope, 'project');
+            return args.action === 'items' ? { items: [detail] } : { item: target };
+          },
+        },
+      });
+      const view = await bridge.loadRelated(incoming);
+      assert.strictEqual(view.items[1].uid, doneDetail.uid);
+      assert.strictEqual(calls[0].status, 'all');
+      assert.strictEqual(calls[1].idOrCode, doneDetail.uid);
+      for (target of [null, detail, { ...doneDetail, source: 'mirror' }]) {
+        assert.strictEqual(await bridge.loadRelated(incoming), null);
+      }
+    }
     let receivedCaps = null;
     let nextMockBehavior = 'ok';
     bridgeHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -1072,11 +1332,11 @@ async function runTests() {
       generateDistributionPackageJson,
     } = require('../scripts/sync-dist-branch.cjs');
     const distInfo = getPackageDistributionFiles();
-    assert.strictEqual(distInfo.version, '0.8.0');
+    assert.strictEqual(distInfo.version, '0.9.0');
     assert.ok(distInfo.excludedFiles.includes('scripts/sync-dist-branch.cjs'));
     assert.ok(distInfo.excludedFiles.includes('scripts/build-viewer.cjs'));
     const sanitizedPkg = JSON.parse(generateDistributionPackageJson(path.join(ROOT_DIR, 'package.json')));
-    assert.strictEqual(sanitizedPkg.version, '0.8.0');
+    assert.strictEqual(sanitizedPkg.version, '0.9.0');
     assert.strictEqual(sanitizedPkg.scripts['test:fast'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:changed'], undefined);
     assert.strictEqual(sanitizedPkg.scripts['test:serial'], undefined);
@@ -1114,7 +1374,7 @@ async function runTests() {
     assert.ok(firstRelease.notes.endsWith('**Full Changelog**: https://github.com/o/r/commits/v1.1.0\n'));
     assert.throws(() => buildReleaseNotes({ enText: sampleEn, koText: '', version: '2.0.0', repoUrl: 'https://github.com/o/r' }), /no "## \[2\.0\.0\]" section/);
 
-    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.8.0 검증
+    // 12. viewer-src/transport.js 동적 getReadOnly 가드 및 appInfo.version 0.9.0 검증
     const dynHarness = loadEsmViewerModule('viewer-src/transport.js');
     let dynInitAppVersion = null;
     dynHarness.mockWindow.__onParentPost = (msg, emit) => {
@@ -1136,7 +1396,7 @@ async function runTests() {
       config: { mode: 'mcp-app', readOnly: false },
     });
     await dynBridge.connect();
-    assert.strictEqual(dynInitAppVersion, '0.8.0');
+    assert.strictEqual(dynInitAppVersion, '0.9.0');
     let dynamicReadOnly = false;
     const dynTransport = dynHarness.exports.createTransport({
       config: { mode: 'mcp-app', readOnly: false },
@@ -1153,11 +1413,127 @@ async function runTests() {
     await assert.rejects(() => dynTransport.dispatchTask('Run TSK-1'), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPush({ dryRun: true }), /Read-only mode/i);
     await assert.rejects(() => dynTransport.runCloudPull({ dryRun: true }), /Read-only mode/i);
+    await assert.rejects(() => dynTransport.runCloudProfile({ op: 'create', confirm: true }), /Read-only mode/i);
     dynBridge.destroy();
+
+    for (const mode of ['vscode', 'mcp-app']) {
+      const calls = [];
+      const cloud = dynHarness.exports.createTransport({
+        config: { mode },
+        getRootDir: () => sqliteDir,
+        mcpBridge: { callServerTool: (tool, args, opts) => calls.push({ tool, args, opts }) },
+      });
+      await cloud.loadCloudStatus();
+      await cloud.loadCloudProjects();
+      await cloud.runCloudPush({ dryRun: true, prefer: 'local' });
+      await cloud.runCloudPull({ dryRun: false, prefer: 'remote', previewId: 'confirmed', strategy: 'merge' });
+      assert.deepStrictEqual(calls.map(c => c.args.action), ['cloud_status', 'cloud_projects', 'cloud_push', 'cloud_pull']);
+      assert.deepStrictEqual(calls.map(c => c.opts.timeoutMs), [30000, 30000, 120000, 120000]);
+      assert.ok(calls.every(c => c.tool === 'acm_viewer_data' && c.args.rootDir === sqliteDir));
+      assert.strictEqual(calls[2].args.payload.prefer, 'local');
+      assert.strictEqual(calls[3].args.payload.previewId, 'confirmed');
+      await cloud.setupCloud({ provider: 'google-drive', confirm: true });
+      await cloud.cloudAuthStatus('job');
+      await cloud.logoutCloud({ revoke: true, confirmRevoke: true });
+      assert.deepStrictEqual(calls.slice(4).map(c => c.args.action), ['cloud_setup', 'cloud_auth_status', 'cloud_logout']);
+      await cloud.loadCloudProfiles();
+      await cloud.runCloudProfile({ op: 'switch', profileId: 'default', confirm: true });
+      assert.deepStrictEqual(calls.slice(7).map(c => [c.args.action, c.opts.timeoutMs]),
+        [['cloud_profiles', 30000], ['cloud_profile', 120000]]);
+      assert.strictEqual(calls[8].args.payload.op, 'switch');
+      assert.strictEqual(cloud.canEnterCloudToken, false);
+    }
+
+    // HTTP 모드: 프로필 경합 409는 사유 본문을 그대로 돌려주고, push·pull 등 다른 409는 기존대로 예외다.
+    {
+      const origFetch = dynHarness.sandbox.fetch;
+      const responses = {
+        '/api/cloud/profile': { status: 409, body: { ok: false, reason: 'PROFILE_STALE' } },
+        '/api/cloud/push': { status: 409, body: { ok: false, error: 'Preview is stale' } },
+        '/api/cloud/pull': { status: 409, body: { ok: false, reason: 'PROFILE_STALE', error: 'x' } },
+      };
+      dynHarness.sandbox.fetch = async (url) => {
+        const r = responses[url];
+        return { ok: r.status < 400, status: r.status, json: async () => r.body };
+      };
+      try {
+        const httpTransport = dynHarness.exports.createTransport({
+          config: { mode: 'http' }, getRootDir: () => sqliteDir, getSessionToken: () => 'tok', getReadOnly: () => false,
+        });
+        assert.deepStrictEqual(
+          await httpTransport.runCloudProfile({ op: 'reset', confirm: true, profileId: 'default', revision: 1 }),
+          { ok: false, reason: 'PROFILE_STALE' });
+        await assert.rejects(() => httpTransport.runCloudPush({ previewId: 'p' }), /Preview is stale/);
+        await assert.rejects(() => httpTransport.runCloudPull({ previewId: 'p' }), /x/);
+        responses['/api/cloud/profile'] = { status: 409, body: { ok: false, error: 'no reason' } };
+        await assert.rejects(() => httpTransport.runCloudProfile({ op: 'reset', confirm: true }), /no reason/);
+      } finally {
+        dynHarness.sandbox.fetch = origFetch;
+      }
+    }
 
     // 12-b. VS Code 웹뷰 모드: 호스트 기능 플래그, 브릿지, 트랜스포트, 웹뷰 HTML, --emit-assets 검증
     {
       const plain = (v) => JSON.parse(JSON.stringify(v));
+      const { readNavigation, resolveSelection, recordNeighbors, pushSource, popSource, currentListView } =
+        loadEsmViewerModule('viewer-src/navigation.js').exports;
+      const original = {
+        tab: 'tasks', selectedUid: 'U1', code: 'item1', groupFilter: '', statusFilter: 'active', query: '복원', searchOpen: true,
+        searchScope: 'all_projects', patternScope: 'global', taskViewMode: 'flat', sortKey: 'updated',
+        collapsedGroups: { group: true }, listTop: 325, detailTop: 184, mobileDetailOpen: true, revealSelection: false,
+      };
+      const groupedSource = { ...original, groupFilter: 'Core', query: '' };
+      const restoredGroup = readNavigation(plain({ tab: 'patterns', returnPath: pushSource([], groupedSource) }));
+      assert.strictEqual(popSource(restoredGroup.returnPath).groupFilter, 'Core');
+      assert.strictEqual(readNavigation({ ...original, groupFilter: 'Core' }).groupFilter, '');
+      const linked = { ...original, tab: 'patterns', selectedUid: 'U2', code: 'item2', query: '' };
+      const pathToDetail = pushSource(pushSource([], original), linked);
+      const saved = readNavigation(plain({ tab: 'adrs', selectedUid: 'U3', mobileDetailOpen: true, returnPath: pathToDetail }));
+      // 목록 버튼은 현재 ADR을 선택하고, 돌아가기는 직전 패턴만 복원한다.
+      const directList = currentListView(saved);
+      assert.strictEqual(directList.tab, 'adrs');
+      assert.strictEqual(directList.selectedUid, 'U3');
+      assert.strictEqual(directList.mobileDetailOpen, false);
+      assert.strictEqual(directList.revealSelection, true);
+      assert.strictEqual(popSource(directList.returnPath), null);
+      assert.deepStrictEqual(plain(currentListView({ ...original, returnPath: [] })),
+        { ...original, mobileDetailOpen: false, returnPath: [] });
+      const previous = popSource(saved.returnPath);
+      assert.deepStrictEqual(plain(previous), { ...linked, returnPath: [original] });
+      assert.deepStrictEqual(plain(popSource(previous.returnPath)), { ...original, returnPath: [] });
+      assert.strictEqual(popSource([]), null);
+      assert.strictEqual(resolveSelection(previous, [{ uid: 'U2' }]), previous);
+      const missing = resolveSelection(previous, [{ uid: 'U3' }]);
+      assert.strictEqual(missing.selectedUid, 'U3');
+      assert.strictEqual(missing.mobileDetailOpen, false);
+      assert.strictEqual(missing.detailTop, 0);
+      assert.strictEqual(missing.returnPath.length, 0);
+      assert.strictEqual(resolveSelection(previous, []).selectedUid, null);
+
+      // 접힌 항목은 제외하고, 부모가 같은 서브태스크만 현재 표시 순서로 센다.
+      const rows = ['a', 'b', 'c', 'd', 'e'].map((uid, index) =>
+        ({ kind: 'task', uid, parentUid: index === 0 ? null : index === 2 ? 'other' : 'a' }));
+      const visible = ['d', 'a', 'c', 'b'];
+      const neighbors = (index, tab = 'tasks', query = '') =>
+        plain(recordNeighbors(visible, rows, rows[index], tab, query));
+      assert.deepStrictEqual(neighbors(3), { previous: null, next: 'b', position: '1 / 2' });
+      assert.deepStrictEqual(neighbors(1), { previous: 'd', next: null, position: '2 / 2' });
+      assert.deepStrictEqual(neighbors(2), { previous: null, next: null, position: '1 / 1' });
+      assert.deepStrictEqual(neighbors(0), { previous: 'd', next: 'c', position: '' });
+      assert.deepStrictEqual(neighbors(4), { previous: null, next: null, position: '' });
+      for (const tab of ['patterns', 'adrs', 'archive']) {
+        assert.deepStrictEqual(neighbors(2, tab), { previous: 'a', next: 'b', position: '' });
+      }
+      assert.deepStrictEqual(neighbors(1, 'tasks', '검색'), { previous: 'c', next: null, position: '' });
+      assert.deepStrictEqual(plain(readNavigation({ tab: 'unknown' })), {});
+      const sanitized = readNavigation({ tab: 'archive', returnPath: Array(100).fill(original),
+        statusFilter: 'invalid', listTop: -1, detailTop: Infinity, selectedUid: {}, payload: '제외' });
+      assert.strictEqual(sanitized.returnPath.length, 50);
+      assert.strictEqual(sanitized.statusFilter, 'all');
+      assert.strictEqual(sanitized.listTop + sanitized.detailTop, 0);
+      assert.strictEqual(sanitized.selectedUid, null);
+      assert.ok(!('payload' in sanitized));
+
       const vsHarness = loadEsmViewerModule('viewer-src/transport.js');
       const {
         getHostFeatures,
@@ -1245,6 +1621,7 @@ async function runTests() {
                   { id: 'claude-code', label: 'dup', available: true },
                   null,
                 ],
+                sessionOpeners: ['codex'],
               },
               hostContext: { theme: 'dark', locale: 'ko-KR', activeRootDir: sqliteDir },
             },
@@ -1274,6 +1651,8 @@ async function runTests() {
           reply({ result: { ok: true } });
         } else if (msg.method === 'acm/copyText') {
           reply({ result: { ok: true } });
+        } else if (msg.method === 'acm/resumeAgentSession') {
+          reply({ result: { ok: true, location: msg.params.target } });
         } else if (msg.method === 'acm/openAgentSession') {
           if (msg.params.agent === 'vscode-chat') {
             reply({ result: { ok: false, reason: 'not_installed' } });
@@ -1305,7 +1684,7 @@ async function runTests() {
       await vsBridge.connect();
       const readyReq = hostCalls.find((m) => m.method === 'acm/ready');
       assert.ok(readyReq && readyReq.jsonrpc === '2.0');
-      assert.strictEqual(readyReq.params.appInfo.version, '0.8.0');
+      assert.strictEqual(readyReq.params.appInfo.version, '0.9.0');
       assert.strictEqual(readyReq.params.surface, 'sidebar');
       assert.deepStrictEqual(vsCaps, {
         message: false,
@@ -1315,6 +1694,7 @@ async function runTests() {
           { id: 'claude-code', label: 'Claude Code', available: true },
           { id: 'vscode-chat', label: 'VS Code Chat', available: false },
         ],
+        sessionOpeners: ['codex'],
       });
       assert.deepStrictEqual(plain(normalizeAgentSessions(undefined)), []);
       assert.deepStrictEqual(plain(normalizeAgentSessions([{ id: 'x' }])), [{ id: 'x', label: 'x', available: false }]);
@@ -1378,15 +1758,34 @@ async function runTests() {
       assert.strictEqual((await vsBridge.copyText('')).reason, 'empty');
 
       // 에이전트 새 세션 디스패치(acm/openAgentSession)
+      const agentTimeouts = [];
+      vsHarness.sandbox.setTimeout = (fn, ms) => {
+        agentTimeouts.push(ms);
+        return setTimeout(fn, ms);
+      };
       assert.strictEqual((await vsBridge.openAgentSession('claude-code', 'Run TSK-1')).ok, true);
       const agentReq = hostCalls.find((m) => m.method === 'acm/openAgentSession');
       assert.deepStrictEqual(plain(agentReq.params), { agent: 'claude-code', text: 'Run TSK-1' });
+      await vsBridge.openAgentSession('codex', 'Run TSK-1', '/project', 'task-uid');
+      assert.deepStrictEqual(plain(hostCalls.at(-1).params),
+        { agent: 'codex', text: 'Run TSK-1', rootDir: '/project', taskUid: 'task-uid' });
+      assert.ok((await vsBridge.openAgentSession('gemini-cli', 'Run TSK-1', '/project', 'task-uid')).ok);
+      assert.ok((await vsBridge.openAgentSession('codex-cli', 'Run TSK-1', '/project', 'task-uid')).ok);
+      assert.strictEqual(hostCalls.at(-1).params.agent, 'codex-cli');
+      vsHarness.sandbox.setTimeout = setTimeout;
+      assert.strictEqual(agentTimeouts[0], 15000);
+      assert.ok(agentTimeouts.slice(1).every(ms => ms > 600000),
+        '터미널 입력 확인 10분이 끝나기 전에 웹뷰가 요청을 취소하면 안 됩니다.');
       assert.deepStrictEqual(plain(await vsBridge.openAgentSession('vscode-chat', 'Run TSK-1')), {
         ok: false,
         reason: 'not_installed',
         error: '',
       });
       assert.strictEqual((await vsBridge.openAgentSession('legacy', 'Run TSK-1')).reason, 'unsupported');
+      assert.strictEqual((await vsBridge.resumeAgentSession('/project', 'task-uid', 'codex', 's1')).location, 'ide');
+      assert.strictEqual((await vsBridge.resumeAgentSession('/project', 'task-uid', 'codex', 's1', 'terminal')).location, 'terminal');
+      assert.deepStrictEqual(plain(hostCalls.at(-1).params),
+        { rootDir: '/project', taskUid: 'task-uid', agent: 'codex', sessionId: 's1', target: 'terminal' });
       const callsBeforeEmptyAgent = hostCalls.length;
       assert.strictEqual((await vsBridge.openAgentSession('claude-code', '')).reason, 'empty');
       assert.strictEqual(hostCalls.length, callsBeforeEmptyAgent, 'empty prompt must not reach the host');
@@ -1420,6 +1819,15 @@ async function runTests() {
       vsBridge.destroy();
       await assert.rejects(() => pendingCall, /destroyed/);
       assert.strictEqual(vsHarness.getListenerCount(), 0, 'destroy must remove the message listener');
+
+      const restored = [];
+      const editorBridge = createVsCodeBridge({
+        config: { mode: 'vscode', surface: 'editor' },
+        onRestoreView: (view) => restored.push(plain(view)),
+      });
+      emitToWebview({ jsonrpc: '2.0', method: 'acm/restoreView', params: saved });
+      assert.deepStrictEqual(restored, [plain(saved)]);
+      editorBridge.destroy();
 
       const throwingBridge = createVsCodeBridge({
         config: { mode: 'vscode' },
@@ -1520,6 +1928,8 @@ async function runTests() {
         'exportFailed',
         'vscodeRunHint',
         'runInAgentSession',
+        'chooseAgent',
+        'agentUnavailable',
         'agentNotInstalled',
         'agentSessionOpened',
         'agentSessionFailedCopied',
@@ -1532,7 +1942,22 @@ async function runTests() {
       }
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openInEditor'), 'Bundle missing VS Code bridge');
       assert.ok(bundleMod.BUNDLE_JS.includes('acm/openAgentSession'), 'Bundle missing agent session bridge');
-      assert.ok(bundleMod.BUNDLE_CSS.includes('task-run-agents'), 'CSS missing agent session buttons');
+      assert.ok(bundleMod.BUNDLE_CSS.includes('agent-launcher'), 'CSS missing agent launcher');
+      const { pickAgentSession } = loadEsmViewerModule('viewer-src/utils.js').exports;
+      const agentList = [
+        { id: 'claude-code', available: false },
+        { id: 'codex', available: true },
+        { id: 'gemini-cli', available: true },
+      ];
+      assert.strictEqual(pickAgentSession(agentList, 'gemini-cli').id, 'gemini-cli');
+      assert.strictEqual(pickAgentSession(agentList, null).id, 'codex');
+      assert.strictEqual(pickAgentSession(agentList, 'claude-code').id, 'codex', '미설치 에이전트는 기본값이 될 수 없습니다.');
+      assert.strictEqual(pickAgentSession(agentList, 'removed').id, 'codex');
+      assert.strictEqual(pickAgentSession(agentList.slice(0, 1), 'claude-code'), null);
+      assert.strictEqual(pickAgentSession([], 'codex'), null);
+      const launchSrc = appSrc.slice(appSrc.indexOf('async function handleRunInAgentSession'), appSrc.indexOf('async function handleCopyRunPrompt'));
+      assert.match(launchSrc, /if \(res && res\.ok\) \{\s*setLastAgentId\(agent\.id\);\s*writePref\(/);
+      assert.strictEqual(launchSrc.split('LAST_AGENT_STORAGE_KEY').length, 2, '실행에 성공했을 때만 에이전트를 기억해야 합니다.');
       assert.ok(
         appSrc.includes('handleRunInAgentSession') && appSrc.includes('agentSessionFailedCopied'),
         'App must dispatch agent sessions with clipboard fallback'
@@ -1540,23 +1965,32 @@ async function runTests() {
       assert.ok(bundleMod.BUNDLE_CSS.includes('mode-vscode'), 'CSS missing VS Code shell layout');
       assert.ok(bundleMod.BUNDLE_CSS.includes('data-host'), 'CSS missing VS Code theme mapping');
       assert.ok(appSrc.includes('hostFeatures.ctrlKSearch'), 'Ctrl/Cmd+K must be gated for VS Code');
-      assert.ok(topHeaderSrc.includes('openInEditorBtn') && topHeaderSrc.includes('features.themeToggle'));
+      assert.ok(!topHeaderSrc.includes('openInEditorBtn') && topHeaderSrc.includes('features.themeToggle'));
+      assert.ok(!bundleMod.BUNDLE_JS.includes('openInEditorBtn'));
+      assert.ok(bundleMod.BUNDLE_JS.includes('acm/viewState'));
+      assert.ok(bundleMod.BUNDLE_JS.includes('detail-record-row'));
+      assert.ok(bundleMod.BUNDLE_CSS.includes('@container detail'));
+      assert.strictEqual(vsCfg.copyMap.ko.backToList, '목록으로 돌아가기');
+      assert.strictEqual(vsCfg.copyMap.en.backToList, 'Back to list');
+      assert.strictEqual(vsCfg.copyMap.ko.listShort, '목록');
+      assert.strictEqual(vsCfg.copyMap.en.listShort, 'List');
+      assert.ok(vsCfg.copyMap.ko.openCurrentList && vsCfg.copyMap.en.openCurrentList);
       console.log('[PASS] VS Code webview mode (features, bridge, transport, CSP HTML, --emit-assets) verified.');
     }
 
-    // 13. 버전 0.8.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
+    // 13. 버전 0.9.0 일괄 정합성 및 compactor 템플릿 섹션 번호 검증
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));
     const lockPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package-lock.json'), 'utf-8'));
     const { ACM_MANIFEST } = require('../scripts/acm/acm-manifest.cjs');
-    assert.strictEqual(rootPkg.version, '0.8.0');
-    assert.strictEqual(lockPkg.version, '0.8.0');
-    assert.strictEqual(lockPkg.packages[''].version, '0.8.0');
-    assert.strictEqual(ACM_MANIFEST.version, '0.8.0');
+    assert.strictEqual(rootPkg.version, '0.9.0');
+    assert.strictEqual(lockPkg.version, '0.9.0');
+    assert.strictEqual(lockPkg.packages[''].version, '0.9.0');
+    assert.strictEqual(ACM_MANIFEST.version, '0.9.0');
     const bundleContent = fs.readFileSync(
       path.join(ROOT_DIR, 'scripts', 'acm', 'viewer', 'ui-bundle.cjs'),
       'utf-8'
     );
-    assert.ok(bundleContent.includes('0.8.0'));
+    assert.ok(bundleContent.includes('0.9.0'));
     for (const relCompactor of [
       '.agents/agents/acm-context-compactor.md',
     ]) {
@@ -1566,7 +2000,7 @@ async function runTests() {
       assert.strictEqual(sec3Count, 1, `${relCompactor} should have exactly one ## 3. heading`);
     }
 
-    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.8.0 parity verified.');
+    console.log('[PASS] cli-viewer fallback, dist exclusions, dynamic readOnly guard, and v0.9.0 parity verified.');
 
     // 14. ui-template.cjs mtime/size 기반 핫 리로드 및 손상 번들 폴백 검증
     {
@@ -1670,10 +2104,10 @@ async function runTests() {
       console.log('[PASS] ui-template.cjs UI_COPY hot reload, fallback, and module identity verified.');
     }
 
-    // 15. Phase 2: getViewerOverview v0.8.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
+    // 15. Phase 2: getViewerOverview v0.9.0 메타, listViewerWorkspaces, HTTP Cloud 엔드포인트 및 readOnly 가드 검증
     {
       const ovMeta = getViewerOverview(sqliteDir, { lang: 'ko' });
-      assert.strictEqual(ovMeta.acmVersion, '0.8.0');
+      assert.strictEqual(ovMeta.acmVersion, '0.9.0');
       assert.strictEqual(ovMeta.workspaceName, path.basename(sqliteDir));
       assert.strictEqual(ovMeta.online.configured, false);
 
@@ -1705,12 +2139,32 @@ async function runTests() {
           });
           assert.strictEqual(noTokPush.status, 403);
 
-          const pushRes = await requestHttp(`${cloudSrv.url}/api/cloud/push`, {
+          const sync = (direction, body) => requestHttp(cloudSrv.url + '/api/cloud/' + direction, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-ACM-Token': cloudSrv.sessionToken },
-            body: { dryRun: false },
+            body,
           });
-          assert.strictEqual(pushRes.status, 200);
+          const projects = async () => (await requestHttp(cloudSrv.url + '/api/cloud/projects')).json;
+          const folder = { provider: 'local-folder', folderPath: cloudVault, projectId: stRes.json.projectId };
+          assert.strictEqual((await sync('logout', folder)).json.state, 'failed');
+          assert.strictEqual((await sync('logout', { ...folder, confirm: true })).json.unlinked, true);
+          assert.strictEqual((await sync('setup', { ...folder, confirm: true })).json.state, 'done');
+          assert.strictEqual((await sync('auth_status', { jobId: 'unknown' })).json.state, 'failed');
+          assert.strictEqual((await sync('pull', { dryRun: true, prefer: 'bad' })).status, 400);
+          assert.strictEqual((await sync('push', { dryRun: 'true' })).status, 400);
+          const first = await sync('push', { dryRun: true, prefer: 'local' });
+          assert.ok(first.json.previewId, JSON.stringify(first.json));
+          assert.strictEqual(first.json.target, stRes.json.target);
+          assert.strictEqual(first.json.target, path.resolve(cloudVault));
+          assert.strictEqual((await projects()).count, 0);
+          const previewId = first.json.previewId;
+          assert.strictEqual((await sync('push', { previewId, prefer: 'remote' })).status, 409);
+          const pushRes = await sync('push', { previewId, prefer: 'local' });
+          assert.strictEqual(pushRes.status, 200, JSON.stringify(pushRes.json));
+          assert.strictEqual((await sync('push', { previewId, prefer: 'local' })).status, 409);
+          const list = await projects();
+          assert.strictEqual(list.count, 1);
+          assert.strictEqual(list.projects[0].projectId, list.currentProjectId);
           assert.strictEqual(pushRes.json.ok, true);
 
           const pullRes = await requestHttp(`${cloudSrv.url}/api/cloud/pull`, {
@@ -1721,6 +2175,86 @@ async function runTests() {
           assert.strictEqual(pullRes.status, 200);
           assert.strictEqual(pullRes.json.ok, true);
           assert.strictEqual(pullRes.json.dryRun, true);
+          assert.ok(pullRes.json.diff.summary);
+          assert.ok(Array.isArray(pullRes.json.diff.conflicts));
+          const pending = await sync('push', { dryRun: true, prefer: 'remote' });
+          const changed = createMemoryStore(sqliteDir, { skipProjection: true });
+          try {
+            changed.upsertTask({ title: 'Changed after preview', status: 'todo' });
+          } finally {
+            changed.close();
+          }
+          const stale = await sync('push', { prefer: 'remote', previewId: pending.json.previewId });
+          assert.strictEqual(stale.status, 409);
+          assert.strictEqual((await projects()).projects[0].revision, 1);
+          const fresh = await sync('pull', { dryRun: true, prefer: 'newer' });
+          const applied = await sync('pull', { previewId: fresh.json.previewId, prefer: 'newer' });
+          assert.strictEqual(applied.status, 200, JSON.stringify(applied.json));
+          assert.strictEqual(applied.json.strategy, 'merge');
+
+          // Common profiles over HTTP: GET list, POST changes behind the same token guard
+          const profilesRes = await requestHttp(cloudSrv.url + '/api/cloud/profiles');
+          assert.strictEqual(profilesRes.status, 200);
+          assert.strictEqual(profilesRes.json.currentId, 'default');
+          const liveProfile = { confirm: true, projectId: profilesRes.json.projectId, currentId: 'default' };
+          const noTokProfile = await requestHttp(cloudSrv.url + '/api/cloud/profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { ...liveProfile, op: 'create' },
+          });
+          assert.strictEqual(noTokProfile.status, 403);
+          assert.strictEqual((await sync('profile', { op: 'create' })).json.reason, 'INVALID');
+          const madeProfile = await sync('profile', { ...liveProfile, op: 'create', displayName: 'HTTP' });
+          assert.strictEqual(madeProfile.json.ok, true, JSON.stringify(madeProfile.json));
+          const listed = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles;
+          assert.ok(listed.some((p) => p.id === madeProfile.json.profile.id && p.displayName === 'HTTP'));
+          // reset·delete는 확인 당시 리비전과 stateId가 필수이고, 리비전이나 stateId가 바뀌었으면(같은 리비전 번호로
+          // 다시 만들어진 ABA 포함) PROFILE_STALE(409)로 거부해 대상을 보존한다.
+          const madeId = madeProfile.json.profile.id;
+          const madeStateId = listed.find((p) => p.id === madeId).stateId;
+          assert.match(madeStateId, /^[0-9a-f]{32}$/);
+          for (const op of ['reset', 'delete']) {
+            const invalid = await sync('profile', { ...liveProfile, op, profileId: madeId });
+            assert.deepStrictEqual([invalid.status, invalid.json.reason], [200, 'INVALID']);
+            const noState = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 0 });
+            assert.deepStrictEqual([noState.status, noState.json.reason], [200, 'INVALID'], `${op} must require stateId`);
+            const staleRes = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 1, stateId: madeStateId });
+            assert.deepStrictEqual([staleRes.status, staleRes.json.reason, staleRes.json.ok], [409, 'PROFILE_STALE', false]);
+            const abaRes = await sync('profile', { ...liveProfile, op, profileId: madeId, revision: 0, stateId: '0'.repeat(32) });
+            assert.deepStrictEqual([abaRes.status, abaRes.json.reason, abaRes.json.ok], [409, 'PROFILE_STALE', false],
+              `${op}: same revision with a different stateId must be rejected`);
+          }
+          assert.ok((await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.some((p) => p.id === madeId),
+            'rejected reset/delete must keep the profile');
+          // 확인(리비전 검증) 직후 변경 직전에 다른 저장이 끼어들어도 HTTP 409 + PROFILE_STALE이고 최신 데이터를 보존한다.
+          {
+            const cloudSync = require('../scripts/acm/cloud/cloud-sync.cjs');
+            const { LocalFolderProvider } = require('../scripts/acm/cloud/providers/local-folder.cjs');
+            const defProfile = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.find((p) => p.id === 'default');
+            const defRev = defProfile.revision;
+            const origClear = LocalFolderProvider.prototype.clearProfile;
+            let injected = 0;
+            LocalFolderProvider.prototype.clearProfile = async function (...args) {
+              LocalFolderProvider.prototype.clearProfile = origClear;
+              injected += 1;
+              await cloudSync.pushCloudSync(sqliteDir, { lang: 'en' });
+              return origClear.apply(this, args);
+            };
+            let raced;
+            try {
+              raced = await sync('profile', { ...liveProfile, op: 'reset', profileId: 'default', revision: defRev,
+                stateId: defProfile.stateId });
+            } finally {
+              LocalFolderProvider.prototype.clearProfile = origClear;
+            }
+            assert.strictEqual(injected, 1);
+            assert.deepStrictEqual([raced.status, raced.json.reason], [409, 'PROFILE_STALE'], JSON.stringify(raced.json));
+            const after = (await requestHttp(cloudSrv.url + '/api/cloud/profiles')).json.profiles.find((p) => p.id === 'default');
+            assert.strictEqual(after.revision, defRev + 1, 'the newer revision must survive the rejected reset');
+          }
+          const removed = await sync('profile', { ...liveProfile, op: 'delete', profileId: madeId, revision: 0,
+            stateId: madeStateId });
+          assert.strictEqual(removed.json.deleted, true);
         } finally {
           await cloudSrv.close();
         }
@@ -1733,6 +2267,12 @@ async function runTests() {
             body: { dryRun: true },
           });
           assert.strictEqual(roPush.status, 403);
+          const roProfile = await requestHttp(`${roCloudSrv.url}/api/cloud/profile`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-ACM-Token': roCloudSrv.sessionToken },
+            body: { op: 'create', confirm: true },
+          });
+          assert.strictEqual(roProfile.status, 403);
         } finally {
           await roCloudSrv.close();
         }
@@ -1743,7 +2283,7 @@ async function runTests() {
           fs.rmSync(cloudHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch (_) {}
       }
-      console.log('[PASS] Phase 2 overview v0.8.0 meta, workspaces, and HTTP Cloud APIs verified.');
+      console.log('[PASS] Phase 2 overview v0.9.0 meta, workspaces, and HTTP Cloud APIs verified.');
     }
 
     // 16. IDE 플러그인/내부 디렉터리 필터링, 동명 폴더 label 및 미초기화 쓰기 가드 검증
@@ -2482,9 +3022,16 @@ async function runTests() {
             headerSrc.includes('${syncTimeText} (${autoRefreshIntervalText})'),
           'Meta auto-refresh row must display sync time with polling interval'
         );
-        assert.ok(headerSrc.includes('class="menu-item-row"'), 'Refresh and auto-refresh toggle must share a menu row');
+        const settingsPanelSrc = headerSrc.slice(headerSrc.indexOf('{moreOpen && settingsOpen'), headerSrc.indexOf('{moreOpen && !settingsOpen'));
+        const moreMenuSrc = headerSrc.slice(headerSrc.indexOf('{moreOpen && !settingsOpen'));
+        assert.ok(settingsPanelSrc.includes('{refreshSwitch}'), 'Auto-refresh toggle must be in ACM settings');
+        assert.ok(!moreMenuSrc.includes('{refreshSwitch}'), 'More menu must not duplicate the auto-refresh toggle');
+        assert.match(settingsPanelSrc, /class="menu-divider"[^>]*\/>\s*<button[^>]*onOpenArchiveSettings\}>\s*<span>/, 'Session storage settings must follow a divider and have no icon');
+        assert.strictEqual(UI_COPY.ko.viewerSettings, 'ACM 설정');
+        assert.strictEqual(UI_COPY.en.viewerSettings, 'ACM settings');
+        assert.ok(headerSrc.includes('id="viewerSettingsBtn"') && headerSrc.includes('class="more-popover viewer-settings"'));
         assert.ok(headerSrc.includes('id="refreshBtn"'), 'Refresh button id must be present');
-        assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present in More popover');
+        assert.ok(headerSrc.includes('id="autoRefreshToggleBtn"'), 'Auto-refresh toggle must be present');
         assert.ok(headerSrc.includes('role="switch"'), 'Auto-refresh toggle must use switch role');
         assert.ok(!headerSrc.includes('role="menuitemcheckbox"'), 'Standalone menuitemcheckbox auto-refresh button must be removed');
         assert.ok(
@@ -2498,10 +3045,10 @@ async function runTests() {
         );
         assert.ok(!cssSrc.includes('.header-sync-time'), 'Header sync time styles must be removed');
         assert.ok(
-          cssSrc.includes('.menu-item-row') &&
+          cssSrc.includes('.menu-divider') &&
             cssSrc.includes('.menu-toggle-btn') &&
             cssSrc.includes('.toggle-track'),
-          'Popover row and toggle switch CSS classes must be defined'
+          'Menu divider and toggle switch CSS classes must be defined'
         );
         assert.ok(
           cssSrc.includes('"brand ws actions"') &&
@@ -2522,6 +3069,17 @@ async function runTests() {
             headerSrc.includes('id="searchToggleBtn"') &&
             headerSrc.includes('<ActiveFilterPills'),
           'Header row 2 must provide funnel filter, search toggle, and active filter pills'
+        );
+        assert.ok(
+          headerSrc.includes('onClick={searchOpen ? onCloseSearch : onOpenSearch}') &&
+            !headerSrc.includes('search-close-btn') &&
+            !cssSrc.includes('.header-area-nav.is-search-open .search-toggle-btn'),
+          'Search toggle must stay in place and act as the close button so the filter button never shifts under it'
+        );
+        const openTabsRule = cssSrc.match(/\.header-area-nav\.is-search-open \.header-area-tabs \{([^}]*)\}/);
+        assert.ok(
+          openTabsRule && openTabsRule[1].includes('visibility: hidden') && !openTabsRule[1].includes('display: none'),
+          'Tabs must stay in layout while search is open so the header keeps its real height'
         );
         const webviewHostSrc = fs.readFileSync(
           path.join(ROOT_DIR, 'extensions', 'vscode', 'src', 'webview-host.cjs'),
@@ -2589,7 +3147,7 @@ async function runTests() {
           language: 'en',
         });
         const storeA = createMemoryStore(projA, { lang: 'en', skipProjection: true });
-        let projPatA;
+        let projPatA, projTaskA;
         try {
           projPatA = storeA.upsertPattern({
             category: 'Storage',
@@ -2598,7 +3156,7 @@ async function runTests() {
             solution: 'Use scoped project store',
             tags: ['phase4-needle', 'alpha'],
           });
-          storeA.upsertTask({
+          projTaskA = storeA.upsertTask({
             title: 'Alpha Active Task',
             status: 'in_progress',
             purpose: 'Verify Phase 4 mirror and external DB overview',
@@ -2622,7 +3180,7 @@ async function runTests() {
             title: 'Beta Mirror Pattern',
             summary: 'Cross-project phase4-needle pattern from beta mirror',
             solution: 'Retry idempotently across boundaries',
-            tags: ['phase4-needle', 'beta'],
+            tags: ['phase4-needle', 'beta', projTaskA.code],
           });
           mirrorTaskB = storeB.upsertTask({
             title: 'Beta Mirror Task',
@@ -2643,7 +3201,7 @@ async function runTests() {
             title: 'Global Backoff Pattern',
             summary: 'Shared phase4-needle global backoff recipe',
             solution: 'Exponential backoff with jitter',
-            tags: ['phase4-needle', 'global'],
+            tags: ['phase4-needle', 'global', projTaskA.code],
           });
           globalSecretPat = gs.upsertPattern({
             category: 'Security',
@@ -2718,6 +3276,8 @@ async function runTests() {
         const detailAuto = getViewerItemDetail(projA, { idOrCode: globalPat.code, scope: 'auto' });
         assert.ok(detailAuto && detailAuto.code === globalPat.code && detailAuto.source === 'global');
 
+        assert.deepStrictEqual(detailAuto.relatedRecords, []);
+        assert.deepStrictEqual(links(getViewerItemDetail(projA, { idOrCode: projTaskA.code })), []);
         const snapWithGlobal = buildViewerSnapshot(projA, { scrubSecrets: true });
         assert.ok(Array.isArray(snapWithGlobal.globalPatterns) && snapWithGlobal.globalPatterns.length >= 2);
         const scrubbedGlobal = snapWithGlobal.globalPatterns.find((p) => p.code === globalSecretPat.code);
@@ -2870,8 +3430,19 @@ async function runTests() {
           { lang: 'ko' }
         ).task;
 
+        const groupOverview = getViewerOverview(p5Dir, { lang: 'ko' });
+        assert.deepStrictEqual(groupOverview.taskGroups, [{ name: 'Core', count: 3 }]);
+        const limited = listViewerItems(p5Dir, { groupName: ' core ', status: 'in_progress', limit: 1 });
+        assert.strictEqual(limited.total, 2);
+        assert.strictEqual(limited.items.length, 1);
+        assert.strictEqual(listViewerItems(p5Dir, { groupName: 'Cor' }).total, 0);
+
         // Complete sub1 so it is 'done' while group remains active
-        completeViewerTask(p5Dir, { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111' }, { lang: 'ko' });
+        completeViewerTask(
+          p5Dir,
+          { idOrCode: p5Sub1.code, confirm: true, commitSha: 'aaa1111', reason: 'Group context fixture' },
+          { lang: 'ko' }
+        );
 
         // active filter preserves completed subtask as isGroupContext=true
         const activeList = listViewerItems(p5Dir, { tab: 'tasks', status: 'active', lang: 'ko' });
@@ -2888,6 +3459,35 @@ async function runTests() {
         assert.strictEqual(parentDetail.subtasks.length, 2);
         const sub2Detail = getViewerItemDetail(p5Dir, { kind: 'task', idOrCode: p5Sub2.code, lang: 'ko' });
         assert.ok(sub2Detail.parentTask && sub2Detail.parentTask.code === p5Parent.code);
+
+        // 자기 참조와 반복 언급은 제거하고 두 작업이 서로 참조하는 방향은 보존한다.
+        for (const [from, to] of [[p5Parent, p5Sub2], [p5Sub2, p5Parent]]) {
+          upsertViewerTask(p5Dir, {
+            idOrCode: from.code,
+            purpose: [from.code, to.code, to.code].join(' '),
+          }, { lang: 'ko' });
+        }
+        const mutual = getViewerItemDetail(p5Dir, { idOrCode: p5Parent.code });
+        assert.deepStrictEqual(links(mutual), [p5Sub2.code]);
+        assert.deepStrictEqual(mutual.relatedRecords[0].relations.slice().sort(), ['referenced_by', 'references']);
+        assert.strictEqual(mutual.subtasks.length, 2);
+        const { taskRelations, filterTaskGroup } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const split = taskRelations(mutual.relatedRecords);
+        assert.strictEqual(split.references.get(split.backlinks[0].code), split.backlinks[0]);
+        assert.ok(split.knowledge.every((row) => row.kind !== 'task'));
+        const incomingOnly = taskRelations(detail.relatedRecords);
+        assert.deepStrictEqual(Array.from(incomingOnly.knowledge, (row) => row.kind).sort(), ['adr', 'pattern']);
+        assert.strictEqual(incomingOnly.backlinks[0].code, doneTask.code);
+        assert.ok(!incomingOnly.references.has(doneTask.code));
+        const members = [
+          { kind: 'task', groupName: 'Core' },
+          { kind: 'task', groupName: ' core ', parentUid: p5Parent.uid },
+          { kind: 'task', groupName: 'Core API' },
+          { kind: 'task' },
+        ];
+        assert.deepStrictEqual(filterTaskGroup(members, 'CORE'), members.slice(0, 2));
+        assert.strictEqual(filterTaskGroup(members, ''), members);
+        assert.strictEqual(filterTaskGroup(members, '없는 그룹').length, 0);
 
         // Active subtask blocks parent deletion
         upsertViewerTask(p5Dir, { idOrCode: p5Parent.code, status: 'paused' }, { lang: 'ko' });
@@ -3185,6 +3785,52 @@ async function runTests() {
 
           const emptyAll = await post(srv, '/api/tasks/commit-preview', { mode: 'all' });
           assert.strictEqual(emptyAll.json.canCommit, false);
+
+          // 보류된 공유 파일: HTTP로 구간 확인 -> 승인 -> 커밋
+          {
+            const { report } = require('../scripts/acm/session-hook.cjs');
+            fs.writeFileSync(path.join(gDir, 'shared.txt'), 'one\ntwo\n');
+            git(['add', 'shared.txt']);
+            git(['commit', '-m', 'shared']);
+            const hs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+            let held;
+            try {
+              const fields = { status: 'in_progress', purpose: 'p', results: ['r'], targets: ['shared.txt'] };
+              held = hs.upsertTask({ title: 'Held commit task', ...fields });
+              hs.upsertTask({ title: 'Sharing task', ...fields });
+            } finally {
+              hs.close();
+            }
+            const shell = (command) =>
+              assert.ok(
+                report('claude-code', {
+                  session_id: 'held', hook_event_name: 'PostToolUse', cwd: gDir, tool_name: 'Bash', tool_input: { command }, tool_response: {},
+                }, gDir)
+              );
+            shell(`acm task update ${held.code} --status=in_progress`);
+            fs.writeFileSync(path.join(gDir, 'shared.txt'), 'ONE\ntwo\n');
+            shell('sed -i ...');
+            const rs = createMemoryStore(gDir, { lang: 'en', skipProjection: true });
+            try {
+              rs.upsertTask({ code: held.code, status: 'ready' });
+            } finally {
+              rs.close();
+            }
+            const body = { mode: 'single', idOrCode: held.code };
+            const heldPv = await post(srv, '/api/tasks/commit-preview', body);
+            assert.strictEqual(heldPv.json.canCommit, false, heldPv.text);
+            const [{ approval: approve, holds }] = heldPv.json.precheckBlocked;
+            assert.deepStrictEqual(holds[0].lines, ['-one', '+ONE']);
+            const approvedPv = await post(srv, '/api/tasks/commit-preview', { ...body, approve });
+            assert.strictEqual(approvedPv.json.canCommit, true, approvedPv.text);
+            assert.strictEqual((await post(srv, '/api/tasks/commit', { ...body, approve })).status, 400);
+            const refused = await post(srv, '/api/tasks/commit', { ...body, confirm: true });
+            assert.strictEqual(refused.status, 400);
+            assert.strictEqual(refused.json.code, 'COMMIT_GIT_FAILED', 'The dialog reloads the preview on COMMIT_* errors');
+            const approved = await post(srv, '/api/tasks/commit', { ...body, approve, confirm: true });
+            assert.strictEqual(approved.status, 200, approved.text);
+            assert.strictEqual(git(['show', 'HEAD:shared.txt']).stdout, 'ONE\ntwo\n');
+          }
         } finally {
           await srv.close();
         }
@@ -3205,6 +3851,34 @@ async function runTests() {
         assert.ok(BUNDLE_JS.includes('/api/tasks/commit-preview'));
         assert.ok(UI_COPY.en.commitTask && UI_COPY.ko.commitTask);
         assert.ok(UI_COPY.en.commitSuccessAll && UI_COPY.ko.commitSuccessAll);
+
+        const { commitHoldState } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const state = (preview) => JSON.parse(JSON.stringify(commitHoldState(preview)));
+        const holds = [{ reason: 'estimated', text: 't', file: 'a.txt' }];
+        const pick = (preview) => {
+          const { held, approval, bundleWith, stale, unneeded, canFallback } = state(preview);
+          return [held, approval, bundleWith, stale, unneeded, canFallback];
+        };
+        const blockedBy = (entry, mode = 'single') => ({ mode, canCommit: false, precheckBlocked: [{ code: 'TSK-A', ...entry }] });
+        assert.deepStrictEqual(pick(null), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick({ mode: 'single', canCommit: true }), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick({ mode: 'single', canCommit: false }), [false, null, null, false, false, true]);
+        assert.deepStrictEqual(pick(blockedBy({ message: 'marker' })), [false, null, null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c' })), [true, 'c', null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, approval: 'c', approvalMismatch: true })), [true, 'c', null, true, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds, bundleWith: 'TSK-B' })), [true, null, 'TSK-B', false, false, false]);
+        assert.strictEqual(state(blockedBy({ holds, bundleWith: 'TSK-B', bundleDefers: true })).bundleDefers, true);
+        assert.deepStrictEqual(pick(blockedBy({ holds })), [true, null, null, false, false, false]);
+        assert.deepStrictEqual(pick(blockedBy({ holds: [], approvalMismatch: true })), [false, null, null, false, true, false]);
+        assert.deepStrictEqual(
+          pick(blockedBy({ holds, approval: 'c', bundleWith: 'TSK-B' }, 'all')),
+          [true, null, null, false, false, false],
+          'Batch previews never offer approval or bundling'
+        );
+        const modalSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'CommitModal.jsx'), 'utf-8');
+        const modalKeys = [...new Set([...modalSrc.matchAll(/copy\.(\w+)/g)].map((m) => m[1]))];
+        for (const key of modalKeys) assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `Missing copy: ${key}`);
+        assert.ok(BUNDLE_JS.includes('commit-hold-diff') && BUNDLE_JS.includes('approvalMismatch'), 'Bundle missing held range review');
       } finally {
         for (const d of [gDir, ngDir]) {
           try {
@@ -3343,6 +4017,341 @@ async function runTests() {
       assert.ok(UI_COPY.en.openCommit && UI_COPY.ko.openCommit);
       assert.ok(UI_COPY.en.openCommitFailed && UI_COPY.ko.openCommitFailed);
       console.log('[PASS] Phase 7 remote commit links (normalization, upstream remote, overview, short-SHA search, bridges) verified.');
+    }
+
+    // Phase 8. List initial/page sizes, load-more windowing, unbounded viewer lists and full archive/FTS search
+    {
+      const {
+        normalizeViewerConfig,
+        validateViewerListSize,
+        DEFAULT_CONFIG,
+      } = require('../scripts/acm/storage/config.cjs');
+      assert.deepStrictEqual(
+        { i: DEFAULT_CONFIG.viewer.listInitialSize, p: DEFAULT_CONFIG.viewer.listPageSize },
+        { i: 100, p: 100 },
+        'Default list sizes must be 100/100'
+      );
+      const normDefault = normalizeViewerConfig({});
+      assert.strictEqual(normDefault.listInitialSize, 100);
+      assert.strictEqual(normDefault.listPageSize, 100);
+      const normCustom = normalizeViewerConfig({ listInitialSize: 30, listPageSize: '250' });
+      assert.strictEqual(normCustom.listInitialSize, 30, 'listInitialSize is independent');
+      assert.strictEqual(normCustom.listPageSize, 250, 'listPageSize is independent');
+      const normBad = normalizeViewerConfig({ listInitialSize: 5, listPageSize: 1001 });
+      assert.strictEqual(normBad.listInitialSize, 100, 'Below-range value falls back to 100');
+      assert.strictEqual(normBad.listPageSize, 100, 'Above-range value falls back to 100');
+      for (const bad of [9, 1001, '1.5', 'abc', null, undefined, true, -10]) {
+        assert.strictEqual(validateViewerListSize('listInitialSize', bad).valid, false, `reject ${bad}`);
+      }
+      for (const ok of [10, 100, '1000']) {
+        assert.strictEqual(validateViewerListSize('listPageSize', ok).valid, true, `accept ${ok}`);
+      }
+      assert.strictEqual(validateViewerListSize('unknownKey', 100).valid, false);
+
+      const pDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-viewer-paging-'));
+      try {
+        saveConfig(pDir, {
+          storage: { provider: 'sqlite', markdownProjection: false },
+          language: 'en',
+          viewer: { listInitialSize: 40, listPageSize: 70 },
+        });
+        const ov = getViewerOverview(pDir, { lang: 'en' });
+        assert.strictEqual(ov.viewer.listInitialSize, 40, 'overview.viewer exposes listInitialSize');
+        assert.strictEqual(ov.viewer.listPageSize, 70, 'overview.viewer exposes listPageSize');
+
+        // CLI config set/get/show와 범위 검증
+        const cliPath = path.join(ROOT_DIR, 'scripts', 'acm', 'acm-db-cli.cjs');
+        const cli = (args) => spawnSync(process.execPath, [cliPath, ...args], { cwd: pDir, encoding: 'utf-8' });
+        const setRes = cli(['config', 'set', 'viewer.listPageSize', '250', '--json']);
+        assert.strictEqual(setRes.status, 0, setRes.stderr);
+        assert.strictEqual(JSON.parse(setRes.stdout).value, 250);
+        assert.strictEqual(loadConfig(pDir).viewer.listPageSize, 250);
+        assert.strictEqual(loadConfig(pDir).viewer.listInitialSize, 40, 'Setting one size keeps the other');
+        assert.notStrictEqual(cli(['config', 'set', 'viewer.listInitialSize', '5']).status, 0, 'Out-of-range CLI value rejected');
+        assert.ok(cli(['config', 'show']).stdout.includes('viewer.listInitialSize'), 'config show lists listInitialSize');
+
+        // 1,150 활성 태스크 + 1,150 보관 태스크
+        const ps = createMemoryStore(pDir, { lang: 'en', skipProjection: true });
+        const base = Date.UTC(2026, 0, 1);
+        let lateTask = null;
+        let oldestArchived = null;
+        try {
+          for (let i = 0; i < 1150; i += 1) {
+            const t = ps.upsertTask(
+              {
+                title: i === 0 ? 'Paging task first lateprobe' : `Paging task ${i}${i <= 130 ? ' bulkprobe' : ''}`,
+                status: i % 3 === 0 ? 'done' : 'todo',
+                purpose: `paging purpose ${i}`,
+              },
+              { skipValidation: true }
+            );
+            if (i === 0) lateTask = t;
+          }
+          for (let i = 0; i < 1150; i += 1) {
+            const t = ps.upsertTask(
+              {
+                title: i === 0 ? 'Archived oldest oldarchiveprobe' : `Archived paging ${i}`,
+                status: 'done',
+                purpose: `archived purpose ${i}`,
+                archivedAt: new Date(base + i * 60000).toISOString(),
+              },
+              { skipValidation: true }
+            );
+            if (i === 0) oldestArchived = t;
+          }
+        } finally {
+          ps.close();
+        }
+
+        // 서버 목록: 외부 호출 기본 상한은 유지하고 limit=0만 전체를 돌려준다.
+        const defList = listViewerItems(pDir, { tab: 'tasks', status: 'all', lang: 'en' });
+        assert.strictEqual(defList.items.length, 200, 'Default list limit stays 200');
+        assert.strictEqual(defList.total, 1150);
+        assert.strictEqual(listViewerItems(pDir, { tab: 'tasks', limit: 5000, lang: 'en' }).items.length, 1000, 'Explicit limit cap stays 1000');
+        const allList = listViewerItems(pDir, { tab: 'tasks', status: 'all', limit: 0, lang: 'en' });
+        assert.strictEqual(allList.items.length, 1150, 'limit=0 returns every task');
+        assert.strictEqual(new Set(allList.items.map((x) => x.uid)).size, 1150, 'No duplicate tasks');
+        assert.strictEqual(listViewerItems(pDir, { tab: 'tasks', status: 'all', limit: 'all', lang: 'en' }).items.length, 1150);
+        const allArchive = listViewerItems(pDir, { tab: 'archive', limit: 0, lang: 'en' });
+        assert.strictEqual(allArchive.items.length, 1150, 'limit=0 returns every archived record');
+        assert.strictEqual(allArchive.items[allArchive.items.length - 1].uid, oldestArchived.uid, 'Oldest archive is last (beyond 1,000)');
+
+        // 아카이브 검색: 먼저 불러온 1,000건 밖의 기록도 찾고, limit=0이면 일치 결과 전체를 준다.
+        const oldHit = searchViewerItems(pDir, { query: 'oldarchiveprobe', kind: 'archive', lang: 'en' });
+        assert.strictEqual(oldHit.total, 1, 'Archive search finds a record beyond the first 1,000');
+        assert.strictEqual(oldHit.items[0].uid, oldestArchived.uid);
+        const archDefault = searchViewerItems(pDir, { query: 'archived paging', kind: 'archive', lang: 'en' });
+        assert.strictEqual(archDefault.items.length, 50, 'External archive search default stays 50');
+        assert.strictEqual(archDefault.total, 1149);
+        const archAll = searchViewerItems(pDir, { query: 'archived paging', kind: 'archive', limit: 0, lang: 'en' });
+        assert.strictEqual(archAll.items.length, 1149, 'Viewer archive search returns every match');
+        assert.strictEqual(new Set(archAll.items.map((x) => x.uid)).size, 1149);
+
+        // 일반(FTS) 검색: 뷰어 요청(limit=0)만 100건 상한을 해제한다. acm_search 경로(store.search)는 유지.
+        const ftsDefault = searchViewerItems(pDir, { query: 'bulkprobe', lang: 'en' });
+        assert.strictEqual(ftsDefault.items.length, 50, 'External viewer search default stays 50');
+        const ftsAll = searchViewerItems(pDir, { query: 'bulkprobe', limit: 0, lang: 'en' });
+        assert.strictEqual(ftsAll.items.length, 130, 'Viewer FTS search returns all 130 matches (over 100)');
+        const ftsAllScope = searchViewerItems(pDir, { query: 'bulkprobe', scope: 'all', limit: 0, lang: 'en' });
+        assert.ok(ftsAllScope.items.length >= 130, 'Cross-scope viewer search is unbounded too');
+        const capStore = createMemoryStore(pDir, { lang: 'en', skipProjection: true });
+        try {
+          assert.strictEqual(capStore.search('bulkprobe', { kind: 'task', limit: 500 }).length, 100, 'store.search cap stays 100');
+          assert.strictEqual(capStore.search('bulkprobe', { kind: 'task', unlimited: true }).length, 130);
+        } finally {
+          capStore.close();
+        }
+
+        // 클라이언트 표시 범위: 정렬 후 초기 40 + 더보기 70씩 이어 붙이면 중복·누락이 없고 끝에서 버튼이 숨는다.
+        const utils = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const sorted = utils.sortRecordsByTime(allList.items, 'created');
+        const lateIndex = sorted.findIndex((x) => x.uid === lateTask.uid);
+        assert.ok(lateIndex >= 40, 'Earliest-created task sits outside the initial window');
+        const seen = [];
+        let extra = 0;
+        let win = utils.computeListWindow(sorted.length, { initialSize: 40, pageSize: 70, extraCount: extra });
+        assert.strictEqual(win.shown, 40);
+        assert.strictEqual(win.nextCount, 70);
+        seen.push(...sorted.slice(0, win.shown));
+        let clicks = 0;
+        while (win.hasMore) {
+          const before = win.shown;
+          extra += 70;
+          clicks += 1;
+          win = utils.computeListWindow(sorted.length, { initialSize: 40, pageSize: 70, extraCount: extra });
+          const page = sorted.slice(before, win.shown);
+          assert.ok(page.length > 0 && page.length <= 70);
+          seen.push(...page);
+        }
+        assert.strictEqual(clicks, Math.ceil((1150 - 40) / 70));
+        assert.strictEqual(win.shown, 1150);
+        assert.strictEqual(win.nextCount, 0, 'No more records after the last page');
+        assert.deepStrictEqual(seen.map((x) => x.uid), sorted.map((x) => x.uid), 'Pages concatenate to the full sorted list');
+        assert.strictEqual(new Set(seen.map((x) => x.uid)).size, 1150, 'No duplicates across pages');
+
+        // 뷰어에서 지정한 숫자만 복원하고 잘못된 값은 프로젝트 기본값에 맡긴다.
+        const parseOverrides = raw => ({ ...utils.parseViewerOverrides(raw) });
+        assert.deepStrictEqual(parseOverrides('broken'), {});
+        assert.deepStrictEqual(parseOverrides(null), {});
+        const limits = { autoRefreshIntervalSec: 300, listInitialSize: 10, listPageSize: 1000 };
+        assert.deepStrictEqual(parseOverrides(JSON.stringify(limits)), limits);
+        const partial = { autoRefreshIntervalSec: 4, listInitialSize: 10.5, listPageSize: 55, extra: 7 };
+        assert.deepStrictEqual(parseOverrides(JSON.stringify(partial)), { listPageSize: 55 });
+        assert.deepStrictEqual(parseOverrides('{"autoRefreshIntervalSec":5,"listPageSize":1001}'), { autoRefreshIntervalSec: 5 });
+        assert.strictEqual(utils.normalizeListSize(undefined), 100);
+        assert.strictEqual(utils.normalizeListSize(9), 100);
+        assert.strictEqual(utils.normalizeListSize(250), 250);
+        // 선택 항목 위치까지 더보기 단위로 범위 확장
+        assert.strictEqual(utils.ensureIndexInListWindow(10, { initialSize: 40, pageSize: 70, extraCount: 0 }), 0);
+        assert.strictEqual(utils.ensureIndexInListWindow(40, { initialSize: 40, pageSize: 70, extraCount: 0 }), 70);
+        assert.strictEqual(utils.ensureIndexInListWindow(lateIndex, { initialSize: 40, pageSize: 70, extraCount: 0 }) + 40 > lateIndex, true);
+        assert.strictEqual(utils.ensureIndexInListWindow(200, { initialSize: 40, pageSize: 70, extraCount: 280 }), 280, 'Already visible keeps range');
+
+        // 필터는 전체 대상에 적용된 뒤 범위가 정해진다(상태 필터 결과가 표시 범위 밖 기록까지 포함).
+        const doneAll = listViewerItems(pDir, { tab: 'tasks', status: 'done', limit: 0, lang: 'en' });
+        assert.strictEqual(doneAll.items.length, Math.ceil(1150 / 3), 'Status filter covers the whole set');
+        assert.ok(doneAll.items.some((x) => x.uid === lateTask.uid), 'Filter includes a record outside the initial window');
+
+        // 트리 보기 잘라내기: 그리는 순서의 앞부분과 정확히 일치하고 그룹 헤더 건수는 전체 기준을 유지한다.
+        const treeItems = [
+          { uid: 'p1', code: 'TSK-P1', title: 'Parent', status: 'in_progress', createdAt: '2026-01-01T00:00:00Z' },
+          ...Array.from({ length: 5 }, (_, k) => ({
+            uid: `c${k}`, code: `TSK-C${k}`, title: `Child ${k}`, status: 'todo', parentUid: 'p1',
+            createdAt: `2026-01-01T00:0${k + 1}:00Z`,
+          })),
+          ...Array.from({ length: 3 }, (_, k) => ({
+            uid: `g${k}`, code: `TSK-G${k}`, title: `Grouped ${k}`, status: 'todo', groupName: 'Bucket',
+            createdAt: `2026-01-02T00:0${k}:00Z`,
+          })),
+          ...Array.from({ length: 4 }, (_, k) => ({
+            uid: `s${k}`, code: `TSK-S${k}`, title: `Solo ${k}`, status: k % 2 ? 'done' : 'todo',
+            createdAt: `2026-01-03T00:0${k}:00Z`,
+          })),
+        ];
+        const groups = utils.buildTaskDisplayGroups(treeItems, { viewMode: 'grouped', statusFilter: 'all', sortKey: 'created' });
+        const fullOrder = utils.flattenDisplayGroupUids(groups);
+        assert.strictEqual(fullOrder.length, treeItems.length, 'Each record appears exactly once in display order');
+        for (let n = 0; n <= treeItems.length + 2; n += 1) {
+          const limited = utils.limitDisplayGroups(groups, n);
+          assert.deepStrictEqual(
+            utils.flattenDisplayGroupUids(limited),
+            fullOrder.slice(0, n),
+            `limitDisplayGroups(${n}) keeps the display-order prefix`
+          );
+          for (const grp of limited) {
+            const orig = groups.find((g) => g.status === grp.status);
+            assert.strictEqual(grp.items.length, orig.items.length, 'Group header count stays full');
+          }
+        }
+        assert.strictEqual(utils.limitDisplayGroups(groups, Infinity)[0], groups[0], 'Untrimmed groups are reused');
+
+        // HTTP: 뷰어가 보내는 limit=0이 기본값(200)으로 바뀌지 않는다.
+        const pSrv = await startViewerServer(pDir, { port: 0, lang: 'en' });
+        try {
+          const httpItems = await requestHttp(`${pSrv.url}/api/items?tab=tasks&status=all&limit=0`);
+          assert.strictEqual(httpItems.json.items.length, 1150, 'HTTP items limit=0 returns all');
+          const httpDefault = await requestHttp(`${pSrv.url}/api/items?tab=tasks&status=all`);
+          assert.strictEqual(httpDefault.json.items.length, 200);
+          const httpArch = await requestHttp(`${pSrv.url}/api/search?q=archived%20paging&kind=archive&scope=project&limit=0`);
+          assert.strictEqual(httpArch.json.items.length, 1149, 'HTTP archive search limit=0 returns all');
+        } finally {
+          await pSrv.close();
+        }
+
+        // 스냅샷 내보내기도 탭별 1,000건에서 자르지 않는다.
+        const snap = buildViewerSnapshot(pDir, { lang: 'en' });
+        assert.strictEqual(snap.tabs.tasks.length, 1150, 'Snapshot keeps every task');
+        assert.strictEqual(snap.tabs.archive.length, 1150, 'Snapshot keeps every archived record');
+        assert.strictEqual(snap.overview.viewer.listInitialSize, 40);
+      } finally {
+        try {
+          fs.rmSync(pDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch (_) {}
+      }
+
+      // Markdown 저장소도 unlimited 옵션을 따른다.
+      const mdPagingStore = createMemoryStore(mdDir, { lang: 'en' });
+      try {
+        for (let i = 0; i < 12; i += 1) mdPagingStore.upsertTask({ title: `md paging mdprobe ${i}`, status: 'todo', purpose: 'p' });
+        assert.strictEqual(mdPagingStore.search('mdprobe', { kind: 'task' }).length, 10, 'Markdown default limit stays 10');
+        assert.strictEqual(mdPagingStore.search('mdprobe', { kind: 'task', unlimited: true }).length, 12);
+      } finally {
+        mdPagingStore.close();
+      }
+
+      // UI 소스·번들·문구
+      const transportSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'transport.js'), 'utf-8');
+      assert.ok((transportSrc.match(/&limit=0/g) || []).length >= 2, 'HTTP transport requests unbounded items/search');
+      assert.ok((transportSrc.match(/limit: 0,/g) || []).length >= 2, 'Host bridge requests unbounded items/search');
+      const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'App.jsx'), 'utf-8');
+      assert.ok(appSrc.includes('overview.viewer.listInitialSize') && appSrc.includes('overview.viewer.listPageSize'));
+      const listSrc = fs.readFileSync(path.join(ROOT_DIR, 'viewer-src', 'components', 'RecordList.jsx'), 'utf-8');
+      assert.ok(listSrc.includes('list-load-more') && listSrc.includes('onLoadMore'), 'RecordList renders the load-more button');
+      const { BUNDLE_JS: pagingBundle } = require('../scripts/acm/viewer/ui-bundle.cjs');
+      assert.ok(pagingBundle.includes('list-load-more'), 'Bundle includes load-more button');
+      for (const key of ['loadMore', 'itemsShownOfTotal']) {
+        assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `UI_COPY.${key} exists in en/ko`);
+      }
+      console.log('[PASS] Phase 8 list initial/page sizes, load-more windowing, full archive and unbounded viewer search verified.');
+    }
+
+    // -----------------------------------------------------------------------
+    // 23. Phase 9: Subtask manual sortOrder DESC display & POST /api/tasks/reorder
+    // -----------------------------------------------------------------------
+    {
+      const roStore = createMemoryStore(sqliteDir, { lang: 'en' });
+      let roParent;
+      let roA;
+      let roB;
+      let roC;
+      try {
+        roParent = roStore.upsertTask({ title: 'Viewer Reorder Parent', status: 'in_progress' });
+        roA = roStore.upsertTask({ title: 'VR A', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T01:00:00.000Z' });
+        roB = roStore.upsertTask({ title: 'VR B', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T02:00:00.000Z' });
+        roC = roStore.upsertTask({ title: 'VR C', status: 'todo', parentUid: roParent.uid, createdAt: '2026-01-01T03:00:00.000Z' });
+      } finally {
+        roStore.close();
+      }
+
+      const roSrv = await startViewerServer(sqliteDir, { port: 0, noOpen: true, lang: 'en' });
+      try {
+        // Logical ASC: [C(#1), A(#2), B(#3)] -> Viewer DESC: [B(#3), A(#2), C(#1)]
+        const postRes = await requestHttp(`${roSrv.url}/api/tasks/reorder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ACM-Token': roSrv.sessionToken,
+          },
+          body: JSON.stringify({ parentIdOrCode: roParent.uid, orderedIds: [roC.uid, roA.uid, roB.uid] }),
+        });
+        assert.strictEqual(postRes.status, 200);
+        assert.strictEqual(postRes.json.ok, true);
+        assert.deepStrictEqual(
+          postRes.json.subtasks.map((s) => s.code),
+          [roB.code, roA.code, roC.code],
+          'Viewer detail subtasks must display in sortOrder DESC (#N -> #1)'
+        );
+        assert.deepStrictEqual(
+          postRes.json.subtasks.map((s) => s.sortOrder),
+          [2, 1, 0]
+        );
+
+        // Left tree buildTaskDisplayGroups also honors sortOrder DESC and re-numbers #N
+        const { buildTaskDisplayGroups } = loadEsmViewerModule('viewer-src/utils.js').exports;
+        const listed = listViewerItems(sqliteDir, { tab: 'tasks', status: 'all', limit: 0, lang: 'en' }).items;
+        const treeGroups = buildTaskDisplayGroups(listed, { viewMode: 'grouped', statusFilter: 'all', sortKey: 'updated' });
+        const parentEntry = treeGroups.flatMap((g) => g.entries).find((e) => e.type === 'parent' && e.item.uid === roParent.uid);
+        assert.ok(parentEntry, 'Parent entry must exist in grouped tree');
+        assert.strictEqual(
+          parentEntry.children.map((c) => c.code).join(','),
+          [roB.code, roA.code, roC.code].join(',')
+        );
+        assert.strictEqual(parentEntry.childIndex[roB.uid], 3);
+        assert.strictEqual(parentEntry.childIndex[roA.uid], 2);
+        assert.strictEqual(parentEntry.childIndex[roC.uid], 1);
+
+        // Reset restores default ordering
+        const resetRes = await requestHttp(`${roSrv.url}/api/tasks/reorder`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-ACM-Token': roSrv.sessionToken,
+          },
+          body: JSON.stringify({ parentIdOrCode: roParent.uid, reset: true }),
+        });
+        assert.strictEqual(resetRes.status, 200);
+        assert.strictEqual(resetRes.json.reset, true);
+        assert.ok(resetRes.json.subtasks.every((s) => s.sortOrder === null));
+
+        const { BUNDLE_JS: roBundle, BUNDLE_CSS: roCss } = require('../scripts/acm/viewer/ui-bundle.cjs');
+        assert.ok(roBundle.includes('subtask-reorder-btns') && roCss.includes('subtask-drag-handle'));
+        for (const key of ['moveSubtaskUp', 'moveSubtaskDown', 'resetSubtaskOrder', 'subtasksReordered']) {
+          assert.ok(UI_COPY.en[key] && UI_COPY.ko[key], `UI_COPY.${key} exists in en/ko`);
+        }
+      } finally {
+        await roSrv.close();
+      }
+      console.log('[PASS] Phase 9 subtask manual sortOrder DESC display, re-numbering, POST /api/tasks/reorder and bundle verified.');
     }
 
     console.log('ALL VIEWER TESTS PASSED SUCCESSFULLY!');

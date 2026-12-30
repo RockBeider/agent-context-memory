@@ -1,0 +1,55 @@
+name: CI
+
+# 릴리스 태그는 release-dist.yml이 배포 전에 같은 테스트를 실행한다.
+# 기능 브랜치는 PR에서 검사한다(푸시와 PR의 중복 실행 방지).
+on:
+  push:
+    branches:
+      - develop
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      # 일부 테스트가 과거 커밋의 파일과 비교하므로 전체 이력을 받는다.
+      - name: Checkout Source Repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      # 테스트가 임시 저장소에 커밋할 때 쓴다.
+      - name: Configure Git Committer
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Install Root Dependencies
+        run: npm ci
+
+      # 없으면 VSIX 파일 목록 검사가 실패 없이 건너뛰어진다.
+      - name: Install Extension Dependencies
+        run: npm --prefix extensions/vscode ci
+
+      - name: Run All Tests
+        run: npm test

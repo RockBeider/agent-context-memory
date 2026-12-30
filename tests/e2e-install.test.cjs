@@ -302,6 +302,13 @@ async function runTests() {
       );
       fs.writeFileSync(taskPath, dualTaskMd, 'utf-8');
 
+      const blocked = runGroupStatusDirect(['--all'], customDir);
+      assert.strictEqual(blocked.status, 1);
+      assert.match(blocked.stderr, /shared\.txt/);
+      // 귀속을 명시적으로 분리한 후에만 각각 커밋한다.
+      const retarget = await runAcmInProcess(['task', 'update', 'TSK-1', '--target=AGENTS.md',
+        '--target=scripts', '--target=.gitignore', '--target=package.json'], customDir);
+      assert.strictEqual(retarget.status, 0, retarget.stderr);
       const dualCommitRes = runGroupStatusDirect(['--all'], customDir);
       assert.strictEqual(dualCommitRes.status, 0, `Dual/shared task commit failed: ${dualCommitRes.stderr || dualCommitRes.stdout}`);
 
@@ -313,7 +320,10 @@ async function runTests() {
       assert.strictEqual(showDualTsk1.status, 0, showDualTsk1.stderr);
       const dualDoneTsk1 = JSON.parse(showDualTsk1.stdout);
       assert.strictEqual(dualDoneTsk1.status, 'done', 'TSK-1 status should be done in SQLite');
-      assert.strictEqual(dualDoneTsk1.commitSha, dualHeadSha, 'TSK-1 commitSha mismatch in SQLite');
+      assert.strictEqual(dualDoneTsk1.commitSha, runGitFast(customDir, ['log', '-1', '--format=%H', '--', 'AGENTS.md']));
+      const second = JSON.parse((await runAcmInProcess(['task', 'show', 'TSK-2', '--json'], customDir)).stdout);
+      assert.strictEqual(second.commitSha, runGitFast(customDir, ['log', '-1', '--format=%H', '--', 'shared.txt']));
+      assert.notStrictEqual(second.commitSha, dualDoneTsk1.commitSha);
       assert.ok(dualDoneTsk1.completedAt, 'TSK-1 completedAt missing in SQLite');
 
       const afterDualTaskMd = fs.readFileSync(taskPath, 'utf-8');

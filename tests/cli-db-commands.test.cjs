@@ -199,12 +199,21 @@ async function runTests() {
     assert.strictEqual(leaseRel.status, 0);
     assert.strictEqual(JSON.parse(leaseRel.stdout).released, true);
 
-    // Complete task
-    const completeRes = await runAcmInProcess(['task', 'complete', taskCode, '--sha=deadbeef', '--json'], workDir);
+    // Complete task: a SHA that is not a commit in this Git repository is rejected (state unchanged),
+    // while an approved manual completion with a reason keeps the SHA as a reference.
+    const badShaRes = await runAcmInProcess(['task', 'complete', taskCode, '--sha=deadbeef', '--json'], workDir);
+    assert.strictEqual(badShaRes.status, 1, badShaRes.stdout);
+    assert.strictEqual(JSON.parse(badShaRes.stderr.trim().split('\n').pop()).code, 'TASK_COMPLETION_SHA_NOT_FOUND');
+    const completeRes = await runAcmInProcess(
+      ['task', 'complete', taskCode, '--sha=deadbeef', '--type=manual', '--reason=CLI lifecycle fixture', '--approved', '--json'],
+      workDir
+    );
     assert.strictEqual(completeRes.status, 0, completeRes.stderr);
     const completedTask = JSON.parse(completeRes.stdout).task;
     assert.strictEqual(completedTask.status, 'done');
     assert.strictEqual(completedTask.commitSha, 'deadbeef');
+    assert.strictEqual(completedTask.completionType, 'manual');
+    assert.strictEqual(completedTask.completionReason, 'CLI lifecycle fixture');
 
     // Default sqlite mode must NOT generate task.md or task-completed.md automatically
     assert.ok(!fs.existsSync(path.join(workDir, '.agents', 'acm', 'task', 'task.md')), 'task.md should not exist when markdownProjection is false');
@@ -391,9 +400,17 @@ async function runTests() {
     const delDoneCode = JSON.parse(
       (await runAcmInProcess(['task', 'add', '--title=CLI Done Delete Target', '--status=todo', '--json'], workDir)).stdout
     ).task.code;
-    assert.strictEqual((await runAcmInProcess(['task', 'complete', delDoneCode, '--sha=cafe1234', '--json'], workDir)).status, 0);
+    assert.strictEqual(
+      (
+        await runAcmInProcess(
+          ['task', 'complete', delDoneCode, '--sha=cafe1234', '--type=manual', '--reason=cleanup fixture', '--approved', '--json'],
+          workDir
+        )
+      ).status,
+      0
+    );
     const delDupCode = JSON.parse(
-      (await runAcmInProcess(['task', 'add', `--title=Duplicate of ${delDoneCode}`, '--status=paused', '--json'], workDir)).stdout
+      (await runAcmInProcess(['task', 'add', '--title=CLI Done Delete Target', '--status=paused', '--json'], workDir)).stdout
     ).task.code;
 
     const listSugRes = await runAcmInProcess(['task', 'list', '--json', '--lang=en'], workDir);
@@ -402,6 +419,12 @@ async function runTests() {
     assert.ok(Array.isArray(listSugJson.cleanupSuggestions));
     assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delPausedEmptyCode && s.reasonCode === 'empty_paused'));
     assert.ok(listSugJson.cleanupSuggestions.some((s) => s.code === delDupCode && s.reasonCode === 'duplicate_or_superseded'));
+
+    const listText = await runAcmInProcess(['task', 'list', '--lang=en'], workDir);
+    assert.strictEqual(listText.status, 0);
+    assert.ok(listText.stdout.includes('task show ' + delDoneCode));
+    assert.ok(!listText.stdout.includes('--sha=cafe123'));
+    assert.ok(!listText.stdout.includes('task delete ' + delDupCode));
 
     const statsSugRes = await runAcmInProcess(['stats', '--json', '--lang=en'], workDir);
     assert.strictEqual(statsSugRes.status, 0);
@@ -849,6 +872,50 @@ async function runTests() {
       fs.rmSync(langDir, { recursive: true, force: true });
     }
     console.log('[PASS] 8. Language switch (show/get/set, round trip, dry-run, MODIFIED, projection, update) verified.');
+  }
+
+  // 9. acm task reorder (positional, --order, --move --before/--after/--index, --reset, --json)
+  {
+    const reorderDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-cli-reorder-'));
+    try {
+      const noEnv = { ACM_GLOBAL_HOME: path.join(reorderDir, '.global') };
+      assert.strictEqual((await runAcmInProcess(['init', '--non-interactive', '--lang=en', '--storage=sqlite'], reorderDir, noEnv)).status, 0);
+      const p = JSON.parse((await runAcmInProcess(['task', 'add', 'CLI Parent', '--status=in_progress', '--json'], reorderDir, noEnv)).stdout).task;
+      const a = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub A', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+      const b = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub B', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+      const c = JSON.parse((await runAcmInProcess(['task', 'add', 'Sub C', `--parent=${p.code}`, '--json'], reorderDir, noEnv)).stdout).task;
+
+      const r1 = await runAcmInProcess(['task', 'reorder', p.code, c.code, a.code, b.code, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r1.status, 0);
+      assert.deepStrictEqual(JSON.parse(r1.stdout).subtasks.map((s) => s.code), [c.code, a.code, b.code]);
+
+      const r2 = await runAcmInProcess(['task', 'reorder', p.code, `--order=${b.code},${c.code},${a.code}`, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r2.status, 0);
+      assert.deepStrictEqual(JSON.parse(r2.stdout).subtasks.map((s) => s.code), [b.code, c.code, a.code]);
+
+      const r3 = await runAcmInProcess(['task', 'reorder', p.code, `--move=${a.code}`, '--index=1', '--json'], reorderDir, noEnv);
+      assert.strictEqual(r3.status, 0);
+      assert.deepStrictEqual(JSON.parse(r3.stdout).subtasks.map((s) => s.code), [a.code, b.code, c.code]);
+
+      const r4 = await runAcmInProcess(['task', 'reorder', p.code, `--move=${c.code}`, `--before=${b.code}`, '--json'], reorderDir, noEnv);
+      assert.strictEqual(r4.status, 0);
+      assert.deepStrictEqual(JSON.parse(r4.stdout).subtasks.map((s) => s.code), [a.code, c.code, b.code]);
+
+      const showJson = JSON.parse((await runAcmInProcess(['task', 'show', p.code, '--json'], reorderDir, noEnv)).stdout);
+      assert.deepStrictEqual(showJson.subtasks.map((s) => s.code), [a.code, c.code, b.code]);
+
+      const listText = (await runAcmInProcess(['task', 'list'], reorderDir, noEnv)).stdout;
+      assert.ok(listText.indexOf(a.code) < listText.indexOf(c.code) && listText.indexOf(c.code) < listText.indexOf(b.code));
+
+      const rReset = await runAcmInProcess(['task', 'reorder', p.code, '--reset', '--json'], reorderDir, noEnv);
+      assert.strictEqual(rReset.status, 0);
+      const resetPayload = JSON.parse(rReset.stdout);
+      assert.strictEqual(resetPayload.reset, true);
+      assert.ok(resetPayload.subtasks.every((s) => s.sortOrder === null));
+      console.log('[PASS] 9. acm task reorder CLI subcommand and list/show order verified.');
+    } finally {
+      fs.rmSync(reorderDir, { recursive: true, force: true });
+    }
   }
 
   console.log('=== All Phase 2 DB CLI & Installer Storage UI Tests Passed (0 errors) ===\n');

@@ -494,6 +494,50 @@ function normalizePushState(raw) {
 }
 
 /**
+ * Normalizes a subtask manual sort order to a non-negative integer, or null when unset.
+ */
+function normalizeSortOrder(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) return null;
+  return num;
+}
+
+/**
+ * Returns true when at least one sibling subtask has an explicit manual sortOrder.
+ */
+function hasCustomSubtaskOrder(children) {
+  return Array.isArray(children) && children.some((c) => c && Number.isInteger(c.sortOrder));
+}
+
+/**
+ * Sorts sibling subtasks when manual sortOrder is active.
+ * - ASC (desc=false): logical step order (#1 -> #N); explicit sortOrder first, null last.
+ * - DESC (desc=true): viewer display order (#N -> #1); null (newest unassigned) first, higher sortOrder first.
+ */
+function compareSubtasksByOrder(a, b, desc = false) {
+  const aHas = Boolean(a && Number.isInteger(a.sortOrder));
+  const bHas = Boolean(b && Number.isInteger(b.sortOrder));
+  if (aHas !== bHas) {
+    if (desc) return aHas ? 1 : -1;
+    return aHas ? -1 : 1;
+  }
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) {
+    return desc ? b.sortOrder - a.sortOrder : a.sortOrder - b.sortOrder;
+  }
+  if (!desc) {
+    return compareRecordsByTimeAndCode(a, b, 'TSK', false);
+  }
+  const ca = Date.parse((a && a.createdAt) || '') || 0;
+  const cb = Date.parse((b && b.createdAt) || '') || 0;
+  if (cb !== ca) return cb - ca;
+  const ua = String((a && a.uid) || '');
+  const ub = String((b && b.uid) || '');
+  if (ub !== ua) return ub.localeCompare(ua);
+  return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+}
+
+/**
  * 커밋은 됐지만 원격 반영이 확인되지 않은(푸시 대기) 태스크인지 판정한다.
  * 저장 상태는 done 그대로이며, 표시 계층에서만 "커밋 완료"로 구분한다.
  */
@@ -535,6 +579,9 @@ module.exports = {
   parseCode,
   normalizeCodeInput,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   normalizeTaskStatus,
   toDisplayStatus,
   toMarkdownCheckbox,

@@ -193,7 +193,7 @@ function createWorkerBackend({
       {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { roots: { listChanged: false } },
-        clientInfo: { name: 'acm-vscode-extension', version: '0.8.0' },
+        clientInfo: { name: 'acm-vscode-extension', version: '0.9.0' },
       },
       15000
     ).then((res) => {
@@ -220,6 +220,22 @@ function createWorkerBackend({
 
   return {
     kind: 'worker',
+    launchRequest(args) {
+      return new Promise((resolve, reject) => {
+        const proc = spawn(nodePath, [path.join(runtimeDir, 'session-launch.cjs')], {
+          cwd: args.rootDir, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 15000,
+        });
+        let output = '';
+        proc.on('error', reject);
+        proc.stdin.on('error', reject);
+        proc.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+        proc.on('close', code => {
+          if (code !== 0) return reject(new Error('세션 요청 실패'));
+          try { resolve(JSON.parse(output)); } catch { reject(new Error('세션 응답 오류')); }
+        });
+        proc.stdin.end(JSON.stringify(args));
+      });
+    },
     async callTool(name, args) {
       await ensureReady();
       return request('tools/call', { name, arguments: args || {} });

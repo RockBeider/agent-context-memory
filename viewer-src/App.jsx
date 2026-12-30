@@ -4,12 +4,15 @@
  * ACM 로컬 뷰어 루트 애플리케이션 (Compact-First 1-Pane 드릴다운 / Wide 2-Pane Split).
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { AlertTriangle, X } from 'lucide-preact';
 import { TopHeader } from './components/TopHeader.jsx';
+import { currentListView, popSource, pushSource, readNavigation, recordNeighbors, resolveSelection } from './navigation.js';
 import { RecordList } from './components/RecordList.jsx';
-import { DetailPane } from './components/DetailPane.jsx';
+import { DetailPane, RelatedTitleButton } from './components/DetailPane.jsx';
+import { CloudPanel } from './components/CloudPanel.jsx';
 import { TaskModal } from './components/TaskModal.jsx';
+import { ArchiveSettings } from './components/ArchivePane.jsx';
 import { CompactModal } from './components/CompactModal.jsx';
 import { ConfirmModal } from './components/ConfirmModal.jsx';
 import { CommitModal } from './components/CommitModal.jsx';
@@ -22,14 +25,23 @@ import {
 } from './transport.js';
 import {
   buildTaskDisplayGroups,
+  filterTaskGroup,
   buildTaskRunPrompt,
   compareSubtasksDesc,
   copyToClipboard,
+  computeListWindow,
   createAutoRefreshController,
+  ensureIndexInListWindow,
+  flattenDisplayGroupUids,
   flattenVisibleTaskUids,
+  commitHoldState,
   fmt,
   fmtBytes,
   isSameWorkspacePath,
+  limitDisplayGroups,
+  normalizeListSize,
+  parseViewerOverrides,
+  VIEWER_RANGES,
   normalizeRecordSortKey,
   sortRecordsByTime,
 } from './utils.js';
@@ -38,15 +50,14 @@ const THEME_STORAGE_KEY = 'acm-viewer-theme';
 const AUTO_REFRESH_STORAGE_KEY = 'acm-viewer-auto-refresh';
 const TASK_VIEW_MODE_STORAGE_KEY = 'acm-viewer-task-view-mode';
 const RECORD_SORT_STORAGE_KEY = 'acm-viewer-sort-key';
+const LAST_AGENT_STORAGE_KEY = 'acm-viewer-last-agent';
 // 사용자가 닫은 정리 제안 키 목록(JSON 배열). 같은 태스크라도 제안 사유가 바뀌면 다시 노출한다.
 const CLEANUP_DISMISS_STORAGE_KEY = 'acm-viewer-dismissed-cleanup';
 const SORTABLE_TABS = ['tasks', 'patterns'];
+const VIEWER_OVERRIDES_KEY = 'acm-viewer-overrides';
 const DEFAULT_AUTO_REFRESH_INTERVAL_SEC = 15;
 // 정보성 알림 배너 자동 닫힘 지연(ms). 오류 배너는 사용자가 직접 닫을 때까지 유지한다.
 const BANNER_AUTO_DISMISS_MS = 4000;
-const VALID_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
-const VALID_STATUS_FILTERS = ['all', 'active', 'todo', 'in_progress', 'paused', 'ready', 'unpushed', 'done'];
-
 /**
  * 호스트별 설정 저장소(localStorage / VS Code webview state / 미저장)를 읽는다.
  */
@@ -62,8 +73,7 @@ function readPref(mode, key) {
   if (store === 'vscode') {
     const api = getVsCodeApi();
     try {
-      const st = api && typeof api.getState === 'function' ? api.getState() : null;
-      const val = st && st.prefs ? st.prefs[key] : undefined;
+      const val = api?.getState?.()?.prefs?.[key];
       return val === undefined || val === null ? null : String(val);
     } catch (_) {
       return null;
@@ -82,10 +92,9 @@ function writePref(mode, key, value) {
   }
   if (store === 'vscode') {
     const api = getVsCodeApi();
-    if (!api || typeof api.setState !== 'function') return;
     try {
-      const prev = (typeof api.getState === 'function' && api.getState()) || {};
-      api.setState({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
+      const prev = api?.getState?.() || {};
+      api?.setState?.({ ...prev, prefs: { ...(prev.prefs || {}), [key]: String(value) } });
     } catch (_) {}
   }
 }
@@ -97,26 +106,10 @@ function readViewState(mode) {
   if (getHostFeatures(mode).prefStore !== 'vscode') return {};
   const api = getVsCodeApi();
   try {
-    const st = api && typeof api.getState === 'function' ? api.getState() : null;
-    const view = st && st.view && typeof st.view === 'object' ? st.view : {};
-    return {
-      tab: VALID_TABS.includes(view.tab) ? view.tab : undefined,
-      statusFilter: VALID_STATUS_FILTERS.includes(view.statusFilter) ? view.statusFilter : undefined,
-      selectedUid: typeof view.selectedUid === 'string' && view.selectedUid ? view.selectedUid : null,
-    };
+    return readNavigation(api?.getState?.()?.view);
   } catch (_) {
     return {};
   }
-}
-
-function writeViewState(mode, view) {
-  if (getHostFeatures(mode).prefStore !== 'vscode') return;
-  const api = getVsCodeApi();
-  if (!api || typeof api.setState !== 'function') return;
-  try {
-    const prev = (typeof api.getState === 'function' && api.getState()) || {};
-    api.setState({ ...prev, view });
-  } catch (_) {}
 }
 
 /**
@@ -138,6 +131,17 @@ function getInitialTaskViewMode(mode) {
 
 function getInitialSortKey(mode) {
   return normalizeRecordSortKey(readPref(mode, RECORD_SORT_STORAGE_KEY));
+}
+
+/**
+ * 태스크 저장 응답의 비차단 경고(예: 미완료 하위 태스크가 남은 Ready 부모)를 배너 문구로 합친다.
+ */
+function saveWarningText(res) {
+  const warnings = res && Array.isArray(res.warnings) ? res.warnings : [];
+  return warnings
+    .map((w) => (w && w.message ? String(w.message) : ''))
+    .filter(Boolean)
+    .join(' ');
 }
 
 /**
@@ -211,7 +215,7 @@ export function App({ initialConfig }) {
   const [config, setConfig] = useState(initialConfig);
   const [hostLocale, setHostLocale] = useState('');
   const hostFeatures = useMemo(() => getHostFeatures(initialConfig.mode), [initialConfig.mode]);
-  const restoredView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
+  const storedView = useMemo(() => readViewState(initialConfig.mode), [initialConfig.mode]);
 
   const [rootDir, setRootDir] = useState('');
   const [workspaces, setWorkspaces] = useState([]);
@@ -234,8 +238,11 @@ export function App({ initialConfig }) {
       document.title = copy.appTitle;
     }
   }, [activeLang, copy.appTitle]);
-  const [tab, setTab] = useState(restoredView.tab || config.initialTab || 'tasks');
-  const [statusFilter, setStatusFilter] = useState(restoredView.statusFilter || 'all');
+  const [tab, setTab] = useState(config.initialTab || 'tasks');
+  const [groupFilter, setGroupFilter] = useState('');
+  const groupFilterRef = useRef('');
+  groupFilterRef.current = groupFilter;
+  const [statusFilter, setStatusFilter] = useState('all');
   const [taskViewMode, setTaskViewMode] = useState(() =>
     getInitialTaskViewMode(initialConfig.mode)
   );
@@ -249,12 +256,13 @@ export function App({ initialConfig }) {
   const [items, setItems] = useState([]);
   const [projectTasksCache, setProjectTasksCache] = useState([]);
   const [selectedDetail, setSelectedDetail] = useState(null);
-  const [selectedUid, setSelectedUid] = useState(restoredView.selectedUid || null);
+  const [selectedUid, setSelectedUid] = useState(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [banner, setBanner] = useState({ msg: '', isErr: false, actionItem: null });
   const [bannerHovered, setBannerHovered] = useState(false);
   const [theme, setTheme] = useState(() => getInitialTheme(initialConfig.mode));
+  const [cloudOpen, setCloudOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   const [taskModal, setTaskModal] = useState({
@@ -262,6 +270,8 @@ export function App({ initialConfig }) {
     editingTask: null,
     defaultParentUid: '',
   });
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const [compactModal, setCompactModal] = useState({
     open: false,
     loading: false,
@@ -276,10 +286,13 @@ export function App({ initialConfig }) {
     loading: false,
     errorMsg: '',
   });
+  const commitPreviewSeqRef = useRef(0);
   const [commitModal, setCommitModal] = useState({
     open: false,
     mode: 'single',
     task: null,
+    withCode: null,
+    approve: null,
     preview: null,
     loadingPreview: false,
     committing: false,
@@ -291,7 +304,9 @@ export function App({ initialConfig }) {
     openFile: false,
     openLinks: false,
     agentSessions: [],
+    sessionOpeners: [],
   });
+  const [lastAgentId, setLastAgentId] = useState(() => readPref(initialConfig.mode, LAST_AGENT_STORAGE_KEY));
   const [auxPaneUnsupported, setAuxPaneUnsupported] = useState(false);
   const [ideThemeSynced, setIdeThemeSynced] = useState(false);
   const [activeSuggestionCode, setActiveSuggestionCode] = useState('');
@@ -314,17 +329,39 @@ export function App({ initialConfig }) {
   const rawViewerIntervalSec = Number(
     overview && overview.viewer && overview.viewer.autoRefreshIntervalSec
   );
-  const autoRefreshIntervalSec =
+  const defaultInterval =
     Number.isInteger(rawViewerIntervalSec) &&
-    rawViewerIntervalSec >= 5 &&
-    rawViewerIntervalSec <= 300
+    rawViewerIntervalSec >= VIEWER_RANGES.autoRefreshIntervalSec[0] &&
+    rawViewerIntervalSec <= VIEWER_RANGES.autoRefreshIntervalSec[1]
       ? rawViewerIntervalSec
       : DEFAULT_AUTO_REFRESH_INTERVAL_SEC;
+  const viewerDefaults = {
+    autoRefreshIntervalSec: defaultInterval,
+    listInitialSize: normalizeListSize(overview && overview.viewer && overview.viewer.listInitialSize),
+    listPageSize: normalizeListSize(overview && overview.viewer && overview.viewer.listPageSize),
+  };
+  const [viewerOverrides, setViewerOverrides] = useState(() =>
+    parseViewerOverrides(readPref(initialConfig.mode, VIEWER_OVERRIDES_KEY))
+  );
+  function saveViewerOverrides(next) {
+    setViewerOverrides(next);
+    writePref(initialConfig.mode, VIEWER_OVERRIDES_KEY, JSON.stringify(next));
+  }
+  const { autoRefreshIntervalSec, listInitialSize, listPageSize } = { ...viewerDefaults, ...viewerOverrides };
   const autoRefreshIntervalMs = autoRefreshIntervalSec * 1000;
+  const [listExtraCount, setListExtraCount] = useState(0);
 
   const searchInputRef = useRef(null);
   const listScrollRef = useRef(null);
-  const savedScrollTopRef = useRef(0);
+  const detailScrollRef = useRef(null);
+  const [returnPath, setReturnPath] = useState([]);
+  const revealSelection = useRef(false);
+  const positions = useRef({ listTop: 0, detailTop: 0 });
+  const pendingScroll = useRef(null);
+  const delayedDetail = useRef(null);
+  const restoreFromHost = useRef(null);
+  const incomingView = useRef(storedView.tab ? storedView : null);
+  const initialized = useRef(false);
   const rootDirRef = useRef(rootDir);
   rootDirRef.current = rootDir;
   const configRef = useRef(config);
@@ -345,7 +382,7 @@ export function App({ initialConfig }) {
   selectedUidRef.current = selectedUid;
 
   const hasBlockingModal = Boolean(
-    taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
+    cloudOpen || archiveOpen || taskModal.open || compactModal.open || confirmModal.open || wsPicker.open
   );
   const isMutating = Boolean(statusUpdating || dispatching);
 
@@ -389,6 +426,8 @@ export function App({ initialConfig }) {
   );
   const readyTaskCount =
     Number(overview && overview.counts && overview.counts.tasks && overview.counts.tasks.ready) || 0;
+  const onOpenArchiveSettings = !effectiveReadOnly && config.mode !== 'snapshot' && overview?.provider === 'sqlite'
+    ? () => setArchiveOpen(true) : null;
   const effectiveReadOnlyRef = useRef(effectiveReadOnly);
   effectiveReadOnlyRef.current = effectiveReadOnly;
   /** 호스트 명령(acm/command) 처리기. 렌더마다 최신 상태를 참조하도록 갱신된다. */
@@ -443,9 +482,16 @@ export function App({ initialConfig }) {
             openFile: Boolean(caps && caps.openFile),
             openLinks: Boolean(caps && caps.openLinks),
             agentSessions: caps && Array.isArray(caps.agentSessions) ? caps.agentSessions : [],
+            sessionOpeners: caps?.sessionOpeners || [],
           });
         },
         onHostContext: applyHostContext,
+        onRestoreView(value) {
+          const view = readNavigation(value);
+          if (!view.tab) return;
+          if (initialized.current) restoreFromHost.current(view);
+          else incomingView.current = view;
+        },
         onCommand(name) {
           if (hostCommandRef.current) hostCommandRef.current(name);
         },
@@ -468,6 +514,7 @@ export function App({ initialConfig }) {
           // MCP Apps 호스트가 hostCapabilities.openLinks를 선언한 경우에만 ui/open-link를 사용한다.
           openLinks: Boolean(caps && caps.openLinks),
           agentSessions: [],
+          sessionOpeners: [],
         });
       },
       onHostContext: applyHostContext,
@@ -476,6 +523,8 @@ export function App({ initialConfig }) {
         const isBlockedPluginOverview = Boolean(
           sc.overview && sc.overview.isPluginOrInternalDir && !sc.overview.initialized
         );
+        if (isBlockedPluginOverview || (sc.rootDir && rootDirRef.current &&
+            !isSameWorkspacePath(sc.rootDir, rootDirRef.current))) resetNavigation();
         if (isBlockedPluginOverview) {
           rootDirRef.current = '';
           setRootDir('');
@@ -491,6 +540,7 @@ export function App({ initialConfig }) {
         }
         if (sc.overview) applyOverviewRef.current(sc.overview);
         if (sc.tab) setTab(sc.tab);
+        setGroupFilter('');
         if (sc.status) setStatusFilter(sc.status);
         if (sc.scope) {
           if (sc.query) {
@@ -502,7 +552,7 @@ export function App({ initialConfig }) {
         if (sc.query !== undefined) setQuery(String(sc.query || ''));
         if (Array.isArray(sc.items)) {
           setItems(sc.items);
-          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query) {
+          if ((sc.tab || tabRef.current) === 'tasks' && !sc.query && (sc.status || statusFilterRef.current) === 'all') {
             setProjectTasksCache(sc.items);
           }
           setSelectedUid((prev) => {
@@ -530,8 +580,12 @@ export function App({ initialConfig }) {
     });
   }, [initialConfig, hostBridge]);
 
+  const listRequest = useRef(0);
+  const preloadedTab = useRef(null);
+
   const loadList = useCallback(
     async (targetTab, targetFilter, targetQuery, preserveSelectionUid, overrideScope) => {
+      const request = ++listRequest.current;
       try {
         const effScope =
           overrideScope ||
@@ -541,23 +595,27 @@ export function App({ initialConfig }) {
             patternScopeRef.current,
             searchScopeRef.current
           );
-        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope);
+        const group = groupFilterRef.current;
+        const res = await transport.loadItems(targetTab, targetFilter, targetQuery, effScope, group);
+        if (request !== listRequest.current) return;
         const list = res.items || [];
         setItems(list);
         if (
           targetTab === 'tasks' &&
           !String(targetQuery || '').trim() &&
-          (targetFilter === 'all' || targetFilter === 'active')
+          !group && targetFilter === 'all'
         ) {
           setProjectTasksCache(list);
         }
         setSelectedUid((prev) => {
           const preferred = preserveSelectionUid || prev;
-          if (preferred && list.some((x) => x.uid === preferred)) return preferred;
-          const ordered = applyListSort(list, targetTab, targetQuery, sortKeyRef.current);
+          const visible = filterTaskGroup(list, groupFilterRef.current);
+          if (preferred && visible.some((x) => x.uid === preferred)) return preferred;
+          const ordered = applyListSort(visible, targetTab, targetQuery, sortKeyRef.current);
           return ordered[0] ? ordered[0].uid : null;
         });
       } catch (err) {
+        if (request !== listRequest.current) return;
         setBanner({ msg: err.message, isErr: true, actionItem: null });
       }
     },
@@ -568,10 +626,12 @@ export function App({ initialConfig }) {
     syncEpochRef.current += 1;
     try {
       setBanner({ msg: '', isErr: false, actionItem: null });
+      let available;
       if (getHostFeatures(configRef.current.mode).bridge) {
         const wsRes = await transport.loadWorkspaces().catch(() => null);
         if (wsRes && Array.isArray(wsRes.workspaces)) {
-          setWorkspaces(wsRes.workspaces);
+          available = wsRes.workspaces;
+          setWorkspaces(available);
           if (!rootDirRef.current && wsRes.activeRootDir) {
             rootDirRef.current = wsRes.activeRootDir;
             setRootDir(wsRes.activeRootDir);
@@ -580,6 +640,13 @@ export function App({ initialConfig }) {
       }
       const ov = await transport.loadOverview();
       if (ov) applyOverview(ov);
+      initialized.current = true;
+      if (incomingView.current) {
+        const view = incomingView.current;
+        incomingView.current = null;
+        await restoreFromHost.current(view, available);
+        return;
+      }
       await loadList(
         tab,
         statusFilter,
@@ -601,14 +668,6 @@ export function App({ initialConfig }) {
           bridgeReadyRef.current = true;
           setBridgeReady(true);
           if (!hostBridge.hasInitialToolResult()) {
-            const wsRes = await transport.loadWorkspaces().catch(() => null);
-            if (wsRes && Array.isArray(wsRes.workspaces)) {
-              setWorkspaces(wsRes.workspaces);
-              if (wsRes.activeRootDir && !rootDirRef.current) {
-                rootDirRef.current = wsRes.activeRootDir;
-                setRootDir(wsRes.activeRootDir);
-              }
-            }
             await refreshAll();
           }
           return undefined;
@@ -653,10 +712,69 @@ export function App({ initialConfig }) {
     return () => observer.disconnect();
   }, [initialConfig.mode, initialConfig.surface]);
 
-  // VS Code 웹뷰: 숨김/재표시 시 복원할 화면 상태 저장
+  // 숨겨진 패널은 scrollTop이 0일 수 있으므로 마지막으로 보인 위치를 보존한다.
+  const captureView = useCallback(() => {
+    const list = listScrollRef.current;
+    const detail = detailScrollRef.current;
+    if (list?.clientHeight) positions.current.listTop = list.scrollTop;
+    if (detail?.clientHeight && delayedDetail.current?.uid !== selectedUid) positions.current.detailTop = detail.scrollTop;
+    return {
+      tab, statusFilter, groupFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+      mobileDetailOpen, sortKey, taskViewMode, collapsedGroups, revealSelection: revealSelection.current,
+      ...positions.current,
+    };
+  }, [tab, statusFilter, groupFilter, query, searchOpen, patternScope, searchScope, selectedUid,
+    mobileDetailOpen, sortKey, taskViewMode, collapsedGroups]);
+
+  useLayoutEffect(() => {
+    const view = pendingScroll.current;
+    if (!view) return;
+    pendingScroll.current = null;
+    positions.current = { listTop: view.listTop, detailTop: view.detailTop };
+    const list = listScrollRef.current;
+    if (list) {
+      list.scrollTop = view.listTop;
+      if (!view.mobileDetailOpen) {
+        const card = list.querySelector('[aria-selected="true"]');
+        if (view.revealSelection) card?.scrollIntoView({ block: 'nearest' });
+        card?.focus({ preventScroll: true });
+      }
+    }
+    const detail = detailScrollRef.current;
+    if (detail) detail.scrollTop = view.detailTop;
+    // 연관 기록이 비동기로 붙기 전에는 상세 문서가 짧아 스크롤이 잘릴 수 있다.
+    delayedDetail.current = detail && detail.scrollTop < view.detailTop
+      ? items.find((item) => item.uid === view.selectedUid && item.source === 'project' &&
+          !Array.isArray(item.relatedRecords)) : null;
+  }, [items, returnPath]);
+
+  useLayoutEffect(() => {
+    if (!selectedDetail || selectedDetail.item !== delayedDetail.current) return;
+    delayedDetail.current = null;
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = positions.current.detailTop;
+  }, [selectedDetail]);
+
   useEffect(() => {
-    writeViewState(initialConfig.mode, { tab, statusFilter, selectedUid: selectedUid || null });
-  }, [initialConfig.mode, tab, statusFilter, selectedUid]);
+    if (initialConfig.mode !== 'vscode' || !initialized.current) return;
+    const save = () => {
+      const view = { ...captureView(), returnPath, rootDir: rootDirRef.current };
+      hostBridge?.setState({ view });
+      if (initialConfig.surface !== 'editor') {
+        getVsCodeApi()?.postMessage({ jsonrpc: '2.0', method: 'acm/viewState', params: view });
+      }
+    };
+    save();
+    let frame;
+    const onScroll = (event) => {
+      if (event.target !== listScrollRef.current && event.target !== detailScrollRef.current) return;
+      if (!frame) frame = requestAnimationFrame(() => { frame = null; save(); });
+    };
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, [captureView, returnPath, initialConfig, items, hostBridge, selectedDetail]);
 
   // 정보성 알림 배너는 일정 시간 후 자동으로 닫는다(오류 배너는 유지, 마우스를 올린 동안은 일시정지).
   // setBanner는 매번 새 객체를 만들므로 새 알림이 뜰 때마다 타이머가 다시 시작된다.
@@ -746,8 +864,16 @@ export function App({ initialConfig }) {
       didMountRef.current = true;
       return undefined;
     }
+    if (preloadedTab.current) {
+      const loaded = preloadedTab.current;
+      preloadedTab.current = null;
+      if ((loaded.groupFilter || '') === groupFilter && loaded.tab === tab && loaded.query === query && loaded.statusFilter === statusFilter &&
+          loaded.patternScope === patternScope && loaded.searchScope === searchScope) return undefined;
+    }
+    const generation = ++listRequest.current;
     const timer = setTimeout(
       () => {
+        if (generation !== listRequest.current) return;
         loadList(
           tab,
           statusFilter,
@@ -759,12 +885,23 @@ export function App({ initialConfig }) {
       query ? 160 : 0
     );
     return () => clearTimeout(timer);
-  }, [tab, statusFilter, query, patternScope, searchScope, loadList]);
+  }, [tab, statusFilter, groupFilter, query, patternScope, searchScope, loadList]);
 
   const listItems = useMemo(
-    () => applyListSort(items, tab, query, sortKey),
-    [items, tab, query, sortKey]
+    () => applyListSort(filterTaskGroup(items, groupFilter), tab, query, sortKey),
+    [items, groupFilter, tab, query, sortKey]
   );
+
+  useEffect(() => {
+    if (groupFilter && !listItems.some((x) => x.uid === selectedUid)) {
+      setSelectedUid(listItems[0]?.uid || null);
+    }
+  }, [groupFilter, listItems, selectedUid]);
+
+  // 보기 조건이 바뀌면 표시 범위를 초기 건수로 되돌린다. 자동 갱신 등 같은 조건의 재조회는 범위를 유지한다.
+  useEffect(() => {
+    setListExtraCount(0);
+  }, [tab, statusFilter, groupFilter, query, sortKey, patternScope, searchScope, rootDir, listInitialSize, listPageSize]);
 
   const rawSelectedItem = useMemo(
     () => listItems.find((x) => x.uid === selectedUid) || listItems[0] || null,
@@ -774,7 +911,7 @@ export function App({ initialConfig }) {
   useEffect(() => {
     if (
       !rawSelectedItem ||
-      rawSelectedItem.kind !== 'task' ||
+      Array.isArray(rawSelectedItem.relatedRecords) ||
       config.mode === 'snapshot' ||
       rawSelectedItem.source === 'global' ||
       rawSelectedItem.source === 'mirror'
@@ -782,22 +919,20 @@ export function App({ initialConfig }) {
       setSelectedDetail(null);
       return undefined;
     }
-    const needsDetail =
-      Boolean(rawSelectedItem.parentUid) ||
-      Boolean(rawSelectedItem.subtaskSummary && rawSelectedItem.subtaskSummary.total > 0);
-    if (!needsDetail) {
-      setSelectedDetail(null);
-      return undefined;
-    }
     let cancelled = false;
     transport
-      .loadDetail('task', rawSelectedItem.uid || rawSelectedItem.code)
+      .loadDetail(rawSelectedItem.kind, rawSelectedItem.uid || rawSelectedItem.code)
       .then((detail) => {
-        if (!cancelled && detail) {
-          setSelectedDetail(detail);
+        if (!cancelled && detail && detail.uid === rawSelectedItem.uid && detail.kind === rawSelectedItem.kind) {
+          setSelectedDetail({ item: rawSelectedItem, detail });
+        } else if (delayedDetail.current === rawSelectedItem) {
+          delayedDetail.current = null;
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (delayedDetail.current === rawSelectedItem) delayedDetail.current = null;
+        if (!cancelled) setBanner({ msg: err.message, isErr: true, actionItem: null });
+      });
     return () => {
       cancelled = true;
     };
@@ -805,12 +940,11 @@ export function App({ initialConfig }) {
 
   const selectedItem = useMemo(() => {
     if (!rawSelectedItem) return null;
-    if (rawSelectedItem.kind !== 'task') return rawSelectedItem;
+    const detailMatches = selectedDetail?.item === rawSelectedItem ? selectedDetail.detail : null;
+    const relatedRecords = detailMatches?.relatedRecords || rawSelectedItem.relatedRecords || [];
+    if (rawSelectedItem.kind !== 'task') return { ...rawSelectedItem, relatedRecords };
 
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
-    const detailMatches =
-      selectedDetail && selectedDetail.uid === rawSelectedItem.uid ? selectedDetail : null;
-
     let parentTask = detailMatches && detailMatches.parentTask ? detailMatches.parentTask : null;
     if (!parentTask && rawSelectedItem.parentUid) {
       const p = pool.find((x) => x.uid === rawSelectedItem.parentUid);
@@ -835,12 +969,22 @@ export function App({ initialConfig }) {
 
     return {
       ...rawSelectedItem,
+      sessions: detailMatches?.sessions || [],
+      hasCheckpoint: detailMatches?.hasCheckpoint,
+      fileHistory: detailMatches?.fileHistory || [],
+      relatedRecords,
       parentTask,
       subtasks,
       subtaskSummary:
         (detailMatches && detailMatches.subtaskSummary) || rawSelectedItem.subtaskSummary || null,
     };
   }, [rawSelectedItem, selectedDetail, items, projectTasksCache]);
+
+  const groupName = selectedItem?.groupName?.trim();
+  const groupCount = !groupName || selectedItem.source !== 'project' ? 0
+    : config.mode !== 'snapshot' && overview?.taskGroups
+      ? overview.taskGroups.find((g) => g.name.toLowerCase() === groupName.toLowerCase())?.count
+      : filterTaskGroup(projectTasksCache, groupName).length;
 
   const displayGroups = useMemo(() => {
     if (tab !== 'tasks' || String(query || '').trim()) return null;
@@ -852,12 +996,44 @@ export function App({ initialConfig }) {
     });
   }, [tab, query, listItems, taskViewMode, statusFilter, copy, sortKey]);
 
+  // 표시 순서(트리 보기는 그룹 배치 순서) 기준의 전체 레코드 UID. 정렬·필터는 이미 전체에 적용되어 있다.
+  const orderedListUids = useMemo(
+    () => (displayGroups ? flattenDisplayGroupUids(displayGroups) : listItems.map((x) => x.uid)),
+    [displayGroups, listItems]
+  );
+  const listWindow = useMemo(
+    () => computeListWindow(orderedListUids.length, {
+      initialSize: listInitialSize, pageSize: listPageSize, extraCount: listExtraCount,
+    }),
+    [orderedListUids, listInitialSize, listPageSize, listExtraCount]
+  );
+  const visibleDisplayGroups = useMemo(
+    () => (displayGroups ? limitDisplayGroups(displayGroups, listWindow.shown) : null),
+    [displayGroups, listWindow.shown]
+  );
+
+  // 연관 기록 이동 등으로 표시 범위 밖의 항목이 선택되면 그 위치까지 더보기 단위로 범위를 넓힌다.
+  // 함수형 갱신을 써서 같은 렌더의 범위 초기화(보기 조건 변경) 뒤에 적용되게 한다.
+  useEffect(() => {
+    if (!selectedUid) return;
+    const index = orderedListUids.indexOf(selectedUid);
+    if (index < 0) return;
+    setListExtraCount((prev) => ensureIndexInListWindow(index, {
+      initialSize: listInitialSize, pageSize: listPageSize, extraCount: prev,
+    }));
+  }, [selectedUid, orderedListUids, listInitialSize, listPageSize]);
+
+  const handleLoadMore = useCallback(() => {
+    setListExtraCount((prev) => prev + listPageSize);
+  }, [listPageSize]);
+
+  // 키보드 이동과 이전·다음 탐색은 화면에 표시된 범위 안에서만 한다.
   const visibleNavUids = useMemo(() => {
-    if (displayGroups) {
-      return flattenVisibleTaskUids(displayGroups, collapsedGroups, selectedUid);
+    if (visibleDisplayGroups) {
+      return flattenVisibleTaskUids(visibleDisplayGroups, collapsedGroups, selectedUid);
     }
-    return listItems.map((x) => x.uid);
-  }, [displayGroups, collapsedGroups, selectedUid, listItems]);
+    return listItems.slice(0, listWindow.shown).map((x) => x.uid);
+  }, [visibleDisplayGroups, collapsedGroups, selectedUid, listItems, listWindow.shown]);
 
   const parentCandidates = useMemo(() => {
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
@@ -866,7 +1042,21 @@ export function App({ initialConfig }) {
     );
   }, [projectTasksCache, items]);
 
+  const needsTaskCache = Boolean(query) || (tab === 'tasks' && statusFilter !== 'all');
+  // 상태별 목록과 검색 결과만으로는 프로젝트 전체 그룹 건수를 계산할 수 없다.
+  useEffect(() => {
+    if (!needsTaskCache) return;
+    let cancelled = false;
+    transport.loadItems('tasks', 'all', '', 'project').then((res) => {
+      if (!cancelled && Array.isArray(res.items)) setProjectTasksCache(res.items);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [needsTaskCache, transport, rootDir, overview?.dataSignature]);
+
   const existingGroups = useMemo(() => {
+    if (overview?.taskGroups && config.mode !== 'snapshot') {
+      return overview.taskGroups.map((g) => g.name).sort((a, b) => a.localeCompare(b));
+    }
     const pool = projectTasksCache.length > 0 ? projectTasksCache : items;
     const seen = new Set();
     const out = [];
@@ -879,7 +1069,7 @@ export function App({ initialConfig }) {
       out.push(g);
     }
     return out.sort((a, b) => a.localeCompare(b));
-  }, [projectTasksCache, items]);
+  }, [projectTasksCache, items, overview, config.mode]);
 
   const openTaskModalWithRefresh = useCallback(
     (modalState) => {
@@ -892,7 +1082,7 @@ export function App({ initialConfig }) {
         configRef.current.mode !== 'snapshot' &&
         (tabRef.current !== 'tasks' ||
           Boolean(String(queryRef.current || '').trim()) ||
-          !['all', 'active'].includes(statusFilterRef.current))
+          groupFilterRef.current || statusFilterRef.current !== 'all')
       ) {
         transport
           .loadItems('tasks', 'all', '', 'project')
@@ -1018,38 +1208,169 @@ export function App({ initialConfig }) {
     };
   }, [activeSuggestion, items, copy]);
 
-  const handleSelectRecord = useCallback((uid) => {
-    if (listScrollRef.current) {
-      savedScrollTopRef.current = listScrollRef.current.scrollTop;
+  function resetNavigation() {
+    ++listRequest.current;
+    pendingScroll.current = null;
+    delayedDetail.current = null;
+    setItems([]);
+    setGroupFilter('');
+    setProjectTasksCache([]);
+    setCollapsedGroups({});
+    positions.current = { listTop: 0, detailTop: 0 };
+    revealSelection.current = false;
+    setReturnPath([]);
+  }
+
+  function changeList() {
+    delayedDetail.current = null;
+    revealSelection.current = false;
+    setReturnPath([]);
+    setSelectedUid(null);
+    setMobileDetailOpen(false);
+  }
+
+  function rememberSource() {
+    if (!selectedItem) return;
+    const source = {
+      ...captureView(), selectedUid: selectedItem.uid, code: selectedItem.code, mobileDetailOpen: true,
+    };
+    setReturnPath(pushSource(returnPath, source));
+  }
+
+  async function restoreView(view) {
+    if (!view) return;
+    const request = ++listRequest.current;
+    const root = rootDirRef.current;
+    const changed = (view.groupFilter || '') !== groupFilter || view.tab !== tab || view.query !== query || view.statusFilter !== statusFilter ||
+      view.patternScope !== patternScope || view.searchScope !== searchScope;
+    try {
+      const scope = resolveEffectiveScope(view.tab, view.query, view.patternScope, view.searchScope);
+      const result = await transport.loadItems(view.tab, view.statusFilter, view.query, scope, view.groupFilter);
+      if (request !== listRequest.current || root !== rootDirRef.current || query !== queryRef.current) return;
+      const list = result.items || [];
+      const order = view.sortKey || sortKey;
+      const selected = resolveSelection(view, applyListSort(filterTaskGroup(list, view.groupFilter), view.tab, view.query, order));
+      if (changed) preloadedTab.current = view;
+      revealSelection.current = selected.revealSelection;
+      pendingScroll.current = selected;
+      setReturnPath(selected.returnPath);
+      setGroupFilter(view.groupFilter || '');
+      setTab(view.tab);
+      setStatusFilter(view.statusFilter);
+      setQuery(view.query);
+      setSearchOpen(view.searchOpen);
+      setPatternScope(view.patternScope);
+      setSearchScope(view.searchScope);
+      setTaskViewMode(view.taskViewMode || taskViewMode);
+      setSortKey(order);
+      setCollapsedGroups(view.collapsedGroups);
+      setItems(list);
+      if (view.tab === 'tasks' && !view.query && !view.groupFilter && view.statusFilter === 'all') setProjectTasksCache(list);
+      setSelectedUid(selected.selectedUid);
+      setMobileDetailOpen(selected.mobileDetailOpen);
+    } catch (err) {
+      if (request === listRequest.current) setBanner({ msg: err.message, isErr: true, actionItem: null });
     }
+  }
+  restoreFromHost.current = (view, available = workspaces) => {
+    if (!view.rootDir || isSameWorkspacePath(view.rootDir, rootDirRef.current)) return restoreView(view);
+    const workspace = available.find((entry) => isSameWorkspacePath(entry.path, view.rootDir));
+    if (!workspace) return loadList(tab, statusFilter, query);
+    incomingView.current = view;
+    return handleSwitchWorkspace(workspace.path);
+  };
+
+  const neighbors = useMemo(
+    () => recordNeighbors(visibleNavUids, listItems, selectedItem, tab, query),
+    [visibleNavUids, listItems, selectedItem, tab, query]
+  );
+  const navigation = {
+    sourceCode: returnPath[returnPath.length - 1]?.code,
+    openList: handleOpenList,
+    previous: neighbors.previous ? () => moveToRecord(neighbors.previous) : null,
+    next: neighbors.next ? () => moveToRecord(neighbors.next) : null,
+    position: neighbors.position,
+  };
+
+  function moveToRecord(uid, reveal = true) {
+    const request = ++listRequest.current;
+    delayedDetail.current = null;
+    revealSelection.current = reveal;
+    positions.current.detailTop = 0;
     setSelectedUid(uid);
     setMobileDetailOpen(true);
-  }, []);
-
-  const handleSelectTaskFromDetail = useCallback(
-    (targetUid) => {
-      if (!targetUid) return;
-      if (items.some((x) => x.uid === targetUid)) {
-        handleSelectRecord(targetUid);
-        return;
-      }
-      setTab('tasks');
-      setStatusFilter('all');
-      setQuery('');
-      setSelectedUid(targetUid);
-      setMobileDetailOpen(true);
-    },
-    [items, handleSelectRecord]
-  );
-
-  const handleBackToList = useCallback(() => {
-    setMobileDetailOpen(false);
+    if (!reveal) return;
     requestAnimationFrame(() => {
-      if (listScrollRef.current) {
-        listScrollRef.current.scrollTop = savedScrollTopRef.current;
-      }
+      if (request !== listRequest.current) return;
+      const list = listScrollRef.current;
+      if (!list?.clientHeight) return;
+      list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+      positions.current.listTop = list.scrollTop;
     });
-  }, []);
+  }
+
+  function handleSelectRecord(uid) {
+    positions.current.listTop = listScrollRef.current?.scrollTop || 0;
+    setReturnPath([]);
+    moveToRecord(uid, false);
+  }
+
+  async function handleSelectRelated(record) {
+    const request = ++listRequest.current;
+    const root = rootDirRef.current;
+    const isCurrent = () =>
+      request === listRequest.current &&
+      root === rootDirRef.current && selectedUid === selectedUidRef.current &&
+      tab === tabRef.current && query === queryRef.current &&
+      statusFilter === statusFilterRef.current && patternScope === patternScopeRef.current;
+    try {
+      const result = await transport.loadRelated(record);
+      if (!isCurrent()) return;
+      if (!result) throw new Error(fmt(copy.relatedMissing, { code: record.code }));
+      if (groupFilter || tab !== result.tab || query || statusFilter !== 'all' || patternScope !== 'project') {
+        preloadedTab.current = {
+          tab: result.tab, query: '', statusFilter: 'all', patternScope: 'project', searchScope,
+        };
+      }
+      rememberSource();
+      setGroupFilter('');
+      setTab(result.tab);
+      setQuery('');
+      setSearchOpen(false);
+      setStatusFilter('all');
+      setPatternScope('project');
+      setItems(result.items);
+      if (result.tab === 'tasks') setProjectTasksCache(result.items);
+      moveToRecord(record.uid);
+    } catch (err) {
+      if (isCurrent()) setBanner({ msg: err.message, isErr: true, actionItem: null });
+    }
+  }
+
+  function handleSelectTaskFromDetail(targetUid) {
+    if (!targetUid) return;
+    if (listItems.some((item) => item.uid === targetUid)) {
+      rememberSource();
+      moveToRecord(targetUid);
+    } else {
+      handleSelectRelated({ uid: targetUid, kind: 'task', code: targetUid });
+    }
+  }
+
+  function handleBack() {
+    const source = popSource(returnPath);
+    if (source) return restoreView(source);
+    handleOpenList();
+  }
+
+  function handleOpenList() {
+    ++listRequest.current;
+    const list = currentListView({ ...captureView(), returnPath });
+    pendingScroll.current = list;
+    revealSelection.current = list.revealSelection;
+    setReturnPath(list.returnPath);
+    setMobileDetailOpen(list.mobileDetailOpen);
+  }
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -1063,6 +1384,7 @@ export function App({ initialConfig }) {
   // 키보드 단축키 (/, Ctrl/Cmd+K, j/k, ArrowUp/Down, Enter, n, Esc)
   useEffect(() => {
     function onKeyDown(e) {
+      if (cloudOpen || archiveOpen) return;
       const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
       const isEditable =
         tag === 'INPUT' ||
@@ -1095,8 +1417,8 @@ export function App({ initialConfig }) {
           e.target.blur();
           return;
         }
-        if (mobileDetailOpen) {
-          handleBackToList();
+        if (mobileDetailOpen || returnPath.length) {
+          handleBack();
           return;
         }
         if (searchOpen) {
@@ -1109,6 +1431,7 @@ export function App({ initialConfig }) {
         return;
       }
 
+      if (moreOpen) return;
       if (hostFeatures.ctrlKSearch && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(true);
@@ -1130,18 +1453,23 @@ export function App({ initialConfig }) {
       } else if (e.key === 'n' && !effectiveReadOnly) {
         e.preventDefault();
         openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' });
-      } else if (e.key === 'j' || e.key === 'ArrowDown') {
+      } else if (['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
         if (visibleNavUids.length === 0) return;
         e.preventDefault();
+        if (mobileDetailOpen) {
+          const move = e.key === 'j' || e.key === 'ArrowDown' ? navigation.next : navigation.previous;
+          move?.();
+          return;
+        }
         const idx = visibleNavUids.indexOf(selectedUid);
-        const nextIdx = idx < 0 ? 0 : Math.min(visibleNavUids.length - 1, idx + 1);
-        setSelectedUid(visibleNavUids[nextIdx]);
-      } else if (e.key === 'k' || e.key === 'ArrowUp') {
-        if (visibleNavUids.length === 0) return;
-        e.preventDefault();
-        const idx = visibleNavUids.indexOf(selectedUid);
-        const nextIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedUid(visibleNavUids[nextIdx]);
+        const down = e.key === 'j' || e.key === 'ArrowDown';
+        const nextIdx = Math.max(0, Math.min(visibleNavUids.length - 1, idx + (down ? 1 : -1)));
+        const uid = visibleNavUids[nextIdx];
+        if (uid !== selectedUid) {
+          ++listRequest.current;
+          setReturnPath([]);
+          setSelectedUid(uid);
+        }
       } else if (e.key === 'Enter' && selectedItem && !mobileDetailOpen) {
         handleSelectRecord(selectedItem.uid);
       }
@@ -1150,6 +1478,8 @@ export function App({ initialConfig }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    cloudOpen,
+    archiveOpen,
     taskModal.open,
     compactModal.open,
     confirmModal.open,
@@ -1166,7 +1496,7 @@ export function App({ initialConfig }) {
     selectedUid,
     selectedItem,
     openTaskModalWithRefresh,
-    handleBackToList,
+    handleBack,
     handleSelectRecord,
     hostFeatures.ctrlKSearch,
   ]);
@@ -1175,17 +1505,15 @@ export function App({ initialConfig }) {
     if (effectiveReadOnlyRef.current) return;
     const res = await transport.saveTask(payload);
     setTaskModal({ open: false, editingTask: null, defaultParentUid: '' });
-    setBanner({ msg: '', isErr: false, actionItem: null });
+    setBanner({ msg: saveWarningText(res), isErr: false, actionItem: null });
     if (res.overview) applyOverview(res.overview);
+    if (groupFilter && !filterTaskGroup([{ ...payload, kind: 'task' }], groupFilter).length) {
+      setGroupFilter('');
+      groupFilterRef.current = '';
+    }
     setTab('tasks');
     const savedUid = res.task ? res.task.uid : null;
     await loadList('tasks', statusFilter, query, savedUid, 'project');
-    if (savedUid && rawSelectedItem && rawSelectedItem.uid === savedUid) {
-      transport
-        .loadDetail('task', savedUid)
-        .then((d) => d && setSelectedDetail(d))
-        .catch(() => {});
-    }
   }
 
   async function handleQuickStatusChange(item, nextStatus) {
@@ -1203,6 +1531,8 @@ export function App({ initialConfig }) {
         idOrCode: item.code,
         status: nextStatus,
       });
+      const warningText = saveWarningText(res);
+      if (warningText) setBanner({ msg: warningText, isErr: false, actionItem: null });
       if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, res.task ? res.task.uid : item.uid);
     } catch (err) {
@@ -1271,41 +1601,78 @@ export function App({ initialConfig }) {
     [hostBridge]
   );
 
-  async function handleOpenInEditor() {
-    if (!hostBridge || typeof hostBridge.openInEditor !== 'function') return;
-    const res = await hostBridge.openInEditor({
-      tab,
-      statusFilter,
-      selectedUid: selectedUid || null,
-      query,
-    });
-    if (res && res.ok) return;
-    setBanner({
-      msg: (res && res.error) || copy.openInEditorFailed || 'Could not open the viewer in an editor tab.',
-      isErr: true,
-      actionItem: null,
-    });
-  }
+  const handleReorderSubtasks = async (parentItem, reorderSpec) => {
+    if (!parentItem || config.readOnly) return;
+    try {
+      const res = await transport.reorderSubtasks({
+        parentIdOrCode: parentItem.uid,
+        ...(reorderSpec || {}),
+      });
+      if (res && res.overview) applyOverview(res.overview);
+      if (res && res.item) setSelectedItem(res.item);
+      await loadList(tab, statusFilter, query, parentItem.uid);
+      setBanner({
+        msg: res && res.reset ? copy.subtaskOrderReset : copy.subtasksReordered,
+        isErr: false,
+        actionItem: null,
+      });
+    } catch (err) {
+      setBanner({
+        msg: err && err.message ? err.message : String(err),
+        isErr: true,
+        actionItem: null,
+      });
+    }
+  };
 
   /**
    * VS Code 웹뷰: 실행 프롬프트를 IDE 에이전트(Claude Code / VS Code 기본 채팅)의 새 세션으로 연다.
    * 열기에 실패하면 프롬프트를 클립보드로 복사해 수동 붙여넣기로 이어갈 수 있게 한다.
    */
-  async function handleRunInAgentSession(task, agent) {
+  // action: 'ide'(확장 우선) | 'terminal' | 'copy'
+  async function handleSessionAction(task, session, action) {
+    if (dispatching || !session.command) return;
+    setDispatching(true);
+    let ok = false;
+    let opened = copy.sessionSent;
+    try {
+      if (action !== 'copy') {
+        if (!effectiveReadOnlyRef.current && hostBridge?.resumeAgentSession) {
+          const result = await hostBridge.resumeAgentSession(
+            rootDirRef.current, task.uid, session.agent, session.sessionId, action);
+          ok = Boolean(result?.ok);
+          if (result?.location === 'ide') opened = copy.sessionOpened.replace('{agent}', session.label);
+        }
+      } else {
+        ok = await copyText(session.command);
+      }
+    } catch {
+      ok = false;
+    } finally {
+      setDispatching(false);
+    }
+    const msg = action !== 'copy' ? (ok ? opened : copy.sessionFailed)
+      : (ok ? copy.sessionCopied : copy.copyPromptFailed);
+    setBanner({ msg, isErr: !ok, actionItem: null });
+  }
+
+  async function handleRunInAgentSession(task, agent, handoffPrompt) {
     if (!task || !agent || dispatching || effectiveReadOnlyRef.current) return;
     if (!hostBridge || typeof hostBridge.openAgentSession !== 'function') return;
     setDispatching(true);
     setBanner({ msg: '', isErr: false, actionItem: null });
     const label = agent.label || agent.id;
     try {
-      const prompt = buildTaskRunPrompt(task, activeLang);
+      const prompt = handoffPrompt || buildTaskRunPrompt(task, activeLang);
       let res;
       try {
-        res = await hostBridge.openAgentSession(agent.id, prompt);
+        res = await hostBridge.openAgentSession(agent.id, prompt, rootDirRef.current, task.uid, Boolean(handoffPrompt));
       } catch (err) {
         res = { ok: false, reason: 'error', error: err && err.message ? err.message : String(err) };
       }
       if (res && res.ok) {
+        setLastAgentId(agent.id);
+        writePref(initialConfig.mode, LAST_AGENT_STORAGE_KEY, agent.id);
         setBanner({
           msg: fmt(
             copy.agentSessionOpened ||
@@ -1317,7 +1684,15 @@ export function App({ initialConfig }) {
         });
         return;
       }
-      const copied = await copyText(prompt);
+      if (res?.reason === 'existing_draft' || res?.reason === 'sidebar_unavailable') {
+        setBanner({
+          msg: res.reason === 'existing_draft' ? copy.codexExistingDraft : copy.codexSidebarUnavailable,
+          isErr: true,
+          actionItem: null,
+        });
+        return;
+      }
+      const copied = !handoffPrompt && await copyText(prompt);
       setBanner({
         msg: fmt(
           copied
@@ -1411,7 +1786,7 @@ export function App({ initialConfig }) {
     });
   }
 
-  async function handleConfirmAction(commitSha) {
+  async function handleConfirmAction(commitSha, reason = '') {
     if (!confirmModal.task || confirmModal.loading) return;
     const { mode, task } = confirmModal;
     setConfirmModal((prev) => ({ ...prev, loading: true, errorMsg: '' }));
@@ -1427,15 +1802,34 @@ export function App({ initialConfig }) {
           errorMsg: '',
         });
         if (res.overview) applyOverview(res.overview);
-        setMobileDetailOpen(false);
+        changeList();
         await loadList(tab, statusFilter, query, null);
         setBanner({
           msg: fmt(copy.taskDeleted, { code: task.code }),
           isErr: false,
           actionItem: null,
         });
+      } else if (mode === 'archive') {
+        const res = await transport.archiveTask(task.code);
+        setConfirmModal({
+          open: false,
+          mode: 'delete',
+          task: null,
+          suggestedCommitSha: '',
+          loading: false,
+          errorMsg: '',
+        });
+        if (res.overview) applyOverview(res.overview);
+        // 아카이브된 태스크는 일반 목록에서 빠지므로 삭제와 같이 목록 선택을 초기화한다.
+        changeList();
+        await loadList(tab, statusFilter, query, null);
+        setBanner({
+          msg: fmt(copy.taskArchivedBanner, { code: task.code }),
+          isErr: false,
+          actionItem: null,
+        });
       } else {
-        const res = await transport.completeTask(task.code, commitSha);
+        const res = await transport.completeTask(task.code, commitSha, reason);
         setConfirmModal({
           open: false,
           mode: 'delete',
@@ -1447,7 +1841,7 @@ export function App({ initialConfig }) {
         if (res.overview) applyOverview(res.overview);
         await loadList(tab, statusFilter, query, res.task ? res.task.uid : task.uid);
         setBanner({
-          msg: fmt(copy.taskCompletedBanner, { code: task.code }),
+          msg: [fmt(copy.taskCompletedBanner, { code: task.code }), saveWarningText(res)].filter(Boolean).join(' '),
           isErr: false,
           actionItem: null,
         });
@@ -1463,68 +1857,122 @@ export function App({ initialConfig }) {
 
   async function openCommitModal(mode, task = null) {
     if (effectiveReadOnlyRef.current) return;
-    setCommitModal({
-      open: true,
-      mode,
-      task,
-      preview: null,
-      loadingPreview: true,
-      committing: false,
-      errorMsg: '',
-    });
-    try {
-      const res = await transport.previewTaskCommit({
-        mode,
-        idOrCode: task ? task.uid || task.code : undefined,
+    await loadCommitPreview({ open: true, mode, task, withCode: null, approve: null, preview: null });
+  }
+
+  /**
+   * 커밋 미리보기를 불러온다. base는 현재 창 상태이며, options의 묶을 태스크와 승인 코드로 다시 확인한다.
+   * 다시 확인하지 못하면 이전 화면을 유지하고, 승인 코드는 서버가 받아들인 경우에만 남긴다.
+   */
+  async function loadCommitPreview(base, { withCode = null, approve = null, errorMsg = '' } = {}) {
+    const seq = ++commitPreviewSeqRef.current;
+    const request = (code) =>
+      transport.previewTaskCommit({
+        mode: base.mode,
+        idOrCode: base.task ? base.task.uid || base.task.code : undefined,
+        withCode: withCode || undefined,
+        approve: code || undefined,
       });
-      setCommitModal((prev) => ({ ...prev, preview: res, loadingPreview: false }));
+    setCommitModal({ ...base, loadingPreview: true, committing: false, errorMsg });
+    try {
+      let accepted = approve;
+      let res = await request(accepted);
+      if (accepted && commitHoldState(res).unneeded) {
+        accepted = null;
+        res = await request(null);
+      }
+      if (seq !== commitPreviewSeqRef.current) return;
+      setCommitModal((prev) => ({
+        ...prev,
+        task: prev.task && res.task ? res.task : prev.task,
+        withCode,
+        approve: res.canCommit ? accepted : null,
+        preview: res,
+        loadingPreview: false,
+        // 보류 구간을 새로 표시하면 CLI 명령이 섞인 이전 오류 문구는 필요 없다.
+        errorMsg: commitHoldState(res).held ? '' : errorMsg,
+      }));
     } catch (err) {
+      if (seq !== commitPreviewSeqRef.current) return;
       setCommitModal((prev) => ({
         ...prev,
         loadingPreview: false,
-        errorMsg: err && err.message ? err.message : String(err),
+        errorMsg: errorMsg || (err && err.message ? err.message : String(err)),
       }));
     }
   }
 
-  async function handleConfirmCommit({ customMessage } = {}) {
+  function resetCommitModal() {
+    setCommitModal({
+      open: false,
+      mode: 'single',
+      task: null,
+      withCode: null,
+      approve: null,
+      preview: null,
+      loadingPreview: false,
+      committing: false,
+      errorMsg: '',
+    });
+  }
+
+  // options로 묶을 태스크와 승인 코드를 주면 현재 창의 값 대신 쓴다(함께 커밋 대기 등록과 해제).
+  async function handleConfirmCommit({ customMessage, ...options } = {}) {
     if (commitModal.committing || commitModal.loadingPreview) return;
-    const { mode, task } = commitModal;
+    const { mode, task, withCode, approve } = { ...commitModal, ...options };
     setCommitModal((prev) => ({ ...prev, committing: true, errorMsg: '' }));
     try {
       const res = await transport.commitTask({
         mode,
         idOrCode: task ? task.uid || task.code : undefined,
+        withCode: withCode || undefined,
+        approve: approve || undefined,
         customMessage,
         confirm: true,
       });
-      setCommitModal({
-        open: false,
-        mode: 'single',
-        task: null,
-        preview: null,
-        loadingPreview: false,
-        committing: false,
-        errorMsg: '',
-      });
+      resetCommitModal();
       if (res.overview) applyOverview(res.overview);
       await loadList(tab, statusFilter, query, null);
       const committed = Array.isArray(res.committed) ? res.committed : [];
       const first = committed[0] || {};
+      const join = res.joined || res.released;
       setBanner({
-        msg:
-          mode === 'all'
+        msg: join
+          ? fmt(res.joined ? copy.commitJoinSaved : copy.commitJoinReleased, { code: join.code, target: join.with })
+          : mode === 'all'
             ? fmt(copy.commitSuccessAll, { count: committed.length })
-            : fmt(copy.commitSuccessSingle, { code: first.code || '', sha: first.sha || '' }),
+            : fmt(copy.commitSuccessSingle, {
+                code: (first.codes || [first.code || '']).join(', '),
+                sha: first.sha || '',
+              }),
         isErr: false,
         actionItem: null,
       });
     } catch (err) {
-      setCommitModal((prev) => ({
-        ...prev,
-        committing: false,
-        errorMsg: err && err.message ? err.message : String(err),
-      }));
+      const errorMsg = err && err.message ? err.message : String(err);
+      if (mode !== 'all' && err && err.body && /^COMMIT_/.test(err.body.code || '')) {
+        // 승인한 뒤 내용이 바뀌었으면 현재 구간을 다시 보여 준다. 훅 실패 등은 오류와 편집한 메시지를 유지한다.
+        await loadCommitPreview(commitModal, { withCode, approve, errorMsg });
+        return;
+      }
+      if (err && err.body && Array.isArray(err.body.unrecorded)) {
+        // 커밋은 이미 만들어졌으므로 다시 커밋하지 않도록 창을 닫고 복구 방법을 알린다.
+        resetCommitModal();
+        setBanner({ msg: errorMsg, isErr: true, actionItem: null });
+      } else {
+        setCommitModal((prev) => ({ ...prev, committing: false, errorMsg }));
+      }
+      // 일괄 커밋이 도중에 멈춰도 앞서 성공한 커밋은 남으므로 목록과 개요를 새로 고친다(창은 요약을 보여주며 유지).
+      const partial = err && err.body && Array.isArray(err.body.committed) && err.body.committed.length > 0;
+      if (partial) {
+        try {
+          const ov = await transport.loadOverview();
+          if (ov) applyOverview(ov);
+          await loadList(tab, statusFilter, query, null);
+        } catch (_) {
+          // 새로 고침 실패는 커밋 결과 표시에 영향을 주지 않는다.
+        }
+      }
     }
   }
 
@@ -1578,6 +2026,7 @@ export function App({ initialConfig }) {
     if (autoRefreshCtrlRef.current) {
       autoRefreshCtrlRef.current.resetSignature();
     }
+    resetNavigation();
     rootDirRef.current = nextRootDir;
     setRootDir(nextRootDir);
     setSelectedUid(null);
@@ -1594,6 +2043,7 @@ export function App({ initialConfig }) {
     setWsPicker((prev) => ({ ...prev, loading: true, errorMsg: '' }));
     try {
       const res = await transport.openWorkspace(trimmed);
+      resetNavigation();
       syncEpochRef.current += 1;
       lastKnownSigRef.current = '';
       if (autoRefreshCtrlRef.current) {
@@ -1708,7 +2158,25 @@ export function App({ initialConfig }) {
 
   return (
     <div class={`viewer-shell mode-${config.mode}`}>
+      {cloudOpen && (
+        <CloudPanel
+          key={rootDir}
+          copy={copy}
+          transport={transport}
+          onBack={() => setCloudOpen(false)}
+          onSynced={refreshAll}
+          copyText={config.mode === 'vscode' && hostBridge?.copyText
+            ? async (text) => (await hostBridge.copyText(text)).ok : copyText}
+          unavailable={isUninitializedWorkspace}
+          blocked={isUninitializedWorkspace ? (workspaceNotice || copy.uninitializedBanner) : config.readOnly
+            ? (config.mode === 'vscode' ? copy.cloudUntrusted : copy.readOnlyBadge) : ''}
+        />
+      )}
+      <div class="viewer-content" hidden={cloudOpen}>
       <TopHeader
+        onOpenArchiveSettings={onOpenArchiveSettings}
+        archiveOpen={archiveOpen}
+        onOpenCloud={() => setCloudOpen(true)}
         config={effectiveConfig}
         copy={copy}
         overview={overview}
@@ -1720,22 +2188,25 @@ export function App({ initialConfig }) {
         moreOpen={moreOpen}
         autoRefresh={autoRefresh}
         autoRefreshIntervalSec={autoRefreshIntervalSec}
+        viewerDefaults={viewerDefaults}
+        viewerOverrides={viewerOverrides}
+        onSaveOverrides={saveViewerOverrides}
         lastSyncedAt={lastSyncedAt}
         searchInputRef={searchInputRef}
         onSelectTab={(nextTab) => {
+          if (nextTab === tab) return;
+          changeList();
+          setGroupFilter('');
           setTab(nextTab);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
         }}
         onQueryChange={(val) => {
+          setGroupFilter('');
           setQuery(val);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onClearQuery={() => {
           setQuery('');
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSwitchWorkspace={handleSwitchWorkspace}
         onOpenNewTask={() => openTaskModalWithRefresh({ editingTask: null, defaultParentUid: '' })}
@@ -1756,11 +2227,6 @@ export function App({ initialConfig }) {
         onExportHtml={handleExportHtml}
         onToggleTheme={handleToggleTheme}
         hostFeatures={hostFeatures}
-        onOpenInEditor={
-          hostFeatures.openInEditor && config.surface !== 'editor' && bridgeReady
-            ? handleOpenInEditor
-            : null
-        }
         searchOpen={searchOpen}
         onOpenSearch={() => setSearchOpen(true)}
         onCloseSearch={() => setSearchOpen(false)}
@@ -1769,33 +2235,36 @@ export function App({ initialConfig }) {
         taskViewMode={taskViewMode}
         patternScope={patternScope}
         searchScope={searchScope}
+        groupFilter={groupFilter}
+        groups={existingGroups}
+        onSelectGroup={(name) => {
+          setGroupFilter(name);
+          changeList();
+        }}
         onSelectFilter={(nextFilter) => {
           setStatusFilter(nextFilter);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSelectSortKey={handleSelectSortKey}
         onSelectTaskViewMode={handleSelectTaskViewMode}
         onSelectPatternScope={(nextScope) => {
           setPatternScope(nextScope);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onSelectSearchScope={(nextScope) => {
           setSearchScope(nextScope);
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
         onClearPill={(pillId) => {
-          if (pillId === 'status') setStatusFilter('all');
+          if (pillId === 'group') setGroupFilter('');
+          else if (pillId === 'status') setStatusFilter('all');
           else if (pillId === 'patternScope') setPatternScope('project');
           else if (pillId === 'searchScope') setSearchScope('project');
           else if (pillId === 'query') {
             setQuery('');
             setSearchOpen(false);
           }
-          setSelectedUid(null);
-          setMobileDetailOpen(false);
+          changeList();
         }}
       />
 
@@ -1910,7 +2379,9 @@ export function App({ initialConfig }) {
           </div>
           <p class="cleanup-banner-reason">{activeSuggestion.reason}</p>
           <div class="cleanup-banner-actions">
-            {activeSuggestion.deletable ? (
+            {activeSuggestion.reasonCode === 'duplicate_or_superseded' ? (
+              <RelatedTitleButton suggestion={activeSuggestion} onSelectTask={handleSelectTaskFromDetail} copy={copy} />
+            ) : activeSuggestion.deletable ? (
               <button
                 type="button"
                 class="btn btn-sm btn-danger-outline"
@@ -1932,13 +2403,14 @@ export function App({ initialConfig }) {
               type="button"
               class="btn btn-sm"
               onClick={() => {
+                setGroupFilter('');
                 setTab('tasks');
                 setStatusFilter('all');
                 setQuery('');
                 handleSelectRecord(activeSuggestion.uid);
               }}
             >
-              {copy.viewTask || 'View'}
+              {activeSuggestion.code} {copy.viewTask || 'View'}
             </button>
           </div>
         </div>
@@ -1952,7 +2424,9 @@ export function App({ initialConfig }) {
           statusFilter={statusFilter}
           taskViewMode={taskViewMode}
           sortKey={sortKey}
-          displayGroups={displayGroups}
+          displayGroups={visibleDisplayGroups}
+          listWindow={listWindow}
+          onLoadMore={handleLoadMore}
           collapsedGroups={collapsedGroups}
           query={query}
           copy={copy}
@@ -1995,16 +2469,33 @@ export function App({ initialConfig }) {
               ? hostCapabilities.agentSessions || []
               : []
           }
+          sessionOpeners={hostCapabilities.sessionOpeners}
+          lastAgentId={lastAgentId}
           onRunInAgentSession={handleRunInAgentSession}
+          sessionArchive={onOpenArchiveSettings && transport.sessionArchive}
+          archiveRevision={archiveRevision}
+          handoffRoot={rootDir}
+          loadHandoff={async task => {
+            const workspace = rootDirRef.current;
+            const data = await transport.loadDetail('task', task.uid, true);
+            if (workspace !== rootDirRef.current || data?.taskCode !== task.code || !data.prompt) {
+              throw Error(copy.handoffChanged);
+            }
+            return data;
+          }}
+          onSessionAction={handleSessionAction}
           dispatching={dispatching}
           suggestion={selectedSuggestion}
-          onBack={handleBackToList}
+          onBack={handleBack}
+          navigation={navigation}
+          detailScrollRef={detailScrollRef}
           onEditTask={(t) => openTaskModalWithRefresh({ editingTask: t, defaultParentUid: '' })}
           onQuickStatusChange={handleQuickStatusChange}
           onRunTask={handleRunTask}
           onCopyRunPrompt={handleCopyRunPrompt}
           onRequestDelete={(t) => openConfirmModal('delete', t)}
           onRequestComplete={(t) => openConfirmModal('complete', t)}
+          onRequestArchive={(t) => openConfirmModal('archive', t)}
           canCommitTask={canCommitReady}
           onRequestCommit={(t) => openCommitModal('single', t)}
           commitUrlTemplate={(overview && overview.git && overview.git.commitUrlTemplate) || null}
@@ -2013,15 +2504,30 @@ export function App({ initialConfig }) {
           }
           onOpenCommitLink={hostFeatures.bridge ? handleOpenCommitLink : null}
           onSelectTask={handleSelectTaskFromDetail}
+          onSelectRelated={handleSelectRelated}
+          groupCount={groupCount}
+          onSelectGroup={(name) => {
+            changeList();
+            setTab('tasks');
+            setQuery('');
+            setSearchOpen(false);
+            setStatusFilter('all');
+            setGroupFilter(name.trim());
+            setSelectedUid(selectedItem.uid);
+            setCollapsedGroups({});
+            revealSelection.current = true;
+          }}
           onAddSubtask={(parentItem) =>
             openTaskModalWithRefresh({
               editingTask: null,
               defaultParentUid: parentItem ? parentItem.uid : '',
             })
           }
+          onReorderSubtasks={handleReorderSubtasks}
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
+      </div>
 
       {config.mode === 'mcp-app' && (
         <footer class={`ide-sync-footer ${ideThemeSynced ? 'is-synced' : ''}`}>
@@ -2039,6 +2545,12 @@ export function App({ initialConfig }) {
         onClose={() => setTaskModal({ open: false, editingTask: null, defaultParentUid: '' })}
         onSave={handleSaveTask}
       />
+
+      {archiveOpen && onOpenArchiveSettings && (
+        <ArchiveSettings key={rootDir} copy={copy} project={rootDir || overview.rootDir}
+          request={transport.sessionArchive} onClose={() => setArchiveOpen(false)}
+          onChanged={() => setArchiveRevision(v => v + 1)} />
+      )}
 
       <CompactModal
         open={compactModal.open}
@@ -2072,6 +2584,8 @@ export function App({ initialConfig }) {
         open={commitModal.open}
         mode={commitModal.mode}
         task={commitModal.task}
+        withCode={commitModal.withCode}
+        approve={commitModal.approve}
         preview={commitModal.preview}
         loadingPreview={commitModal.loadingPreview}
         committing={commitModal.committing}
@@ -2081,6 +2595,8 @@ export function App({ initialConfig }) {
           setCommitModal((prev) => (prev.committing ? prev : { ...prev, open: false, errorMsg: '' }))
         }
         onConfirm={handleConfirmCommit}
+        onReview={(options) => loadCommitPreview(commitModal, options)}
+        onOpenTask={(code) => openCommitModal('single', { code })}
         onFallbackComplete={(t) => {
           setCommitModal((prev) => ({ ...prev, open: false, errorMsg: '' }));
           openConfirmModal('complete', t);

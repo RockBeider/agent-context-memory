@@ -15,10 +15,11 @@ function createEditorPanelManager({ extensionUri, viewerHost }) {
 
   /**
    * 패널이 없으면 생성하고, 있으면 앞으로 가져온다.
-   * @param {{ tab?: string }} [viewState]
+   * @param {object} [viewState]
    */
   function show(viewState = {}) {
     if (panel) {
+      attachment.restoreView(viewState);
       panel.reveal(panel.viewColumn || vscode.ViewColumn.Active);
       return;
     }
@@ -29,6 +30,7 @@ function createEditorPanelManager({ extensionUri, viewerHost }) {
     });
     panel.iconPath = vscode.Uri.joinPath(extensionUri, 'media', 'acm-activity.svg');
     attachment = viewerHost.attach(panel.webview, { surface: 'editor', initialTab });
+    attachment.restoreView(viewState);
     const ownAttachment = attachment;
     // 다른 탭에 가려지면 웹뷰 문서가 해제되므로, 다시 보일 때 acm/ready를 받을 때까지 명령을 보류한다.
     const viewStateSub = panel.onDidChangeViewState((e) => {

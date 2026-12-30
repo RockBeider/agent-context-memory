@@ -31,17 +31,23 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
+  structuredTaskErrorFields,
 } = require('./storage/task-hygiene.cjs');
 const { toDisplayStatus } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
   buildTransitionHints,
-  formatRelatedLines,
-  formatCandidateLines,
   formatHealthLines,
+  formatHintLines,
+  openPattern,
+  recordSearchUsage,
+  recordSearchUsageAt,
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
+const { taskRelations, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
+const { normalizeSearchDetail, buildSearchResponse } = require('./search-response.cjs');
 const {
   getViewerOverview,
   listViewerItems,
@@ -50,6 +56,8 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
+  reorderViewerSubtasks,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,
@@ -57,10 +65,16 @@ const {
   isIdeInternalOrPluginDir,
   listViewerWorkspaces,
 } = require('./viewer/read-model.cjs');
+const { buildReadyTaskWarnings, getUnrecordedCommits } = require('./group-status.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const {
+  viewerCloudAccount,
+  viewerCloudStatus,
   getCloudStatus,
   listCloudProjects,
+  sanitizeCloudViewerResult,
+  cloudViewerPayload,
+  viewerSyncOptions,
   pushCloudSync,
   pullCloudSync,
   diffCloudSync,
@@ -69,6 +83,14 @@ const {
   switchCloudBranch,
   resetCloudBranch,
   deleteCloudBranch,
+  listCloudProfiles,
+  createCloudProfile,
+  cloneCloudProfile,
+  renameCloudProfile,
+  switchCloudProfile,
+  resetCloudProfile,
+  deleteCloudProfile,
+  viewerCloudProfile,
 } = require('./cloud/cloud-sync.cjs');
 
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -100,7 +122,7 @@ const TOOLS = [
   {
     name: 'acm_status',
     description:
-      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
+      'Inspect Agent Context Memory workspace status, storage backend, record counts, active tasks summary, committed-but-unpushed (push pending) tasks, Git availability, and sync metadata. Includes unrecordedCommits (ready tasks whose commit exists but was not recorded as done; record with acm_task_complete and the commitSha after checking the commit) only when found. Includes knowledgeHealth (with past-task record candidates) only when no pattern/ADR has been recorded for many completed tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -112,7 +134,7 @@ const TOOLS = [
   {
     name: 'acm_search',
     description:
-      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and token budget packing.',
+      'Perform full-text BM25 search across tasks, learned patterns, and ADRs with optional kind filtering, cross-project/global scope, and a token budget. Returns summaries by default. For full content use acm_task_list (idOrCode) for a task or acm_pattern_get for a pattern; for an ADR or a record from another project, search its code again with the same scope, its kind, and detail="full".',
     inputSchema: {
       type: 'object',
       properties: {
@@ -149,7 +171,14 @@ const TOOLS = [
         tokenBudget: {
           type: 'integer',
           minimum: 0,
-          description: 'Optional approximate token budget cap (0 = unlimited).',
+          description:
+            'Optional token budget for the whole response, estimated at 2.5 characters per token (0 = unlimited). Results that do not fit are skipped and counted in omittedByBudget; an empty response already takes about 50 tokens (more with global/all scope).',
+        },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'full'],
+          description:
+            '"summary" (default) returns kind, code, title, task status, update date, a short summary, and a match excerpt when the query appears only in other fields. "full" returns complete records.',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -159,10 +188,11 @@ const TOOLS = [
   },
   {
     name: 'acm_task_list',
-    description: 'List working memory tasks from the configured ACM MemoryStore.',
+    description: 'List tasks or pass idOrCode for one task with up to 5 direct links (other filters ignored).',
     inputSchema: {
       type: 'object',
       properties: {
+        idOrCode: { type: 'string', minLength: 1 },
         status: {
           type: 'string',
           enum: ['todo', 'in_progress', 'ready', 'done', 'paused'],
@@ -186,9 +216,60 @@ const TOOLS = [
     },
   },
   {
+    name: 'acm_session_archive',
+    description: '보관 정책 및 로컬 사본 관리. 삭제와 정제본 생성은 사용자가 미리보기를 승인한 뒤에만 confirm과 review를 지정합니다.',
+    inputSchema: {
+      type: 'object', required: ['action'], additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['status', 'policy', 'save', 'cleanup', 'delete', 'share'] },
+        idOrCode: { type: 'string' }, agent: { type: 'string' }, sessionId: { type: 'string' },
+        kind: { type: 'string', enum: ['transcript', 'patch', 'artifact'] }, file: { type: 'string' },
+        fields: { type: 'array', items: { type: 'string' } }, review: { type: 'string' },
+        confirm: { type: 'boolean' }, rootDir: ROOT_DIR_PROPERTY,
+        policy: { type: 'object', required: ['mode'], additionalProperties: false, properties: {
+          mode: { type: 'string', enum: ['light', 'balanced', 'full', 'custom'] },
+          maxMiB: { type: 'integer' }, days: { type: 'integer' }, overflow: { type: 'string', enum: ['stop', 'oldest'] },
+          targets: { type: 'array', items: { type: 'string', enum: ['transcript', 'patch', 'artifact'] } },
+        } },
+      },
+    },
+  },
+  {
+    name: 'acm_task_transcript',
+    description: '연결된 로컬 세션의 대화 조회·검색. 사용자가 원문 조회를 요청한 경우에만 사용합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: { type: 'string', minLength: 1 },
+        agent: { type: 'string' }, sessionId: { type: 'string' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        search: { type: 'string', maxLength: 256 }, caseSensitive: { type: 'boolean' },
+        cursor: { type: 'string', maxLength: 128 }, rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_checkpoint',
+    description: 'SQLite 태스크 인수인계 조회. patch로 갱신 시 최신 expectedVersion(최초 0)을 지정합니다. 원문은 읽지 않으며 발췌는 직접 선택합니다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        idOrCode: { type: 'string', minLength: 1 },
+        limit: { type: 'integer', minimum: 1, maximum: 8 },
+        patch: require('./storage/checkpoints.cjs').patchSchema,
+        handoff: { type: 'boolean', description: '최신 요약과 현재 파일 상태를 비교한 읽기 전용 인수인계 자료를 반환합니다.' },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'acm_task_upsert',
     description:
-      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Never set "ready" on your own after finishing work: report results, keep the task in_progress, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (check them before starting), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
+      'Create a new task or update an existing task (provide idOrCode to update). For multi-phase work, create a parent task first and link each phase via parentCode (1-level hierarchy). Transitioning to "ready" enforces the 3 required elements (purpose, results, targets) unless skipValidation is true. Status "done" cannot be set here (even with skipValidation): Git work is completed by acm commit, other completions use acm_task_complete. Never set "ready" on your own after finishing work: report results, keep the task in_progress, ask in one question whether it is complete and (in Git workspaces) whether to commit it now, and switch to "ready" only after the user explicitly confirms completion (an explicit commit instruction counts as confirmation). Confirming completion alone does not authorize a commit. On starting or resuming, review relatedRecords (up to 5 direct links) and fetch only needed details. The response may include knowledgeHints: related patterns/ADRs on the switch to in_progress (read only relevant details), or pattern/ADR record candidates on the switch to ready (judge them and propose a draft record to the user; record only after approval).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,7 +334,7 @@ const TOOLS = [
   {
     name: 'acm_task_complete',
     description:
-      'Mark an existing task as done with an optional Git commit SHA reference and archive it.',
+      'Mark an existing task as done outside acm commit. Completion types: "commit" (Git repository, task is ready with purpose/results/targets, and commitSha names an existing commit), "manual" (non-Git, research, or work completed without acm commit; requires approved: true and a non-empty reason), "parent" (all subtasks done; requires approved: true). Without completionType: a commitSha in a Git repository without a reason means commit, a task with subtasks means parent, otherwise manual (a commitSha given with a reason is kept as a reference). Pass approved: true only after the user explicitly confirmed the completion. Rejections change nothing and return a code.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -263,11 +344,67 @@ const TOOLS = [
         },
         commitSha: {
           type: 'string',
-          description: 'Optional Git commit SHA or completion reference.',
+          description: 'Git commit SHA (required for "commit"; verified against the repository) or an optional reference for manual/parent completion.',
+        },
+        completionType: {
+          type: 'string',
+          enum: ['commit', 'manual', 'parent'],
+          description: 'Completion type (optional; inferred when omitted).',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the task is complete without acm commit (required for "manual").',
+        },
+        approved: {
+          type: 'boolean',
+          description: 'true only after the user explicitly approved this completion (required for "manual" and "parent").',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
       required: ['idOrCode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'acm_task_reorder',
+    description:
+      'Reorder subtasks under a parent task using 0-based logical step order (ASC: #1 -> #N). Pass orderedIds (full or partial array; omitted siblings stay after in current order), moveId with exactly one of beforeId/afterId/index (1-based), or reset: true to restore default creation order. Note: the viewer displays subtasks in descending order (#N -> #1) while CLI/MCP use ascending logical step order (#1 -> #N).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parentIdOrCode: {
+          type: 'string',
+          description: 'Parent task UID, code (e.g. TSK-K7M29A), or unambiguous prefix.',
+        },
+        orderedIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Subtask UIDs/codes in ascending logical step order (#1 first).',
+        },
+        moveId: {
+          type: 'string',
+          description: 'Single subtask UID/code to move relative to a sibling or 1-based index.',
+        },
+        beforeId: {
+          type: 'string',
+          description: 'Target sibling UID/code to place moveId immediately before (in logical ASC order).',
+        },
+        afterId: {
+          type: 'string',
+          description: 'Target sibling UID/code to place moveId immediately after (in logical ASC order).',
+        },
+        index: {
+          type: 'integer',
+          minimum: 1,
+          description: '1-based target logical step position for moveId.',
+        },
+        reset: {
+          type: 'boolean',
+          description: 'Set true to clear manual sortOrder and restore default ordering.',
+        },
+        rootDir: ROOT_DIR_PROPERTY,
+      },
+      required: ['parentIdOrCode'],
       additionalProperties: false,
     },
   },
@@ -569,7 +706,7 @@ const TOOLS = [
     name: 'acm_viewer_data',
     title: 'ACM Viewer Data',
     description:
-      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_push, cloud_pull).',
+      'App-only data bridge for ACM Memory Viewer UI (overview, items, search, detail, task_upsert, task_delete, task_complete, task_archive, task_commit_preview, task_commit, compact, workspaces, open_workspace, cloud_status, cloud_projects, cloud_profiles, cloud_profile, cloud_setup, cloud_auth_status, cloud_logout, cloud_push, cloud_pull).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -583,12 +720,21 @@ const TOOLS = [
             'task_upsert',
             'task_delete',
             'task_complete',
+            'session_archive',
+            'task_archive',
+            'task_reorder',
             'task_commit_preview',
             'task_commit',
             'compact',
             'workspaces',
             'open_workspace',
             'cloud_status',
+            'cloud_projects',
+            'cloud_profiles',
+            'cloud_profile',
+            'cloud_setup',
+            'cloud_auth_status',
+            'cloud_logout',
             'cloud_push',
             'cloud_pull',
           ],
@@ -601,6 +747,10 @@ const TOOLS = [
         status: {
           type: 'string',
           description: 'Task status filter for items action.',
+        },
+        groupName: {
+          type: 'string',
+          description: 'Task group name for the items action.',
         },
         parentUid: {
           type: 'string',
@@ -624,11 +774,12 @@ const TOOLS = [
         },
         limit: {
           type: 'integer',
-          description: 'Optional result limit.',
+          description:
+            'Optional result limit for items/search (default 200/50). 0 returns every match; the viewer UI pages it on screen.',
         },
         payload: {
           type: 'object',
-          description: 'Payload object for task_upsert or compact actions.',
+          description: 'Payload object for task_upsert, compact, and cloud write actions.',
         },
         rootDir: ROOT_DIR_PROPERTY,
       },
@@ -644,7 +795,7 @@ const TOOLS = [
   {
     name: 'acm_cloud_sync',
     description:
-      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records by latest edit, config/files push=local, pull=remote). github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
+      'Inspect status, list remote projects, push, or pull online-synced ACM memory, config, and optional custom settings (github-vault, local-folder, or google-drive appDataFolder). Use diff first to show the user how local and remote differ (records, shared config, custom files), ask which side to keep, then pass prefer or per-item choices to push/pull (default prefer newer: records edited on both sides since the last sync are merged field by field on SQLite storage, otherwise the latest edit wins; config/files push=local, pull=remote). In diff, autoMerge marks records merged this way and overlapFields lists fields changed differently on both sides; recommend newer when autoMerge is true, because local/remote replaces the whole record. push/pull results list fieldConflicts with the discarded values: show them to the user. github-vault also supports vault branches as profiles (branch_list, branch_create, branch_switch, branch_reset, branch_delete); profile names are issued automatically as <projectId>--<6-char code> (never pass branch to branch_create), branch_switch replaces local memory with the branch slot after a backup, and branch_switch/branch_reset/branch_delete require confirm: true (or dryRun) after explicit user approval. Every provider supports profiles of this project (profile_list, profile_create, profile_clone, profile_rename, profile_switch, profile_reset, profile_delete): profile IDs are issued automatically (6-char code, "default" is the original slot; never pass profileId to profile_create), push/pull always target the current profile, and profile_switch backs up then REPLACES local memory with the target profile (unlike merge pull, nothing is merged, so unpushed local changes stay only in the backup); profile_switch/profile_reset/profile_delete require confirm: true (or dryRun) after explicit user approval. github-vault profiles share state with branch_* actions. google-drive requires a prior `acm cloud setup --provider google-drive` browser OAuth; tokens are never returned.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -661,8 +812,15 @@ const TOOLS = [
             'branch_switch',
             'branch_reset',
             'branch_delete',
+            'profile_list',
+            'profile_create',
+            'profile_clone',
+            'profile_rename',
+            'profile_switch',
+            'profile_reset',
+            'profile_delete',
           ],
-          description: 'Cloud sync operation (default: status). branch_* actions are github-vault only.',
+          description: 'Cloud sync operation (default: status). branch_* actions are github-vault only; profile_* actions work on every provider.',
         },
         direction: {
           type: 'string',
@@ -673,7 +831,7 @@ const TOOLS = [
           type: 'string',
           enum: ['newer', 'local', 'remote'],
           description:
-            'push/pull(merge): side for differing items not listed in choices. newer (default) = latest edit wins for records, config/files follow the direction (push=local, pull=remote).',
+            'push/pull(merge): side for differing items not listed in choices. newer (default) = field-level merge for records edited on both sides since the last sync (latest edit wins per overlapping field), latest edit wins for other records, config/files follow the direction (push=local, pull=remote). local/remote replace whole records.',
         },
         choices: {
           type: 'object',
@@ -707,6 +865,19 @@ const TOOLS = [
           type: 'boolean',
           description: 'branch_create: switch to the new branch right after creating it (requires confirm).',
         },
+        profileId: {
+          type: 'string',
+          description:
+            'Target profile ID from profile_list for profile_clone (source), profile_rename, profile_switch, profile_delete (required) and profile_reset (default: current profile). Must be omitted for profile_create.',
+        },
+        displayName: {
+          type: 'string',
+          description: 'profile_create / profile_clone / profile_rename: display name (1-100 chars, no control characters).',
+        },
+        fromProfile: {
+          type: 'string',
+          description: 'profile_create: copy from this profile ID instead of starting empty (same as profile_clone).',
+        },
         resetAll: {
           type: 'boolean',
           description:
@@ -715,7 +886,7 @@ const TOOLS = [
         confirm: {
           type: 'boolean',
           description:
-            'Required true for branch_switch, branch_reset, branch_delete, and branch_create with switchAfterCreate (unless dryRun). Set only after explicit user approval.',
+            'Required true for branch_switch, branch_reset, branch_delete, branch_create with switchAfterCreate, profile_switch, profile_reset, and profile_delete (unless dryRun). Set only after explicit user approval.',
         },
         noBackup: {
           type: 'boolean',
@@ -797,7 +968,46 @@ function runCloudBranchTool(action, args, rootDir, lang) {
   if (action === 'branch_reset') {
     return resetCloudBranch(rootDir, { ...base, branch: args.branch, all: Boolean(args.resetAll) });
   }
-  return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+  // 삭제는 명시적인 branch_delete에만 허용한다. 알 수 없는 액션이 기본 삭제로 흘러가지 않게 한다.
+  if (action === 'branch_delete') {
+    return deleteCloudBranch(rootDir, { ...base, branch: args.branch });
+  }
+  throw new Error(`Invalid cloud action: "${action}".`);
+}
+
+/**
+ * acm_cloud_sync profile_* 액션 처리. 전환·초기화·삭제는 confirm: true(또는 dryRun)를 요구한다.
+ */
+async function runCloudProfileTool(action, args, rootDir, lang) {
+  const dryRun = Boolean(args.dryRun);
+  if (['profile_switch', 'profile_reset', 'profile_delete'].includes(action) && !dryRun && args.confirm !== true) {
+    const err = new Error(
+      `acm_cloud_sync ${action} changes remote or local data. Ask the user for explicit approval, then retry with confirm: true (or use dryRun: true to preview).`
+    );
+    err.code = 'CONFIRMATION_REQUIRED';
+    throw err;
+  }
+  const base = { lang, dryRun };
+  const profileId = args.profileId;
+  if (action === 'profile_list') return listCloudProfiles(rootDir, { lang });
+  if (action === 'profile_create') {
+    if (profileId !== undefined) {
+      throw Object.assign(new Error('profile_create issues the profile ID automatically; omit profileId.'), { code: 'PROFILE_AUTO_ID' });
+    }
+    return args.fromProfile !== undefined
+      ? cloneCloudProfile(rootDir, { ...base, from: args.fromProfile, displayName: args.displayName })
+      : createCloudProfile(rootDir, { ...base, displayName: args.displayName });
+  }
+  if (action === 'profile_clone') return cloneCloudProfile(rootDir, { ...base, from: profileId, displayName: args.displayName });
+  if (action === 'profile_rename') return renameCloudProfile(rootDir, { ...base, profileId, displayName: args.displayName });
+  if (action === 'profile_switch') return switchCloudProfile(rootDir, { ...base, profileId });
+  if (action === 'profile_reset') {
+    const id = profileId === undefined ? (await listCloudProfiles(rootDir, { lang })).currentId : profileId;
+    return resetCloudProfile(rootDir, { ...base, profileId: id });
+  }
+  // 삭제는 명시적인 profile_delete에만 허용한다(위 확인·dryRun 규칙 적용 후).
+  if (action === 'profile_delete') return deleteCloudProfile(rootDir, { ...base, profileId });
+  throw new Error(`Invalid cloud action: "${action}".`);
 }
 
 function pickDefined(obj, keys) {
@@ -1029,30 +1239,6 @@ function resolveViewerActiveRoot(hasExplicitRoot, effectiveRootDir, clientRoots,
   );
 }
 
-// 뷰어로 전달되는 Cloud 결과에서 제외할 자격 증명 키(소문자, 구분자 제거 기준).
-// github-vault(token/PAT)와 google-drive(OAuth access/refresh token, Client Secret)를 모두 포함한다.
-const CLOUD_VIEWER_SECRET_KEYS = new Set([
-  'token',
-  'authorization',
-  'pat',
-  'accesstoken',
-  'refreshtoken',
-  'idtoken',
-  'clientsecret',
-  'codeverifier',
-]);
-
-function sanitizeCloudViewerResult(res) {
-  if (!res || typeof res !== 'object') return res;
-  const out = Array.isArray(res) ? [] : {};
-  for (const [k, v] of Object.entries(res)) {
-    const normalized = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (CLOUD_VIEWER_SECRET_KEYS.has(normalized)) continue;
-    out[k] = v && typeof v === 'object' ? sanitizeCloudViewerResult(v) : v;
-  }
-  return out;
-}
-
 function resolveEffectiveRootDir(rawRootDir, defaultRootDir) {
   if (rawRootDir === undefined || rawRootDir === null) {
     return defaultRootDir;
@@ -1127,6 +1313,33 @@ function buildViewerToolResponse(effectiveRootDir, args, ctx, lang) {
   };
 }
 
+// MCP 연결은 재개 가능한 제품 세션이 아니다. 보고 오류는 도구 실행을 막지 않는다.
+function endActivity(ctx) {
+  const activity = ctx.activity;
+  if (!activity?.root) return;
+  const root = activity.root;
+  activity.root = null;
+  try {
+    if (!isAcmWorkspace(root) || !fs.existsSync(activity.dbPath)) return;
+    const store = createMemoryStore(root, { dbPath: activity.dbPath, skipProjection: true,
+      skipWorkspaceRegistry: true, skipMirror: true });
+    try { store.clearActivity?.(activity.instance); } finally { store.close(); }
+  } catch { /* 비정상 종료와 같은 방식으로 만료 처리 */ }
+}
+
+function signalActivity(ctx, store, root, taskUid) {
+  const activity = ctx.activity;
+  if (!activity || !store.signalActivity) return;
+  try {
+    if (taskUid) {
+      if (activity.root !== root) endActivity(ctx);
+      activity.root = root;
+      activity.dbPath = store.dbPath;
+    }
+    if (activity.root === root) store.signalActivity(activity, taskUid);
+  } catch { /* 보조 활동 표시만 생략 */ }
+}
+
 function executeToolCall(name, rawArgs, ctx) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
   const hasExplicitRoot =
@@ -1163,7 +1376,7 @@ function executeToolCall(name, rawArgs, ctx) {
   }
 
   if (name === 'acm_cloud_sync') {
-    const action = args.action || 'status';
+    const action = args.action === undefined ? 'status' : args.action;
     const CLOUD_ACTIONS = [
       'status',
       'list',
@@ -1175,12 +1388,23 @@ function executeToolCall(name, rawArgs, ctx) {
       'branch_switch',
       'branch_reset',
       'branch_delete',
+      'profile_list',
+      'profile_create',
+      'profile_clone',
+      'profile_rename',
+      'profile_switch',
+      'profile_reset',
+      'profile_delete',
     ];
-    if (!CLOUD_ACTIONS.includes(String(action))) {
-      throw new Error(`Invalid cloud action: "${action}". Expected ${CLOUD_ACTIONS.join(', ')}.`);
+    // 문자열이 아닌 값(배열 등)이 String() 변환으로 검증을 통과해 다른 분기로 흘러가지 않게 한다.
+    if (typeof action !== 'string' || !CLOUD_ACTIONS.includes(action)) {
+      throw new Error(`Invalid cloud action: ${JSON.stringify(action) ?? String(action)}. Expected ${CLOUD_ACTIONS.join(', ')}.`);
     }
-    if (String(action).startsWith('branch_')) {
+    if (action.startsWith('branch_')) {
       return runCloudBranchTool(action, args, effectiveRootDir, effectiveLang);
+    }
+    if (action.startsWith('profile_')) {
+      return runCloudProfileTool(action, args, effectiveRootDir, effectiveLang);
     }
     if (action === 'status') {
       return getCloudStatus(effectiveRootDir, { lang: effectiveLang });
@@ -1301,15 +1525,35 @@ function executeToolCall(name, rawArgs, ctx) {
         ? effectiveLang
         : resolveLanguage(viewerReadRoot, ctx.explicitLang || null);
 
-    if (action === 'cloud_status') {
-      return getCloudStatus(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+    if (action === 'cloud_status' || action === 'cloud_projects' || action === 'cloud_profiles') {
+      const load = action === 'cloud_status' ? viewerCloudStatus
+        : action === 'cloud_profiles' ? listCloudProfiles : listCloudProjects;
+      return load(viewerReadRoot, { lang: viewerReadLang }).then((res) => {
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),
           structuredContent: data,
         };
       });
+    }
+
+    if (['cloud_setup', 'cloud_auth_status', 'cloud_logout'].includes(action)) {
+      if (payload.readOnly === true) throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir }));
+      }
+      return viewerCloudAccount(effectiveRootDir, action.slice(6), payload, { lang: effectiveLang })
+        .then(data => ({ __mcpStructured: true, text: JSON.stringify(data), structuredContent: data }));
+    }
+
+    if (action === 'cloud_profile') {
+      if (payload.readOnly === true) throw new Error(effectiveTr('viewer.readOnlyBlocked'));
+      if (!isAcmWorkspace(effectiveRootDir)) {
+        throw new Error(effectiveTr('viewer.uninitializedWorkspaceBlocked', { rootDir: effectiveRootDir }));
+      }
+      return viewerCloudProfile(effectiveRootDir, payload, { lang: effectiveLang })
+        .then(data => ({ __mcpStructured: true, text: JSON.stringify(data), structuredContent: data }));
     }
 
     if (action === 'cloud_push') {
@@ -1322,7 +1566,7 @@ function executeToolCall(name, rawArgs, ctx) {
         );
       }
       return pushCloudSync(effectiveRootDir, {
-        dryRun: Boolean(payload.dryRun),
+        ...viewerSyncOptions(payload),
         force: Boolean(payload.force),
         includeCustomConfig:
           payload.includeCustomConfig !== undefined
@@ -1330,7 +1574,7 @@ function executeToolCall(name, rawArgs, ctx) {
             : undefined,
         lang: effectiveLang,
       }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),
@@ -1351,11 +1595,11 @@ function executeToolCall(name, rawArgs, ctx) {
       const strategy = payload.strategy === 'replace' ? 'replace' : 'merge';
       return pullCloudSync(effectiveRootDir, {
         strategy,
-        dryRun: Boolean(payload.dryRun),
+        ...viewerSyncOptions(payload),
         applyRootRules: false,
         lang: effectiveLang,
       }).then((res) => {
-        const data = sanitizeCloudViewerResult(res);
+        const data = cloudViewerPayload(res);
         return {
           __mcpStructured: true,
           text: JSON.stringify(data, null, 2),
@@ -1371,6 +1615,7 @@ function executeToolCall(name, rawArgs, ctx) {
         break;
       case 'items':
         data = listViewerItems(viewerReadRoot, {
+          groupName: args.groupName || '',
           tab: args.tab || 'tasks',
           status: args.status || 'all',
           scope: args.scope || 'project',
@@ -1388,12 +1633,16 @@ function executeToolCall(name, rawArgs, ctx) {
         });
         break;
       case 'detail':
+        if (payload.transcript !== undefined && (payload.readOnly || args.scope !== 'project' ||
+            payload.handoff || viewerReadRoot !== effectiveRootDir)) throw Error(effectiveTr('viewer.readOnlyBlocked'));
         data = {
           ok: true,
           item: getViewerItemDetail(viewerReadRoot, {
             kind: args.kind || '',
             idOrCode: args.idOrCode || '',
             scope: args.scope || 'auto',
+            handoff: payload.handoff === true,
+            transcript: payload.transcript,
             lang: viewerReadLang,
           }),
         };
@@ -1406,6 +1655,17 @@ function executeToolCall(name, rawArgs, ctx) {
         break;
       case 'task_complete':
         data = completeViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'session_archive': {
+        if (payload.readOnly || args.scope !== 'project') throw Error(effectiveTr('viewer.readOnlyBlocked'));
+        data = require('./storage/session-archive.cjs').viewerArchive(effectiveRootDir, payload);
+        break;
+      }
+      case 'task_archive':
+        data = archiveViewerTask(effectiveRootDir, payload, { lang: effectiveLang });
+        break;
+      case 'task_reorder':
+        data = reorderViewerSubtasks(effectiveRootDir, payload, { lang: effectiveLang });
         break;
       case 'task_commit_preview':
         if (payload.readOnly === true) {
@@ -1488,24 +1748,30 @@ function executeToolCall(name, rawArgs, ctx) {
       includeGlobal: Boolean(args.includeGlobal),
       lang: effectiveLang,
     });
+    // 저장소에서는 예산 없이 받고, 예산은 실제 응답 크기를 기준으로 buildSearchResponse에서만 적용한다.
+    const detail = normalizeSearchDetail(args.detail, 'summary', effectiveLang);
     if (searchScope !== 'project' || includeGlobal) {
       const res = searchAcrossScopes(effectiveRootDir, query, {
         kind: args.kind || 'all',
         limit: args.limit !== undefined ? Number(args.limit) : 10,
-        tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
         searchScope,
         includeGlobal,
         projectFilter: args.projectId ? String(args.projectId).trim() : null,
         lang: effectiveLang,
       });
-      return {
-        query,
-        searchScope: res.searchScope,
-        includeGlobal: res.includeGlobal,
-        count: res.count,
-        sources: res.sources,
-        results: res.results,
-      };
+      const response = buildSearchResponse(
+        {
+          query,
+          searchScope: res.searchScope,
+          includeGlobal: res.includeGlobal,
+          detail,
+          sources: res.sources,
+        },
+        res.results,
+        { query, detail, tokenBudget: args.tokenBudget }
+      );
+      recordSearchUsageAt(effectiveRootDir, response.results, { opened: detail === 'full' });
+      return response;
     }
   }
 
@@ -1513,6 +1779,7 @@ function executeToolCall(name, rawArgs, ctx) {
   const skipProjForCall =
     name !== 'acm_task_upsert' &&
     name !== 'acm_task_complete' &&
+    name !== 'acm_task_reorder' &&
     name !== 'acm_task_delete' &&
     name !== 'acm_compact';
   const store = createMemoryStore(effectiveRootDir, {
@@ -1522,6 +1789,7 @@ function executeToolCall(name, rawArgs, ctx) {
   });
 
   try {
+    if (name !== 'acm_task_upsert') signalActivity(ctx, store, effectiveRootDir);
     switch (name) {
       case 'acm_status': {
         const stats = store.getStats();
@@ -1552,6 +1820,11 @@ function executeToolCall(name, rawArgs, ctx) {
                 completedAt: task.completedAt || null,
               }))
             : [];
+        // 커밋은 됐지만 완료 기록에 실패한 태스크. 찾았을 때만 응답에 넣는다.
+        const unrecordedCommits =
+          gitEnv.available && gitEnv.isRepo && activeTasks.some((task) => task.status === 'ready')
+            ? getUnrecordedCommits(effectiveRootDir, { lang: effectiveLang })
+            : [];
         const payload = {
           provider: stats.provider,
           rootDir: effectiveRootDir,
@@ -1560,6 +1833,7 @@ function executeToolCall(name, rawArgs, ctx) {
           activeTasks,
           pushPendingTasks,
           pushConfirmed: pushReconcile ? pushReconcile.pushed : [],
+          ...(unrecordedCommits.length > 0 ? { unrecordedCommits } : {}),
           cleanupSuggestions,
           syncConfig: config.sync,
           onlineConfig: {
@@ -1580,10 +1854,10 @@ function executeToolCall(name, rawArgs, ctx) {
             };
           }
         } catch (_) {}
-        // L2 지식 축적이 정체되었을 때만 경고와 회고 후보를 포함한다.
+        // L2 지식 축적이 정체되었거나(stale) 목록을 읽지 못해 판단할 수 없을 때(unknown)만 포함한다.
         try {
           const knowledgeHealth = summarizeKnowledgeHealth(store);
-          if (knowledgeHealth.stale) {
+          if (knowledgeHealth.stale || knowledgeHealth.status === 'unknown') {
             payload.knowledgeHealth = {
               ...knowledgeHealth,
               message: formatHealthLines(knowledgeHealth, effectiveTr).join('\n'),
@@ -1637,17 +1911,35 @@ function executeToolCall(name, rawArgs, ctx) {
         const results = store.search(query, {
           kind: args.kind || 'all',
           limit: args.limit !== undefined ? Number(args.limit) : 10,
-          tokenBudget: args.tokenBudget !== undefined ? Number(args.tokenBudget) : 0,
         });
-        return {
+        const detail = normalizeSearchDetail(args.detail, 'summary', effectiveLang);
+        const response = buildSearchResponse({ query, searchScope: 'project', detail }, results, {
           query,
-          searchScope: 'project',
-          count: results.length,
-          results,
-        };
+          detail,
+          tokenBudget: args.tokenBudget,
+        });
+        // MCP의 기본값은 요약이므로 full은 항상 직접 지정한 것이다.
+        recordSearchUsage(store, response.results, { opened: detail === 'full' });
+        return response;
       }
 
+      case 'acm_session_archive':
+        return require('./storage/session-archive.cjs').archive(store, args);
+      case 'acm_task_transcript':
+        return require('./session-transcript.cjs').transcript(store, args.idOrCode, args);
+      case 'acm_task_checkpoint':
+        if (args.handoff === true) {
+          if (args.patch !== undefined) throw Error('인수인계 조회와 체크포인트 저장을 동시에 요청할 수 없습니다.');
+          return require('./storage/handoff.cjs').handoff(store, args.idOrCode, effectiveLang);
+        }
+        return require('./storage/checkpoints.cjs').checkpoint(store, args.idOrCode, args);
       case 'acm_task_list': {
+        if (args.idOrCode !== undefined) {
+          const id = String(args.idOrCode).trim();
+          const task = id && store.getTask(id);
+          if (!task || task.deletedAt) throw new Error(effectiveTr('dbCli.notFound', { id }));
+          return { provider: config.storage.provider, count: 1, tasks: [{ ...attachCommitJoins(store, [task])[0], ...taskRelations(store, task) }] };
+        }
         const tasks = store.listTasks({
           status: args.status,
           includeDone: Boolean(args.includeDone),
@@ -1659,7 +1951,7 @@ function executeToolCall(name, rawArgs, ctx) {
         return {
           provider: config.storage.provider,
           count: tasks.length,
-          tasks,
+          tasks: attachCommitJoins(store, tasks),
           cleanupSuggestions,
         };
       }
@@ -1691,18 +1983,37 @@ function executeToolCall(name, rawArgs, ctx) {
 
         const task = store.upsertTask(payload, {
           skipValidation: Boolean(args.skipValidation),
+          // skipValidation은 Ready 3요소 검증만 건너뛴다. 미완료 하위 태스크가 남은 부모의 done 전환과
+          // 일반 등록·수정을 통한 done 지정은 항상 막는다.
+          enforceSubtaskGuard: true,
+          enforceLifecycleGuard: true,
           lang: effectiveLang,
         });
+        if (task.status === 'in_progress' && fields.status === 'in_progress') {
+          signalActivity(ctx, store, effectiveRootDir, task.uid);
+        }
         const result = {
           action: existing ? 'updated' : 'created',
           task,
         };
+        const openSubtasksWarning = buildOpenSubtasksWarning(store, task, effectiveLang);
+        const readyWarnings = buildReadyTaskWarnings(effectiveRootDir, task, {
+          previousStatus: existing ? existing.status : null,
+          changed: fields.results !== undefined || fields.targets !== undefined,
+          lang: effectiveLang,
+        });
+        const warnings = [...releasedJoinWarnings(store, effectiveLang), ...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings];
+        if (warnings.length > 0) {
+          result.warnings = warnings;
+        }
         // in_progress 전환: 관련 패턴·ADR, ready 전환: 패턴·ADR 기록 후보(해당될 때만 포함)
-        const hints = buildTransitionHints(store, task, existing ? existing.status : null);
+        if (task.status === 'in_progress' && existing?.status !== task.status) {
+          Object.assign(result, taskRelations(store, task));
+        }
+        const hints = buildTransitionHints(store, task, existing?.status, result.relatedRecords);
         if (hints) {
-          const lines = hints.related
-            ? formatRelatedLines(hints.related, effectiveTr)
-            : formatCandidateLines(hints.candidates, effectiveTr);
+          // 조회 실패는 status(partial | failed)·failures와 경고 문구로 함께 전달한다.
+          const lines = formatHintLines(hints, effectiveTr);
           result.knowledgeHints = { ...serializeHints(hints), message: lines.join('\n') };
         }
         return result;
@@ -1717,10 +2028,39 @@ function executeToolCall(name, rawArgs, ctx) {
           args.commitSha !== undefined && args.commitSha !== null && String(args.commitSha).trim()
             ? String(args.commitSha).trim()
             : null;
-        const task = store.completeTask(idOrCode, commitSha, { lang: effectiveLang });
+        const task = store.completeTask(idOrCode, commitSha, {
+          lang: effectiveLang,
+          enforceCompletionPolicy: true,
+          completion: {
+            type: args.completionType,
+            reason: args.reason,
+            approved: args.approved === true,
+          },
+        });
+        const released = releasedJoinWarnings(store, effectiveLang);
         return {
           completed: true,
+          completionType: task.completionType || null,
           task,
+          ...(released.length ? { warnings: released } : {}),
+        };
+      }
+
+      case 'acm_task_reorder': {
+        const parentIdOrCode = typeof args.parentIdOrCode === 'string' ? args.parentIdOrCode.trim() : '';
+        if (!parentIdOrCode) {
+          throw new Error(effectiveTr('dbCli.missingArg', { arg: 'parentIdOrCode' }));
+        }
+        if (typeof store.reorderSubtasks !== 'function') {
+          throw new Error(effectiveTr('storage.subtaskReorderUnsupported'));
+        }
+        const spec = pickDefined(args, ['orderedIds', 'moveId', 'beforeId', 'afterId', 'index', 'reset']);
+        const res = store.reorderSubtasks(parentIdOrCode, spec, { lang: effectiveLang });
+        return {
+          ok: true,
+          parent: res.parent,
+          subtasks: res.subtasks,
+          reset: Boolean(res.reset),
         };
       }
 
@@ -1771,10 +2111,12 @@ function executeToolCall(name, rawArgs, ctx) {
         }
 
         const deleted = store.deleteTask(target.uid, { lang: effectiveLang });
+        const released = releasedJoinWarnings(store, effectiveLang);
         return {
           deleted: true,
           task: deleted,
           notice,
+          ...(released.length ? { warnings: released } : {}),
         };
       }
 
@@ -1816,7 +2158,7 @@ function executeToolCall(name, rawArgs, ctx) {
         }
         const pattern = store.getPattern(idOrCode);
         if (pattern && !pattern.deletedAt) {
-          return { pattern, source: 'project' };
+          return { pattern: openPattern(store, pattern), source: 'project' };
         }
         if (lookupScope === 'auto' && shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
           const gs = openGlobalStore({ lang: effectiveLang });
@@ -1920,7 +2262,15 @@ function formatToolCallError(id, err) {
       content: [
         {
           type: 'text',
-          text: JSON.stringify({ error: err && err.message ? err.message : String(err) }, null, 2),
+          text: JSON.stringify(
+            {
+              error: err && err.message ? err.message : String(err),
+              ...structuredTaskErrorFields(err),
+              ...(err && err.fieldConflicts ? { fieldConflicts: err.fieldConflicts } : {}),
+            },
+            null,
+            2
+          ),
         },
       ],
       isError: true,
@@ -1958,6 +2308,11 @@ function handleJsonRpcMessage(msg, ctx) {
 
   switch (method) {
     case 'initialize': {
+      if (ctx && !ctx.activity) {
+        const name = params?.clientInfo?.name;
+        const label = typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 64) : '';
+        ctx.activity = { instance: require('node:crypto').randomUUID(), label: label || 'MCP' };
+      }
       const requestedVersion =
         params && typeof params.protocolVersion === 'string' && params.protocolVersion.trim()
           ? params.protocolVersion.trim()
@@ -2204,6 +2559,7 @@ function createMcpServer(options = {}) {
   });
   const maybeResolveDone = () => {
     if (streamClosed && pendingCount === 0 && resolveDone) {
+      endActivity(ctx);
       resolveDone(0);
     }
   };

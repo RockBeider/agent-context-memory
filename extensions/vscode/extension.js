@@ -97,7 +97,7 @@ function activate(context) {
         })
         .catch((err) => log(`[command] acm.newTask failed: ${err && err.message ? err.message : err}`))
     ),
-    vscode.commands.registerCommand('acm.openInEditor', () => editorPanels.show({})),
+    vscode.commands.registerCommand('acm.openInEditor', () => editorPanels.show(sidebar.getViewState())),
     vscode.commands.registerCommand('acm.refresh', () => viewerHost.rerenderAll()),
     vscode.commands.registerCommand('acm.showBackendInfo', async () => {
       try {

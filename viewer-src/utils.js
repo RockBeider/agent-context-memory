@@ -72,6 +72,26 @@ export function buildWorkspaceSwitcherModel(workspaces, activeRootDir) {
   };
 }
 
+export function filterTaskGroup(items, group) {
+  if (!group) return items;
+  const key = group.trim().toLowerCase();
+  return items.filter((item) => item.kind === 'task' && (item.groupName || '').trim().toLowerCase() === key);
+}
+
+export function taskRelations(records) {
+  const knowledge = [];
+  const backlinks = [];
+  const references = new Map();
+  for (const record of records) {
+    if (record.kind !== 'task') knowledge.push(record);
+    else {
+      if (record.relations?.includes('referenced_by')) backlinks.push(record);
+      if (record.relations?.includes('references')) references.set(record.code.toUpperCase(), record);
+    }
+  }
+  return { knowledge, backlinks, references };
+}
+
 /**
  * 깔때기 필터 팝오버와 조건 알약이 함께 쓰는 섹션별 선택지(단일 정의).
  * 첫 번째 선택지가 기본값이다. 스냅샷 모드에는 전체 프로젝트 범위가 없다.
@@ -273,6 +293,22 @@ export function compareSubtasksAsc(a, b) {
   return compareSubtasksDesc(a, b);
 }
 
+export function hasCustomSubtaskOrder(children) {
+  return Array.isArray(children) && children.some((c) => c && Number.isInteger(c.sortOrder));
+}
+
+/**
+ * 수동 순서가 지정된 서브태스크를 뷰어 내림차순(DESC: #N -> #1)으로 비교한다.
+ * 수동 순서가 없는(null) 신규 항목은 가장 위에 둔다.
+ */
+export function compareSubtasksManualDesc(a, b) {
+  const aHas = Boolean(a && Number.isInteger(a.sortOrder));
+  const bHas = Boolean(b && Number.isInteger(b.sortOrder));
+  if (aHas !== bHas) return aHas ? 1 : -1;
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) return b.sortOrder - a.sortOrder;
+  return compareSubtasksDesc(a, b);
+}
+
 export const RECORD_SORT_KEYS = ['updated', 'created'];
 
 export function normalizeRecordSortKey(raw) {
@@ -338,10 +374,11 @@ export function sortRecordsByTime(items = [], sortKey = 'updated') {
 }
 
 /**
- * 서브태스크 번호(#N)는 정렬 기준과 무관하게 생성 순서를 유지하도록 uid별 번호를 계산한다.
+ * 서브태스크 번호(#N)는 수동 순서가 있으면 그 순서에 맞춰 재계산하고, 없으면 생성 순서를 유지한다.
  */
 function buildCreationIndexMap(children = []) {
-  const ordered = children.slice().sort(compareSubtasksDesc);
+  const comparator = hasCustomSubtaskOrder(children) ? compareSubtasksManualDesc : compareSubtasksDesc;
+  const ordered = children.slice().sort(comparator);
   const map = {};
   ordered.forEach((child, idx) => {
     if (child && child.uid) map[child.uid] = ordered.length - idx;
@@ -425,7 +462,11 @@ export function buildTaskDisplayGroups(
     }
   }
   for (const subs of childrenByParentUid.values()) {
-    subs.sort(compareChildren);
+    if (hasCustomSubtaskOrder(subs)) {
+      subs.sort(compareSubtasksManualDesc);
+    } else {
+      subs.sort(compareChildren);
+    }
   }
 
   const groupNameBuckets = new Map();
@@ -520,6 +561,124 @@ export function buildTaskDisplayGroups(
   return groups;
 }
 
+// 목록 초기 표시 건수·더보기 추가 건수 (config viewer.listInitialSize / viewer.listPageSize와 같은 범위)
+export const LIST_SIZE_MIN = 10;
+export const LIST_SIZE_MAX = 1000;
+export const LIST_SIZE_DEFAULT = 100;
+
+export const VIEWER_RANGES = {
+  autoRefreshIntervalSec: [5, 300],
+  listInitialSize: [LIST_SIZE_MIN, LIST_SIZE_MAX],
+  listPageSize: [LIST_SIZE_MIN, LIST_SIZE_MAX],
+};
+
+export function parseViewerOverrides(raw) {
+  let values;
+  try {
+    values = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  const result = {};
+  for (const [key, [min, max]] of Object.entries(VIEWER_RANGES)) {
+    const n = values?.[key];
+    if (Number.isInteger(n) && n >= min && n <= max) result[key] = n;
+  }
+  return result;
+}
+
+/**
+ * 표시 건수 설정 값을 [10, 1000] 정수로 정규화한다. 없거나 잘못된 값이면 기본값 100을 쓴다.
+ */
+export function normalizeListSize(value) {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < LIST_SIZE_MIN || num > LIST_SIZE_MAX) return LIST_SIZE_DEFAULT;
+  return num;
+}
+
+/**
+ * 목록 표시 범위(앞에서부터 그릴 레코드 수)를 계산한다.
+ * extraCount는 더보기로 늘어난 건수이며, 결과는 전체 건수를 넘지 않는다.
+ */
+export function computeListWindow(total, { initialSize, pageSize, extraCount = 0 } = {}) {
+  const all = Math.max(0, Number(total) || 0);
+  const limit = normalizeListSize(initialSize) + Math.max(0, Number(extraCount) || 0);
+  const shown = Math.min(all, limit);
+  const remaining = all - shown;
+  return {
+    total: all,
+    limit,
+    shown,
+    hasMore: remaining > 0,
+    nextCount: Math.min(remaining, normalizeListSize(pageSize)),
+  };
+}
+
+/**
+ * 순서 목록의 index 위치 레코드가 보이도록 필요한 최소 extraCount를 더보기 단위로 올려 계산한다.
+ * 이미 보이면 현재 값을 그대로 돌려준다.
+ */
+export function ensureIndexInListWindow(index, { initialSize, pageSize, extraCount = 0 } = {}) {
+  const current = Math.max(0, Number(extraCount) || 0);
+  const initial = normalizeListSize(initialSize);
+  const page = normalizeListSize(pageSize);
+  if (!Number.isInteger(index) || index < 0 || index < initial + current) return current;
+  return Math.ceil((index + 1 - initial) / page) * page;
+}
+
+/**
+ * 표시 그룹(상태 버킷 → 부모·이름 그룹·단일 태스크 엔트리)의 레코드를 그리는 순서대로 나열한다.
+ * 접힘 상태와 무관하게 모든 레코드를 포함한다.
+ */
+export function flattenDisplayGroupUids(displayGroups = []) {
+  const uids = [];
+  for (const grp of displayGroups || []) {
+    for (const entry of grp.entries || []) {
+      if (entry.type === 'parent') {
+        uids.push(entry.item.uid);
+        for (const c of entry.children) uids.push(c.uid);
+      } else if (entry.type === 'group') {
+        for (const c of entry.children) uids.push(c.uid);
+      } else if (entry.item) {
+        uids.push(entry.item.uid);
+      }
+    }
+  }
+  return uids;
+}
+
+/**
+ * 표시 그룹을 그리는 순서대로 레코드 limit건까지만 남긴다(접힌 그룹의 하위 레코드도 건수에 포함해
+ * 접기·펼치기로 표시 대상이 바뀌지 않게 한다). 부모·이름 그룹은 하위 레코드 일부만 남을 수 있으며,
+ * 그룹 헤더 건수(items)와 진행률(summary)은 전체 기준을 유지한다.
+ */
+export function limitDisplayGroups(displayGroups = [], limit = Infinity) {
+  let remaining = Math.max(0, Number(limit));
+  if (Number.isNaN(remaining)) remaining = 0;
+  const out = [];
+  for (const grp of displayGroups || []) {
+    if (remaining <= 0) break;
+    const entries = [];
+    for (const entry of grp.entries || []) {
+      if (remaining <= 0) break;
+      if (entry.type === 'parent') {
+        const take = Math.min(entry.children.length, remaining - 1);
+        remaining -= 1 + take;
+        entries.push(take < entry.children.length ? { ...entry, children: entry.children.slice(0, take) } : entry);
+      } else if (entry.type === 'group') {
+        const take = Math.min(entry.children.length, remaining);
+        remaining -= take;
+        entries.push(take < entry.children.length ? { ...entry, children: entry.children.slice(0, take) } : entry);
+      } else {
+        remaining -= 1;
+        entries.push(entry);
+      }
+    }
+    if (entries.length > 0) out.push(entries.length === (grp.entries || []).length && entries.every((e, i) => e === grp.entries[i]) ? grp : { ...grp, entries });
+  }
+  return out;
+}
+
 export function isGroupCollapsed(entry, collapsedMap = {}, selectedUid = null) {
   if (!entry || (entry.type !== 'parent' && entry.type !== 'group')) return false;
   if (selectedUid && Array.isArray(entry.children) && entry.children.some((c) => c.uid === selectedUid)) {
@@ -585,8 +744,10 @@ export function buildTaskRunPrompt(task, lang = 'en') {
     lines.push(
       '',
       isInProgress
-        ? '먼저 태스크 상세와 현재 진행 내역을 확인한 뒤 in_progress 상태를 유지하며 이어서 구현·검증을 완료해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하고 아직 계획 승인이 없다면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
-        : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘. 작업 범위가 Tier 2(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)에 해당하면 코드 수정 전 implementation_plan.md 구현 계획서부터 보고해줘.'
+        ? '먼저 태스크 상세와 현재 진행 내역을 확인하고 in_progress 상태를 유지하며 구현·검증을 이어가줘.'
+        : '먼저 태스크 상세를 확인하고 착수 시 상태를 in_progress로 전환해줘.',
+      'Tier 2 작업(신규 기능, 공용 인터페이스 변경, 4개 파일 이상 구조 변경 등)의 계획이 아직 승인되지 않았다면 코드 수정 전에 구현 계획(문제, 파일별 변경 순서, 검증·기대 결과)을 승인받아줘.',
+      '계획·결과는 네이티브 기능 우선, 부족하면 구조화된 Markdown 대화로 보완해줘. 저장소에 계획·보고 파일은 사용자 요청이나 명시적 프로젝트 규칙이 있을 때만 만들어줘.'
     );
     return lines.join('\n');
   }
@@ -605,8 +766,10 @@ export function buildTaskRunPrompt(task, lang = 'en') {
   lines.push(
     '',
     isInProgress
-      ? 'Inspect the task details and current state first, keep its status as in_progress while continuing implementation and verification, and present an implementation plan before editing code if the work involves unapproved new features, shared interface changes, or multi-file structural refactoring.'
-      : 'Inspect the task details first, transition its status to in_progress when starting, and present an implementation plan before editing code if the work involves new features, shared interface changes, or multi-file structural refactoring.'
+      ? 'Inspect the task details and current state first and keep its status as in_progress while continuing implementation and verification.'
+      : 'Inspect the task details first and transition its status to in_progress when starting.',
+    'For Tier 2 (new features, shared interface changes, structural changes to 4+ files, etc.), get plan approval (issue, ordered file changes, tests and expected results) before edits unless already approved.',
+    'Prefer native tools or artifacts for plans and results. Fill gaps with structured Markdown in chat. Save plans or reports in the repo only on user request or explicit project rule.'
   );
   return lines.join('\n');
 }
@@ -791,4 +954,39 @@ export function createAutoRefreshController(options = {}) {
       };
     },
   };
+}
+
+/**
+ * 커밋 미리보기의 보류 상태. 승인과 묶기는 표시한 구간에만 유효하므로 단독 커밋에서만 돌려준다.
+ * unneeded: 보낸 승인 코드가 더 이상 필요하지 않아 코드 없이 다시 확인하면 되는 상태.
+ */
+export function commitHoldState(preview) {
+  const items = (preview && Array.isArray(preview.precheckBlocked) ? preview.precheckBlocked : []).map((b) => ({
+    code: b.code,
+    message: b.message || '',
+    holds: Array.isArray(b.holds) ? b.holds : [],
+  }));
+  const single = Boolean(preview) && preview.mode !== 'all';
+  const target = single && items.length > 0 ? preview.precheckBlocked[0] : {};
+  const mismatch = Boolean(target.approvalMismatch);
+  return {
+    items,
+    held: items.some((i) => i.holds.length > 0),
+    approval: target.approval || null,
+    bundleWith: target.bundleWith || null,
+    // 묶을 태스크가 아직 진행 중이면 커밋하지 않고 함께 커밋 대기로 등록한다.
+    bundleDefers: Boolean(target.bundleDefers),
+    stale: mismatch && Boolean(target.approval),
+    unneeded: mismatch && !target.approval && items[0].holds.length === 0,
+    // 사전 검사에서 막힌 변경을 남겨 둔 채 완료 처리하지 않게 한다.
+    canFallback: single && !preview.canCommit && items.length === 0,
+  };
+}
+
+/**
+ * 분할 버튼의 기본 에이전트: 마지막으로 성공한 에이전트, 사용할 수 없으면 목록의 첫 사용 가능 에이전트.
+ */
+export function pickAgentSession(agents, lastAgentId) {
+  const available = agents.filter((a) => a.available);
+  return available.find((a) => a.id === lastAgentId) || available[0] || null;
 }

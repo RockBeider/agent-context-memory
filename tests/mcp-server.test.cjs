@@ -296,8 +296,8 @@ async function runTests() {
     assert.strictEqual(mcpCfg.storage.markdownProjection, false, 'Default sqlite MCP repo should disable markdownProjection');
     assert.ok(!fs.existsSync(path.join(repoDir, '.agents', 'acm', 'task', 'task.md')), 'Default sqlite init must not create task.md');
 
-    // 3. Spawn stdio MCP server and test full JSON-RPC 2.0 protocol + all 9 tools
-    console.log('[Stage 3] Spawn stdio MCP server (`acm mcp`) and test JSON-RPC lifecycle + all 9 tools');
+    // 3. Spawn stdio MCP server and test full JSON-RPC 2.0 protocol + all registered tools
+    console.log('[Stage 3] Spawn stdio MCP server (`acm mcp`) and test JSON-RPC lifecycle + all registered tools');
     const acmHomeDir = path.join(tempRoot, 'acm-home');
     const proc = spawn(process.execPath, [CLI_PATH, 'mcp'], {
       cwd: repoDir,
@@ -337,8 +337,12 @@ async function runTests() {
       'acm_status',
       'acm_search',
       'acm_task_list',
+      'acm_session_archive',
+      'acm_task_transcript',
+      'acm_task_checkpoint',
       'acm_task_upsert',
       'acm_task_complete',
+      'acm_task_reorder',
       'acm_task_delete',
       'acm_pattern_save',
       'acm_pattern_get',
@@ -359,6 +363,14 @@ async function runTests() {
     assert.ok(entryTypes.includes('aux_pane') && entryTypes.includes('global'), 'acm_viewer missing aux_pane/global entrypoints');
     const viewerDataMeta = listRpc.result.tools.find((t) => t.name === 'acm_viewer_data')._meta;
     assert.deepStrictEqual(viewerDataMeta.ui.visibility, ['app']);
+    const toolByName = (name) => listRpc.result.tools.find((t) => t.name === name);
+    const cloudEnum = toolByName('acm_cloud_sync').inputSchema.properties.action.enum;
+    for (const action of ['branch_switch', 'profile_list', 'profile_create', 'profile_clone', 'profile_rename',
+      'profile_switch', 'profile_reset', 'profile_delete']) {
+      assert.ok(cloudEnum.includes(action), `acm_cloud_sync must expose ${action}`);
+    }
+    const viewerEnum = toolByName('acm_viewer_data').inputSchema.properties.action.enum;
+    assert.ok(viewerEnum.includes('cloud_profiles') && viewerEnum.includes('cloud_profile'));
 
     // 3-3. acm_status
     const statusPayload = parseToolPayload(
@@ -418,19 +430,57 @@ async function runTests() {
     );
     assert.strictEqual(taskListPayload.count, 1);
     assert.strictEqual(taskListPayload.tasks[0].code, taskCode);
+    const archiveStatus = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_session_archive', arguments: { action: 'status' },
+    }, 9120));
+    assert.equal(archiveStatus.policy.mode, 'balanced');
+    const transcript = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_task_transcript', arguments: { idOrCode: taskCode, agent: 'codex', sessionId: 'unlinked' },
+    }, 9110));
+    assert.equal(transcript.status, 'denied');
+    const handoff = async (patch, id) => parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_checkpoint', arguments: { idOrCode: taskCode, patch } }, id));
+    assert.equal((await handoff({ expectedVersion: 0, remaining: '문서 확인' }, 9101)).saved, true);
+    assert.equal((await handoff(undefined, 9102)).checkpoints[0].remaining, '문서 확인');
+    const transfer = parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_checkpoint', arguments: { idOrCode: taskCode, handoff: true } }, 9103));
+    assert.match(transfer.prompt, /문서 확인/);
+    assert.equal(transfer.version, 1);
+    const mixed = await client.sendRequest('tools/call', { name: 'acm_task_checkpoint',
+      arguments: { idOrCode: taskCode, handoff: true, patch: { expectedVersion: 1, next: '변경' } } }, 9104);
+    assert.ok(mixed.result?.isError || mixed.error);
 
     // 3-7. acm_task_complete (via 4-char short-id prefix)
+    // 실제 커밋이 아닌 SHA나 승인 없는 완료는 코드와 함께 거부되고 상태가 유지된다.
+    const rejectedComplete = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_task_complete', arguments: { idOrCode: taskCode.slice(4, 8), commitSha: 'deadbeef' } },
+      8
+    );
+    assert.strictEqual(rejectedComplete.result.isError, true, JSON.stringify(rejectedComplete.result));
+    assert.match(JSON.parse(rejectedComplete.result.content[0].text).code, /^TASK_COMPLETION_/);
     const completePayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',
-        { name: 'acm_task_complete', arguments: { idOrCode: taskCode.slice(4, 8), commitSha: 'deadbeef' } },
-        8
+        {
+          name: 'acm_task_complete',
+          arguments: {
+            idOrCode: taskCode.slice(4, 8),
+            commitSha: 'deadbeef',
+            completionType: 'manual',
+            reason: 'MCP lifecycle fixture',
+            approved: true,
+          },
+        },
+        9008
       )
     );
     assert.strictEqual(completePayload.completed, true);
+    assert.strictEqual(completePayload.completionType, 'manual');
     assert.strictEqual(completePayload.task.code, taskCode);
     assert.strictEqual(completePayload.task.status, 'done');
     assert.strictEqual(completePayload.task.commitSha, 'deadbeef');
+    assert.strictEqual(completePayload.task.completionReason, 'MCP lifecycle fixture');
 
     // 3-8. acm_pattern_save v1 + v2 supersedes + acm_pattern_get (via prefix)
     const pat1Payload = parseToolPayload(
@@ -489,7 +539,7 @@ async function runTests() {
     const hintStartPayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',
-        { name: 'acm_task_upsert', arguments: { title: 'Stdio JSON-RPC hygiene follow-up', status: 'in_progress' } },
+        { name: 'acm_task_upsert', arguments: { title: 'Stdio JSON-RPC hygiene follow-up', purpose: taskCode, status: 'in_progress' } },
         901
       )
     );
@@ -499,6 +549,11 @@ async function runTests() {
         hintStartPayload.knowledgeHints.message.includes('[Related Knowledge]'),
       `in_progress upsert must return related knowledge hints: ${JSON.stringify(hintStartPayload.knowledgeHints)}`
     );
+    assert.deepStrictEqual(hintStartPayload.relatedRecords[0].relations, ['references']);
+    const linkedTaskDetail = parseToolPayload(await client.sendRequest('tools/call',
+      { name: 'acm_task_list', arguments: { idOrCode: taskCode } }, 9011));
+    assert.strictEqual(linkedTaskDetail.count, 1);
+    assert.ok(linkedTaskDetail.tasks[0].relatedRecords.some(r => r.code === hintStartPayload.task.code));
     const hintReadyPayload = parseToolPayload(
       await client.sendRequest(
         'tools/call',
@@ -769,6 +824,14 @@ async function runTests() {
       )
     ).result.structuredContent;
     assert.ok(dataItemsAdr.items.length >= 1);
+    for (const [idOrCode, target] of [[taskCode, adrPayload.adr.code], [adrPayload.adr.code, taskCode]]) {
+      const detail = await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'detail', idOrCode } },
+        idOrCode === taskCode ? 3701 : 3702
+      );
+      assert.ok(detail.result.structuredContent.item.relatedRecords.some((ref) => ref.code === target));
+    }
 
     const dataSearch = (
       await client.sendRequest(
@@ -855,7 +918,16 @@ async function runTests() {
     ).task;
     await client.sendRequest(
       'tools/call',
-      { name: 'acm_task_complete', arguments: { idOrCode: mcpDoneRef.code, commitSha: 'cafebabe123456' } },
+      {
+        name: 'acm_task_complete',
+        arguments: {
+          idOrCode: mcpDoneRef.code,
+          commitSha: 'cafebabe123456',
+          completionType: 'manual',
+          reason: 'cleanup fixture',
+          approved: true,
+        },
+      },
       46
     );
     const mcpDupPaused = parseToolPayload(
@@ -863,7 +935,7 @@ async function runTests() {
         'tools/call',
         {
           name: 'acm_task_upsert',
-          arguments: { title: `Duplicate of ${mcpDoneRef.code}`, status: 'paused' },
+          arguments: { title: mcpDoneRef.title, status: 'paused' },
         },
         47
       )
@@ -934,7 +1006,8 @@ async function runTests() {
         (s) =>
           s.code === mcpDupPaused.code &&
           s.reasonCode === 'duplicate_or_superseded' &&
-          s.suggestedCommitSha === 'cafebabe123456'
+          s.suggestedCommitSha === null &&
+          s.recommendedActions.includes('compare') && s.relatedCode === mcpDoneRef.code
       )
     );
 
@@ -1036,13 +1109,36 @@ async function runTests() {
         'tools/call',
         {
           name: 'acm_viewer_data',
-          arguments: { action: 'task_complete', payload: { idOrCode: mcpProg.code, confirm: true, commitSha: 'feed567' } },
+          arguments: {
+            action: 'task_complete',
+            payload: { idOrCode: mcpProg.code, confirm: true, commitSha: 'feed567', reason: 'MCP app fixture' },
+          },
         },
         60
       )
     ).result.structuredContent;
     assert.strictEqual(dataCompleteOk.ok, true);
     assert.strictEqual(dataCompleteOk.task.status, 'done');
+
+    const dataArchiveNoConfirm = await client.sendRequest(
+      'tools/call',
+      { name: 'acm_viewer_data', arguments: { action: 'task_archive', payload: { idOrCode: mcpProg.code } } },
+      9060
+    );
+    assert.strictEqual(dataArchiveNoConfirm.result.isError, true);
+
+    const dataArchiveOk = (
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_viewer_data', arguments: { action: 'task_archive', payload: { idOrCode: mcpProg.code, confirm: true } } },
+        9061
+      )
+    ).result.structuredContent;
+    assert.strictEqual(dataArchiveOk.ok, true);
+    assert.strictEqual(dataArchiveOk.task.code, mcpProg.code);
+    assert.strictEqual(dataArchiveOk.task.status, 'done');
+    assert.ok(dataArchiveOk.task.archivedAt);
+    assert.strictEqual(dataArchiveOk.task.commitSha, 'feed567');
 
     // 3-11c. Phase 2: acm_viewer_data cloud_status, cloud_push, cloud_pull & readOnly guard
     const cloudUnconf = (
@@ -1056,13 +1152,15 @@ async function runTests() {
     assert.strictEqual(cloudUnconf.configured, false);
     assert.strictEqual(cloudUnconf.syncState, 'unconfigured');
 
-    const { setupCloudSync } = require('../scripts/acm/cloud/cloud-sync.cjs');
     const vaultFolder = path.join(tempRoot, 'viewer-cloud-vault');
-    await setupCloudSync(repoB, {
-      provider: 'local-folder',
-      folderPath: vaultFolder,
-      env: { ...process.env, ACM_HOME: acmHomeDir },
-    });
+    const accountCall = (action, payload, id) => client.sendRequest('tools/call', {
+      name: 'acm_viewer_data', arguments: { action, payload, rootDir: repoB },
+    }, id).then(response => response.result);
+    const setupFolder = { provider: 'local-folder', folderPath: vaultFolder, confirm: true };
+    assert.ok((await accountCall('cloud_setup', { ...setupFolder, readOnly: true }, 610)).isError);
+    assert.strictEqual((await accountCall('cloud_setup', setupFolder, 611)).structuredContent.state, 'done');
+    assert.ok((await accountCall('cloud_logout', { readOnly: true }, 612)).isError);
+    assert.strictEqual((await accountCall('cloud_auth_status', { jobId: 'unknown' }, 613)).structuredContent.state, 'failed');
 
     const cloudConf = (
       await client.sendRequest(
@@ -1085,6 +1183,15 @@ async function runTests() {
     ).result.structuredContent;
     assert.strictEqual(cloudPushDry.ok, true);
     assert.strictEqual(cloudPushDry.dryRun, true);
+    assert.ok(cloudPushDry.previewId);
+    const cloudCall = (action, payload, id) => client.sendRequest('tools/call', {
+      name: 'acm_viewer_data', arguments: { action, payload, rootDir: repoB },
+    }, id).then((response) => response.result);
+    assert.strictEqual((await cloudCall('cloud_projects', {}, 621)).structuredContent.count, 0);
+    assert.ok((await cloudCall('cloud_push', { prefer: 'invalid', dryRun: true }, 622)).isError);
+    const confirmed = await cloudCall('cloud_push', { previewId: cloudPushDry.previewId }, 623);
+    assert.ok(confirmed.structuredContent?.ok, JSON.stringify(confirmed));
+    assert.strictEqual((await cloudCall('cloud_projects', {}, 624)).structuredContent.count, 1);
 
     const cloudPullDry = (
       await client.sendRequest(
@@ -1095,6 +1202,8 @@ async function runTests() {
     ).result.structuredContent;
     assert.strictEqual(cloudPullDry.ok, true);
     assert.strictEqual(cloudPullDry.dryRun, true);
+    assert.ok(cloudPullDry.diff.summary);
+    assert.deepStrictEqual(Object.keys(cloudPullDry.diff).sort(), ['conflicts', 'summary']);
 
     const cloudRoPush = await client.sendRequest(
       'tools/call',
@@ -1102,6 +1211,73 @@ async function runTests() {
       65
     );
     assert.strictEqual(cloudRoPush.result.isError, true, 'cloud_push must block readOnly=true');
+
+    // 3-11c-2. Common profiles: viewer bridge (cloud_profiles / cloud_profile) and acm_cloud_sync profile_*
+    const viewerProfiles = (await cloudCall('cloud_profiles', undefined, 630)).structuredContent;
+    assert.strictEqual(viewerProfiles.currentId, 'default');
+    assert.strictEqual(viewerProfiles.projectId, cloudConf.projectId);
+    const live = { confirm: true, projectId: viewerProfiles.projectId, currentId: 'default' };
+    assert.ok((await cloudCall('cloud_profile', { ...live, op: 'create', readOnly: true }, 631)).isError,
+      'cloud_profile must block readOnly=true');
+    assert.strictEqual((await cloudCall('cloud_profile', { op: 'create' }, 632)).structuredContent.reason, 'INVALID');
+    const viewerMade = (await cloudCall('cloud_profile', { ...live, op: 'create', displayName: 'Lab' }, 633)).structuredContent;
+    assert.strictEqual(viewerMade.ok, true);
+    assert.strictEqual(viewerMade.profile.displayName, 'Lab');
+    // 목록(cloud_profiles)은 확인 창에서 다시 보낼 불투명한 stateId를 포함한다.
+    const madeListed = (await cloudCall('cloud_profiles', undefined, 6331)).structuredContent.profiles
+      .find((p) => p.id === viewerMade.profile.id);
+    assert.match(madeListed.stateId, /^[0-9a-f]{32}$/);
+    const staleSwitch = await cloudCall('cloud_profile',
+      { ...live, currentId: viewerMade.profile.id, op: 'switch', profileId: viewerMade.profile.id, revision: 0,
+        stateId: madeListed.stateId }, 634);
+    assert.strictEqual(staleSwitch.structuredContent.reason, 'PROFILE_STALE');
+
+    const cloudTool = (args, id) => client.sendRequest('tools/call', {
+      name: 'acm_cloud_sync', arguments: { ...args, rootDir: repoB },
+    }, id).then((response) => response.result);
+    const toolList = parseToolPayload({ result: await cloudTool({ action: 'profile_list' }, 640) });
+    assert.ok(toolList.profiles.some((p) => p.id === viewerMade.profile.id));
+    const autoIdRes = await cloudTool({ action: 'profile_create', profileId: 'ABCDEF' }, 641);
+    assert.ok(autoIdRes.isError && /omit profileId/.test(autoIdRes.content[0].text));
+    const noConfirm = await cloudTool({ action: 'profile_switch', profileId: viewerMade.profile.id }, 642);
+    assert.ok(noConfirm.isError && /confirm: true/.test(noConfirm.content[0].text));
+    const toolSwitch = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_switch', profileId: viewerMade.profile.id, confirm: true }, 643) });
+    assert.strictEqual(toolSwitch.switched, true);
+    const toolBack = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_switch', profileId: 'default', confirm: true }, 644) });
+    assert.strictEqual(toolBack.replaced, true);
+    const toolRename = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_rename', profileId: viewerMade.profile.id, displayName: 'Lab 2' }, 645) });
+    assert.strictEqual(toolRename.profile.displayName, 'Lab 2');
+    // 뷰어 브리지의 reset·delete는 확인 당시 리비전이 필수다.
+    const backLive = { ...live, currentId: 'default' };
+    for (const [op, id] of [['reset', 650], ['delete', 651]]) {
+      const noRev = await cloudCall('cloud_profile', { ...backLive, op, profileId: viewerMade.profile.id }, id);
+      assert.strictEqual(noRev.structuredContent.reason, 'INVALID', `cloud_profile ${op} must require revision`);
+    }
+    // 회귀: 문자열이 아닌 액션(String() 변환 시 목록 값과 같아지는 배열 포함)은 기본 삭제로 흘러가지 않고 거부된다.
+    const profileExists = async (id) => parseToolPayload({ result: await cloudTool({ action: 'profile_list' }, id) })
+      .profiles.some((p) => p.id === viewerMade.profile.id);
+    const badActions = [['profile_rename'], ['profile_list'], ['branch_list'], 123, {}, null, '', 'PROFILE_DELETE'];
+    for (const [index, badAction] of badActions.entries()) {
+      const bad = await cloudTool({ action: badAction, profileId: viewerMade.profile.id, displayName: 'Hijack',
+        branch: 'cli-mcp-proj--ABCDEF' }, 660 + index);
+      assert.ok(bad.isError && /Invalid cloud action/.test(bad.content[0].text),
+        `action ${JSON.stringify(badAction)} must be rejected: ${JSON.stringify(bad)}`);
+    }
+    assert.ok(await profileExists(670), 'invalid actions must not delete the profile');
+    // 명시적인 profile_delete도 confirm이 없으면 거부하고, dryRun은 변경하지 않는다.
+    const deleteNoConfirm = await cloudTool({ action: 'profile_delete', profileId: viewerMade.profile.id }, 671);
+    assert.ok(deleteNoConfirm.isError && /confirm: true/.test(deleteNoConfirm.content[0].text));
+    const deleteDry = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_delete', profileId: viewerMade.profile.id, dryRun: true }, 672) });
+    assert.strictEqual(deleteDry.deleted, false);
+    assert.ok(await profileExists(673), 'unconfirmed or dry-run delete must keep the profile');
+    const toolDelete = parseToolPayload({ result: await cloudTool(
+      { action: 'profile_delete', profileId: viewerMade.profile.id, confirm: true }, 646) });
+    assert.strictEqual(toolDelete.deleted, true);
+    assert.ok(!(await profileExists(674)));
 
     // 3-11d. Phase 3: Global pattern store (scope:'global'), auto fallback get, and daemonless searchScope
     const globalPatSave = parseToolPayload(
@@ -1229,6 +1405,63 @@ async function runTests() {
       'acm_viewer_data search scope=all_projects must surface cross-project mirror task'
     );
 
+    // 3-11b. acm_task_reorder & acm_viewer_data(action: task_reorder)
+    const mcpParent = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Reorder Parent', status: 'in_progress' } },
+        77
+      )
+    ).task;
+    const mcpSub1 = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Sub 1', parentCode: mcpParent.code } },
+        78
+      )
+    ).task;
+    const mcpSub2 = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        { name: 'acm_task_upsert', arguments: { title: 'MCP Sub 2', parentCode: mcpParent.code } },
+        79
+      )
+    ).task;
+    const mcpReordered = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_task_reorder',
+          arguments: { parentIdOrCode: mcpParent.code, orderedIds: [mcpSub2.code, mcpSub1.code] },
+        },
+        80
+      )
+    );
+    assert.strictEqual(mcpReordered.ok, true);
+    assert.deepStrictEqual(
+      mcpReordered.subtasks.map((s) => s.code),
+      [mcpSub2.code, mcpSub1.code]
+    );
+    const viewerReordered = parseToolPayload(
+      await client.sendRequest(
+        'tools/call',
+        {
+          name: 'acm_viewer_data',
+          arguments: {
+            action: 'task_reorder',
+            payload: { parentIdOrCode: mcpParent.code, moveId: mcpSub1.code, index: 1 },
+          },
+        },
+        81
+      )
+    );
+    assert.strictEqual(viewerReordered.ok, true);
+    // 뷰어 응답은 DESC(#N -> #1)이므로 logical #1(mcpSub1)이 뒤(index 1)에 위치한다.
+    assert.deepStrictEqual(
+      viewerReordered.subtasks.map((s) => s.code),
+      [mcpSub2.code, mcpSub1.code]
+    );
+
     // 3-12. Error handling: unknown tool (-32602), unknown method (-32601), malformed JSON (-32700), final ping
     const unknownToolResp = await client.sendRequest(
       'tools/call',
@@ -1246,9 +1479,23 @@ async function runTests() {
     const finalPing = await client.sendRequest('ping', {}, 19);
     assert.deepStrictEqual(finalPing.result, {});
 
+    const { getViewerItemDetail, listViewerItems, buildViewerSnapshot } = require('../scripts/acm/viewer/read-model.cjs');
+    const activityTask = parseToolPayload(await client.sendRequest('tools/call', {
+      name: 'acm_task_upsert', arguments: { title: 'MCP 활동 확인', status: 'in_progress', rootDir: repoDir },
+    }, 501)).task;
+    const activityDetail = () => getViewerItemDetail(repoDir, { kind: 'task', idOrCode: activityTask.uid });
+    const detail = activityDetail();
+    assert.equal(detail.mcpActivity.label, 'test-client');
+    assert.equal(detail.mcpActivity.resumable, false);
+    assert.deepEqual(detail.sessions, []);
+    assert.deepEqual(Object.keys(detail.mcpActivity).sort(), ['expiresAt', 'label', 'resumable']);
+    assert.equal(listViewerItems(repoDir, { tab: 'tasks' }).items.find(t => t.uid === activityTask.uid).mcpActivity.label, 'test-client');
+    assert.ok(!JSON.stringify(buildViewerSnapshot(repoDir)).includes('"mcpActivity"'));
+
     // 4. Clean process shutdown (zero stdin/stdout hang or SQLite EBUSY lock)
     const exitCode = await client.close();
     activeProc = null;
+    assert.equal(activityDetail().mcpActivity, undefined);
     assert.strictEqual(exitCode, 0, `MCP server exited with code ${exitCode}. stderr: ${client.getStderr()}`);
     const unexpectedStderr = client
       .getStderr()
@@ -1307,7 +1554,7 @@ async function runTests() {
         autoViewer.workspaces.some((w) => path.resolve(w.path) === path.resolve(repoB) && w.active),
       'workspaces list missing active repoB'
     );
-    assert.strictEqual(autoViewer.overview.acmVersion, '0.8.0');
+    assert.strictEqual(autoViewer.overview.acmVersion, '0.9.0');
 
     advertisedRoots = [repoDir];
     rootsClient.sendNotification('notifications/roots/list_changed', {});
@@ -1712,7 +1959,7 @@ async function runTests() {
       )
     );
     assert.strictEqual(pluginJson.name, 'agent-context-memory');
-    assert.strictEqual(pluginJson.version, '0.8.0');
+    assert.strictEqual(pluginJson.version, '0.9.0');
 
     // Dry-run dedupe must leave global mcp_config.json unchanged
     const dryDedupeJson = syncIdePlugins({
@@ -1766,7 +2013,7 @@ async function runTests() {
       env: { CI: '', GITHUB_ACTIONS: '', ACM_SKIP_PLUGIN_SYNC: '' },
     });
     assert.strictEqual(existingSyncRes.skipped, false);
-    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.8.0');
+    assert.strictEqual(JSON.parse(fs.readFileSync(pluginJsonPath, 'utf-8')).version, '0.9.0');
 
     // VS Code, Cursor, Claude, Windsurf non-destructive sync
     const vscodePath = path.join(ideProj, '.vscode', 'mcp.json');

@@ -824,5 +824,6 @@ module.exports = {
   readSnapshotFromRef,
   writeOrphanCommit,
   mergeRecordSet,
+  preferPushedTaskState,
   syncWithGitOrphan,
 };

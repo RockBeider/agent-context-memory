@@ -588,7 +588,7 @@ function readCustomConfigEntries(zipBuffer) {
 /**
  * pull 덮어쓰기/병합 적용 전 .acm-backup-cloud-*.zip 안전 백업을 생성한다.
  */
-function createPrePullBackup(rootDir, store = null) {
+function createPrePullBackup(rootDir, store = null, recovery = null) {
   const resolvedRoot = path.resolve(rootDir || process.cwd());
   if (store && typeof store.checkpointWal === 'function') {
     try {
@@ -596,21 +596,54 @@ function createPrePullBackup(rootDir, store = null) {
     } catch (_) {}
   }
 
+  const extra = recovery ? [...PRESET_ROOT_RULE_FILES, ...recovery.customPaths] : [];
+  for (const rel of extra) {
+    const file = path.resolve(resolvedRoot, rel);
+    if (!isPathInsideBase(resolvedRoot, file) || (fs.existsSync(file) && !fs.lstatSync(file).isFile())) {
+      throw new Error(`프로필 전환 대상이 일반 파일이 아닙니다. ${rel}`);
+    }
+  }
   const targets = [
+    ...extra,
     '.agents/acm',
     '.agents/rules',
     '.agents/agents',
     '.agents/skills',
     '.agents/workflows',
-  ].filter((rel) => fs.existsSync(path.join(resolvedRoot, rel)));
+  ].filter((rel) => recovery || fs.existsSync(path.join(resolvedRoot, rel)));
 
   if (targets.length === 0) {
     return null;
   }
 
-  const entries = collectEntriesFromTargets(resolvedRoot, targets, {
+  const collect = () => collectEntriesFromTargets(resolvedRoot, targets, {
     excludePrefixes: ['.agents/acm/runtime'],
   });
+  const entries = collect();
+  if (recovery) {
+    const original = new Map(entries.filter(e => !e.isDirectory).map(e => [path.resolve(resolvedRoot, e.name), e.data]));
+    const db = store?.dbPath;
+    if (db && !original.has(db) && fs.existsSync(db)) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        if (!fs.existsSync(db + suffix)) continue;
+        const data = fs.readFileSync(db + suffix);
+        original.set(db + suffix, data);
+        entries.push({ name: 'external/memory.db' + suffix, data });
+      }
+    }
+    recovery.restore = () => {
+      const current = collect().filter(e => !e.isDirectory).map(e => path.resolve(resolvedRoot, e.name));
+      if (db) current.push(db + '-wal', db + '-shm');
+      for (const file of current) {
+        if (!original.has(file)) fs.rmSync(file, { force: true });
+      }
+      for (const [file, data] of original) {
+        if (fs.existsSync(file) && fs.readFileSync(file).equals(data)) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, data);
+      }
+    };
+  }
   if (entries.length === 0) {
     return null;
   }
@@ -648,6 +681,7 @@ function buildPushPayload({
   autoScrub = true,
   machineName = os.hostname(),
   customOverrides = null,
+  lineageId = undefined,
 }) {
   let tasks = Array.isArray(snapshot && snapshot.tasks) ? snapshot.tasks : [];
   let patterns = Array.isArray(snapshot && snapshot.patterns) ? snapshot.patterns : [];
@@ -736,6 +770,7 @@ function buildPushPayload({
     },
     files: filesMeta,
   };
+  if (typeof lineageId === 'string' && lineageId) manifest.lineageId = lineageId;
 
   filesMap['manifest.json'] = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
 
@@ -751,6 +786,18 @@ function buildPushPayload({
 /**
  * 다운로드한 파일 맵의 존재 여부 및 SHA-256 체크섬을 검증한다.
  */
+/**
+ * 원격 데이터 계보 식별자. 빈 원격에 처음 쓸 때(최초 또는 초기화 이후) 새로 발급되고 이후 갱신에서 유지된다.
+ * 초기화 전의 Rev 1과 초기화 후의 새 Rev 1을 구분한다. lineageId가 없는 기존 데이터는 'legacy'.
+ */
+function lineageOf(manifest) {
+  return manifest && typeof manifest.lineageId === 'string' && manifest.lineageId ? manifest.lineageId : 'legacy';
+}
+
+function newLineageId() {
+  return require('crypto').randomBytes(12).toString('hex');
+}
+
 function verifyPayloadChecksums(manifest, filesMap = {}) {
   if (!manifest || typeof manifest !== 'object' || !manifest.files || typeof manifest.files !== 'object') {
     const err = new Error('Invalid remote manifest: missing files metadata');
@@ -780,6 +827,8 @@ function verifyPayloadChecksums(manifest, filesMap = {}) {
 }
 
 module.exports = {
+  lineageOf,
+  newLineageId,
   PRESET_ROOT_RULE_FILES,
   MAX_CUSTOM_FILE_BYTES,
   isDeniedCustomPath,

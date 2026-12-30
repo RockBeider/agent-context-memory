@@ -16,7 +16,7 @@ const {
 } = require('../scripts/acm/i18n.cjs');
 
 const pkgPath = path.resolve(__dirname, '../package.json');
-let pkgVersion = '0.8.0';
+let pkgVersion = '0.9.0';
 try {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
   pkgVersion = pkg.version;
@@ -302,6 +302,7 @@ function printHelp(lang) {
 
 const DB_COMMANDS = new Set([
   'id',
+  'archive',
   'task',
   'pattern',
   'adr',
@@ -329,6 +330,7 @@ const KNOWN_COMMANDS = new Set([
   'audit',
   'audit-push',
   ...DB_COMMANDS,
+  'hook',
   'view',
   'ui',
   'mcp',
@@ -390,10 +392,14 @@ function isImplicitInitInvocation(firstArg) {
 }
 
 function ensureGit(actionName, explicitLang = null) {
-  const { checkGitEnvironment } = require('../scripts/acm/check-git.cjs');
+  const { checkGitEnvironment, isGitBlocked } = require('../scripts/acm/check-git.cjs');
   const gitEnv = checkGitEnvironment(process.cwd(), { requireVersion: false });
   if (!gitEnv.available || !gitEnv.isRepo) {
     const tr = createTranslator(resolveLanguage(process.cwd(), explicitLang));
+    if (isGitBlocked(process.cwd())) {
+      console.error(tr('cli.gitBlocked'));
+      process.exit(1);
+    }
     if (actionName === 'commit') {
       console.log(tr('cli.nonGitCommitSkip'));
       console.log(tr('cli.nonGitCommitHint'));
@@ -406,6 +412,9 @@ function ensureGit(actionName, explicitLang = null) {
 
 async function main() {
   const args = process.argv.slice(2);
+  if (args[0] === 'hook' && !['install', 'uninstall'].includes(args[1])) {
+    return require('../scripts/acm/session-hook.cjs').runHook(args[1]);
+  }
   const { lang: parsedLang, invalid: invalidLang } = parseLangFlag(args);
 
   if (invalidLang !== null) {
@@ -590,14 +599,21 @@ async function main() {
       break;
     }
 
+    case 'hook': {
+      runEngine('session-hooks-cli.cjs', args.slice(1), effectiveLang);
+      break;
+    }
+
     case 'status': {
       runEngine('group-status.cjs', args.slice(1), effectiveLang);
       break;
     }
 
     case 'commit': {
-      ensureGit('commit', effectiveLang);
       const rawArgs = args.slice(1);
+      // --json이면 비-Git과 Git 실행 거부도 엔진이 JSON으로 알린다.
+      const asJson = rawArgs.includes('--json');
+      if (!asJson) ensureGit('commit', effectiveLang);
       const commitArgs = [];
       for (let i = 0; i < rawArgs.length; i++) {
         const a = String(rawArgs[i] || '');
@@ -608,7 +624,7 @@ async function main() {
         }
         commitArgs.push(a);
       }
-      if (commitArgs.length === 0) {
+      if (commitArgs.length === 0 || (asJson && !commitArgs.some((a) => a === '--all' || a.startsWith('--commit=')))) {
         commitArgs.push('--all');
       }
       runEngine('group-status.cjs', commitArgs, effectiveLang);
@@ -636,6 +652,7 @@ async function main() {
     }
 
     case 'id':
+    case 'archive':
     case 'task':
     case 'pattern':
     case 'adr':

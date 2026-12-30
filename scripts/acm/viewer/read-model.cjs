@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { describeSessions, sessionLabel } = require('../session-adapters.cjs');
 const { ACM_MANIFEST } = require('../acm-manifest.cjs');
 const { createMemoryStore } = require('../storage/memory-store.cjs');
 const {
@@ -29,6 +30,8 @@ const {
   normalizePushState,
   isTaskPushPending,
   toTaskDisplayStatus,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
 } = require('../storage/id-utils.cjs');
 const { checkGitEnvironment, resolveCommitUrlTemplate } = require('../check-git.cjs');
 const { reconcilePushState } = require('../push-state.cjs');
@@ -37,6 +40,11 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
+  findMissingReadyElements,
+  COMMIT_ELIGIBILITY_CODES,
+  DONE_TRANSITION_BLOCKED_ERROR_CODE,
+  COMPLETION_ERROR_CODES,
 } = require('../storage/task-hygiene.cjs');
 const {
   normalizeWorkspaceKey,
@@ -57,7 +65,7 @@ const {
   listPatternsAcrossScopes,
 } = require('../storage/global-store.cjs');
 const { resolveLanguage, createTranslator } = require('../i18n.cjs');
-const { previewTaskCommit, executeTaskCommit } = require('../group-status.cjs');
+const { previewTaskCommit, executeTaskCommit, buildReadyTaskWarnings } = require('../group-status.cjs');
 
 const ALLOWED_VIEWER_TABS = ['tasks', 'patterns', 'adrs', 'archive'];
 // 'unpushed': 커밋 완료(done)지만 원격 반영이 확인되지 않은 태스크(표시 전용 파생 상태)
@@ -82,6 +90,17 @@ function safeReconcilePushState(rootDir, store, lang) {
   } catch (_) {
     return null;
   }
+}
+
+/**
+ * 뷰어 목록·검색의 결과 상한을 해석한다. 0 또는 'all'은 상한 없음(Infinity)이고,
+ * 그 외 값은 [1, cap] 범위로 제한하며 숫자가 아니면 fallback을 쓴다.
+ * 뷰어 UI는 전체 결과를 받아 초기 표시·더보기 건수로 나눠 그리므로 0을 보낸다.
+ */
+function resolveViewerLimit(limit, fallback, cap) {
+  const raw = typeof limit === 'string' ? limit.trim().toLowerCase() : limit;
+  if (raw === 0 || raw === '0' || raw === 'all') return Infinity;
+  return Math.max(1, Math.min(cap, Number(raw) || fallback));
 }
 
 function normalizeViewerScope(rawScope, lang = 'en') {
@@ -257,15 +276,21 @@ function buildTaskHierarchyContext(tasks = []) {
 
   const summaryByParentUid = new Map();
   for (const [pUid, children] of childrenByParentUid.entries()) {
-    children.sort((a, b) => {
-      const ca = parseTimestampMs(a && a.createdAt);
-      const cb = parseTimestampMs(b && b.createdAt);
-      if (cb !== ca) return cb - ca;
-      const ua = String((a && a.uid) || '');
-      const ub = String((b && b.uid) || '');
-      if (ub !== ua) return ub.localeCompare(ua);
-      return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
-    });
+    const hasCustomOrder = hasCustomSubtaskOrder(children);
+    if (hasCustomOrder) {
+      // 뷰어는 최신/상위 순번이 위에 오도록 내림차순(DESC: #N -> #1)으로 표시한다.
+      children.sort((a, b) => compareSubtasksByOrder(a, b, true));
+    } else {
+      children.sort((a, b) => {
+        const ca = parseTimestampMs(a && a.createdAt);
+        const cb = parseTimestampMs(b && b.createdAt);
+        if (cb !== ca) return cb - ca;
+        const ua = String((a && a.uid) || '');
+        const ub = String((b && b.uid) || '');
+        if (ub !== ua) return ub.localeCompare(ua);
+        return String((b && b.code) || '').localeCompare(String((a && a.code) || ''));
+      });
+    }
 
     const summary = {
       total: children.length,
@@ -276,6 +301,7 @@ function buildTaskHierarchyContext(tasks = []) {
       paused: 0,
       pushPending: 0,
       allDone: false,
+      hasCustomOrder,
     };
     for (const c of children) {
       const st = normalizeTaskStatus(c.status);
@@ -332,6 +358,7 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       parentUid,
       parentCode: record.parentCode || (parentRec ? parentRec.code : null),
       parentTitle: record.parentTitle || (parentRec ? parentRec.title : null),
+      sortOrder: Number.isInteger(record.sortOrder) ? record.sortOrder : null,
       subtaskSummary: summary,
       isGroupContext: Boolean(record.isGroupContext),
       leaseOwner: record.leaseOwner || null,
@@ -343,6 +370,9 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       pushPending: isTaskPushPending(record),
       // 푸시 대기 커밋은 원격에 아직 없어 링크가 404가 되므로 링크 대상에서 제외한다.
       commitLinkable: Boolean(record.commitSha) && !isTaskPushPending(record),
+      // 완료 유형: 'commit' | 'manual' | 'parent' | null(레거시·미기록)
+      completionType: record.completionType || null,
+      completionReason: record.completionReason || null,
       completedAt: record.completedAt || null,
       archivedAt: record.archivedAt || null,
       createdAt: record.createdAt || null,
@@ -360,6 +390,7 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
     return {
       uid: record.uid || record.code,
       kind: 'pattern',
+      ...(source === 'global' || source === 'mirror' ? { relatedRecords: [] } : {}),
       code: record.code || '',
       title: record.title || '',
       category: record.category || '',
@@ -370,8 +401,6 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       tags: Array.isArray(record.tags) ? record.tags : [],
       version: Number(record.version) || 1,
       supersedesUid: record.supersedesUid || null,
-      accessCount: Number(record.accessCount) || 0,
-      lastAccessedAt: record.lastAccessedAt || null,
       archivedAt: record.archivedAt || null,
       scope: record.scope || (source === 'global' ? 'global' : 'local'),
       source,
@@ -630,6 +659,14 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
     const pushPendingCount =
       typeof store.listPushPendingTasks === 'function' ? store.listPushPendingTasks().length : 0;
     const visibleTasks = store.listTasks({ includeDone: true, includeArchived: false });
+    const taskGroups = new Map();
+    for (const task of visibleTasks) {
+      const name = String(task.groupName || '').trim();
+      if (!name || task.deletedAt || task.archivedAt) continue;
+      const key = name.toLowerCase();
+      if (!taskGroups.has(key)) taskGroups.set(key, { name, count: 0 });
+      taskGroups.get(key).count++;
+    }
     const cleanupSuggestions = detectTaskCleanupSuggestions(visibleTasks, { lang: effLang });
     const taskTotal = Number(stats.tasks && stats.tasks.total) || 0;
     const taskArchived = Number(stats.tasks && stats.tasks.archived) || 0;
@@ -724,6 +761,8 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
       retention,
       viewer: {
         autoRefreshIntervalSec: viewerCfg.autoRefreshIntervalSec,
+        listInitialSize: viewerCfg.listInitialSize,
+        listPageSize: viewerCfg.listPageSize,
       },
       mirror: mirrorSummary,
       globalStore: globalStoreSummary,
@@ -734,6 +773,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
         includeCustomConfig: Boolean(onlineCfg.includeCustomConfig),
       },
       cleanupSuggestions,
+      taskGroups: [...taskGroups.values()],
       counts: {
         tasks: {
           total: taskTotal,
@@ -782,7 +822,7 @@ function getViewerOverview(rootDir = process.cwd(), { lang = null } = {}) {
  */
 function listViewerItems(
   rootDir = process.cwd(),
-  { tab = 'tasks', status = 'all', scope = 'project', limit = 200, lang = null } = {}
+  { tab = 'tasks', status = 'all', groupName = '', scope = 'project', limit = 200, lang = null } = {}
 ) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
@@ -799,7 +839,7 @@ function listViewerItems(
   }
 
   const normScope = normalizeViewerScope(scope, effLang);
-  const maxLimit = Math.max(1, Math.min(1000, Number(limit) || 200));
+  const maxLimit = resolveViewerLimit(limit, 200, 1000);
   const config = loadConfig(resolvedRoot);
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
@@ -843,6 +883,8 @@ function listViewerItems(
       } else if (normStatus !== 'all') {
         raw = allVisible.filter((item) => viewerTaskStatusKey(item) === normStatus);
       }
+      const groupKey = String(groupName || '').trim().toLowerCase();
+      if (groupKey) raw = raw.filter((task) => String(task.groupName || '').trim().toLowerCase() === groupKey);
       items = raw
         .map((item) => normalizeRecordForViewer('task', item, effLang, null, hierarchyCtx))
         .sort(compareViewerTasks);
@@ -907,6 +949,8 @@ function listViewerItems(
       total,
       items: items.slice(0, maxLimit),
     };
+    attachSessionSummaries(store, out.items);
+    attachKnowledgeUsage(store, out.items);
     if (sources) out.sources = sources;
     return out;
   } finally {
@@ -926,14 +970,16 @@ function searchViewerItems(
   const cleaned = String(query || '').trim();
   const normKind = String(kind || 'all').trim().toLowerCase();
   const normScope = normalizeViewerScope(scope, effLang);
-  const maxLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  const maxLimit = resolveViewerLimit(limit, 50, 200);
+  const unlimited = maxLimit === Infinity;
 
   if (!cleaned) {
     return { query: '', kind: normKind, scope: normScope, total: 0, items: [] };
   }
 
   if (normKind === 'archive') {
-    const archiveList = listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang });
+    // 보관 기록 전체를 대상으로 찾는다(최근 일부만 불러와 찾으면 그 밖의 기록이 누락된다).
+    const archiveList = listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang });
     const tokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
     const matched = archiveList.items.filter((item) => {
       const hay = [
@@ -973,7 +1019,7 @@ function searchViewerItems(
   const store = createMemoryStore(resolvedRoot, { config, lang: effLang, skipProjection: true });
   try {
     if (normScope === 'project') {
-      const hits = store.search(cleaned, { kind: storeKind, limit: maxLimit });
+      const hits = store.search(cleaned, { kind: storeKind, limit: unlimited ? 0 : maxLimit, unlimited });
       const items = hits
         .map((hit) => {
           const normalized = normalizeRecordForViewer(hit.kind, hit.record, effLang);
@@ -984,6 +1030,8 @@ function searchViewerItems(
           };
         })
         .filter(Boolean);
+      attachSessionSummaries(store, items);
+      attachKnowledgeUsage(store, items);
       return {
         query: cleaned,
         kind: storeKind,
@@ -1005,7 +1053,8 @@ function searchViewerItems(
     const res = searchAcrossScopes(resolvedRoot, cleaned, {
       config,
       kind: storeKind,
-      limit: maxLimit,
+      limit: unlimited ? 0 : maxLimit,
+      unlimited,
       searchScope: mappedSearchScope,
       includeGlobal: true,
       projectFilter: projectFilter ? String(projectFilter).trim() : null,
@@ -1030,6 +1079,8 @@ function searchViewerItems(
       })
       .filter(Boolean);
 
+    attachSessionSummaries(store, items.filter(item => item.source === 'project'));
+    attachKnowledgeUsage(store, items);
     return {
       query: cleaned,
       kind: storeKind,
@@ -1051,11 +1102,85 @@ function detectKindFromCode(idOrCode) {
   return '';
 }
 
-function buildViewerTaskDetail(store, task, effLang) {
-  if (!task) return null;
-  const allVisible = store
-    .listTasks({ includeDone: true, includeArchived: false })
-    .filter((item) => item && !item.archivedAt && !item.deletedAt);
+const { taskRefs, relationKey, attachRelations, releasedJoinWarnings } = require('../task-relations.cjs');
+
+// 활용 횟수는 이 PC의 현재 프로젝트 기록에만 있다. 뷰어 열람은 자동 선택과 새로고침이 섞여 기록하지 않는다.
+function attachKnowledgeUsage(store, items) {
+  const own = items.filter((item) => item && item.kind !== 'task' && item.source === 'project');
+  if (own.length === 0 || typeof store.getKnowledgeUsage !== 'function') return;
+  const { byUid } = store.getKnowledgeUsage();
+  for (const item of own) {
+    const usage = byUid.get(item.uid) || {};
+    item.usage = {
+      search: usage.searchCount || 0,
+      suggest: usage.suggestCount || 0,
+      open: usage.openCount || 0,
+      lastOpenAt: usage.lastOpenAt || null,
+    };
+  }
+}
+
+function buildProjectDetail(store, kind, record, lang) {
+  if (!record || record.deletedAt) return null;
+  const tasks = store.listTasks({ includeDone: true, includeArchived: true });
+  const detail = kind === 'task'
+    ? buildViewerTaskDetail(store, record, lang, tasks)
+    : normalizeRecordForViewer(kind, record, lang);
+  const records = [];
+  function collect(type, items) {
+    for (const item of items) {
+      if (item && !item.deletedAt) records.push(normalizeRecordForViewer(type, item, lang));
+    }
+  }
+  if (kind === 'task') {
+    collect('task', tasks);
+    collect('pattern', store.listPatterns({ includeSuperseded: true, includeArchived: true }));
+    collect('adr', store.listAdrs({}));
+  } else {
+    // 패턴과 ADR은 명시한 태스크만 필요하다. 다른 지식 기록은 읽지 않는다.
+    const refs = new Set(taskRefs(detail).map(relationKey));
+    collect('task', tasks.filter((task) => refs.has(relationKey(task.code))));
+    records.push(detail);
+  }
+  attachRelations(records, [detail]);
+  attachKnowledgeUsage(store, [detail]);
+  return detail;
+}
+
+// 함께 커밋 대기: 넘긴 작업에는 상대 코드를, 넘겨받은 작업에는 기다리는 작업들의 코드를 붙인다.
+function attachCommitWith(store, items) {
+  for (const join of store.listCommitJoins?.() || []) {
+    for (const item of items) {
+      if (item.kind !== 'task') continue;
+      if (item.code === join.code) item.commitWith = join.targetCode;
+      if (item.code === join.targetCode) (item.commitWaiters ||= []).push(join.code);
+    }
+  }
+}
+
+// 목록에서는 세션 식별자와 경로 없이 최근 활동과 제품만 한 번에 읽는다.
+function attachSessionSummaries(store, items) {
+  const tasks = new Map(items.filter(item => item.kind === 'task').map(item => [item.uid, item]));
+  if (!tasks.size || !store.listTaskSessions) return;
+  attachCommitWith(store, items);
+  for (const [uid, activity] of store.listActivity?.([...tasks.keys()]) || []) {
+    tasks.get(uid).mcpActivity = activity;
+  }
+  const rows = store.db.prepare(`WITH linked AS (
+    SELECT ts.task_uid, ts.session_key, MAX(ts.last_seen_at) AS seen, MAX(ts.id) AS recent
+    FROM task_sessions ts WHERE ts.task_uid IN (SELECT value FROM json_each(?))
+    GROUP BY ts.task_uid, ts.session_key
+  ) SELECT linked.task_uid, linked.seen, s.agent FROM linked JOIN sessions s ON s.id=linked.session_key
+    ORDER BY linked.seen DESC, linked.recent DESC`).all(JSON.stringify([...tasks.keys()]));
+  for (const row of rows) {
+    const item = tasks.get(row.task_uid);
+    if (item.sessionSummary) item.sessionSummary.count++;
+    else item.sessionSummary = { label: sessionLabel(row.agent), lastSeenAt: row.seen, count: 1 };
+  }
+}
+
+function buildViewerTaskDetail(store, task, effLang, tasks) {
+  const allVisible = tasks.filter((item) => item && !item.archivedAt && !item.deletedAt);
   const hierarchyCtx = buildTaskHierarchyContext(allVisible);
   const dto = normalizeRecordForViewer('task', task, effLang, null, hierarchyCtx);
 
@@ -1081,17 +1206,24 @@ function buildViewerTaskDetail(store, task, effLang) {
     normalizeRecordForViewer('task', child, effLang, null, hierarchyCtx)
   );
 
-  return {
+  const detail = {
     ...dto,
+    sessions: describeSessions(store.listTaskSessions?.(task.uid) || []),
+    hasCheckpoint: Boolean(store.listTaskSessions &&
+      store.db.prepare('SELECT 1 FROM session_checkpoints WHERE task_uid=? LIMIT 1').get(task.uid)),
+    fileHistory: require('../session-files.cjs').history(store, task.uid),
+    mcpActivity: store.listActivity?.([task.uid]).get(task.uid),
     parentTask,
     subtasks,
   };
+  attachCommitWith(store, [detail]);
+  return detail;
 }
 
 /**
  * Fetches a single normalized record detail by kind and UID/code/prefix (with optional global fallback).
  */
-function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', scope = 'auto', lang = null } = {}) {
+function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = '', scope = 'auto', lang = null, handoff = false, transcript } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const effLang = resolveLanguage(resolvedRoot, lang);
   const targetId = String(idOrCode || '').trim();
@@ -1122,11 +1254,16 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
   const store = createMemoryStore(resolvedRoot, { lang: effLang, skipProjection: true });
   try {
     if (normKind === 'task' || normKind === 'tasks') {
-      return buildViewerTaskDetail(store, store.getTask(targetId), effLang);
+      if (transcript !== undefined) {
+        if (normScope !== 'project' || !transcript?.sessionId || !transcript.agent) throw Error('세션을 확인하세요.');
+        return require('../session-transcript.cjs').transcript(store, targetId, transcript);
+      }
+      if (handoff) return require('../storage/handoff.cjs').handoff(store, targetId, effLang);
+      return buildProjectDetail(store, 'task', store.getTask(targetId), effLang);
     }
     if (normKind === 'pattern' || normKind === 'patterns') {
       const projPat = store.getPattern(targetId);
-      if (projPat) return normalizeRecordForViewer('pattern', projPat, effLang);
+      if (projPat) return buildProjectDetail(store, 'pattern', projPat, effLang);
       if (normScope !== 'project' && allowGlobal) {
         const gs = openGlobalStore({ lang: effLang });
         try {
@@ -1146,15 +1283,15 @@ function getViewerItemDetail(rootDir = process.cwd(), { kind = '', idOrCode = ''
       return null;
     }
     if (normKind === 'adr' || normKind === 'adrs') {
-      return normalizeRecordForViewer('adr', store.getAdr(targetId), effLang);
+      return buildProjectDetail(store, 'adr', store.getAdr(targetId), effLang);
     }
 
     const task = store.getTask(targetId);
-    if (task) return buildViewerTaskDetail(store, task, effLang);
+    if (task) return buildProjectDetail(store, 'task', task, effLang);
     const pattern = store.getPattern(targetId);
-    if (pattern) return normalizeRecordForViewer('pattern', pattern, effLang);
+    if (pattern) return buildProjectDetail(store, 'pattern', pattern, effLang);
     const adr = store.getAdr(targetId);
-    if (adr) return normalizeRecordForViewer('adr', adr, effLang);
+    if (adr) return buildProjectDetail(store, 'adr', adr, effLang);
 
     if (normScope !== 'project' && allowGlobal) {
       const gs = openGlobalStore({ lang: effLang });
@@ -1186,13 +1323,18 @@ function buildViewerSnapshot(rootDir = process.cwd(), { scrubSecrets = true, lan
   const effLang = resolveLanguage(resolvedRoot, lang);
   const overview = getViewerOverview(resolvedRoot, { lang: effLang });
   const rawTabs = {
-    tasks: listViewerItems(resolvedRoot, { tab: 'tasks', status: 'all', limit: 1000, lang: effLang }).items,
-    patterns: listViewerItems(resolvedRoot, { tab: 'patterns', limit: 1000, lang: effLang }).items,
-    adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 1000, lang: effLang }).items,
-    archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 1000, lang: effLang }).items,
+    tasks: listViewerItems(resolvedRoot, { tab: 'tasks', status: 'all', limit: 0, lang: effLang }).items,
+    patterns: listViewerItems(resolvedRoot, { tab: 'patterns', limit: 0, lang: effLang }).items,
+    adrs: listViewerItems(resolvedRoot, { tab: 'adrs', limit: 0, lang: effLang }).items,
+    archive: listViewerItems(resolvedRoot, { tab: 'archive', limit: 0, lang: effLang }).items,
   };
+  for (const task of [...rawTabs.tasks, ...rawTabs.archive]) {
+    delete task.sessionSummary;
+    delete task.mcpActivity;
+  }
+  attachRelations(Object.values(rawTabs).flat());
   const rawGlobalPatterns = shouldAllowImplicitGlobalFallback(resolvedRoot)
-    ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 1000, lang: effLang }).items
+    ? listViewerItems(resolvedRoot, { tab: 'patterns', scope: 'global', limit: 0, lang: effLang }).items
     : [];
 
   if (scrubSecrets === false) {
@@ -1257,7 +1399,7 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   if (payload.status !== undefined && payload.status !== null && String(payload.status).trim() !== '') {
     const parsed = parseExplicitStatus(payload.status);
     if (parsed === 'done') {
-      throw new Error(tr('viewer.doneTransitionBlocked'));
+      throwWithStatus(tr('viewer.doneTransitionBlocked'), 400, { code: DONE_TRANSITION_BLOCKED_ERROR_CODE });
     }
     if (!parsed || !WRITABLE_TASK_STATUSES.includes(parsed)) {
       throw new Error(tr('viewer.invalidStatus', { status: payload.status }));
@@ -1267,6 +1409,9 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 
   const store = createMemoryStore(resolvedRoot, { lang: effLang });
   let saved = null;
+  let openSubtasksWarning = null;
+  let readyWarnings = [];
+  let releasedWarnings = [];
   try {
     const lookupId = payload.idOrCode || payload.uid || payload.code || null;
     let existing = null;
@@ -1306,7 +1451,15 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
       input.parent = payload.parent;
     }
 
-    saved = store.upsertTask(input, { lang: effLang });
+    // 저장소 계층에서도 일반 등록·수정을 통한 done 지정을 막는다.
+    saved = store.upsertTask(input, { lang: effLang, enforceLifecycleGuard: true });
+    releasedWarnings = releasedJoinWarnings(store, effLang);
+    openSubtasksWarning = buildOpenSubtasksWarning(store, saved, effLang);
+    readyWarnings = buildReadyTaskWarnings(resolvedRoot, saved, {
+      previousStatus: existing ? existing.status : null,
+      changed: payload.results !== undefined || payload.targets !== undefined,
+      lang: effLang,
+    });
   } finally {
     store.close();
   }
@@ -1315,6 +1468,9 @@ function upsertViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     ok: true,
     task: normalizeRecordForViewer('task', saved, effLang),
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+    ...(openSubtasksWarning || readyWarnings.length > 0 || releasedWarnings.length > 0
+      ? { warnings: [...releasedWarnings, ...(openSubtasksWarning ? [openSubtasksWarning] : []), ...readyWarnings] }
+      : {}),
   };
 }
 
@@ -1375,6 +1531,8 @@ function deleteViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
 
 /**
  * Marks a task as `done` from the viewer (primarily for cleanup suggestions) after explicit `confirm: true`.
+ * `confirm: true` is the user's approval; the completion policy (commit / manual / parent) is enforced by the store:
+ * a manual completion also needs a non-empty `reason`, a commit completion a ready task and an existing `commitSha`.
  */
 function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
   const resolvedRoot = path.resolve(rootDir);
@@ -1393,6 +1551,7 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
 
   const store = createMemoryStore(resolvedRoot, { lang: effLang });
   let completed = null;
+  let released = [];
   try {
     const existing = store.getTask(lookupId);
     if (!existing || existing.deletedAt) {
@@ -1401,13 +1560,25 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
       throw err;
     }
     if (payload.confirm !== true) {
-      throw new Error(tr('viewer.completeConfirmRequired', { code: existing.code }));
+      throwWithStatus(tr('viewer.completeConfirmRequired', { code: existing.code }), 400, {
+        code: COMPLETION_ERROR_CODES.APPROVAL_REQUIRED,
+        taskCode: existing.code,
+      });
     }
     const commitSha =
       payload.commitSha !== undefined && payload.commitSha !== null && String(payload.commitSha).trim()
         ? String(payload.commitSha).trim()
         : null;
-    completed = store.completeTask(existing.uid, commitSha, { lang: effLang });
+    completed = store.completeTask(existing.uid, commitSha, {
+      lang: effLang,
+      enforceCompletionPolicy: true,
+      completion: {
+        type: payload.completionType,
+        reason: payload.reason,
+        approved: payload.confirm === true,
+      },
+    });
+    released = releasedJoinWarnings(store, effLang);
   } finally {
     store.close();
   }
@@ -1415,6 +1586,70 @@ function completeViewerTask(rootDir = process.cwd(), payload = {}, { lang = null
   return {
     ok: true,
     task: normalizeRecordForViewer('task', completed, effLang),
+    ...(released.length ? { warnings: released } : {}),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
+/**
+ * Moves completed (`done`) tasks to the archive from the viewer after explicit `confirm: true`.
+ * Accepts `idOrCode` or `idsOrCodes`. Status, code, body, commit info and links are preserved;
+ * open, already archived, push-pending tasks and parents with open subtasks are rejected (all-or-nothing).
+ */
+function archiveViewerTask(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const rawIds = Array.isArray(payload.idsOrCodes)
+    ? payload.idsOrCodes
+    : [payload.idOrCode || payload.uid || payload.code || ''];
+  const ids = rawIds.map((value) => String(value === undefined || value === null ? '' : value).trim()).filter(Boolean);
+  if (ids.length === 0) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let archived = [];
+  try {
+    if (typeof store.archiveTasks !== 'function') {
+      throw new Error(tr('storage.taskArchiveUnsupported'));
+    }
+    const existing = [];
+    for (const id of ids) {
+      const task = store.getTask(id);
+      if (!task || task.deletedAt) {
+        const err = new Error(tr('dbCli.notFound', { id }));
+        err.statusCode = 404;
+        throw err;
+      }
+      existing.push(task);
+    }
+    if (payload.confirm !== true) {
+      throw new Error(tr('viewer.archiveConfirmRequired', { code: existing.map((task) => task.code).join(', ') }));
+    }
+    // 이미 원격에 반영된 커밋이 푸시 대기로 남아 있으면 먼저 판정해 불필요한 차단을 피한다.
+    if (existing.some((task) => isTaskPushPending(task))) {
+      safeReconcilePushState(resolvedRoot, store, effLang);
+    }
+    archived = store.archiveTasks(
+      existing.map((task) => task.uid),
+      { lang: effLang }
+    );
+  } finally {
+    store.close();
+  }
+
+  const items = archived.map((task) => normalizeRecordForViewer('task', task, effLang));
+  return {
+    ok: true,
+    task: items[0] || null,
+    archived: items,
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
 }
@@ -1425,9 +1660,15 @@ function normalizeCommitLockKey(resolvedRoot) {
   return process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
 }
 
-function throwWithStatus(message, statusCode) {
+/**
+ * HTTP 상태와 함께 오류를 던진다. extra에는 code·missing·blocked 등 API 응답에 함께 보낼 구조화 필드를 넣는다.
+ */
+function throwWithStatus(message, statusCode, extra = {}) {
   const err = new Error(message);
   err.statusCode = statusCode;
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null) err[key] = value;
+  }
   throw err;
 }
 
@@ -1438,7 +1679,7 @@ function assertGitRepoForCommit(resolvedRoot, tr) {
   }
 }
 
-function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
+function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr, { allowOpen = false } = {}) {
   const lookupId = String(payload.idOrCode || payload.uid || payload.code || '').trim();
   if (!lookupId) {
     throw new Error(tr('dbCli.missingArg', { arg: 'idOrCode' }));
@@ -1447,21 +1688,49 @@ function loadReadyTaskForCommit(resolvedRoot, payload, effLang, tr) {
   try {
     const existing = store.getTask(lookupId);
     if (!existing || existing.deletedAt) {
-      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404);
+      throwWithStatus(tr('dbCli.notFound', { id: lookupId }), 404, { code: COMMIT_ELIGIBILITY_CODES.NOT_FOUND });
     }
+    if (allowOpen && normalizeTaskStatus(existing.status) === 'in_progress') return existing;
     if (normalizeTaskStatus(existing.status) !== 'ready') {
       throwWithStatus(
         tr('viewer.commitNotReady', {
           code: existing.code,
           status: toDisplayStatus(existing.status, effLang),
         }),
-        400
+        400,
+        { code: COMMIT_ELIGIBILITY_CODES.NOT_READY, taskCode: existing.code }
+      );
+    }
+    // 검증을 건너뛰고 저장한 불완전한 ready는 커밋 전에 거부한다(커밋 실행 경로에서도 다시 확인한다).
+    const missing = findMissingReadyElements(existing, effLang);
+    if (missing.length > 0) {
+      throwWithStatus(
+        tr('storage.commitTaskReadyIncomplete', { code: existing.code, missing: missing.join(', ') }),
+        400,
+        { code: COMMIT_ELIGIBILITY_CODES.READY_INCOMPLETE, taskCode: existing.code, missing }
       );
     }
     return existing;
   } finally {
     store.close();
   }
+}
+
+/**
+ * 보류된 공유 파일의 승인 코드(approve)와 묶을 태스크(withCode). 표시한 구간에만 유효하므로 일괄 커밋에는 쓸 수 없다.
+ * 묶을 태스크도 커밋 자격을 먼저 확인해 정확한 사유를 돌려준다. 진행 중인 태스크에는 커밋을 넘기고, none이면 대기를 푼다.
+ */
+function readApprovalOptions(resolvedRoot, body, mode, effLang, tr) {
+  const approve = String(body.approve || '').trim() || null;
+  const withId = String(body.withCode || '').trim() || null;
+  if (mode === 'all' && (approve || withId)) {
+    throwWithStatus(tr('viewer.commitApprovalSingleOnly'), 400);
+  }
+  return {
+    approve,
+    withCode: !withId || withId === 'none' ? withId
+      : loadReadyTaskForCommit(resolvedRoot, { idOrCode: withId }, effLang, tr, { allowOpen: true }).code,
+  };
 }
 
 /**
@@ -1476,11 +1745,13 @@ function previewViewerTaskCommit(rootDir = process.cwd(), payload = {}, { lang =
   const mode = body.mode === 'all' ? 'all' : 'single';
   assertGitRepoForCommit(resolvedRoot, tr);
 
+  const approval = readApprovalOptions(resolvedRoot, body, mode, effLang, tr);
   if (mode === 'all') {
     return previewTaskCommit(resolvedRoot, { mode: 'all', lang: effLang });
   }
   const existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
   const preview = previewTaskCommit(resolvedRoot, {
+    ...approval,
     idOrCode: existing.code,
     mode: 'single',
     lang: effLang,
@@ -1504,6 +1775,7 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
     throwWithStatus(tr('viewer.commitConfirmRequired'), 400);
   }
 
+  const approval = readApprovalOptions(resolvedRoot, body, mode, effLang, tr);
   let existing = null;
   if (mode === 'single') {
     existing = loadReadyTaskForCommit(resolvedRoot, body, effLang, tr);
@@ -1524,6 +1796,7 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   let result;
   try {
     result = executeTaskCommit(resolvedRoot, {
+      ...approval,
       idOrCode: existing ? existing.code : null,
       mode,
       customMessage: mode === 'single' ? body.customMessage : null,
@@ -1534,12 +1807,27 @@ function commitViewerTask(rootDir = process.cwd(), payload = {}, { lang = null }
   }
 
   if (!result.ok) {
-    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400);
+    // 일괄 커밋이 실행 중 멈추면(COMMIT_BATCH_INCOMPLETE) 앞서 성공한 커밋, 실패·미처리 작업, 재시도 범위를 함께 보낸다.
+    throwWithStatus(result.error || tr('viewer.commitFailed', { detail: '' }), 400, {
+      code: typeof result.code === 'string' ? result.code : undefined,
+      missing: Array.isArray(result.missing) ? result.missing : undefined,
+      openSubtasks: Array.isArray(result.openSubtasks) ? result.openSubtasks : undefined,
+      blocked: Array.isArray(result.blocked) ? result.blocked : undefined,
+      committed: Array.isArray(result.committed) && result.committed.length > 0 ? result.committed : undefined,
+      failed: result.failed || undefined,
+      unrecorded: Array.isArray(result.unrecorded) ? result.unrecorded : undefined,
+      pending: Array.isArray(result.pending) ? result.pending : undefined,
+      retry: result.retry || undefined,
+      indexState: typeof result.indexState === 'string' ? result.indexState : undefined,
+    });
   }
   return {
     ok: true,
     mode,
     committed: result.committed || [],
+    ...(result.joined ? { joined: result.joined } : {}),
+    ...(result.released ? { released: result.released } : {}),
+    ...(result.deferred ? { deferred: result.deferred } : {}),
     preservedFiles: result.preservedFiles || [],
     overview: getViewerOverview(resolvedRoot, { lang: effLang }),
   };
@@ -1593,6 +1881,59 @@ function runViewerCompact(rootDir = process.cwd(), options = {}, { lang = null }
   };
 }
 
+/**
+ * Reorders subtasks of a parent task in the viewer write layer (canonical ASC logical order).
+ */
+function reorderViewerSubtasks(rootDir = process.cwd(), payload = {}, { lang = null } = {}) {
+  const resolvedRoot = path.resolve(rootDir);
+  const effLang = resolveLanguage(resolvedRoot, lang);
+  const tr = createTranslator(effLang);
+  assertInitializedWorkspace(resolvedRoot, tr);
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(tr('storage.taskInputRequired'));
+  }
+
+  const parentId = String(
+    payload.parentIdOrCode || payload.parentUid || payload.parentCode || payload.idOrCode || ''
+  ).trim();
+  if (!parentId) {
+    throw new Error(tr('dbCli.missingArg', { arg: 'parentIdOrCode' }));
+  }
+
+  const store = createMemoryStore(resolvedRoot, { lang: effLang });
+  let reordered;
+  try {
+    if (typeof store.reorderSubtasks !== 'function') {
+      throw new Error(tr('storage.subtaskReorderUnsupported'));
+    }
+    const spec = {
+      ...(payload.orderedIds !== undefined ? { orderedIds: payload.orderedIds } : {}),
+      ...(payload.moveId !== undefined ? { moveId: payload.moveId } : {}),
+      ...(payload.beforeId !== undefined ? { beforeId: payload.beforeId } : {}),
+      ...(payload.afterId !== undefined ? { afterId: payload.afterId } : {}),
+      ...(payload.index !== undefined ? { index: payload.index } : {}),
+      ...(payload.reset !== undefined ? { reset: Boolean(payload.reset) } : {}),
+    };
+    reordered = store.reorderSubtasks(parentId, spec, { lang: effLang });
+  } finally {
+    store.close();
+  }
+
+  const item = getViewerItemDetail(resolvedRoot, {
+    kind: 'task',
+    idOrCode: reordered.parent.uid,
+    lang: effLang,
+  });
+  return {
+    ok: true,
+    item,
+    subtasks: item && Array.isArray(item.subtasks) ? item.subtasks : [],
+    reset: Boolean(reordered.reset),
+    overview: getViewerOverview(resolvedRoot, { lang: effLang }),
+  };
+}
+
 module.exports = {
   ALLOWED_VIEWER_TABS,
   ALLOWED_TASK_FILTERS,
@@ -1612,6 +1953,8 @@ module.exports = {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
+  reorderViewerSubtasks,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,

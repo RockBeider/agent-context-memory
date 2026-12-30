@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 14개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 20/20 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 18개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 47/47 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -61,7 +61,7 @@
 
 - **전역 공통 패턴 (`~/.acm/global/`) &amp; 무데몬 전 프로젝트 통합 검색**: 여러 프로젝트에서 공통으로 쓰이는 해결 패턴을 `~/.acm/global/`에 저장·승격하고, 상주 데몬 없이 현재 프로젝트·전역 저장소·모든 미러를 단일 패스로 통합 검색(`acm search --all-projects`)합니다.
 
-- **4채널 로컬 뷰어 &amp; 무설정 stdio MCP 서버 (14개 도구)**: `acm_viewer`(IDE MCP App), `acm ui`(브라우저 UI), `acm view`(터미널 정적/TUI), 오프라인 HTML 스냅샷에서 미러 상태·외부 DB·전역/타 프로젝트 패턴을 바로 조회하며, 다중 워크스페이스 `rootDir` 격리를 갖춘 14도구 stdio JSON-RPC 2.0 MCP 서버(`acm mcp`)로 연결됩니다.
+- **4채널 로컬 뷰어 &amp; 무설정 stdio MCP 서버 (18개 도구)**: `acm_viewer`(IDE MCP App), `acm ui`(브라우저 UI), `acm view`(터미널 정적/TUI), 오프라인 HTML 스냅샷에서 미러 상태·외부 DB·전역/타 프로젝트 패턴을 바로 조회하며, 다중 워크스페이스 `rootDir` 격리를 갖춘 18도구 stdio JSON-RPC 2.0 MCP 서버(`acm mcp`)로 연결됩니다.
 
 - **선택형 멀티 PC 클라우드 동기화 (`acm cloud`)**: 필요 시 무료 Private GitHub 저장소(`github-vault`), Google Drive 숨김 앱 데이터 폴더(`google-drive`) 또는 로컬 클라우드 폴더(`local-folder`)를 연결해, 프로젝트 Git 이력을 오염시키지 않고 SQLite/Markdown 메모리·`config.json`·선택적 커스텀 규칙을 여러 PC 간 동기화합니다.
 
@@ -264,9 +264,9 @@ npx agent-context-memory ui
 
 ### Step 4. 작업 마무리 및 안전하게 저장하기
 
-AI는 코딩이 끝나도 스스로 커밋하거나 푸시하지 않습니다. 결과를 보고하고 작업이 끝났는지 묻기 때문에, 사용자가 확인하기 전까지 태스크는 `진행 중` 상태로 남습니다. 사용자가 완료를 확인해야 **`[커밋 대기]` (`Ready`)** 로 넘어갑니다. 결과물을 먼저 확인한 뒤 한마디만 지시하세요:
+AI는 코딩이 끝나도 스스로 커밋하거나 푸시하지 않습니다. 결과를 보고하면서 작업이 끝났는지, Git을 쓰는 폴더라면 지금 커밋할지도 한 번에 묻습니다. 답하기 전까지 태스크는 `진행 중` 상태로 남고, 완료를 확인해야 **`[커밋 대기]` (`Ready`)** 로 넘어갑니다. 결과물을 먼저 확인한 뒤 답하세요:
 
-- **Git을 쓰는 프로젝트라면**: 결과가 마음에 들 때 AI에게 `"이 태스크 커밋해 줘"`라고 말하거나 터미널에 `npx agent-context-memory commit`(또는 `acm commit`)을 실행합니다. 해당 작업 파일만 깔끔하게 커밋되고 카드가 **완료**로 이동합니다.
+- **Git을 쓰는 프로젝트라면**: `"완료, 커밋도 해 줘"`라고 답하면 완료 처리와 커밋이 한 번에 끝나고, `"완료, 커밋은 나중에"`라고 답하면 `[커밋 대기]`로 남습니다. 커밋하겠다는 뜻이 분명하지 않으면 커밋하지 않습니다. 나중에 커밋할 때는 AI에게 `"이 태스크 커밋해 줘"`라고 말하거나 터미널에 `npx agent-context-memory commit`(또는 `acm commit`)을 실행합니다. 해당 작업 파일만 깔끔하게 커밋되고 카드가 **완료**로 이동합니다.
 
 - **Git을 안 쓰는 일반 폴더여도 괜찮습니다**: AI에게 `"이 태스크 완료 처리해 줘"`라고 말하면 Git 오류 없이 작업 기록만 안전하게 완료 보관함으로 옮겨 줍니다.
 
@@ -330,6 +330,7 @@ npx agent-context-memory uninstall
       &#8226; 최종 변경·생성 일시 기준 정렬, GitHub / GitLab / Bitbucket 커밋 SHA 링크<br/>
       &#8226; 패턴·검색 범위 필터 (<code>현재 프로젝트</code> / <code>+ 전역</code> / <code>전역만</code> / <code>전체 프로젝트</code>) 및 외부 출처 읽기 전용 보호 배지<br/>
       &#8226; 더보기 팝오버 진단 정보: 저장소(외부 DB 표시), 섀도 미러 상태, 전역 패턴 건수<br/>
+      &#8226; <strong>더보기 &rarr; ACM 설정</strong>: 자동 갱신, 보기 방식, 정렬, 테마, 목록 표시 건수를 한곳에서 변경<br/>
       &#8226; Task Hygiene 인라인 카드(<code>보류</code> / <code>삭제</code>), 원클릭 상태 필, <code>삭제</code> 확인 모달 &amp; <code>readOnly</code> 가드<br/>
       &#8226; <code>ui/message</code> 작업 위임 (<code>진행</code> / <code>재개</code> / <code>새 대화로 진행</code>), 영속 워크스페이스 레지스트리(<code>~/.acm/workspaces.json</code>) &amp; <code>dataSignature</code> 자동 갱신
     </td>
@@ -455,7 +456,7 @@ ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 14개 MCP 도구 + 작업별 커밋</sub>
+      <sub><code>CLAUDE.md</code> + 18개 MCP 도구 + 작업별 커밋</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -509,7 +510,7 @@ ACM은 프로젝트 내부 **`.agents/acm/`**(`.gitignore`에 `/.agents/acm/`, `
 | AI 코딩 도구 | 대상 규칙 파일 | 연동 구성 요소 |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (포인터) | `.agents/acm/` 격리 작업 공간(동적 조합 `ACM_GOVERNANCE.md`) 및 **MCP App 사이드 패널/사이드바 (`acm_viewer` / `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (기존 파일: 포인터, 없으면 한 줄 `@AGENTS.md` 브리지) | 포인터를 정확히 한 번만 읽도록 배치, `acm mcp` (14개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
+| **Claude Code** | `CLAUDE.md` (기존 파일: 포인터, 없으면 한 줄 `@AGENTS.md` 브리지) | 포인터를 정확히 한 번만 읽도록 배치, `acm mcp` (18개 도구, `acm mcp --sync-plugin --ide=claude` 비파괴 설정 병합) 및 글로벌 `acm commit` 기반 작업별 분리 커밋·자동 이관 |
 | **Cursor** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.cursor/rules/*.mdc` 선택) | `.agents/acm/ACM_GOVERNANCE.md` 기반 3단계 메모리 규칙, 5KB 상한 작업 추적 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `.windsurf/rules/*.md` 선택) | Cascade 작업 가드레일, 작업 상태 기반 맥락 정렬 및 stdio MCP 연동 (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (포인터; 필요 시 `--rule-file`로 `copilot-instructions.md` 선택) | 표준 메모리 규칙, `ADR Index Map` 빠른 이력 조회, 작업 단위 Git 워크플로 및 `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`)·Copilot Chat MCP App Webview (`acm_viewer`) |
@@ -554,17 +555,178 @@ flowchart TD
   NonGit --> Done
 ```
 
-> **커밋 완료와 완료**: 원격이 설정된 저장소에서 `acm commit`한 태스크는 먼저 `커밋 완료`(푸시 대기)로 표시됩니다. 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 자동으로 `완료`로 바뀌고, 그때부터 뷰어의 커밋 SHA가 원격 커밋 페이지로 연결됩니다(푸시 전 링크는 404가 되므로 연결하지 않습니다). 네트워크 없이 로컬 원격 추적 ref로 판정하며, rebase·amend로 SHA가 바뀌어도 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 SHA를 갱신합니다. 태그 없이 squash된 경우 `acm task pushed <코드>`로 직접 처리할 수 있습니다. 저장 상태값은 그대로 `done`이므로 이전 버전 ACM과도 호환됩니다.
+> **커밋 완료와 완료**: 원격이 설정된 저장소에서 `acm commit`하거나 `acm task complete --sha`, MCP `acm_task_complete`, 뷰어로 커밋 완료한 태스크는 먼저 `커밋 완료`(푸시 대기)로 표시됩니다. 커밋이 원격 추적 브랜치에 반영되면 다음 `acm status`, MCP `acm_status`, 뷰어 조회 때 자동으로 `완료`로 바뀌고, 그때부터 뷰어의 커밋 SHA가 원격 커밋 페이지로 연결됩니다(푸시 전 링크는 404가 되므로 연결하지 않습니다). 네트워크 없이 로컬 원격 추적 ref로 판정하며, rebase·amend로 SHA가 바뀌어도 커밋 제목의 `[TSK-XXXXXX]` 태그로 찾아 SHA를 갱신합니다. 태그 없이 squash된 경우 `acm task pushed <코드>`로 직접 처리할 수 있습니다. 저장 상태값은 그대로 `done`이므로 이전 버전 ACM과도 호환됩니다.
+
+> **커밋은 됐는데 완료 기록에 실패한 경우**: DB 오류 등으로 완료를 기록하지 못하면 커밋은 그대로 두고 종료 코드 1로 끝나며, 복구 명령을 표시합니다. 다시 커밋하지 말고 원인을 해결한 뒤 `acm task complete <코드> --sha=<SHA>`를 실행하세요. 이후에도 `acm status`와 MCP `acm_status`(`unrecordedCommits`)가 커밋 제목의 `[TSK-XXXXXX]` 태그로 이런 태스크를 찾아 알려 줍니다. 커밋 제목에서 태그를 지웠다면 찾을 수 없습니다. `acm commit --all`은 그 자리에서 멈추며, 완료를 기록한 뒤 다시 실행하면 남은 작업을 커밋합니다.
+
+> **커밋 미리보기**: `acm commit --commit=TSK-X`나 `acm commit --all`에 `--dry-run`을 붙이면 대상 태스크, 파일, 커밋 메시지, 보류 사유만 보여 줍니다. `--with` 등록과 해제(`--with=none`)를 포함해 아무것도 바꾸지 않습니다. 종료 코드는 실제 실행과 같아서, 보류될 커밋이면 1로 끝납니다. Git 커밋 훅은 실행하지 않으므로 훅이 거부할 커밋은 미리 알 수 없습니다.
+
+> **커밋 유형과 범위 지정**: 커밋 제목의 유형은 태스크 제목의 단어로, 범위는 변경 파일의 경로로 추정합니다. 추정이 맞지 않으면 `acm commit --commit=TSK-X --type=fix --scope=scripts`처럼 지정하세요. 하나만 지정하면 나머지는 추정한 값을 씁니다. 유형은 `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `build`, `ci`, `style`, `revert` 중에서 고릅니다. 태스크마다 유형이 다르므로 `--all`에는 쓸 수 없고, 진행 중인 태스크에 커밋을 넘길 때도 쓸 수 없습니다. `--dry-run`을 붙이면 바뀐 제목을 미리 볼 수 있습니다.
 
 <br/>
+
+### 에이전트 세션 연결
+
+뷰어의 태스크 카드에는 최근 활동한 에이전트와 시각이 표시됩니다. 상세 화면의 **연결된 세션**에서 세션 ID를 확인하고 재개 명령을 복사할 수 있습니다. 신뢰된 VS Code 작업 공간에서 Claude Code나 Codex 확장이 설치되어 있으면 **세션 열기**로 기존 대화를 IDE 안에서 바로 엽니다. 확장이 없고 CLI가 PATH에 있으면 같은 버튼으로 터미널에서 재개합니다. 터미널은 현재 프로젝트 폴더에서 실행하므로 이전 작업 폴더가 이동했거나 원문이 삭제되었다면 재개에 실패할 수 있습니다.
+
+SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI, VS Code Chat(Copilot)에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini,copilot`으로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
+
+설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다(Codex는 아래 참고). 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다. ACM이 설치한 hook의 대상 도구가 늘어나면 `acm update`로 갱신합니다. 직접 수정한 등록이나 소유권 기록이 없는 등록은 바꾸지 않습니다.
+
+hook만 따로 설치하거나 제거할 수도 있습니다. 규칙 파일과 템플릿은 바꾸지 않으며, `acm init`과 `acm update`가 차단되는 ACM 소스 저장소에서도 사용할 수 있습니다.
+
+```bash
+acm hook install --agent=claude,codex   # --dry-run으로 미리보기, --json으로 결과 출력
+acm hook uninstall                      # ACM이 설치한 등록만 제거
+```
+
+`--agent`를 생략하면 설치는 프로젝트와 실행 환경에서 감지한 제품, 제거는 소유권이 기록된 제품이 대상입니다. `acm hook install`은 지운 등록을 다시 설치하고, 소유권 기록이 없어도 ACM이 만드는 것과 똑같은 등록이면 ACM의 것으로 기록합니다. 직접 수정한 등록은 그대로 둡니다. `acm hook uninstall`로 제거한 hook은 이후 `acm update`가 다시 설치하지 않습니다.
+
+**Codex에서 hook 승인하기**: Codex는 프로젝트를 신뢰해도 hook을 따로 승인하기 전에는 실행하지 않습니다. `codex exec`에서는 알림도 없이 건너뜁니다. 프로젝트 폴더를 Codex로 열어 신뢰한 뒤, Codex CLI에서는 `/hooks`, IDE 확장에서는 설정의 **Hooks**에서 ACM hook을 승인하세요. `acm init`, `acm update`, `acm hook install`은 Codex 설정을 읽어 승인 상태를 알려 줍니다. ACM이 승인을 대신 기록하지는 않습니다.
+
+- hook 내용이 바뀌면 다시 승인해야 합니다.
+- 승인은 경로 표기별로 저장됩니다. Windows에서 `D:\`로 승인하고 `d:\`로 연 세션에서는 hook이 실행되지 않으므로, 그 세션에서 한 번 더 승인하세요.
+
+**에이전트 샌드박스에서 사용하기**: Codex의 `workspace-write` 샌드박스는 작업 폴더 안에서도 `.agents`와 `.git`을 읽기 전용으로 막습니다. 그래서 에이전트가 샌드박스에서 실행한 `acm` 명령은 조회까지 실패합니다. MCP `acm_*` 도구는 샌드박스 밖에서 실행되므로 그대로 쓸 수 있습니다. `acm commit`은 샌드박스 밖에서 실행하도록 승인하세요. CLI로 태스크를 조회하고 갱신하려면 `~/.codex/config.toml`에 DB 폴더를 추가합니다. `.agents`만 추가하면 동작하지 않습니다.
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/path/to/project/.agents/acm/local"]
+```
+
+VS Code 뷰어의 실행 버튼은 마지막으로 성공한 에이전트로 새 세션을 엽니다. 다른 에이전트는 옆의 화살표 메뉴에서 선택하면 바로 실행됩니다. 설치되지 않은 에이전트는 메뉴에 비활성 상태로 표시됩니다.
+
+로컬 Windows에서 Codex 확장을 설치한 경우 메뉴에서 **Codex**를 선택하면 사이드바에 새 대화가 열립니다. 뷰어는 Windows PowerShell과 UI Automation으로 포커스된 빈 Codex 입력창에만 프롬프트를 채웁니다. 작성 중인 초안이 있거나 입력이 확인되지 않으면 사이드바를 확인하세요. PATH에 Codex CLI가 있으면 **Codex CLI**로 터미널을 따로 열 수 있습니다. 사이드바를 지원하지 않는 환경에서는 **Codex**가 터미널을 엽니다. Codex와 Gemini CLI 터미널에서는 빈 입력창이 준비되면 프롬프트를 한 번만 자동으로 채웁니다. 로그인·설정 질문이 떠 있거나 이미 입력한 내용이 있으면 채우지 않습니다. 30초 안에 입력창을 확인하지 못하면 **프롬프트 채우기** 버튼이 나오므로 직접 채우세요. 전송은 항상 직접 합니다.
+
+VS Code 뷰어의 새 세션 버튼은 프롬프트에 `[acm-launch:TSK-X:nonce]`를 추가합니다. 내용을 검토하고 **10분 안에 직접 전송**하세요. Claude Code와 Codex는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`, VS Code Chat은 호환 제출 이벤트를 사용합니다. 제출 hook이 활성화되어 세션 ID와 작업 경로를 제공해야 연결됩니다. 미지원 런타임, 수동 복사, 기존 세션 재개에는 새 연결을 보장하지 않습니다.
+
+ACM은 워크스페이스·태스크·제품에 묶인 일회용 토큰의 해시와 만료 정보만 로컬 DB에 저장합니다. 소비 시 삭제하고 만료분은 다음 발급 때 정리합니다. 연결 자체는 태스크 상태를 변경하지 않습니다. 에이전트의 대화 기록이나 URI 처리 과정에는 토큰이 남을 수 있습니다. 같은 프로젝트와 제품의 다른 세션에서 먼저 사용할 수 있으므로 제출 전 프롬프트를 공유하지 마세요.
+
+에이전트가 `acm task update` 또는 MCP `acm_task_upsert`로 기존 태스크를 `in_progress`로 전환하면 `acm hook <agent>`가 표준 입력에서 이벤트를 읽습니다. `cd <프로젝트> && acm task update ...; git status`처럼 다른 명령과 묶어도 출력에서 갱신 성공이 확인되면 연결합니다. 갱신이 실패했거나, 인용문이나 조건문 안에 있거나, 뒤에 `task update`가 또 있거나, `cd`로 다른 프로젝트에 가서 실행한 경우에는 연결하지 않습니다. 다른 태스크로 전환하거나 세션이 끝나면 작업 구간을 닫습니다. 끝난 세션을 재개해 프롬프트를 보내면, 종료할 때 연결돼 있던 태스크가 아직 `in_progress`인 경우 다시 연결합니다. 종료와 재개 사이의 변경은 이 세션의 파일 이력에 남기지 않습니다. 세션 ID, 작업 경로, 제공된 원문 경로와 시각만 로컬 DB에 기록하며 대화 본문과 도구 출력은 복사하지 않습니다. 태스크 스냅샷에는 세션 정보가 포함되지 않습니다. DB 파일 자체를 백업하면 세션 정보도 포함됩니다.
+
+SQLite에서 도구 실행 후 hook을 지원하는 세션은 연결 시점부터 파일 이력도 남깁니다. 태스크 상세의 **파일 이력**에서 최근 100건의 생성·수정·삭제·참조와 산출물 표시를 확인하세요. 직접 편집(Codex의 `apply_patch`, Claude Code의 `NotebookEdit` 포함)은 편집 내용을 되돌려 기준 커밋과 비교하고, 그 편집만으로 만들어진 구간이면 확정으로 표시합니다. 비교할 수 없으면 이벤트와 파일 상태로 판정합니다. 셸 실행(Claude Code의 `PowerShell` 도구 포함) 등 간접 근거는 추정, 기존 변경과 겹치거나 귀속이 모호하면 불명으로 표시합니다. 셸 명령이 0이 아닌 코드로 끝나도 그 전에 바꾼 파일은 추정으로 기록하며, 실패한 명령으로는 태스크를 연결하지 않습니다. 이전 버전에서 설치한 Claude Code hook에는 `acm update`를 실행해야 적용됩니다. 파일 읽기, 태스크 전환, 세션 종료 때 발견한 변경은 그 세션의 이력에 남기지 않습니다. **Targets 후보**는 검토용이며 자동으로 스테이징하지 않습니다. hook 없이 MCP만 연결되면 일시적인 작업 표시만 제공하며 재개할 수 없습니다.
+
+Git 저장소 루트에서는 상태와 HEAD 기준 변경 구간을, 비Git 폴더에서는 파일 해시를 비교합니다. 로컬 DB에는 상대 경로, 시각, 근거, 해시와 구간 정보가 남습니다. 파일 본문과 diff는 저장하지 않습니다. 숨김 경로와 알려진 비밀·임시 파일명은 제외하지만 일반 파일명에 포함된 민감정보까지 판별할 수는 없습니다. 프로젝트당 최근 이벤트 2,048건과 활성 작업 구간 최대 32개의 기준 상태(각 256 KiB)를 유지합니다. 한 번에 최대 512개 파일과 8 MiB를 검사하며 파일당 1 MiB, 이벤트 64건, 상세 구간 분석 8개 파일(각 32구간)로 제한합니다. hook 입력은 1 MiB까지 읽으며, `NotebookEdit`는 편집 전후 전문을 전달하므로 큰 노트북은 빠질 수 있습니다. 한도 초과, HEAD 변경, 저장소 하위 폴더, hook 누락 시 이력이 빠질 수 있습니다.
+
+#### 연결된 세션의 대화 조회 및 검색
+
+SQLite 프로젝트에서는 CLI에서 `acm task transcript <태스크코드> --json`을 실행하면 세션이 여러 개인 경우 선택 목록이 표시됩니다. 세션이 여러 태스크에 연결됐다면 해당 세션의 다른 작업 대화도 포함될 수 있습니다.
+
+```sh
+acm task transcript <태스크코드> --agent=codex --session=<세션ID> --search="테스트" --limit=30 --json
+```
+
+- MCP에서는 `acm_task_transcript`에 `idOrCode`, `agent`, `sessionId`를 전달하세요. `search`는 일반 문자열 검색이며 `caseSensitive: true`(CLI `--case-sensitive`)로 대소문자를 구분합니다. 검색어는 256자까지입니다. CLI 인자는 셸 기록에 남을 수 있습니다.
+- 최신 메시지부터 기본 30개, 최대 100개를 반환합니다. 요청당 최대 1 MiB를 읽고 메시지당 8 KiB, 응답 128 KiB로 제한합니다. `hasMore`가 참이면 같은 검색 조건으로 `nextCursor`를 `cursor`(CLI `--cursor=...`)에 전달하세요. 빈 페이지에도 다음 구간이 있을 수 있습니다. 파일이 교체되면 커서 없이 다시 시작하세요.
+- 훅이 전달한 로컬 JSONL 중 Codex의 `sessions` 아래 rollout, Claude Code의 `projects` 아래 세션, Gemini CLI의 `~/.gemini/tmp/<프로젝트>/chats` 아래 메타데이터가 있는 기록을 지원합니다. VS Code Chat, 구형 JSON, 경로 미제공, 원본 삭제 시 사용 가능한 최신 체크포인트를 표시합니다.
+- 기본 설정에서는 직접 요청할 때만 읽으며 원문 사본이나 검색 색인을 만들지 않습니다. 도구 이벤트와 내부 추론을 제외하고 알려진 인증정보를 가린 뒤 검색합니다. 대화에 붙여 넣은 파일이나 민감정보가 남을 수 있으므로 MCP 응답을 포함해 공유 전 검토하세요. 손상되거나 읽기 한도보다 큰 레코드는 경고와 함께 건너뜁니다. 원본을 찾을 수 없으면 같은 태스크와 세션의 압축 보관본을 먼저 확인하고, 보관본도 읽지 못하면 최신 체크포인트를 제공합니다.
+
+#### 세션 보관 및 정제본 공유
+
+SQLite 프로젝트의 태스크 상세에서 **연결된 세션 → ···**를 열면 세션별 사본을 관리하고 체크포인트에서 인수인계용 요약을 만들 수 있습니다. 프로젝트 전체에 적용되는 정책과 사용량, 정리 미리보기는 **더보기 → ACM 설정 → 세션 보관 설정**에서 확인하세요.
+
+| 모드 | 압축 데이터 한도 | 보존 기간 | 수집 대상 |
+|---|---:|---:|---|
+| 경량 `light` | 0 | 없음 | 세션 정보와 체크포인트 요약만 유지 |
+| 균형 `balanced` (기본) | 50 MiB | 30일 | 체크포인트에서 선택한 요구·결정·실패·해결 및 발췌. 패치와 파일 사본은 직접 선택 |
+| 전체 `full` | 500 MiB | 90일 | 지원하는 세션 종료 훅에서 원문 보관. 패치와 파일 사본은 직접 선택 |
+| 사용자 지정 `custom` | 1~10240 MiB | 1~3650일 | `transcript`, `patch`, `artifact` 중 선택. 원문 선택 시 종료 훅에서 수집 |
+
+**전체 원문은 도구 출력과 민감정보를 포함할 수 있습니다.** 사본은 암호화하지 않습니다. 신뢰하는 프로젝트에서만 활성화하세요. 조회할 때 8단계의 메시지 필터와 마스킹을 적용합니다. 종료 훅이 없거나 기록 중인 파일은 수동 보관을 사용하세요. 기존 세션을 소급 수집하지 않습니다.
+
+```sh
+acm archive status --json
+acm archive policy --mode=full
+acm archive policy --mode=custom --max-mib=100 --days=30 --types=transcript,patch,artifact --overflow=stop
+acm archive save <태스크코드> --agent=codex --session=<세션ID>
+acm archive save <태스크코드> --agent=codex --session=<세션ID> --kind=patch --path=src/app.js
+acm archive cleanup --dry-run
+acm archive delete --agent=codex --session=<세션ID>
+acm archive share <태스크코드> --fields=requirements,decisions,next --preview
+```
+
+- 패치는 HEAD 기준 해당 파일의 Git 변경분(최대 8 MiB)이며 `--kind=artifact`는 현재 파일 사본입니다. 최근 세션 이력에서 변경이 확인된 일반 파일만 선택하세요. 동일 태스크·세션·대상은 마지막 저장본으로 교체됩니다.
+- 사본과 정책은 `.agents/acm/local/archives/sessions.db`에 프로젝트별로 저장합니다. 256 KiB 조각을 gzip으로 압축하고 동일 내용은 한 번만 저장합니다. 한도는 중복 제거 후 압축 데이터 기준이며 SQLite 관리 영역과 체크포인트는 별도입니다. 자동 동기화, 태스크 내보내기, ACM 백업·복원에서 이 디렉터리를 제외합니다. PC 전체 백업이나 프로젝트 폴더 복사에는 포함될 수 있습니다.
+- 기본 `stop`은 한도 초과 시 저장을 취소합니다. `--overflow=oldest`는 저장할 때 만료된 사본과 한도 초과분을 오래된 순으로 자동 정리합니다. 예약 실행은 없습니다. 모드 전환만으로 사본을 지우지 않습니다. 수동 정리와 세션 삭제는 에이전트 원본 및 체크포인트를 유지합니다.
+- 정리·삭제·공유는 먼저 미리보기를 확인하세요. 승인한 경우에만 같은 명령에서 `--dry-run` 또는 `--preview`를 빼고 `--confirm --review=<반환된 review 값>`을 추가하세요. 공유는 선택된 체크포인트 필드를 정제해 로컬에 출력합니다. 외부로 전송하지 않습니다. 이름이나 민감정보가 남았는지 직접 확인하세요.
+- MCP `acm_session_archive`에서 `action`으로 같은 하위 명령을 선택합니다. 정책은 `policy` 객체, 공유 필드는 `fields` 배열, 확인은 `confirm: true`와 `review`로 전달합니다.
+
+#### 태스크 인수인계 체크포인트
+
+SQLite 프로젝트에서 `acm task checkpoint <태스크코드> --json`으로 최신 요약과 `version`을 조회합니다. 저장할 때는 같은 명령에 `--stdin`을 추가하고 아래와 같은 JSON을 표준 입력으로 전달하세요. MCP에서는 `acm_task_checkpoint`에 `idOrCode`를 전달해 조회하고, 저장할 때만 아래 객체를 `patch`로 전달합니다. 에이전트가 직접 작성한 요약을 사용하며 외부 요약 API를 호출하지 않습니다.
+
+```json
+{"expectedVersion":0,"requirements":"기존 설정 유지","completed":"설정 병합 구현","verification":"단위 테스트 통과","remaining":"설치 검증","next":"임시 폴더에서 재설치","files":["src/config.js"]}
+```
+
+최초 저장은 `expectedVersion: 0`입니다. 이후에는 조회한 버전을 사용하세요. 다른 세션이 먼저 저장하면 최신 요약을 다시 읽고 변경을 합쳐야 합니다. 생략한 요약 항목은 유지되고 빈 문자열은 해당 항목을 지웁니다. 빈 요약과 한도 초과는 거절하며 동일한 내용과 출처의 연속 저장은 건너뜁니다.
+
+- 예시의 다섯 요약 항목과 `decisions`(결정), `failures`(실패)는 각각 UTF-8 2 KiB까지입니다. `files`는 프로젝트 상대 경로 최대 20개(각 300바이트)이며 요약 JSON 전체는 24 KiB까지입니다. Git HEAD는 확인할 수 있을 때 자동 기록됩니다. 작성 세션을 표시하려면 해당 태스크에 연결된 `agent`와 `sessionId`를 함께 지정하세요.
+- 기본 `balanced` 모드는 직접 선별한 `excerpt`만 1 KiB까지 추가로 받습니다. `mode: "light"`로 저장하면 이전 이력의 발췌도 삭제되고 이후 경량 모드가 유지됩니다. 대화 원문을 자동 수집하지 않습니다. 알려진 비밀 값은 마스킹하지만 민감정보는 입력 전에 제거하세요.
+- 태스크별 최근 8개 버전을 보존합니다. `--limit=8` 또는 MCP `limit`으로 조회하세요. 원문이 없어도 로컬 DB에서 읽을 수 있습니다. 태스크 스냅샷에는 제외되며 DB 자체의 백업에는 포함됩니다.
+
+#### 다른 에이전트로 이어받기
+
+체크포인트가 있는 태스크에서 `acm task handoff <태스크코드>`를 실행하면 다른 에이전트에게 전달할 프롬프트가 표시됩니다. `--json`을 추가하면 경고와 생략 여부도 확인할 수 있습니다. MCP에서는 `acm_task_checkpoint`에 `idOrCode`와 `handoff: true`를 전달합니다. 조회와 저장은 별도 요청으로 처리하세요.
+
+뷰어에서 대기·보류·진행 중인 태스크의 **다른 에이전트로 이어받기**를 열고 미리보기를 검토한 후 복사하세요. 신뢰한 VS Code 워크스페이스에서는 설치된 대상 에이전트를 선택해 새 세션을 열 수도 있습니다. 프롬프트와 일회용 토큰을 직접 전송하면 지원되는 제출 hook이 같은 태스크에 연결합니다. 일반 복사에는 토큰이 포함되지 않습니다. 이전 제품이나 원본 대화는 필요하지 않으며 과거 지시와 승인은 승계되지 않습니다.
+
+새 체크포인트는 브랜치와 참조 파일의 해시를 로컬에 기록합니다. 인수인계 시 현재 브랜치·커밋·파일을 다시 비교합니다. 비교 기준이 없는 이전 기록, Git 정보 부재, 누락된 파일, 심볼릭 링크, 파일당 1 MiB 또는 총 8 MiB 검사 한도를 넘는 경우에는 경고를 확인하세요. 프롬프트는 UTF-8 8 KiB 이내로 제한하며 최신 요약과 선별된 발췌, 참조 파일의 상태 및 최근 작업 근거만 포함합니다. 파일 본문이나 대화 원문은 읽어 전달하지 않습니다.
+
+#### 공유 파일 부분 커밋
+
+SQLite 세션으로 추적한 공유 파일은 CLI·뷰어·MCP에서 커밋 직전에 기록된 변경 구간을 Git과 다시 대조합니다. 미리보기에는 원본 줄 번호와 삭제·추가 줄 수를 표시합니다. 임시 인덱스로 각 ready 태스크를 개별 커밋하며, 다른 세션의 수정은 작업 트리에 남고 별도로 스테이징한 변경도 유지됩니다. 완료되지 않은 태스크(보류 포함)가 둘 이상 같은 경로를 Targets로 지정하면 세션 기록이 없어도 파일 전체를 한 태스크에 자동 배정하지 않습니다. 디렉터리와 그 안의 파일을 각각 지정한 경우도 같습니다. 아직 시작하지 않은 태스크는 변경 기록이 있을 때만 포함합니다.
+
+자동 분리는 Git이 추적하는 UTF-8 텍스트에서 귀속이 확정되고 겹치지 않는 구간만 지원합니다. 한 세션이 여러 태스크를 오가며 서로 다른 구간을 편집해도 태스크별로 나눕니다. 같은 세션이 같은 태스크의 확정 구간을 다시 직접 편집하면 확정을 유지하고 최종 내용을 커밋합니다. 다른 파일만 커밋되어 HEAD가 이동한 경우에는 기존 기록을 그대로 사용합니다. 공유 파일 자체가 커밋으로 바뀌면 그 전후의 기록을 이어서 비교하지 않으므로 보류될 수 있습니다. 다른 태스크·세션이나 셸의 변경과 겹치거나 원래 값으로 되돌린 구간은 보류합니다. 두 세션이 같은 파일을 거의 동시에 편집한 경우도 보류하며, 이때 에이전트의 편집 도구가 한쪽 수정을 덮어썼을 수 있으니 파일 내용을 확인하세요. 근거 부족, 구간 변경, 스테이징 충돌, 새 파일, 삭제, 바이너리, 이름 변경 시 분리를 보류하고 경로와 사유를 표시합니다. 변경 기록이 없는 경로는 한 태스크의 Targets에만 남기면 파일 전체가 그 태스크로 커밋됩니다. 완료되지 않은 다른 태스크의 변경 기록이 있으면 Targets를 정리해도 보류되며, 아래 조건에 맞으면 확인 후 커밋할 수 있습니다. 다만 기록된 파일 내용이 이후 커밋에 그대로 들어갔다면 그 기록은 커밋을 막지 않습니다. 재시도 전에 파일 이력과 스테이징을 확인하세요. 푸시 전에는 `acm audit-push`를 실행하세요. 스테이징의 충돌 마커도 별도로 검사합니다. 로컬 Sentinel은 검사 결과와 태스크별 SHA를 검토하며 커밋이나 푸시를 승인할 수 없습니다.
+
+##### 보류된 구간을 확인하고 커밋하기
+
+보류되면 ACM이 구간마다 줄 위치, 바뀐 내용, 기록된 태스크와 사유를 표시합니다. 아래 경우에는 내용을 확인한 뒤 커밋할 수 있습니다.
+
+| 보류된 구간 | 커밋 방법 |
+| :--- | :--- |
+| 이 태스크의 한 세션에만 기록됐지만 셸 수정처럼 간접 근거만 있음 | 표시된 `--approve=<코드>`로 이 태스크에 커밋 |
+| 다른 태스크 하나에 추정으로만 기록됐고, 그 태스크의 Targets에 이 파일이 없음 | 표시된 `--approve=<코드>`로 이 태스크에 커밋 |
+| 두 태스크의 변경이 겹침(같은 세션이 이어서 고쳤거나 서로 다른 세션이 고침) | 두 태스크가 모두 `ready`이면 `--with=TSK-Y`로 묶고, 표시된 코드로 승인해 한 커밋으로 처리. TSK-Y가 진행 중이면 아래의 함께 커밋 대기로 등록 |
+| 셸로 다시 만든 번들처럼 구간 기록이 없지만, 파일 내용의 기록이 HEAD부터 현재까지 이어짐 | 파일 전체를 확인하고 표시된 코드로 승인. 여러 태스크가 만들었다면 `--with=TSK-Y`로 묶음 |
+| 함께 커밋하지 않을 태스크의 변경과 겹침, 어느 태스크에도 기록이 없음, 기록 이후 내용이 바뀜 | 승인할 수 없음 |
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX                          # 보류된 구간과 승인 코드 확인
+npx agent-context-memory commit --commit=TSK-K7M2QX --approve=<코드>          # 확인한 구간을 커밋
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN         # 묶을 구간과 승인 코드 확인
+```
+
+뷰어에서는 `ready` 태스크의 **커밋**을 누르면 보류된 구간의 위치, 사유, 추가·삭제된 줄을 볼 수 있습니다. 내용을 확인하고 **확인한 구간 승인**을 누른 뒤, 파일 목록과 커밋 메시지를 검토하고 **커밋**을 누르세요. 두 태스크의 변경이 겹친다면 **TSK-Y와 묶어서 확인**을 먼저 누릅니다. **Ready 전체 커밋**에서는 승인할 수 없으며, 보류된 태스크를 하나씩 열어 확인합니다.
+
+##### 진행 중인 태스크와 함께 커밋하기
+
+먼저 끝난 태스크의 변경이 아직 진행 중인 TSK-Y와 겹쳐 나눌 수 없다면, 그 태스크 전체를 TSK-Y의 커밋에 넣도록 등록할 수 있습니다. 등록할 때는 커밋하지 않으며 태스크는 `ready`로 남습니다.
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN                    # 겹친 내용과 승인 코드 확인
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN --approve=<코드>   # 함께 커밋 대기로 등록
+npx agent-context-memory commit --commit=TSK-P4R8ZN                                      # TSK-P4R8ZN이 끝난 뒤 두 태스크의 변경 확인
+npx agent-context-memory commit --commit=TSK-P4R8ZN --approve=<코드>                     # 한 커밋으로 처리하고 모두 완료
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=none                          # 등록 취소
+```
+
+- 대기 중인 태스크와 준비된 상대 태스크는 `--all`에서 제외되며 나머지 태스크는 그대로 커밋됩니다.
+- 상대 태스크를 보류하거나 따로 완료하면 대기가 풀리고 안내가 표시됩니다. 대기 중인 태스크를 다시 시작해도 풀립니다.
+- 따로 커밋할 수 있는 태스크, 상위·하위 태스크, 이미 다른 태스크의 커밋을 기다리는 태스크에는 등록할 수 없습니다.
+- 이 정보는 현재 PC의 SQLite 저장소에만 있으며 동기화하지 않습니다. 뷰어에서는 커밋 창의 **TSK-Y와 함께 커밋 대기**와 **대기 풀기**로 같은 작업을 할 수 있습니다.
+
+승인 코드는 표시한 내용과 HEAD에만 유효합니다. 파일이나 HEAD가 바뀌면 커밋하지 않고 새 내용을 표시합니다. 구간 기록이 없는 번들이나 대량 수정 파일은 셸 수정 기록이 현재 내용까지 끊김 없이 이어질 때만 파일 전체를 승인할 수 있습니다. 일괄 커밋(`--all`)에는 승인을 쓸 수 없습니다. 에이전트도 이 코드를 볼 수 있으므로 코드가 사람의 확인을 보장하지는 않습니다. 거버넌스 규칙은 에이전트가 구간을 사용자에게 보여 주고 동의를 받은 뒤에만 승인하도록 정합니다.
 
 ### 지식 축적과 재사용 (패턴 · ADR)
 
 L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은 태스크 기록에 작업 내용이 이미 담긴 시점에 두 가지를 모두 유도합니다.
 
+- **연관 기록** — SQLite와 Markdown 모두 착수·재개 시 태스크 제목·목적·결과에 적힌 태스크 코드의 참조·역참조와 태스크에 연결된 패턴·ADR을 최대 5건 보여줍니다. 초과분은 건수만 표시합니다. 개별 태스크는 `acm task show <코드>` 또는 `acm_task_list`의 `idOrCode`로 확인합니다. 직접 연결을 우선하고 검색 추천을 합쳐 최대 5건 표시합니다. JSON·MCP의 `relatedRecords`는 코드·제목·관계만 포함하며 검색 추천인 `knowledgeHints`와 구분됩니다.
 - **착수 시**: 태스크가 `in_progress`로 바뀌면(`acm task add/update`, MCP `acm_task_upsert`) 태스크 제목 키워드로 패턴과 ADR을 검색해 관련 기록을 최대 3건 보여줍니다. 일치하는 기록이 없으면 아무것도 출력하지 않습니다.
 - **완료와 커밋 시**: 태스크가 `ready`로 바뀔 때와 `acm commit` 직후 목적(Purpose)·수행결과(Results)·대상영역(Targets)을 읽어 패턴이나 ADR 후보를 근거와 함께 표시합니다. 에이전트는 이를 판정해 기록 초안을 사용자에게 제안하고, 승인을 받은 뒤에만 태스크와 연결해 기록합니다(`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
 - **축적 정체 경고**: 마지막 패턴·ADR 기록 이후 완료된 태스크가 20건 이상이면 `acm stats`(및 MCP `acm_status`)가 경고하고, 기록할 만해 보이는 최근 완료 태스크를 보여줍니다.
+- **활용 확인**: `acm stats`와 뷰어의 상세 화면에서 패턴과 ADR이 검색 결과에 나온 횟수, 착수 시 추천된 횟수, 상세를 연 횟수를 확인할 수 있습니다. `acm stats`는 `retention.stalePatternDays`일(기본 180일, `-1`이면 끔) 이상 열거나 수정하지 않은 패턴도 표시합니다. 표시만 하며 자동으로 보관하거나 삭제하지 않습니다. 횟수는 이 PC의 SQLite 저장소에만 쌓이고 동기화하지 않습니다. 뷰어에서 본 것과 전역 패턴은 세지 않습니다.
 
 | 기록 | 기록 대상 | 기록하지 않는 대상 |
 | --- | --- | --- |
@@ -584,9 +746,11 @@ L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은
 
 여러 단계로 나뉘는 큰 작업은 상위 태스크 아래 서브태스크(1단계 계층)로 나눠 진행률을 한 카드에서 볼 수 있습니다.
 
-- **상위·서브태스크**: `--parent=<상위코드>`(MCP `acm_task_upsert`에서는 `parentCode`)로 서브태스크를 만듭니다. `acm task show <상위코드>`와 `acm task list`에 `[2/3]` 같은 진행률이 표시되며, 진행 중이거나 커밋 대기 중인 서브태스크가 있는 상위 태스크는 삭제할 수 없습니다.
+- **상위·서브태스크**: `--parent=<상위코드>`(MCP `acm_task_upsert`에서는 `parentCode`)로 서브태스크를 만듭니다. `acm task show <상위코드>`와 `acm task list`에 `[2/3]` 같은 진행률이 표시되며, 진행 중이거나 커밋 대기 중인 서브태스크가 있는 상위 태스크는 삭제할 수 없습니다. 서브태스크가 모두 끝나기 전에는 상위 태스크를 커밋하거나 완료할 수도 없습니다. 나중에 할 서브태스크는 `acm task update <코드> --parent=none`으로 분리하세요.
+- **서브태스크 순서**: `acm task reorder`, MCP `acm_task_reorder`를 쓰거나 뷰어의 상위 태스크 상세에서 끌어서 바꿉니다.
 - **그룹**: `--group=<이름>`으로 관련 태스크를 묶고, `acm task list --group=<이름>` 또는 `--parent=<코드>`로 걸러 볼 수 있습니다.
-- **뷰어**: 그룹 보기와 목록 보기를 전환할 수 있고, 상위 카드는 진행률 바가 있는 접이식 트리로 표시됩니다. 서브태스크 상세에서는 제목 위 브레드크럼으로 상위 태스크로 이동합니다.
+- **뷰어**: 그룹 보기와 목록 보기를 전환할 수 있고, 상위 카드는 진행률 바가 있는 접이식 트리로 표시됩니다. 서브태스크 상세에서는 제목 위 브레드크럼으로 상위 태스크로 이동합니다. 상세의 그룹명 옆 숫자는 해당 그룹의 전체 태스크 수입니다. 그룹명을 누르면 같은 그룹만 표시됩니다. 목록 필터에서 그룹과 상태를 함께 선택할 수도 있습니다.
+- **태스크 참조**: 제목·목적·결과에 표시된 태스크 코드로 이동할 수 있습니다. 역참조는 ‘이 태스크를 참조한 작업’을 펼쳐 확인하세요. 태스크의 연관 기록에는 패턴과 ADR만 표시됩니다.
 
 ```bash
 acm task add "결제 모듈" --group=payments
@@ -603,7 +767,9 @@ acm task list --parent=K7M2
 
 - **명시적 재확인 게이트**: CLI `task delete`는 `-y` / `--yes`가 없으면 대화형 확인을 거치고, MCP `acm_task_delete`는 `confirm: true`를 넘기지 않으면 `requiresConfirmation` 미리보기만 반환합니다. 뷰어에서는 전용 `삭제` 및 `완료 처리` 확인 모달을 제공합니다.
 
-- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료된 태스크와 중복/대체된 것으로 보이는 항목, 결과·대상 없는 빈 `paused` 태스크, 14일 이상 미갱신 미완료 태스크를 자동 탐지합니다.
+- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료 태스크와 정규화한 제목이 같은 작업은 비교만 권합니다. 코드 참조나 제목 유사도만으로는 제안하지 않습니다. 결과와 대상이 모두 없는 `paused` 작업과 미갱신 작업(`in_progress` 14일, `todo`·`paused` 30일)도 표시합니다. `ready`와 `done`은 정리 대상에서 제외합니다. 뷰어 배너는 태스크를 바꾸지 않고 닫을 수 있습니다.
+
+- **완료 태스크를 바로 아카이브로 이동**: SQLite 프로젝트에서는 보관 기간을 기다리지 않고 뷰어 태스크 상세의 메뉴에서 **아카이브로 이동**을 선택할 수 있습니다. 푸시 대기 중인 태스크와 끝나지 않은 서브태스크가 있는 상위 태스크는 옮기지 않습니다.
 
 - **불일치 없는 SQLite 기본값**: `storage.markdownProjection: false` 기본값으로 DB와 Markdown의 이중 기록 불일치를 방지합니다. `acm export --format=md`로 언제든 Markdown을 생성하거나 `--markdown-projection` / `acm config set storage.markdownProjection true`, 레거시 `--storage=markdown`, `registerProvider()` 커스텀 어댑터를 선택할 수 있습니다.
 
@@ -612,6 +778,7 @@ acm task list --parent=K7M2
 - **외부 섀도 미러 (`~/.acm/mirrors/<projectId>/`)**: SQLite 기록 변경 또는 Markdown 파일 mtime 변경 시 SHA-256 체크섬이 포함된 원자적 JSON 스냅샷(`snapshot.json`, `manifest.json`, 기본 `mirror.maxHistory: 3` 이력 로테이션)을 자동 저장합니다. 빈 스냅샷 덮어쓰기 보호, 손상 시 `history/` 자동 폴백을 제공하며 프로젝트 폴더 삭제 후 재설치(`acm init --restore-mirror`) 시 기억을 자동 복구합니다.
 - **전역 공통 패턴 (`~/.acm/global/`)**: 프로젝트와 무관하게 재사용 가능한 해결 패턴(`scope: 'global'`)을 `memory.db`(또는 원자적 `patterns.json` 폴백)에 저장합니다. 조회 시 빈 DB/폴더를 생성하지 않는 지연 읽기 가드와 `acm pattern promote` / `acm pattern delete --global`을 지원하며, 프로젝트 `acm sync`(`acm-memory`) 팀 브랜치로 유출되지 않도록 차단됩니다.
 - **무데몬 전 프로젝트 통합 검색 &amp; 외부 DB (`--external-db`)**: `acm search --all-projects`와 MCP `acm_search` (`searchScope: 'all'`)는 상주 데몬 없이 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*`를 단일 패스로 스캔·통합 정렬·`uid` 중복 제거(`project > global > mirror`)합니다. `--external-db` 또는 `acm config set storage.dbPath <path|default|external>`로 SQLite DB를 프로젝트 외부(`~/.acm/projects/<projectId>/memory.db` 기본)에 배치하거나 비파괴 이관할 수 있습니다.
+- **한글 검색**: 한글 두 글자 이상의 검색어는 조사가 붙은 단어도 찾습니다. `로그인`으로 검색하면 `로그인을`, `로그인이`도 나오며, 정확히 일치한 결과를 먼저 보여줍니다. 영문 단어는 바로 뒤에 한글이 붙은 기록도 찾습니다. `DB`로 검색하면 `DB를`, `DB가`도 나오지만 `dbx` 같은 다른 단어는 나오지 않습니다. 한글 한 글자나 숫자만 있는 검색어는 단어 전체가 일치할 때 찾습니다.
 - **3축 Secret Scrubber 정책**: 로컬 외부 미러는 복구 완전성을 위해 원문 보존(`mirror.autoScrub: false`)을 기본으로 하고, 팀 Git 동기화(`sync.autoScrub: true`)와 온라인 클라우드 동기화(`online.autoScrub: true`)는 민감정보 자동 마스킹을 기본 적용하며 `--scrub` / `--no-scrub` 및 `acm config set`으로 개별 제어할 수 있습니다.
 
 <details>
@@ -667,7 +834,7 @@ ACM은 기본적으로 100% 로컬 퍼스트로 동작합니다. 회사 PC와 �
       <code>acm cloud setup --provider=google-drive</code><br/><br/>
       브라우저 로그인(OAuth PKCE, 루프백 리디렉션)으로 인증하고, Google Drive의 숨김 ACM 전용 <code>appDataFolder</code>에만 스냅샷을 저장합니다.<br/><br/>
       &#8226; <code>drive.appdata</code> 권한만 요청하므로 Drive의 다른 파일은 보거나 변경할 수 없음<br/>
-      &#8226; 직접 발급한 OAuth 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
+      &#8226; npm 설치본에는 ACM 기본 OAuth Client가 포함되어 Google Cloud 설정 없이 사용 가능. 직접 발급한 데스크톱 Client를 <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> 또는 <code>--client-id</code> / <code>--client-secret</code>로 지정할 수도 있음 (<a href="#gdrive-setup">Google Drive 설정</a> 참고)<br/>
       &#8226; refresh token은 <code>~/.acm/credentials.json</code>(<code>0600</code>)에만 저장하고 <code>config.json</code>에는 계정 이메일만 기록<br/>
       &#8226; <code>--no-browser</code>는 브라우저를 여는 대신 로그인 URL을 출력 (5분 타임아웃)<br/>
       &#8226; ACM은 서버·텔레메트리가 없으며 Google 데이터는 사용자 PC와 본인 Drive 사이에서만 이동 (<a href="https://acm.rockbeider.dev/privacy/">개인정보처리방침</a> 참고)
@@ -697,16 +864,23 @@ npx agent-context-memory cloud diff --direction=pull
 npx agent-context-memory cloud branch list
 npx agent-context-memory cloud branch create --empty --switch   # 이름 자동 발급: <projectId>--<코드>
 npx agent-context-memory cloud branch switch main
+
+# (모든 Provider) 이 프로젝트 메모리를 프로필별로 따로 보관
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="실험용"
+npx agent-context-memory cloud profile switch K7M29A
 ```
 
 <br/>
 
 <details id="gdrive-setup">
-<summary><strong>Google Drive 설정 (OAuth Client 직접 발급)</strong></summary>
+<summary><strong>Google Drive 설정 (OAuth Client)</strong></summary>
 
 <br/>
 
-`google-drive`는 본인의 Google Cloud 프로젝트에서 발급한 OAuth Client가 필요합니다. Client가 설정되지 않으면 `acm cloud setup --provider=google-drive`는 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다.
+npm으로 설치한 패키지에는 ACM 기본 OAuth Client가 포함되어 있으므로, Google Cloud 설정 없이 `npx agent-context-memory cloud setup --provider=google-drive`를 바로 실행할 수 있습니다. Client를 직접 발급해야 하는 경우는 번들 Client가 없는 Git `dist` 브랜치로 설치했을 때와, 본인의 Google Cloud 프로젝트를 쓰려는 경우뿐입니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)는 항상 기본 Client보다 우선합니다. 사용할 Client가 없으면 `acm cloud setup --provider=google-drive`는 `--dry-run`을 포함해 `GDRIVE_CLIENT_MISSING` 오류로 중단됩니다.
+
+Client를 직접 발급하는 방법:
 
 1. [Google Cloud Console](https://console.cloud.google.com/)에서 프로젝트를 만들고 **Google Drive API**를 사용 설정합니다.
 2. **OAuth 동의 화면**을 구성하고 범위 `https://www.googleapis.com/auth/drive.appdata`를 추가합니다.
@@ -726,12 +900,11 @@ npx agent-context-memory cloud setup --provider=google-drive
 npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
 ```
 
-- **앱을 프로덕션으로 게시하십시오.** 동의 화면 게시 상태가 **테스트**이면 등록한 테스트 사용자만 로그인할 수 있고 Google이 refresh token을 **7일** 후 만료시키므로, 동기화가 `AUTH_REQUIRED`로 중단되어 setup을 다시 실행해야 합니다. 장기 로그인을 유지하려면 게시 상태를 **프로덕션**으로 전환하십시오.
+- **직접 발급한 앱은 프로덕션으로 게시하십시오.** 동의 화면 게시 상태가 **테스트**이면 등록한 테스트 사용자만 로그인할 수 있고 Google이 refresh token을 **7일** 후 만료시키므로, 동기화가 `AUTH_REQUIRED`로 중단되어 setup을 다시 실행해야 합니다. 장기 로그인을 유지하려면 게시 상태를 **프로덕션**으로 전환하십시오.
 - **PC마다 한 번씩 로그인합니다.** 토큰은 각 PC의 `~/.acm/credentials.json`에 저장되므로, 두 번째 PC에서는 같은 Client로 setup을 실행하고 기존 프로젝트 슬롯을 선택합니다.
 - **데이터 위치.** `appDataFolder`는 Drive 화면에 보이지 않습니다. Google Drive **설정 > 앱 관리**에서 ACM 연결이나 숨김 앱 데이터를 삭제하면 동기화된 스냅샷이 영구 삭제되므로, 먼저 pull하거나 백업하십시오.
-- **Git `dist` 브랜치 설치.** 번들 OAuth Client가 포함되지 않으므로 항상 `--client-id` / `--client-secret` 또는 `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`을 지정해야 합니다.
 - **동시 푸시.** Drive API에는 조건부 쓰기가 없습니다. ACM은 새 리비전을 먼저 업로드하고 `head.json` version을 재확인한 뒤에만 `head.json`을 갱신하지만(변경이 감지되면 `CONFLICT` 후 재시도), 재확인과 갱신 사이에 짧은 경합 구간이 남아 있습니다. 같은 프로젝트를 두 PC에서 동시에 push하지 마십시오.
-- **로그아웃.** `acm cloud logout --provider=google-drive`는 이 PC의 refresh token을 삭제합니다. Google 계정에서 ACM 접근 권한까지 철회하려면 [myaccount.google.com/permissions](https://myaccount.google.com/permissions)에서 제거하십시오.
+- **로그아웃.** `acm cloud logout --provider=google-drive`는 이 PC의 refresh token만 삭제하며, 다른 PC는 계속 동기화됩니다. `--revoke`를 붙이면 Google 계정의 ACM 접근 권한까지 철회합니다. Google은 승인 전체를 철회하므로 같은 Google 계정을 쓰는 모든 PC에서 setup을 다시 실행해야 합니다. 오프라인 등으로 철회 요청이 실패해도 로컬 토큰은 삭제되며, 이때는 [myaccount.google.com/permissions](https://myaccount.google.com/permissions)에서 직접 철회할 수 있습니다.
 
 </details>
 
@@ -745,7 +918,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 | **저장 위치** | `~/.acm/mirrors/<projectId>/` (또는 `mirror.dir`) | 프로젝트 Git orphan 브랜치 (`acm-memory`) | 별도 Private GitHub Vault, Google Drive `appDataFolder` 또는 로컬 클라우드 동기화 폴더 |
 | **프로젝트 Git 영향** | 영향 없음 (프로젝트 외부 저장·비-Git 폴더 동일 지원) | 프로젝트 `origin`에 격리된 orphan 브랜치 푸시 | 프로젝트 Git 이력 무오염 (비-Git 폴더에서도 동작) |
 | **동기화 범위** | 프로젝트 전체 스냅샷 (`tasks`, `patterns`, `adrs`, `configSnapshot`) | 공유 프로젝트 패턴, ADR, `done` 태스크만 (`global` 제외) | 전체 메모리(`todo`/`in_progress`/`ready` 포함), `config.json`, 선택적 커스텀 규칙 |
-| **안전장치 &amp; 마스킹** | SHA-256 + `history/` 로테이션 + 빈 덮어쓰기 차단; 기본 원문(`mirror.autoScrub: false`, `--scrub` 선택) | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber (`sync.autoScrub: true`) | 레코드 단위 LWW 병합, SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber (`online.autoScrub: true`) |
+| **안전장치 &amp; 마스킹** | SHA-256 + `history/` 로테이션 + 빈 덮어쓰기 차단; 기본 원문(`mirror.autoScrub: false`, `--scrub` 선택) | `GIT_INDEX_FILE` 격리 + 아웃바운드 Secret Scrubber (`sync.autoScrub: true`) | 레코드 단위 LWW 병합(양쪽이 고친 레코드는 필드별 병합), SHA-256 검증, Pull 전 `.zip` 백업, 루트 규칙 보호, Secret Scrubber (`online.autoScrub: true`) |
 
 <details>
 <summary><strong>보안, 자동 백업 및 충돌 방지 정책</strong></summary>
@@ -754,11 +927,13 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 - **Private 저장소 강제**: `github-vault`는 대상 저장소가 Public이면 업로드를 즉시 차단해 비공개 컨텍스트 유출을 방지합니다.
 - **프로젝트 외부 자격증명·경로·미러 격리**: 인증 토큰(`~/.acm/credentials.json`, `0600`), 머신별 폴더 경로(`~/.acm/machine.json`), 전역 패턴(`~/.acm/global/`), 섀도 미러(`~/.acm/mirrors/`), 기본 외부 DB(`~/.acm/projects/`)는 프로젝트 디렉터리 밖에 분리 보관되며(`ACM_HOME` 오버라이드 지원), 실수로 프로젝트에 커밋 시도 시 `acm audit`이 탐지합니다.
-- **아웃바운드 Secret Scrubber 정책**: `acm sync`와 `acm cloud` 업로드 시에는 레코드와 선택적 커스텀 설정 파일의 민감 토큰·키를 기본 마스킹하며(`--no-scrub`으로 해제), 로컬 외부 섀도 미러는 복구 완전성을 위해 기본적으로 원문을 유지합니다(`--scrub` 또는 `mirror.autoScrub: true`로 마스킹 가능).
+- **아웃바운드 Secret Scrubber 정책**: `acm sync`와 `acm cloud` 업로드 시에는 레코드와 선택적 커스텀 설정 파일의 민감 토큰·키를 기본 마스킹하며(`--no-scrub`으로 해제), 로컬 외부 섀도 미러는 복구 완전성을 위해 기본적으로 원문을 유지합니다(`--scrub` 또는 `mirror.autoScrub: true`로 마스킹 가능). 개인키, JWT, 주요 서비스 토큰(AWS, GitHub, GitLab, npm, Stripe, Google, Slack, OpenAI, Anthropic), `NPM_TOKEN=...`이나 `"password": "..."` 형태의 값을 가리며, `${env:GITHUB_TOKEN}` 같은 참조는 그대로 둡니다. 일반 문장 속 비밀번호, 8자 미만인 값, 따옴표 안에 공백이나 한글 등 비ASCII 문자가 든 값은 찾지 못합니다.
 - **Pull 전 자동 백업 & 루트 규칙 파일 보호**: `acm cloud pull` 실행 시 반영 전 `.acm-backup-cloud-*.zip`을 생성하며(`--no-backup`으로 생략 가능), Git이 추적 중인 루트 규칙 파일(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`)은 `--apply-root-rules`를 명시하지 않으면 덮어쓰지 않고 보호합니다.
 - **레코드 단위 LWW & SHA-256 무결성 검증**: 체크섬으로 스냅샷 무결성을 검증한 뒤 최신 수정 시각 기준(LWW, `--strategy=merge` 기본)으로 병합하며, 원격과 정확히 일치시킬 때는 `--strategy=replace`를 지원합니다.
-- **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
+- **두 PC에서 고친 레코드의 필드별 병합**: SQLite 저장소에서는 마지막으로 확인한 원격 내용을 `.agents/acm/local/cloud-sync/`에 보관합니다. 그 이후 두 PC가 같은 레코드를 고쳤으면 한쪽만 바꾼 필드는 모두 남깁니다. 양쪽이 다르게 바꾼 필드는 최근 수정 쪽을 쓰고 버려진 값을 충돌(`fieldConflicts`)로 보고합니다. 상태·커밋·완료 필드는 한 묶음으로 처리하며 부모 필드도 같습니다. 한쪽이 레코드를 삭제했으면 최근 수정 쪽을 쓰고 충돌로 보고합니다. 업그레이드 후 첫 동기화에는 비교할 내용이 없어 레코드 단위 LWW로 병합합니다. Markdown 저장소가 관련된 병합도 레코드 단위로 유지합니다.
+- **Push/Pull 전 차이 비교와 선택**: 대화형 터미널에서 `acm cloud push`/`pull`(merge)은 먼저 로컬과 원격의 차이(레코드별 변경 필드·양쪽 수정 시각, 공유 설정 키, 커스텀 설정 파일의 줄 단위 변경)를 보여주고 `모두 로컬 / 모두 원격 / 항목별 선택 / 최근 수정 우선` 중에서 고르게 합니다. 권장 쪽은 push=로컬, pull=원격이며, 필드별로 합칠 수 있는 레코드가 있으면 자동 병합(`newer`)을 권장합니다. `local`과 `remote`는 레코드 전체를 바꿉니다. 한쪽에만 있는 레코드는 항상 자동으로 합칩니다. 더 오래된 쪽을 고르면 해당 레코드의 수정 시각을 갱신해 다른 PC와의 다음 병합에서도 선택이 유지됩니다. 비대화형(`--json`, `--non-interactive`, MCP)에서는 기존처럼 레코드는 최근 수정 우선, 설정·파일은 방향 기준으로 처리하며 `--prefer=local|remote|newer`로 바꿀 수 있습니다.
 - **github-vault 브랜치 프로필**: `acm cloud branch`로 금고 저장소의 브랜치를 프로필처럼 관리합니다. 프로필 이름은 직접 입력하지 않고 `create` 시 고유한 `<projectId>--<6자 코드>`(예: `my-app-1a2b3c4d--K7M29A`)로 자동 발급되며, `list`는 기본·현재 브랜치와 이 프로젝트의 프로필만 보여주고(`--all`로 전체), `switch`/`delete`에서 이름을 생략하면 대화형 터미널에서 목록으로 고릅니다. 생성(`create`, 현재 브랜치 복제 또는 `--empty`)·전환(`switch`, 사전 백업 후 로컬 메모리를 해당 브랜치 슬롯으로 교체하고 슬롯이 없으면 로컬 유지)·리셋(`reset`, 현재 프로젝트 슬롯만 삭제하거나 `--all`로 브랜치 전체를 빈 초기 커밋으로 재설정)·삭제(`delete`, 현재 사용 중이거나 기본 브랜치는 불가)할 수 있습니다. 데이터를 바꾸는 작업은 확인을 거치며 비대화형에서는 `--yes`가 필요합니다.
+- **모든 Provider 공통 클라우드 프로필**: `acm cloud profile`로 github-vault, google-drive, local-folder 어디서든 이 프로젝트의 메모리를 프로필별로 따로 보관합니다. ID는 6자 코드로 자동 발급되며 `default`는 원래 저장 위치입니다. 동작은 `list`, `create`(빈 프로필, `--from=<ID>`로 복제), `clone`, `rename --name=`, `switch`, `reset`(프로필의 원격 데이터 비우기), `delete`(기본·현재 프로필 불가)입니다. `push`/`pull`은 항상 현재 프로필을 대상으로 합니다. 전환은 병합 Pull이 **아닙니다**. 로컬 파일을 백업한 뒤 로컬 메모리를 대상 프로필 데이터로 교체하고(프로필이 비어 있으면 그대로 유지), 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다. github-vault의 프로필은 `acm cloud branch`가 다루는 브랜치와 같으므로 두 명령이 서로의 전환 결과를 그대로 봅니다. 모든 뷰어(브라우저, VS Code 사이드바·에디터 탭, MCP App)의 Cloud Sync 화면은 현재 프로젝트의 프로필 카드를 다른 원격 프로젝트와 구분해 보여 주고, 전환·초기화·삭제 전에 예상 결과를 확인받습니다.
 
 </details>
 
@@ -770,7 +945,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 <h2 id="mcp-server">7. Stdio MCP 서버 (<code>acm mcp</code>)</h2>
 
-외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 14개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
+외부 패키지나 백그라운드 서버 없이 표준 입출력(줄바꿈 구분 JSON-RPC 2.0)으로 18개의 구조화된 도구와 `ui://acm/viewer.html` MCP App 리소스를 제공합니다(진단 로그는 `stderr`로만 출력).
 
 ```bash
 # 클라이언트에 바로 붙여넣을 MCP 설정 출력 (recommendedNpx, globalCli, globalMultiWorkspace, vscodeProject, localNodeScript)
@@ -876,17 +1051,21 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 
 <br/>
 
-### MCP 도구 레퍼런스 (14개 도구)
+### MCP 도구 레퍼런스 (18개 도구)
 
-14개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
+18개 도구 모두 다중 워크스페이스 지정을 위한 선택적 `rootDir`(절대 경로) 인자를 지원합니다.
 
 | 도구명 | 주요 파라미터 | 기능 요약 |
 | :--- | :--- | :--- |
-| `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 정리 제안, Git 상태 및 동기화 이력 조회 |
-| `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색 및 토큰 예산 기반 패킹 |
-| `acm_task_list` | `status`, `includeDone`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`) |
-| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | 태스크 생성·수정; `ready` 전환 시 `skipValidation: true`가 아니면 3요소 필수 검증 |
-| `acm_task_complete` | `idOrCode` (필수), `commitSha`, `rootDir` | 선택적 커밋 SHA와 함께 태스크를 `done`으로 완료 처리 및 아카이브 |
+| `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 완료로 기록되지 않은 커밋, 정리 제안, Git 상태 및 동기화 이력 조회 |
+| `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색. 기본 응답은 요약이고 `detail: 'full'`이면 전체 기록을 반환. `tokenBudget`은 응답 전체에 적용되며(2.5자당 1토큰), 넘쳐서 빠진 결과는 `omittedByBudget`에 건수로 표시. 빈 응답도 약 50토큰이며 `global`/`all` 범위에서는 더 큼 |
+| `acm_task_list` | `idOrCode`, `status`, `includeDone`, `parentCode`, `groupName`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`). `idOrCode`를 지정하면 태스크 하나와 직접 연결된 기록을 최대 5건 반환 |
+| `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | 로컬 보관 관리 및 정제본 생성 |
+| `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | 연결된 로컬 대화 조회 및 검색 |
+| `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | SQLite 체크포인트 조회·갱신 또는 인수인계 자료 생성 |
+| `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | 서브태스크 순서 변경 또는 초기화 |
+| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `parentCode`, `owner`, `scope`, `skipValidation`, `rootDir` | 태스크 생성·수정; `ready` 전환 시 `skipValidation: true`가 아니면 3요소 필수 검증. `done`은 지정할 수 없음 |
+| `acm_task_complete` | `idOrCode` (필수), `completionType` (`commit\|manual\|parent`), `commitSha`, `reason`, `approved`, `rootDir` | `acm commit` 없이 태스크를 `done`으로 완료. `commit`은 `ready` 태스크와 실제로 있는 `commitSha`, `manual`은 `approved: true`와 `reason`, `parent`는 모든 서브태스크 완료와 `approved: true`가 필요. 유형을 생략하면 자동으로 판단 |
 | `acm_task_delete` | `idOrCode` (필수), `confirm`, `rootDir` | `todo`/`paused`/`done` 추적 레코드만 삭제 (`confirm` 생략 시 `requiresConfirmation` 미리보기 반환) |
 | `acm_pattern_save` | `title` (필수), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope` (`shared\|local\|global`), `rootDir` | 프로젝트 또는 `~/.acm/global/`(`scope: 'global'`)에 재사용 패턴(`P-XXXXXX`) 저장 및 `supersedes` 버전 체인 연결 |
 | `acm_pattern_get` | `idOrCode` (필수), `scope` (`auto\|project\|global`), `rootDir` | UID, 코드 또는 접두사로 패턴 상세 조회 (기본 `auto`: 프로젝트 우선 조회 후 `~/.acm/global/` 폴백) |
@@ -895,7 +1074,7 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | `acm_compact` | `dryRun` (기본 `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | 오래된 완료 태스크 아카이브, `sync_log` 정리 및 FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | IDE 사이드 패널/사이드바에 MCP App UI(`ui://acm/viewer.html`) 표시 (비-UI 클라이언트 텍스트 폴백) |
 | `acm_viewer_data` | `action` (필수), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | `acm_viewer` UI 내부의 실시간 조회·미러/전역 현황·통합 검색·태스크 조작·클라우드·정리를 처리하는 앱 전용 브리지 (`visibility: ['app']`) |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 차이 비교(`diff`), 푸시, 풀 실행(`prefer`/항목별 `choices` 선택 반영), github-vault 브랜치 프로필 관리(`branch_list`/`branch_create`/`branch_switch`/`branch_reset`/`branch_delete`, 프로필 이름은 `<projectId>--<코드>`로 자동 발급되어 `branch_create`는 이름을 받지 않음, 데이터 변경 시 `confirm: true` 필요) (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `profileId`, `displayName`, `fromProfile`, `confirm`, `noBackup`, `rootDir` | 온라인 동기화 상태·원격 프로젝트 목록 조회, 차이 비교(`diff`), 푸시, 풀 실행(`prefer`/항목별 `choices` 선택 반영), github-vault 브랜치 프로필 관리(`branch_list`/`branch_create`/`branch_switch`/`branch_reset`/`branch_delete`, 프로필 이름은 `<projectId>--<코드>`로 자동 발급되어 `branch_create`는 이름을 받지 않음), 모든 Provider 공통 프로필 관리(`profile_list`/`profile_create`/`profile_clone`/`profile_rename`/`profile_switch`/`profile_reset`/`profile_delete`, ID 자동 발급). 데이터를 바꾸는 브랜치·프로필 작업은 `confirm: true` 필요 (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -953,6 +1132,9 @@ npx agent-context-memory status --compact
 # [커밋 대기]/[Ready] 작업 개별 원자 커밋 (순번, 전체 ID, 앞 3~5글자 지원)
 npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
+npx agent-context-memory commit --commit=K7M2 --approve=<코드>   # 보류된 구간을 확인한 뒤 승인
+npx agent-context-memory commit --commit=K7M2 --type=fix         # 추정 대신 커밋 유형 지정 (범위는 --scope)
+npx agent-context-memory commit --json                          # 커밋하고 결과를 JSON 하나로 출력 (미리보기는 --dry-run 추가)
 
 # 원격 변경 사항 3-Way 하이브리드 병합 (Git 전용)
 npx agent-context-memory pull
@@ -985,7 +1167,9 @@ npx agent-context-memory task update K7M2 --status=ready \
   --purpose="OAuth2 PKCE 로그인 흐름 추가" \
   --result="PKCE verifier 및 콜백 검증 구현" \
   --target="src/auth/oauth.js"
-npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task complete K7M2 --sha=a1b2c3d             # 이미 커밋이 있는 [커밋 대기] 태스크
+npx agent-context-memory task complete K7M2 --reason="조사 작업" --approved       # 커밋 없이 완료 (사용자 승인 후)
+npx agent-context-memory task reorder K7M2 --move=R9A4 --before=T5B8  # 서브태스크 순서 변경 (--reset으로 초기화)
 npx agent-context-memory task list --status=unpushed   # 커밋 완료(푸시 대기) 태스크
 npx agent-context-memory task pushed K7M2              # 원격 반영을 직접 확인 처리
 npx agent-context-memory task delete K7M2 --yes
@@ -1019,7 +1203,8 @@ npx agent-context-memory adr add "로컬 SQLite 도입" \
   --task=TSK-K7M29A --area="scripts/acm/storage/" --branch=main
 
 # 토큰 예산 기반 FTS5 BM25 및 무데몬 전 프로젝트 통합 검색
-npx agent-context-memory search "원자 커밋" --kind=all --limit=10 --budget=1500 --json
+npx agent-context-memory search "원자 커밋" --kind=all --limit=10 --budget=1500 --json   # 전체 기록, 예산은 출력 전체에 적용
+npx agent-context-memory search "원자 커밋" --json --detail=summary                      # 짧은 요약
 npx agent-context-memory search "재시도 백오프" --global
 npx agent-context-memory search "재시도 백오프" --include-global
 npx agent-context-memory search "oauth" --all-projects --project=my-app
@@ -1056,7 +1241,9 @@ npx agent-context-memory config set language en                     # 언어 전
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-# viewer.autoRefreshIntervalSec
+# viewer.autoRefreshIntervalSec, viewer.listInitialSize, viewer.listPageSize
+npx agent-context-memory config set viewer.listInitialSize 50       # 뷰어 목록에 처음 표시할 건수 (10~1000, 기본 100)
+npx agent-context-memory config set viewer.listPageSize 200         # 더보기 1회당 추가로 표시할 건수 (10~1000, 기본 100)
 
 # 외부 섀도 미러 관리 (~/.acm/mirrors/)
 npx agent-context-memory mirror status
@@ -1106,7 +1293,7 @@ npx agent-context-memory sync --push --no-scrub   # Secret Scrubber 비활성화
 </details>
 
 <details>
-<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 온라인 클라우드 동기화 명령어 (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>profile</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1117,7 +1304,7 @@ npx agent-context-memory cloud setup
 # 비대화형 설정 예시
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
-npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # ACM_GDRIVE_CLIENT_ID 필요 (Google Drive 설정 참고)
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # npm 설치본은 기본 Client 포함 (Google Drive 설정 참고)
 
 # 동기화 리비전·연결 상태 확인 및 원격 프로젝트 슬롯 조회
 npx agent-context-memory cloud status --json
@@ -1146,10 +1333,21 @@ npx agent-context-memory cloud branch reset            # 현재 브랜치에서 
 npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
 npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 
+# (모든 Provider) 공통 프로필: 조회, 생성, 복제, 이름 변경, 전환, 초기화, 삭제
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="실험용"
+npx agent-context-memory cloud profile clone default --name="백업 사본"
+npx agent-context-memory cloud profile rename K7M29A --name="고객사 A"
+npx agent-context-memory cloud profile switch K7M29A --yes   # 백업 후 로컬 메모리 교체
+npx agent-context-memory cloud profile switch                # 대화형: 목록에서 선택
+npx agent-context-memory cloud profile reset K7M29A --yes    # 해당 프로필의 원격 데이터 비우기
+npx agent-context-memory cloud profile delete K7M29A --yes
+
 # 현재 프로젝트 클라우드 연결 해제 또는 저장된 ~/.acm/credentials.json 토큰 삭제
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
 npx agent-context-memory cloud logout --provider=google-drive
+npx agent-context-memory cloud logout --provider=google-drive --revoke   # Google 접근 권한까지 철회 (모든 PC 로그아웃)
 ```
 
 | 옵션 | 하위 명령어 | 설명 |
@@ -1157,6 +1355,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | 대상 온라인 동기화 제공자 |
 | `--client-id=<id>`, `--client-secret=<secret>` | `setup` | `google-drive`용 Google OAuth 데스크톱 Client (기본값: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
 | `--no-browser` | `setup` | `google-drive`: 브라우저를 여는 대신 로그인 URL 출력 |
+| `--revoke` | `logout` | `google-drive`: Google 계정의 ACM 접근 권한까지 철회 (같은 계정의 모든 PC에서 setup 재실행 필요) |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub 저장소(기본 `<user>/acm-memory-vault`) 및 브랜치(기본 `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT(`~/.acm/credentials.json`에만 저장) / 미존재 시 저장소 자동 생성 생략 |
 | `--folder=<path>` | `setup`, `list` | 로컬 OneDrive / Google Drive / iCloud / Dropbox 폴더 경로 |
@@ -1166,10 +1365,12 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--strategy=<merge\|replace>` | `pull` | 레코드 단위 LWW 병합(기본) 또는 로컬 기록을 원격으로 덮어쓰기 |
 | `--apply-root-rules`, `--no-backup` | `pull` | Git 추적 루트 규칙 파일 덮어쓰기 허용 / Pull 전 `.acm-backup-cloud-*.zip` 생략 |
 | `--force` | `push` | 원격 변경 선병합 없이 원격 스냅샷 강제 덮어쓰기 |
-| `--prefer=<newer\|local\|remote>` | `push`, `pull` | 차이 항목을 프롬프트 없이 결정 (기본 `newer`: 레코드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격) |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | 차이 항목을 프롬프트 없이 결정 (기본 `newer`: 양쪽이 고친 레코드는 필드별 병합, 그 외 레코드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격) |
 | `--direction=<push\|pull>` | `diff` | 권장 쪽을 정하는 비교 방향 (기본: `push`) |
 | `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | 복제 원본 브랜치 / 빈 브랜치로 생성 / 생성 후 전환 / 새 프로필 발급·생성 후 전환 |
 | `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | 전체 브랜치 표시(list)·브랜치 전체 리셋(reset) / 확인 프롬프트 생략 (비대화형에서 필수) |
+| `--name=<표시 이름>`, `--from=<프로필 ID>` | `profile create`, `profile clone`, `profile rename` | 표시 이름(1~100자) / 생성 시 다른 프로필 복제 |
+| `-y`/`--yes`, `--skip-custom-config` | `profile switch`, `profile reset`, `profile delete` | 확인 프롬프트 생략 (비대화형에서 필수) / 전환 시 프로필의 커스텀 설정 파일 미적용 |
 | `--dry-run`, `--non-interactive`, `--json` | 전체 | 실제 쓰기 없이 미리보기 / 프롬프트 생략 / JSON 형식 출력 |
 
 </details>
@@ -1182,22 +1383,23 @@ npx agent-context-memory cloud logout --provider=google-drive
 ACM은 호스트 프로젝트의 `package.json`에 `acm:*` 스크립트를 주입하지 않습니다. 전역 설치(`npm install -g agent-context-memory`) 후 `acm <명령>`으로 바로 호출하거나 `npx agent-context-memory <명령>`으로 실행하세요:
 
 ```bash
-acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어, 보존 정책 및 L2 지식 경고 확인
+acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어, 보존 정책, L2 지식 경고 및 활용 확인
 acm stats --tokens          # Claude Code 세션 기록 기반 ACM 토큰 오버헤드 비율
 acm task list               # 현재 작업 기억 태스크 목록 확인
 acm pattern list --all-projects  # 프로젝트·전역(~/.acm/global/)·미러 패턴 통합 조회
 acm search "검색어" --all-projects  # 무데몬 전 프로젝트 통합 검색
 acm mirror status           # 외부 섀도 미러 상태 및 이력 조회
-acm mcp                     # stdio JSON-RPC 2.0 MCP 서버 실행 (14개 도구)
+acm mcp                     # stdio JSON-RPC 2.0 MCP 서버 실행 (18개 도구)
 acm view                    # 터미널 뷰어 실행 (정적 출력 또는 -i 대화형 TUI)
 acm ui                      # 일회성 로컬 루프백 브라우저 뷰어 실행
 acm status                  # 작업별 파일 묶음과 커밋 메시지 미리보기
 acm status --compact        # AI 에이전트가 토큰을 아끼기 위해 읽는 1줄 요약
 acm commit                  # 커밋 대기 작업을 차례로 커밋하고 완료 목록으로 이동
+acm commit --all --dry-run  # 아무것도 바꾸지 않고 커밋 결과 미리보기
 acm pull                    # 원격 변경 사항 안전하게 가져오기 (3-Way 병합)
 acm resolve                 # 충돌 해결 확인 및 병합 커밋 마무리
 acm audit                   # 푸시 전 임시 파일, DB 유출, 충돌 마커 점검
-acm cloud status            # 온라인 멀티 PC 동기화 CLI 실행 (setup, status, list, push, pull, unlink, logout)
+acm cloud status            # 온라인 멀티 PC 동기화 CLI 실행 (setup, status, list, diff, push, pull, branch, profile, unlink, logout)
 ```
 
 > [!NOTE]
@@ -1266,7 +1468,7 @@ agent-context-memory/
 │   ├── knowledge-advisor.cjs   # 패턴·ADR 후보 판정, 착수 시 관련 지식 검색, L2 축적 상태 진단
 │   ├── cloud-cli.cjs           # 온라인 멀티 PC 동기화 CLI (`acm cloud`)
 │   ├── cloud/                  # 자격증명 격리, 프로젝트 식별, LWW 병합, 번들/체크섬 엔진, github-vault, google-drive & local-folder 제공자
-│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (14개 도구 + ui://acm/viewer.html)
+│   ├── mcp-server.cjs          # stdio JSON-RPC 2.0 MCP 서버 (18개 도구 + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # 멀티 IDE MCP 설정 & Antigravity 플러그인 비파괴 동기화 (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # 터미널 정적 / 대화형 TUI 뷰어 (`acm view`)
 │   ├── ui-viewer.cjs           # 일회성 로컬 루프백 HTTP 뷰어 서버 (`acm ui`)
@@ -1274,7 +1476,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
 ├── extensions/vscode/          # VS Code 확장(VSIX) 소스, 별도 빌드하며 npm 패키지에서 제외
-├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 20개 병렬 테스트 스위트
+├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등을 검증하는 병렬 테스트 스위트
 ├── README.md                   # 영문 안내서 (기본)
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스

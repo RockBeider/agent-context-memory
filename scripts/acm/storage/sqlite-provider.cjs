@@ -6,12 +6,17 @@
 
 const fs = require('fs');
 const path = require('path');
+const launchable = task => task && !task.deletedAt && !task.archivedAt &&
+  ['todo', 'paused', 'in_progress'].includes(task.status);
 const {
   generateUlid,
   generateShortCode,
   parseCode,
   normalizeCodeInput,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   parseCodeNumber,
   normalizeTaskStatus,
   toDisplayStatus,
@@ -26,11 +31,23 @@ const {
   isExternalDbPath,
   resolveDefaultAuthor,
   normalizeRetentionConfig,
+  realDir,
 } = require('./config.cjs');
-const { isTaskDeletable } = require('./task-hygiene.cjs');
+const {
+  isTaskDeletable,
+  assertNoOpenSubtasks,
+  shouldEnforceSubtaskGuard,
+  findOpenSubtasks,
+  assertDoneTransitionAllowed,
+  normalizeCompletionType,
+  resolveCompletionRequest,
+} = require('./task-hygiene.cjs');
 const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
+const { resolveInitialPushState } = require('../push-state.cjs');
 
 const SCHEMA_VERSION = '3';
+const KNOWLEDGE_USAGE_EVENTS = ['search', 'suggest', 'open'];
+const KNOWLEDGE_TABLES = { pattern: 'patterns', adr: 'adrs' };
 
 function normalizeStringArray(value) {
   if (Array.isArray(value)) {
@@ -75,21 +92,47 @@ function parseJsonArraySafe(raw) {
   }
 }
 
+const BUSY_TIMEOUT_MS = 5000;
+const SQLITE_BUSY = 5;
+const SQLITE_READONLY = 8;
+const SQLITE_CANTOPEN = 14;
+const STORAGE_NOT_WRITABLE_ERROR_CODE = 'STORAGE_NOT_WRITABLE';
+
 /**
  * Escapes tokens for FTS5 MATCH queries to prevent syntax errors from -, ., /, :, or quotes.
+ * 조사가 붙은 단어도 찾도록 한글 두 글자 이상으로 끝나는 단어는 접두 검색식을 함께 만든다.
+ * 한 글자와 영문은 접두로 늘어나는 결과가 대부분 다른 단어라 제외한다.
+ * 영문이 든 단어는 findAttachedTerms가 돌려준 색인 단어(db → db를, db가)만 검색식에 더한다.
+ * @param {(term: string) => string[]} [findAttachedTerms] 소문자 단어 바로 뒤에 한글이 붙은 색인 단어를 찾는 함수
  */
-function buildFtsQueries(rawQuery) {
+function buildFtsQueries(rawQuery, findAttachedTerms = () => []) {
   const cleaned = String(rawQuery || '').trim();
-  if (!cleaned) return { andQuery: null, orQuery: null };
+  const none = { andQuery: null, orQuery: null, prefixAndQuery: null, prefixOrQuery: null };
+  if (!cleaned) return none;
 
   const rawTokens = cleaned.split(/\s+/).filter(Boolean);
   const validTokens = rawTokens.filter((tok) => /[\p{L}\p{N}]/u.test(tok));
-  if (validTokens.length === 0) return { andQuery: null, orQuery: null };
+  if (validTokens.length === 0) return none;
 
-  const quoted = validTokens.map((tok) => `"${tok.replace(/"/g, '""')}"`);
+  const quote = (text) => `"${text.replace(/"/g, '""')}"`;
+  const quoted = validTokens.map(quote);
+  const prefixed = quoted.map((q, i) => {
+    const tok = validTokens[i];
+    if (/[가-힣]{2}[^\p{L}\p{N}]*$/u.test(tok)) return q + '*';
+    // 숫자만 있는 검색어는 1개, 1건처럼 단위가 붙은 결과가 늘어나 제외한다.
+    const last = /[\p{L}\p{N}]*[a-z0-9](?=[^\p{L}\p{N}]*$)/iu.exec(tok);
+    if (!last || !/[a-z]/i.test(tok)) return q;
+    const attached = findAttachedTerms(last[0].toLowerCase());
+    if (attached.length === 0) return q;
+    const head = tok.slice(0, last.index);
+    return `(${[q, ...attached.map((term) => quote(head + term))].join(' OR ')})`;
+  });
+  const hasPrefix = prefixed.some((q, i) => q !== quoted[i]);
   return {
     andQuery: quoted.join(' AND '),
     orQuery: quoted.length > 1 ? quoted.join(' OR ') : null,
+    prefixAndQuery: hasPrefix ? prefixed.join(' AND ') : null,
+    prefixOrQuery: hasPrefix && quoted.length > 1 ? prefixed.join(' OR ') : null,
   };
 }
 
@@ -158,11 +201,15 @@ function hydrateTask(row) {
     owner: row.owner || '',
     groupName: row.group_name || '',
     parentUid: row.parent_uid || null,
+    sortOrder:
+      row.sort_order !== null && row.sort_order !== undefined ? normalizeSortOrder(row.sort_order) : null,
     leaseOwner: row.lease_owner || null,
     leaseExpiresAt: row.lease_expires_at || null,
     commitSha: row.commit_sha || null,
     pushState: normalizePushState(row.push_state),
     pushedAt: row.pushed_at || null,
+    completionType: normalizeCompletionType(row.completion_type),
+    completionReason: row.completion_reason || null,
     completedAt: row.completed_at || null,
     archivedAt: row.archived_at || null,
     scope: row.scope || 'local',
@@ -256,14 +303,41 @@ class SqliteProvider {
     if (!sqlite) {
       throw new Error(t('storage.sqliteRequired', { version: process.version }));
     }
-    this.db = new sqlite.DatabaseSync(this.dbPath);
 
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.db.exec('PRAGMA busy_timeout = 5000;');
-
-    this._initSchema();
+    try {
+      this.db = new sqlite.DatabaseSync(this.dbPath);
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+      this._enableWal();
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      // 여러 프로세스가 동시에 열어도 테이블 생성과 열 추가는 한 프로세스씩 처리한다.
+      this._runInTx(() => this._initSchema());
+    } catch (err) {
+      // 초기화가 덜 된 연결을 남기면 다음 호출이 그대로 쓰게 된다.
+      try {
+        this.close();
+      } catch (_) {}
+      // WAL 파일을 만들 수 없으면 조회도 실패한다. 에이전트 샌드박스가 .agents를 읽기 전용으로 막는 경우가 많다.
+      if ([SQLITE_READONLY, SQLITE_CANTOPEN].includes(err.errcode & 0xff)) {
+        const message = t('storage.notWritable', { dbPath: this.dbPath, dir: dbDir, detail: err.message }, resolveLanguage(this.rootDir));
+        throw Object.assign(new Error(message, { cause: err }), { code: STORAGE_NOT_WRITABLE_ERROR_CODE, errcode: err.errcode });
+      }
+      throw err;
+    }
     return this;
+  }
+
+  /** WAL 전환은 busy_timeout을 따르지 않고 바로 SQLITE_BUSY로 실패할 수 있어 직접 재시도한다. */
+  _enableWal() {
+    const deadline = Date.now() + BUSY_TIMEOUT_MS;
+    for (;;) {
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        return;
+      } catch (err) {
+        if ((err.errcode & 0xff) !== SQLITE_BUSY || Date.now() >= deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+      }
+    }
   }
 
   close() {
@@ -294,11 +368,14 @@ class SqliteProvider {
         owner TEXT DEFAULT '',
         group_name TEXT DEFAULT '',
         parent_uid TEXT DEFAULT NULL,
+        sort_order INTEGER DEFAULT NULL,
         lease_owner TEXT DEFAULT NULL,
         lease_expires_at TEXT DEFAULT NULL,
         commit_sha TEXT DEFAULT NULL,
         push_state TEXT DEFAULT NULL,
         pushed_at TEXT DEFAULT NULL,
+        completion_type TEXT DEFAULT NULL,
+        completion_reason TEXT DEFAULT NULL,
         completed_at TEXT DEFAULT NULL,
         archived_at TEXT DEFAULT NULL,
         scope TEXT NOT NULL DEFAULT 'local',
@@ -352,6 +429,89 @@ class SqliteProvider {
         deleted_at TEXT DEFAULT NULL
       );
 
+      -- 로컬 전용 확장. 동기화 스냅샷 형식과 버전은 유지한다.
+      CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY,
+        agent TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        transcript_path TEXT,
+        started_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        ended_at TEXT,
+        UNIQUE(agent, session_id)
+      );
+      -- replace 복원 시 tasks가 일시적으로 비므로 복원 완료 시 연결을 정리한다.
+      CREATE TABLE IF NOT EXISTS mcp_activity (
+        instance TEXT PRIMARY KEY, pid INTEGER NOT NULL, task_uid TEXT NOT NULL,
+        label TEXT NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_launches (
+        hash TEXT PRIMARY KEY, root TEXT NOT NULL, task_uid TEXT NOT NULL,
+        agent TEXT NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS task_sessions (
+        id INTEGER PRIMARY KEY,
+        task_uid TEXT NOT NULL,
+        session_key INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        source TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        ended_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS task_session_history ON task_sessions(task_uid, last_seen_at);
+      CREATE INDEX IF NOT EXISTS task_session_key ON task_sessions(session_key);
+      CREATE UNIQUE INDEX IF NOT EXISTS task_session_current ON task_sessions(session_key)
+        WHERE ended_at IS NULL;
+
+      CREATE TABLE IF NOT EXISTS session_checkpoints (
+        task_uid TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        link INTEGER REFERENCES task_sessions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        revision TEXT,
+        mode TEXT NOT NULL CHECK(mode IN ('light','balanced')),
+        summary TEXT NOT NULL CHECK(length(CAST(summary AS BLOB)) <= 24576),
+        excerpt TEXT NOT NULL CHECK(length(CAST(excerpt AS BLOB)) <= 1024),
+        PRIMARY KEY(task_uid, version)
+      );
+      CREATE TABLE IF NOT EXISTS session_baselines (
+        link INTEGER PRIMARY KEY REFERENCES task_sessions(id) ON DELETE CASCADE,
+        state TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_events (
+        id INTEGER PRIMARY KEY, link INTEGER NOT NULL REFERENCES task_sessions(id) ON DELETE CASCADE,
+        observed TEXT NOT NULL, evidence TEXT NOT NULL, revision TEXT
+      );
+      CREATE INDEX IF NOT EXISTS session_events_link ON session_events(link);
+      CREATE TABLE IF NOT EXISTS session_files (
+        event INTEGER PRIMARY KEY REFERENCES session_events(id) ON DELETE CASCADE,
+        path TEXT NOT NULL, action TEXT NOT NULL, confidence TEXT NOT NULL,
+        previous TEXT, current TEXT, ranges TEXT NOT NULL, overlap INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_files_path ON session_files(path);
+      CREATE TABLE IF NOT EXISTS session_artifacts (
+        event INTEGER PRIMARY KEY REFERENCES session_files(event) ON DELETE CASCADE,
+        kind TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS session_close_baseline AFTER UPDATE OF ended_at ON task_sessions
+        WHEN NEW.ended_at IS NOT NULL BEGIN
+          DELETE FROM session_baselines WHERE link=NEW.id;
+        END;
+
+      -- 다른 작업의 커밋에 함께 넣기로 한 ready 작업. 작업 트리에 묶인 정보라 동기화하지 않는다.
+      CREATE TABLE IF NOT EXISTS commit_joins (
+        task_uid TEXT PRIMARY KEY, target_uid TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+
+      -- 패턴·ADR 활용 횟수. 조회가 동기화 대상을 바꾸지 않도록 기록 본문과 스냅샷에 넣지 않는다.
+      CREATE TABLE IF NOT EXISTS knowledge_usage (
+        uid TEXT PRIMARY KEY,
+        search_count INTEGER NOT NULL DEFAULT 0, last_search_at TEXT,
+        suggest_count INTEGER NOT NULL DEFAULT 0, last_suggest_at TEXT,
+        open_count INTEGER NOT NULL DEFAULT 0, last_open_at TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS sync_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         direction TEXT NOT NULL,
@@ -395,6 +555,7 @@ class SqliteProvider {
       ['next_seq_pat', '1'],
       ['next_seq_log', '1'],
       ['last_sync_commit', ''],
+      ['knowledge_usage_since', new Date().toISOString()],
     ];
     for (const [k, v] of defaults) {
       upsertDefaultMeta.run(k, v);
@@ -410,12 +571,18 @@ class SqliteProvider {
   }
 
   _migrateSchema() {
+    this._ensureColumn('session_checkpoints', 'baseline', 'TEXT DEFAULT NULL');
+    this._ensureColumn('sync_log', 'target', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'parent_uid', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'sort_order', 'INTEGER DEFAULT NULL');
     // 커밋 SHA의 원격 반영 여부(NULL: 해당 없음·레거시, 'pending': 푸시 대기, 'pushed': 원격 확인).
     // 기존 레코드는 채우지 않아 동기화 지문과 레거시 완료 표시를 그대로 유지한다.
     this._ensureColumn('tasks', 'push_state', 'TEXT DEFAULT NULL');
     this._ensureColumn('tasks', 'pushed_at', 'TEXT DEFAULT NULL');
+    // 완료 유형(NULL: 레거시·미기록, 'commit' | 'manual' | 'parent')과 수동 완료 사유. 기존 레코드는 채우지 않는다.
+    this._ensureColumn('tasks', 'completion_type', 'TEXT DEFAULT NULL');
+    this._ensureColumn('tasks', 'completion_reason', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'archived_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'last_accessed_at', 'TEXT DEFAULT NULL');
     this._ensureColumn('patterns', 'access_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -634,8 +801,204 @@ class SqliteProvider {
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM tasks ${whereSql}`).all(...params);
-    const hydrated = rows.map(hydrateTask).sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    const hydrated = rows.map(hydrateTask);
+    if (parentRef && hasCustomSubtaskOrder(hydrated)) {
+      hydrated.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else {
+      hydrated.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
     return this._attachParentCodes(hydrated);
+  }
+
+  signalActivity({ instance, label }, taskUid) {
+    this.open();
+    const now = Date.now();
+    const expiry = now + 300000;
+    this.db.prepare('DELETE FROM mcp_activity WHERE expires_at<=?').run(now);
+    if (taskUid) {
+      this.db.prepare("INSERT OR REPLACE INTO mcp_activity(instance,pid,task_uid,label,expires_at) " +
+        "SELECT ?,?,uid,?,? FROM tasks WHERE uid=? AND status='in_progress' AND deleted_at IS NULL")
+        .run(instance, process.pid, label, expiry, taskUid);
+    } else {
+      this.db.prepare('UPDATE mcp_activity SET expires_at=? WHERE instance=? AND expires_at>?')
+        .run(expiry, instance, now);
+    }
+  }
+
+  clearActivity(instance) {
+    this.open();
+    this.db.prepare('DELETE FROM mcp_activity WHERE instance=?').run(instance);
+  }
+
+  listActivity(taskUids) {
+    this.open();
+    const rows = this.db.prepare("SELECT a.task_uid, a.label, a.pid, a.expires_at FROM mcp_activity a " +
+      "JOIN tasks t ON t.uid=a.task_uid WHERE t.status='in_progress' AND t.deleted_at IS NULL " +
+      "AND a.expires_at>? AND a.task_uid IN (SELECT value FROM json_each(?)) " +
+      "AND NOT EXISTS (SELECT 1 FROM task_sessions s WHERE s.task_uid=a.task_uid AND s.ended_at IS NULL) " +
+      "ORDER BY a.expires_at DESC").all(Date.now(), JSON.stringify(taskUids));
+    const active = new Map();
+    for (const row of rows) {
+      if (active.has(row.task_uid) || row.pid <= 0) continue;
+      try { process.kill(row.pid, 0); } catch (err) { if (err.code === 'ESRCH') continue; }
+      active.set(row.task_uid, { label: row.label, expiresAt: row.expires_at, resumable: false });
+    }
+    return active;
+  }
+
+  issueLaunch(taskUid, agent, hash) {
+    return this._runInTx(() => {
+      const task = this.getTask(taskUid);
+      if (!launchable(task) || task.uid !== taskUid) return null;
+      const now = Date.now();
+      this.db.prepare('DELETE FROM session_launches WHERE expires_at<=?').run(now);
+      this.db.prepare('INSERT INTO session_launches(hash, root, task_uid, agent, expires_at) VALUES(?,?,?,?,?)')
+        .run(hash, realDir(this.rootDir), task.uid, agent, now + 600000);
+      return task.code;
+    });
+  }
+
+  revokeLaunch(hash) {
+    this.open();
+    return this.db.prepare('DELETE FROM session_launches WHERE hash=?').run(hash).changes === 1;
+  }
+
+  reportSession({ agent, sessionId, cwd, transcriptPath, taskId, source, ended, launch, resume }) {
+    if (resume) {
+      // 도구 실행 이벤트는 종료 뒤 늦게 도착할 수 있고 이미 파일을 바꾼 뒤라, 재개는 프롬프트로만 판단한다.
+      taskId = this._resumableTask(agent, sessionId);
+      if (!taskId) return false;
+      source = 'resume';
+    }
+    return this._runInTx(() => {
+      const now = new Date().toISOString();
+      let task;
+      if (launch) {
+        const row = this.db.prepare('SELECT task_uid FROM session_launches WHERE hash=? AND root=? AND agent=? AND expires_at>?')
+          .get(launch.hash, realDir(this.rootDir), agent, Date.now());
+        if (!row || ended) return false;
+        task = this.getTask(row.task_uid);
+        if (!launchable(task) || task.uid !== row.task_uid || task.code !== launch.code) return false;
+        if (this.db.prepare('SELECT 1 FROM sessions s JOIN task_sessions t ON s.id=t.session_key ' +
+          'WHERE s.agent=? AND s.session_id=? AND t.ended_at IS NULL AND t.task_uid<>?')
+          .get(agent, sessionId, task.uid)) return false;
+        source = 'launch';
+      } else {
+        task = taskId ? this.getTask(taskId) : null;
+        if (taskId && task?.status !== 'in_progress') return false;
+      }
+      if (task) {
+        this.db.prepare(`INSERT INTO sessions(agent, session_id, cwd, transcript_path, started_at, last_seen_at)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(agent, session_id) DO UPDATE SET
+          cwd=excluded.cwd, transcript_path=COALESCE(excluded.transcript_path, sessions.transcript_path),
+          last_seen_at=excluded.last_seen_at, ended_at=NULL`)
+          .run(agent, sessionId, cwd, transcriptPath || null, now, now);
+      }
+      const row = this.db.prepare('SELECT id FROM sessions WHERE agent=? AND session_id=? AND ended_at IS NULL')
+        .get(agent, sessionId);
+      if (!row) return false;
+      if (task) {
+        this.db.prepare(`UPDATE task_sessions SET ended_at=? WHERE session_key=? AND task_uid<>?
+          AND ended_at IS NULL`).run(now, row.id, task.uid);
+        this.db.prepare(`INSERT OR IGNORE INTO task_sessions(task_uid, session_key, source, started_at, last_seen_at)
+          VALUES (?, ?, ?, ?, ?)`).run(task.uid, row.id, source, now, now);
+      } else {
+        this.db.prepare('UPDATE sessions SET last_seen_at=?, ended_at=?, transcript_path=COALESCE(transcript_path, ?) WHERE id=?')
+          .run(now, ended ? now : null, transcriptPath || null, row.id);
+      }
+      this.db.prepare('UPDATE task_sessions SET last_seen_at=?, ended_at=? WHERE session_key=? AND ended_at IS NULL')
+        .run(now, ended ? now : null, row.id);
+      if (launch && !this.revokeLaunch(launch.hash)) throw new Error('세션 연결을 완료하지 못했습니다.');
+      return true;
+    });
+  }
+
+  /** 종료된 세션이 끝날 때까지 연결돼 있던 작업. 아직 진행 중일 때만 돌려준다. */
+  _resumableTask(agent, sessionId) {
+    this.open();
+    return this.db.prepare('SELECT t.task_uid AS uid FROM sessions s JOIN task_sessions t ON t.session_key=s.id AND t.ended_at=s.ended_at ' +
+      "JOIN tasks k ON k.uid=t.task_uid WHERE s.agent=? AND s.session_id=? AND k.status='in_progress' AND k.deleted_at IS NULL " +
+      'ORDER BY t.id DESC LIMIT 1').get(agent, sessionId)?.uid;
+  }
+
+  listTaskSessions(idOrCode) {
+    const task = this.getTask(idOrCode);
+    if (!task) return [];
+    return this.db.prepare(`SELECT s.agent, s.session_id AS sessionId, s.cwd, s.transcript_path AS transcriptPath,
+      ts.source, ts.started_at AS startedAt, ts.last_seen_at AS lastSeenAt, ts.ended_at AS endedAt
+      FROM task_sessions ts JOIN sessions s ON s.id=ts.session_key
+      WHERE ts.task_uid=? ORDER BY ts.last_seen_at DESC, ts.id DESC`).all(task.uid);
+  }
+
+  _pruneSessions() {
+    this.db.exec(`DELETE FROM session_checkpoints WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=session_checkpoints.task_uid AND deleted_at IS NULL);
+      DELETE FROM task_sessions WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=task_sessions.task_uid AND deleted_at IS NULL);
+      DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM task_sessions WHERE session_key=sessions.id);
+      DELETE FROM commit_joins WHERE NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=commit_joins.task_uid AND status='ready' AND deleted_at IS NULL) OR NOT EXISTS
+      (SELECT 1 FROM tasks WHERE uid=commit_joins.target_uid AND status IN ('in_progress','ready') AND deleted_at IS NULL);`);
+  }
+
+  /** 함께 커밋 대기 목록: code(먼저 끝난 작업) -> targetCode(커밋을 넘겨받은 작업) */
+  listCommitJoins() {
+    this.open();
+    return this.db.prepare('SELECT a.code, b.code AS targetCode, b.status AS targetStatus FROM commit_joins j ' +
+      'JOIN tasks a ON a.uid=j.task_uid JOIN tasks b ON b.uid=j.target_uid ORDER BY j.created_at, a.code').all().map((r) => ({ ...r }));
+  }
+
+  /** ready 작업의 커밋을 다른 작업에 넘긴다. dryRun이면 가능한지만 확인한다. */
+  setCommitJoin(idOrCode, targetIdOrCode, { lang: rawLang, dryRun = false } = {}) {
+    const lang = resolveLanguage(this.rootDir, rawLang);
+    return this._runInTx(() => {
+      const [task, target] = [idOrCode, targetIdOrCode].map((id) => {
+        const found = this.getTask(id);
+        if (!found || found.deletedAt) throw new Error(t('dbCli.notFound', { id }, lang));
+        return found;
+      });
+      const vars = { code: task.code, target: target.code };
+      const joins = this.listCommitJoins();
+      if (task.uid === target.uid || task.status !== 'ready' || !['in_progress', 'ready'].includes(target.status)) {
+        throw new Error(t('storage.commitJoinStatus', vars, lang));
+      }
+      if (task.parentUid === target.uid || target.parentUid === task.uid) {
+        throw new Error(t('storage.commitJoinParent', vars, lang));
+      }
+      // 넘긴 커밋이 다시 넘어가면 사용자가 확인한 상대와 달라지므로 한 단계만 허용한다.
+      if (joins.some((j) => j.code === target.code || j.targetCode === task.code)) {
+        throw new Error(t('storage.commitJoinChained', vars, lang));
+      }
+      if (!dryRun) {
+        this.db.prepare('INSERT OR REPLACE INTO commit_joins VALUES(?,?,?)').run(task.uid, target.uid, new Date().toISOString());
+      }
+      return { code: task.code, targetCode: target.code };
+    });
+  }
+
+  /** 함께 커밋 대기를 푼다. 대기 중이 아니면 null. dryRun이면 풀릴 대기만 돌려준다. */
+  clearCommitJoin(idOrCode, { dryRun = false } = {}) {
+    return this._runInTx(() => {
+      const task = this.getTask(idOrCode);
+      const join = task && this.listCommitJoins().find((j) => j.code === task.code);
+      if (!join) return null;
+      if (!dryRun) this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(task.uid);
+      return join;
+    });
+  }
+
+  // 넘긴 작업이 ready에서 벗어나거나 상대가 보류·삭제·완료되면 대기를 푼다. 다시 커밋해야 하는 작업만 알린다.
+  _releaseCommitJoins(uid, state) {
+    const rows = this.db.prepare('SELECT j.task_uid, j.target_uid, a.code, b.code AS targetCode FROM commit_joins j ' +
+      'JOIN tasks a ON a.uid=j.task_uid JOIN tasks b ON b.uid=j.target_uid WHERE j.task_uid=? OR j.target_uid=?').all(uid, uid);
+    for (const row of rows) {
+      const isTarget = row.target_uid === uid;
+      if (isTarget ? ['in_progress', 'ready'].includes(state) : state === 'ready') continue;
+      this.db.prepare('DELETE FROM commit_joins WHERE task_uid=?').run(row.task_uid);
+      if (isTarget || !['done', 'deleted'].includes(state)) {
+        (this.releasedCommitJoins ||= []).push({ code: row.code, targetCode: row.targetCode });
+      }
+    }
   }
 
   getTask(idOrCode, options = {}) {
@@ -696,6 +1059,18 @@ class SqliteProvider {
       if (!options.skipValidation) {
         validateReadyTask({ status, purpose, results, targets });
       }
+      // 미완료 하위 태스크가 남은 부모는 done으로 전환할 수 없다(동기화·가져오기 경로는 skipValidation으로 제외).
+      if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
+        assertNoOpenSubtasks(this, existing, resolveLanguage(this.rootDir, options.lang));
+      }
+      // 일반 등록·수정으로 done을 지정할 수 없다(완료는 acm commit 또는 completeTask의 승인된 수동 완료로만).
+      assertDoneTransitionAllowed(
+        existing,
+        status,
+        options,
+        resolveLanguage(this.rootDir, options.lang),
+        input.code ? String(input.code).trim() : `"${title}"`
+      );
 
       const uid = existing ? existing.uid : input.uid ? String(input.uid).trim() : generateUlid();
       let code;
@@ -771,6 +1146,24 @@ class SqliteProvider {
         parentCodeForFts = existingParent ? existingParent.code : '';
       }
 
+      let sortOrder = null;
+      if (parentUid) {
+        if (input.sortOrder !== undefined) {
+          sortOrder = normalizeSortOrder(input.sortOrder);
+        } else if (existing && existing.parentUid === parentUid) {
+          sortOrder = normalizeSortOrder(existing.sortOrder);
+        } else if (!options.skipParentValidation) {
+          const maxRow = this.db
+            .prepare(
+              'SELECT MAX(sort_order) AS max_order FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL AND sort_order IS NOT NULL'
+            )
+            .get(parentUid);
+          if (maxRow && maxRow.max_order !== null && maxRow.max_order !== undefined) {
+            sortOrder = Number(maxRow.max_order) + 1;
+          }
+        }
+      }
+
       const leaseOwner =
         input.leaseOwner !== undefined ? input.leaseOwner : existing ? existing.leaseOwner : null;
       const leaseExpiresAt =
@@ -802,6 +1195,25 @@ class SqliteProvider {
           : input.pushedAt !== undefined && input.pushedAt
             ? input.pushedAt
             : (existing && existing.pushedAt) || now;
+      // 완료 유형·사유도 done이 아니면 초기화한다(재오픈 시 잔존 방지). 미지정 시 기존 값을 유지한다.
+      const completionType =
+        status !== 'done'
+          ? null
+          : input.completionType !== undefined
+            ? normalizeCompletionType(input.completionType)
+            : existing
+              ? existing.completionType
+              : null;
+      const completionReason =
+        status !== 'done'
+          ? null
+          : input.completionReason !== undefined
+            ? input.completionReason
+              ? String(input.completionReason).trim() || null
+              : null
+            : existing
+              ? existing.completionReason
+              : null;
       const completedAt =
         input.completedAt !== undefined
           ? input.completedAt
@@ -833,9 +1245,10 @@ class SqliteProvider {
         .prepare(
           `INSERT INTO tasks (
             uid, code, title, status, purpose, results_json, targets_json,
-            owner, group_name, parent_uid, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
+            owner, group_name, parent_uid, sort_order, lease_owner, lease_expires_at, commit_sha, push_state, pushed_at,
+            completion_type, completion_reason,
             completed_at, archived_at, scope, provenance, created_at, updated_at, deleted_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(uid) DO UPDATE SET
             code = excluded.code,
             title = excluded.title,
@@ -846,11 +1259,14 @@ class SqliteProvider {
             owner = excluded.owner,
             group_name = excluded.group_name,
             parent_uid = excluded.parent_uid,
+            sort_order = excluded.sort_order,
             lease_owner = excluded.lease_owner,
             lease_expires_at = excluded.lease_expires_at,
             commit_sha = excluded.commit_sha,
             push_state = excluded.push_state,
             pushed_at = excluded.pushed_at,
+            completion_type = excluded.completion_type,
+            completion_reason = excluded.completion_reason,
             completed_at = excluded.completed_at,
             archived_at = excluded.archived_at,
             scope = excluded.scope,
@@ -869,11 +1285,14 @@ class SqliteProvider {
           owner,
           groupName,
           parentUid,
+          sortOrder,
           leaseOwner,
           leaseExpiresAt,
           commitSha,
           pushState,
           pushedAt,
+          completionType,
+          completionReason,
           completedAt,
           archivedAt,
           scope,
@@ -883,12 +1302,19 @@ class SqliteProvider {
           deletedAt
         );
 
+      if ((status !== 'in_progress' && existing?.status !== status) || deletedAt) {
+        this.db.prepare('DELETE FROM mcp_activity WHERE task_uid=?').run(uid);
+        this.db.prepare('UPDATE task_sessions SET ended_at=? WHERE task_uid=? AND ended_at IS NULL')
+          .run(new Date().toISOString(), uid);
+      }
+      this._releaseCommitJoins(uid, deletedAt ? 'deleted' : status);
+
       // 전체 SHA 저장 후에도 7자리 단축 SHA로 검색되도록 두 토큰을 모두 색인한다.
       const shaTokens =
         commitSha && String(commitSha).length > 7
           ? [commitSha, String(commitSha).slice(0, 7)]
           : [commitSha || ''];
-      const ftsBody = [purpose, ...results, ...targets, ...shaTokens].filter(Boolean).join('\n');
+      const ftsBody = [purpose, ...results, ...targets, ...shaTokens, completionReason].filter(Boolean).join('\n');
       const ftsTags = [status, owner, groupName, parentCodeForFts, ...targets].filter(Boolean).join(' ');
       this._syncFts(uid, 'task', code, title, ftsBody, ftsTags, Boolean(deletedAt) || Boolean(archivedAt));
 
@@ -896,21 +1322,67 @@ class SqliteProvider {
     });
   }
 
+  /**
+   * Marks a task done.
+   * - options.enforceCompletionPolicy (user entry points: CLI/MCP/viewer): validates the request with
+   *   resolveCompletionRequest (commit / manual / parent) and rejects without changing anything otherwise.
+   * - options.completion: { type, reason, approved } (type and reason are recorded; `acm commit` passes type 'commit').
+   */
   completeTask(idOrCode, commitSha, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
     return this._runInTx(() => {
       const task = this.getTask(idOrCode);
       if (!task) {
-        throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+        throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }, lang));
+      }
+      const request = options.completion || {};
+      let resolved = null;
+      if (options.enforceCompletionPolicy) {
+        resolved = resolveCompletionRequest(this, task, { ...request, commitSha }, {
+          lang,
+          rootDir: this.rootDir,
+          verifier: options.verifier,
+        });
+      }
+      if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
+        assertNoOpenSubtasks(this, task, lang);
       }
       const now = options.completedAt || new Date().toISOString();
-      const sha = commitSha ? String(commitSha).trim() : task.commitSha || null;
+      const sha = resolved
+        ? resolved.commitSha || task.commitSha || null
+        : commitSha
+          ? String(commitSha).trim()
+          : task.commitSha || null;
+      // 정책 검사가 없는 내부 호출에서 완료 정보를 넘기지 않으면 기존 값을 유지한다(undefined).
+      const completionType = resolved
+        ? resolved.type
+        : request.type !== undefined
+          ? normalizeCompletionType(request.type)
+          : undefined;
+      const completionReason = resolved
+        ? resolved.reason
+        : request.reason !== undefined
+          ? request.reason === null
+            ? null
+            : String(request.reason).trim() || null
+          : undefined;
+      // 원격이 있는 Git 커밋 완료만 'pending'(커밋 완료·푸시 대기)으로 기록한다.
+      // acm commit은 판정값을 직접 넘기고, CLI·MCP·뷰어의 commit 유형 완료는 같은 기준으로 여기서 판정한다.
+      // manual·parent 완료나 정책 검사가 없는 내부 호출은 미지정 시 기존 값을 유지한다.
+      const pushState =
+        options.pushState !== undefined
+          ? options.pushState
+          : resolved && resolved.type === 'commit'
+            ? resolveInitialPushState(this.rootDir)
+            : task.pushState;
       return this.upsertTask(
         {
           uid: task.uid,
           status: 'done',
           commitSha: sha,
-          // 원격이 있는 Git 커밋 완료만 'pending'으로 기록한다(미지정 시 기존 값 유지).
-          pushState: options.pushState !== undefined ? options.pushState : task.pushState,
+          completionType,
+          completionReason,
+          pushState,
           completedAt: now,
           leaseOwner: null,
           leaseExpiresAt: null,
@@ -962,6 +1434,228 @@ class SqliteProvider {
     });
   }
 
+  /**
+   * 완료(done) 태스크를 보관 기간과 무관하게 즉시 아카이브한다.
+   * 상태·코드·본문·커밋 정보·부모 연결은 그대로 두고 archived_at만 기록하며 FTS 색인에서 제외한다.
+   * 미완료·이미 아카이브됨·푸시 대기·미완료 하위 태스크가 남은 부모는 거부하고,
+   * 여러 건 중 하나라도 거부되면 아무것도 변경하지 않는다.
+   *
+   * @param {string|string[]} idsOrCodes
+   * @param {{ lang?: string, archivedAt?: string }} [options]
+   * @returns {object[]} 아카이브된 태스크 목록
+   */
+  archiveTasks(idsOrCodes, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    const ids = (Array.isArray(idsOrCodes) ? idsOrCodes : [idsOrCodes])
+      .map((value) => String(value === undefined || value === null ? '' : value).trim())
+      .filter(Boolean);
+    if (ids.length === 0) {
+      throw new Error(t('storage.taskArchiveIdsRequired', {}, lang));
+    }
+
+    return this._runInTx(() => {
+      const targets = [];
+      const seenUids = new Set();
+      for (const id of ids) {
+        const task = this.getTask(id);
+        if (!task || task.deletedAt) {
+          const err = new Error(t('storage.taskNotFoundArchive', { id }, lang));
+          err.code = 'TASK_NOT_FOUND';
+          throw err;
+        }
+        if (seenUids.has(task.uid)) continue;
+        seenUids.add(task.uid);
+        if (task.archivedAt) {
+          const err = new Error(t('storage.taskAlreadyArchived', { code: task.code }, lang));
+          err.code = 'TASK_ALREADY_ARCHIVED';
+          throw err;
+        }
+        if (normalizeTaskStatus(task.status) !== 'done') {
+          const err = new Error(
+            t('storage.taskArchiveNotDone', { code: task.code, status: toDisplayStatus(task.status, lang) }, lang)
+          );
+          err.code = 'TASK_ARCHIVE_NOT_DONE';
+          throw err;
+        }
+        if (normalizePushState(task.pushState) === 'pending') {
+          const err = new Error(t('storage.taskArchivePushPending', { code: task.code }, lang));
+          err.code = 'TASK_ARCHIVE_PUSH_PENDING';
+          throw err;
+        }
+        const openChildren = findOpenSubtasks(this, task);
+        if (openChildren.length > 0) {
+          const err = new Error(
+            t(
+              'storage.taskArchiveOpenSubtasks',
+              { code: task.code, children: openChildren.map((child) => child.code).join(', ') },
+              lang
+            )
+          );
+          err.code = 'TASK_OPEN_SUBTASKS';
+          throw err;
+        }
+        targets.push(task);
+      }
+
+      const now = options.archivedAt || new Date().toISOString();
+      const updateStmt = this.db.prepare(
+        'UPDATE tasks SET archived_at = ?, updated_at = ? WHERE uid = ? AND archived_at IS NULL AND deleted_at IS NULL'
+      );
+      const deleteFtsStmt = this.db.prepare('DELETE FROM memory_fts WHERE uid = ?');
+      for (const task of targets) {
+        updateStmt.run(now, now, task.uid);
+        deleteFtsStmt.run(task.uid);
+      }
+      return targets.map((task) => this.getTask(task.uid));
+    });
+  }
+
+  /**
+   * Reorders subtasks belonging to a parent task using 0-based logical step order (ASC: #1 -> #N).
+   * Supports full/partial orderedIds, single-item moveId + (beforeId | afterId | index 1-based), or reset: true.
+   */
+  reorderSubtasks(parentIdOrCode, spec = {}, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang);
+    const makeErr = (msg) => {
+      const err = new Error(msg);
+      err.code = 'INVALID_SUBTASK_ORDER';
+      return err;
+    };
+
+    return this._runInTx(() => {
+      const parentTask = this.getTask(parentIdOrCode);
+      if (!parentTask || parentTask.deletedAt) {
+        throw new Error(t('storage.parentTaskNotFound', { id: parentIdOrCode }, lang));
+      }
+      if (parentTask.parentUid) {
+        throw makeErr(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+      }
+
+      const rawChildren = this.db
+        .prepare('SELECT * FROM tasks WHERE parent_uid = ? AND deleted_at IS NULL')
+        .all(parentTask.uid)
+        .map(hydrateTask);
+      const currentChildren = rawChildren.slice();
+      if (hasCustomSubtaskOrder(currentChildren)) {
+        currentChildren.sort((a, b) => compareSubtasksByOrder(a, b, false));
+      } else {
+        currentChildren.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+      }
+
+      const normSpec = Array.isArray(spec) ? { orderedIds: spec } : spec && typeof spec === 'object' ? spec : {};
+      const hasReset = normSpec.reset === true;
+      const hasOrderedIds = normSpec.orderedIds !== undefined && normSpec.orderedIds !== null;
+      const hasMoveId =
+        normSpec.moveId !== undefined && normSpec.moveId !== null && String(normSpec.moveId).trim() !== '';
+
+      const now = options.updatedAt || new Date().toISOString();
+
+      if (hasReset) {
+        if (hasOrderedIds || hasMoveId) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const resetStmt = this.db.prepare(
+          'UPDATE tasks SET sort_order = NULL, updated_at = ? WHERE uid = ? AND deleted_at IS NULL'
+        );
+        for (const child of currentChildren) {
+          resetStmt.run(now, child.uid);
+        }
+        return {
+          parent: this.getTask(parentTask.uid),
+          subtasks: this.listTasks({ includeDone: true, includeArchived: true, parentUid: parentTask.uid }),
+          reset: true,
+        };
+      }
+
+      if (currentChildren.length === 0) {
+        throw makeErr(t('storage.subtaskReorderNoChildren', { code: parentTask.code }, lang));
+      }
+      if ((hasOrderedIds && hasMoveId) || (!hasOrderedIds && !hasMoveId)) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+
+      const childByUid = new Map(currentChildren.map((c) => [c.uid, c]));
+      const resolveChild = (rawId) => {
+        const key = String(rawId === undefined || rawId === null ? '' : rawId).trim();
+        if (!key) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const found = this._findByIdOrCode('tasks', 'TSK', key, hydrateTask, { includeDeleted: false });
+        if (!found || found.deletedAt || !childByUid.has(found.uid)) {
+          throw makeErr(t('storage.subtaskReorderNotChild', { id: key, parent: parentTask.code }, lang));
+        }
+        return childByUid.get(found.uid);
+      };
+
+      let finalOrder = [];
+      if (hasOrderedIds) {
+        if (!Array.isArray(normSpec.orderedIds) || normSpec.orderedIds.length === 0) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+        const seen = new Set();
+        for (const rawId of normSpec.orderedIds) {
+          const child = resolveChild(rawId);
+          if (seen.has(child.uid)) {
+            throw makeErr(t('storage.subtaskReorderDuplicate', { code: child.code }, lang));
+          }
+          seen.add(child.uid);
+          finalOrder.push(child);
+        }
+        for (const child of currentChildren) {
+          if (!seen.has(child.uid)) {
+            finalOrder.push(child);
+          }
+        }
+      } else {
+        const hasBefore =
+          normSpec.beforeId !== undefined && normSpec.beforeId !== null && String(normSpec.beforeId).trim() !== '';
+        const hasAfter =
+          normSpec.afterId !== undefined && normSpec.afterId !== null && String(normSpec.afterId).trim() !== '';
+        const hasIndex =
+          normSpec.index !== undefined && normSpec.index !== null && String(normSpec.index).trim() !== '';
+        const modeCount = (hasBefore ? 1 : 0) + (hasAfter ? 1 : 0) + (hasIndex ? 1 : 0);
+        if (modeCount !== 1) {
+          throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+        }
+
+        const movingChild = resolveChild(normSpec.moveId);
+        const rest = currentChildren.filter((c) => c.uid !== movingChild.uid);
+        if (hasBefore || hasAfter) {
+          const targetChild = resolveChild(hasBefore ? normSpec.beforeId : normSpec.afterId);
+          if (targetChild.uid === movingChild.uid) {
+            throw makeErr(t('storage.subtaskReorderSelfTarget', { code: movingChild.code }, lang));
+          }
+          const targetIdx = rest.findIndex((c) => c.uid === targetChild.uid);
+          const insertIdx = hasBefore ? targetIdx : targetIdx + 1;
+          rest.splice(insertIdx, 0, movingChild);
+          finalOrder = rest;
+        } else {
+          const idx = Number(normSpec.index);
+          if (!Number.isInteger(idx) || idx < 1 || idx > currentChildren.length) {
+            throw makeErr(
+              t('storage.subtaskReorderIndexRange', { index: normSpec.index, max: currentChildren.length }, lang)
+            );
+          }
+          rest.splice(idx - 1, 0, movingChild);
+          finalOrder = rest;
+        }
+      }
+
+      const updateStmt = this.db.prepare(
+        'UPDATE tasks SET sort_order = ?, updated_at = ? WHERE uid = ? AND deleted_at IS NULL'
+      );
+      finalOrder.forEach((child, idx) => {
+        updateStmt.run(idx, now, child.uid);
+      });
+
+      return {
+        parent: this.getTask(parentTask.uid),
+        subtasks: this.listTasks({ includeDone: true, includeArchived: true, parentUid: parentTask.uid }),
+        reset: false,
+      };
+    });
+  }
+
   deleteTask(idOrCode, options = {}) {
     const lang = resolveLanguage(this.rootDir, options.lang);
     return this._runInTx(() => {
@@ -996,7 +1690,9 @@ class SqliteProvider {
       const now = options.deletedAt || new Date().toISOString();
       if (childRows.length > 0) {
         this.db
-          .prepare('UPDATE tasks SET parent_uid = NULL, updated_at = ? WHERE parent_uid = ? AND deleted_at IS NULL')
+          .prepare(
+            'UPDATE tasks SET parent_uid = NULL, sort_order = NULL, updated_at = ? WHERE parent_uid = ? AND deleted_at IS NULL'
+          )
           .run(now, task.uid);
       }
       this.db
@@ -1005,6 +1701,8 @@ class SqliteProvider {
         )
         .run(now, now, task.uid);
       this.db.prepare('DELETE FROM memory_fts WHERE uid = ?').run(task.uid);
+      this._releaseCommitJoins(task.uid, 'deleted');
+      this._pruneSessions();
 
       return {
         ...task,
@@ -1562,15 +2260,30 @@ class SqliteProvider {
   // FTS5 Search & Token Budget Packing
   // =========================================================================
 
-  search(query, { kind = 'all', limit = 10, tokenBudget = 0 } = {}) {
+  /** 색인에서 term 바로 뒤에 한글이 붙은 단어를 찾는다. 임시 테이블은 이 연결에만 있고 DB 파일은 바뀌지 않는다. */
+  _findHangulAttachedTerms(term) {
+    try {
+      this.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.memory_fts_terms USING fts5vocab('main', 'memory_fts', 'row')");
+      // 한글 음절은 U+AC00(가)부터 U+D7A3(힣)까지 이어져 있어 범위 조회로 다른 영문 단어를 뺄 수 있다.
+      return this.db
+        .prepare('SELECT term FROM temp.memory_fts_terms WHERE term >= ? AND term < ?')
+        .all(`${term}\uAC00`, `${term}\uD7A4`)
+        .map((row) => row.term);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  search(query, { kind = 'all', limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     this.open();
     const raw = String(query || '').trim();
     if (!raw) return [];
 
     const normKind = normalizeSearchKind(kind);
-    const maxLimit = Math.max(1, Math.min(100, Number(limit) || 10));
+    // unlimited는 결과를 화면에서 나눠 보여 주는 뷰어 전용이다. SQLite의 LIMIT -1은 상한 없음이다.
+    const maxLimit = unlimited ? -1 : Math.max(1, Math.min(100, Number(limit) || 10));
     const budget = Math.max(0, Number(tokenBudget) || 0);
-    const { andQuery, orQuery } = buildFtsQueries(raw);
+    const { andQuery, orQuery, prefixAndQuery, prefixOrQuery } = buildFtsQueries(raw, (term) => this._findHangulAttachedTerms(term));
 
     const runFts = (matchExpr) => {
       if (!matchExpr) return [];
@@ -1592,9 +2305,18 @@ class SqliteProvider {
       }
     };
 
-    let rows = runFts(andQuery);
+    // 정확히 일치한 결과를 먼저 두고, 자리가 남을 때만 한글이 붙은 단어로 찾은 결과를 뒤에 붙인다.
+    const runExactFirst = (exactQuery, prefixQuery) => {
+      const exact = runFts(exactQuery);
+      if (!prefixQuery || (!unlimited && exact.length >= maxLimit)) return exact;
+      const seen = new Set(exact.map((row) => row.uid));
+      const merged = [...exact, ...runFts(prefixQuery).filter((row) => !seen.has(row.uid))];
+      return unlimited ? merged : merged.slice(0, maxLimit);
+    };
+
+    let rows = runExactFirst(andQuery, prefixAndQuery);
     if (rows.length === 0 && orQuery) {
-      rows = runFts(orQuery);
+      rows = runExactFirst(orQuery, prefixOrQuery);
     }
     if (rows.length === 0) {
       const likeTerm = `%${raw}%`;
@@ -1654,6 +2376,51 @@ class SqliteProvider {
     }
 
     return packed;
+  }
+
+  // =========================================================================
+  // 패턴·ADR 활용 기록 (로컬 전용)
+  // =========================================================================
+
+  /**
+   * 활용 횟수를 1씩 올린다. updated_at과 기록 본문은 건드리지 않는다.
+   * @param {'search'|'suggest'|'open'} event 검색 노출, 추천 노출, 상세 열람
+   * @param {Array<{ kind: string, code: string }>} records 패턴·ADR이 아니거나 없는 코드는 무시한다
+   */
+  recordKnowledgeUsage(event, records) {
+    if (!KNOWLEDGE_USAGE_EVENTS.includes(event)) throw new Error(`Unknown usage event: ${event}`);
+    const targets = (records || []).filter((rec) => rec && KNOWLEDGE_TABLES[rec.kind] && rec.code);
+    if (targets.length === 0) return;
+    this._runInTx(() => {
+      const now = new Date().toISOString();
+      for (const { kind, code } of targets) {
+        this.db
+          .prepare(
+            `INSERT INTO knowledge_usage (uid, ${event}_count, last_${event}_at)
+             SELECT uid, 1, ? FROM ${KNOWLEDGE_TABLES[kind]} WHERE code = ? AND deleted_at IS NULL
+             ON CONFLICT(uid) DO UPDATE SET
+               ${event}_count = ${event}_count + 1, last_${event}_at = excluded.last_${event}_at`
+          )
+          .run(now, code);
+      }
+    });
+  }
+
+  /** 활용 기록을 측정 시작 시각과 함께 돌려준다. 활용된 적이 없는 기록은 byUid에 없다. */
+  getKnowledgeUsage() {
+    this.open();
+    const byUid = new Map();
+    for (const row of this.db.prepare('SELECT * FROM knowledge_usage').all()) {
+      byUid.set(row.uid, {
+        searchCount: row.search_count,
+        lastSearchAt: row.last_search_at || null,
+        suggestCount: row.suggest_count,
+        lastSuggestAt: row.last_suggest_at || null,
+        openCount: row.open_count,
+        lastOpenAt: row.last_open_at || null,
+      });
+    }
+    return { since: this._getMeta('knowledge_usage_since', '') || null, byUid };
   }
 
   // =========================================================================
@@ -1925,6 +2692,11 @@ class SqliteProvider {
 
     return this._runInTx(() => {
       if (strategy === 'replace') {
+        this.db.exec('DELETE FROM mcp_activity');
+        if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
+          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches; DELETE FROM commit_joins; DELETE FROM knowledge_usage;');
+          this._setMeta('knowledge_usage_since', new Date().toISOString());
+        }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');
         this._setMeta('next_seq_pat', '1');
@@ -1949,6 +2721,7 @@ class SqliteProvider {
         counts.tasks += 1;
       }
 
+      this._pruneSessions();
       // Insert in ascending version order to preserve version-chain referential integrity
       const sortedPatterns = [...(snapshot.patterns || [])].sort(
         (a, b) => (Number(a.version) || 1) - (Number(b.version) || 1)
@@ -1984,6 +2757,7 @@ class SqliteProvider {
   }
 
   recordSyncLog({
+    target = null,
     direction,
     provider = 'git-orphan',
     commitRef = null,
@@ -1998,8 +2772,8 @@ class SqliteProvider {
     const res = this.db
       .prepare(
         `INSERT INTO sync_log (
-          direction, provider, commit_ref, records_pushed, records_pulled, conflicts_resolved, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          direction, provider, commit_ref, records_pushed, records_pulled, conflicts_resolved, created_at, target
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         String(direction || 'both'),
@@ -2008,13 +2782,17 @@ class SqliteProvider {
         Number(recordsPushed) || 0,
         Number(recordsPulled) || 0,
         Number(conflictsResolved) || 0,
-        now
+        now,
+        target
       );
     if (providerName === 'git-orphan') {
       if (commitRef) {
         this._setMeta('last_sync_commit', String(commitRef));
       }
     } else {
+      if (target) {
+        this._setMeta('online:' + target, JSON.stringify({ provider: providerName, ref: commitRef, syncedAt: now, revision }));
+      }
       this._setMeta('last_online_sync_provider', providerName);
       this._setMeta('last_online_sync_at', now);
       if (commitRef) {
@@ -2040,13 +2818,16 @@ class SqliteProvider {
     };
   }
 
-  getSyncHistory(limit = 10) {
+  getSyncHistory(limit = 10, target = null) {
     this.open();
     const lim = Math.max(1, Math.min(100, Number(limit) || 10));
-    const rows = this.db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT ?').all(lim);
+    const rows = target
+      ? this.db.prepare('SELECT * FROM sync_log WHERE target = ? ORDER BY id DESC LIMIT ?').all(target, lim)
+      : this.db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT ?').all(lim);
     return rows.map((r) => ({
       id: r.id,
       direction: r.direction,
+      ...(r.target ? { target: r.target } : {}),
       provider: r.provider,
       commitRef: r.commit_ref || null,
       recordsPushed: r.records_pushed,
@@ -2061,8 +2842,15 @@ class SqliteProvider {
     return this._getMeta('last_sync_commit', '');
   }
 
-  getLastOnlineSync() {
+  clearOnlineSync(target) {
     this.open();
+    this._setMeta('online:' + target, 'null');
+    this.db.prepare('DELETE FROM sync_log WHERE target = ?').run(target);
+  }
+
+  getLastOnlineSync(target = null) {
+    this.open();
+    if (target) return JSON.parse(this._getMeta('online:' + target, 'null'));
     const provider = this._getMeta('last_online_sync_provider', '');
     const ref = this._getMeta('last_online_sync_ref', '');
     const syncedAt = this._getMeta('last_online_sync_at', '');

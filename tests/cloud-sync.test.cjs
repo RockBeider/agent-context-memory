@@ -30,6 +30,13 @@ const {
   runAcmInProcess,
 } = require('./helpers/test-env.cjs');
 const BIN_PATH = path.join(ROOT_DIR, 'bin', 'agent-context-memory.js');
+const {
+  GDRIVE_SCOPE,
+  b64url,
+  httpGetStatus,
+  createMockGitHubServer,
+  createMockGoogleDrive,
+} = require('./helpers/cloud-mocks.cjs');
 
 const { loadConfig, saveConfig } = require('../scripts/acm/storage/config.cjs');
 const { createMemoryStore } = require('../scripts/acm/storage/memory-store.cjs');
@@ -103,6 +110,335 @@ function setupSqliteProject(dir, opts = {}) {
   store.close();
 }
 
+/**
+ * 두 PC(A, B)가 같은 local-folder 볼트를 쓰는 상황을 만든다. 레코드 하나를 양쪽이 같은 내용으로 가진 상태에서 시작한다.
+ */
+async function createTwoPcs(tempRoots, { autoScrub = true, task = {} } = {}) {
+  const vault = makeTempDir('acm-merge-vault-');
+  tempRoots.push(vault);
+  const createPc = async (name) => {
+    const dir = makeTempDir('acm-merge-' + name + '-');
+    tempRoots.push(dir);
+    initGitRepo(dir, 'git@github.com:Test/' + path.basename(vault) + '.git');
+    setupSqliteProject(dir);
+    await setupCloudSync(dir, { provider: 'local-folder', folderPath: vault, includeCustomConfig: false, autoScrub });
+    const withStore = (fn) => {
+      const store = createMemoryStore(dir, { skipProjection: true });
+      try {
+        return fn(store);
+      } finally {
+        store.close();
+      }
+    };
+    return {
+      dir,
+      withStore,
+      // 수정 시각은 테스트가 직접 정해 실행 속도와 무관하게 순서를 고정한다.
+      edit: (code, second, fields) =>
+        withStore((s) => s.upsertTask({ code, ...fields, updatedAt: at(second) }, { skipValidation: true, allowDone: true })),
+      get: (code) => withStore((s) => s.getTask(code, { includeDeleted: true })),
+      push: (opts) => pushCloudSync(dir, { lang: 'ko', ...opts }),
+      pull: (opts) => pullCloudSync(dir, { lang: 'ko', noBackup: true, ...opts }),
+      basePath: () => {
+        const stateDir = path.join(dir, '.agents', 'acm', 'local', 'cloud-sync');
+        const name = fs.existsSync(stateDir) && fs.readdirSync(stateDir).find((f) => f.endsWith('.base.json'));
+        return name ? path.join(stateDir, name) : null;
+      },
+    };
+  };
+  const A = await createPc('a');
+  const B = await createPc('b');
+  const { code } = A.withStore((s) =>
+    s.upsertTask({
+      title: '원제목', purpose: '원목적', results: ['원결과'], status: 'in_progress', updatedAt: at(0), ...task,
+    })
+  );
+  await A.push();
+  await B.pull();
+  const content = (pc) => {
+    const { title, purpose, results, status, owner, commitSha, updatedAt, deletedAt } = pc.get(code);
+    return { title, purpose, results, status, owner, commitSha, updatedAt, deletedAt };
+  };
+  const assertSame = (label) => assert.deepStrictEqual(content(A), content(B), label + ': 두 PC의 내용이 같아야 한다');
+  return { A, B, code, assertSame };
+}
+
+function at(second) {
+  return new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+}
+
+// 양쪽이 서로 다른 필드를 고친 레코드의 필드별 병합(SQLite)
+async function runFieldMergeScenarios(tempRoots) {
+  console.log('[M1] different fields survive on both PCs in any push/pull order');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, 20, { results: ['B결과'] });
+    const preview = await B.push({ dryRun: true });
+    assert.strictEqual(B.get(code).purpose, '원목적', 'dry-run must not change local records');
+    assert.strictEqual(preview.diff.records.conflicts[0].autoMerge, true);
+    assert.deepStrictEqual(preview.diff.records.conflicts[0].overlapFields, []);
+    assert.strictEqual(preview.diff.summary.recordsAutoMerge, 1);
+    const fieldSides = Object.fromEntries(preview.diff.records.conflicts[0].fields.map((f) => [f.field, f.merge]));
+    assert.deepStrictEqual(fieldSides, { purpose: 'remote', results: 'local' });
+    const pushed = await B.push();
+    assert.deepStrictEqual([pushed.conflictsResolved, pushed.fieldConflicts], [0, []]);
+    await A.pull();
+    assertSame('각각 push');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).results], ['A목적', ['B결과']]);
+
+    // 먼저 고친 쪽이 나중에 push
+    B.edit(code, 30, { results: ['B결과2'] });
+    A.edit(code, 40, { purpose: 'A목적2' });
+    await A.push();
+    await B.push();
+    await A.pull();
+    assertSame('순서 반대');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).results], ['A목적2', ['B결과2']]);
+
+    // B가 pull로 받은 뒤 A가 다시 고침
+    B.edit(code, 50, { owner: 'B담당' });
+    A.edit(code, 60, { purpose: 'A목적3' });
+    await A.push();
+    await B.pull();
+    A.edit(code, 70, { title: 'A제목' });
+    await A.push();
+    assert.strictEqual((await B.push()).fieldConflicts.length, 0);
+    await A.pull();
+    assertSame('pull 뒤 다시 수정');
+    const final = A.get(code);
+    assert.deepStrictEqual([final.purpose, final.owner, final.title], ['A목적3', 'B담당', 'A제목']);
+  }
+
+  console.log('[M2] the same field: latest edit wins and the discarded value is reported');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적', owner: 'A담당' });
+    await A.push();
+    B.edit(code, 20, { purpose: 'B목적', results: ['B결과'] });
+    const diff = await diffCloudSync(B.dir, { direction: 'push' });
+    assert.deepStrictEqual(diff.diff.records.conflicts[0].overlapFields, ['purpose']);
+    const dry = await B.push({ dryRun: true });
+    const res = await B.push();
+    assert.deepStrictEqual(dry.fieldConflicts, res.fieldConflicts, 'dry-run must report the same conflicts');
+    assert.strictEqual(res.conflictsResolved, 1);
+    const [conflict] = res.fieldConflicts;
+    assert.deepStrictEqual(
+      [conflict.code, conflict.field, conflict.kept, conflict.keptValue, conflict.discardedValue],
+      [code, 'purpose', 'local', 'B목적', 'A목적']
+    );
+    await A.pull();
+    assertSame('같은 필드');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).owner, A.get(code).results], ['B목적', 'A담당', ['B결과']]);
+
+    // 한쪽을 직접 고르면 레코드 전체에 적용하고 필드 충돌로 보고하지 않는다.
+    A.edit(code, 30, { purpose: 'A목적4', title: 'A제목' });
+    await A.push();
+    B.edit(code, 40, { purpose: 'B목적4' });
+    const chosen = await B.push({ choices: { [code]: 'remote' } });
+    assert.deepStrictEqual(chosen.fieldConflicts, []);
+    assert.deepStrictEqual([B.get(code).purpose, B.get(code).title], ['A목적4', 'A제목']);
+
+    // 뷰어에는 요약만 전달한다.
+    const { cloudViewerPayload } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const viewer = cloudViewerPayload({ ...res, fieldConflicts: [{ ...conflict, discardedValue: 'x'.repeat(500) }] });
+    assert.deepStrictEqual(Object.keys(viewer.fieldConflicts[0]), ['kind', 'code', 'field', 'kept', 'discarded']);
+    assert.strictEqual(viewer.fieldConflicts[0].discarded.length, 200);
+  }
+
+  console.log('[M3] status fields move as one group');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.withStore((s) => s.completeTask(code, 'abc1234def', { lang: 'ko' }));
+    const done = A.get(code);
+    assert.strictEqual(done.status, 'done');
+    await A.push();
+    B.withStore((s) => s.upsertTask({ code, status: 'paused', purpose: 'B목적', updatedAt: new Date(Date.parse(done.updatedAt) + 1000).toISOString() }));
+    const res = await B.push();
+    assert.deepStrictEqual(res.fieldConflicts.map((c) => [c.field, c.keptValue.status, c.discardedValue.status, c.discardedValue.commitSha]),
+      [['status', 'paused', 'done', 'abc1234def']]);
+    const merged = B.get(code);
+    assert.deepStrictEqual([merged.status, merged.commitSha, merged.completedAt], ['paused', null, null], 'done 전용 필드가 섞이면 안 된다');
+    await A.pull();
+    assertSame('상태 묶음');
+  }
+
+  console.log('[M4] delete vs. edit keeps the latest side and reports a conflict');
+  for (const [deletedAt, keptDeleted] of [[20, true], [5, false]]) {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, deletedAt, { deletedAt: at(deletedAt) });
+    const res = await B.push();
+    assert.strictEqual(res.fieldConflicts.length, 1);
+    const [conflict] = res.fieldConflicts;
+    assert.strictEqual(conflict.field, 'deletedAt');
+    if (keptDeleted) assert.deepStrictEqual(conflict.discardedFields, { purpose: 'A목적' });
+    else assert.strictEqual(conflict.discardedValue, at(deletedAt));
+    assert.strictEqual(Boolean(B.get(code).deletedAt), keptDeleted);
+    await A.pull();
+    assertSame('삭제와 수정');
+  }
+
+  console.log('[M5] redacted values are not treated as edits and local originals stay');
+  {
+    const secret = 'ghp_' + 'a1B2c3D4e5'.repeat(4).slice(0, 36);
+    const { A, B, code } = await createTwoPcs(tempRoots, { task: { purpose: '토큰 ' + secret } });
+    assert.ok(!B.get(code).purpose.includes(secret), 'uploaded value must be redacted');
+    B.edit(code, 10, { results: ['B결과'] });
+    await B.push();
+    A.edit(code, 20, { title: 'A제목' });
+    const res = await A.push();
+    assert.deepStrictEqual(res.fieldConflicts, []);
+    const local = A.get(code);
+    assert.deepStrictEqual([local.purpose, local.results, local.title], ['토큰 ' + secret, ['B결과'], 'A제목']);
+    await B.pull();
+    assert.ok(!B.get(code).purpose.includes(secret));
+    assert.strictEqual(B.get(code).title, 'A제목');
+
+    // 양쪽이 고친 필드의 로컬 값에 비밀이 있으면 충돌 보고에도 마스킹한 값만 나온다.
+    B.edit(code, 30, { purpose: 'B목적' });
+    await B.push();
+    A.edit(code, 25, { purpose: '새 토큰 ' + secret });
+    const reported = await A.pull();
+    assert.strictEqual(reported.fieldConflicts.length, 1);
+    assert.ok(!JSON.stringify(reported).includes(secret));
+  }
+
+  console.log('[M6] record-level LWW stays when there is no usable saved content');
+  {
+    const lwwCase = async (label, prepare) => {
+      const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+      A.edit(code, 10, { purpose: 'A목적' });
+      await A.push();
+      B.edit(code, 20, { results: ['B결과'] });
+      await prepare({ A, B, code });
+      const res = await B.push();
+      assert.deepStrictEqual([res.conflictsResolved, res.fieldConflicts], [0, []], label);
+      assert.deepStrictEqual([B.get(code).purpose, B.get(code).results], ['원목적', ['B결과']], label);
+      await A.pull();
+      assertSame(label);
+    };
+    await lwwCase('원본 없음', ({ B }) => fs.rmSync(B.basePath()));
+    await lwwCase('손상된 원본', ({ B }) => fs.writeFileSync(B.basePath(), '{'));
+    await lwwCase('다른 계보', ({ B }) => {
+      const base = JSON.parse(fs.readFileSync(B.basePath(), 'utf-8'));
+      fs.writeFileSync(B.basePath(), JSON.stringify({ ...base, lineage: 'other' }));
+    });
+    await lwwCase('마지막 동기화 기록과 불일치', ({ B }) => {
+      const base = JSON.parse(fs.readFileSync(B.basePath(), 'utf-8'));
+      fs.writeFileSync(B.basePath(), JSON.stringify({ ...base, revision: base.revision + 1 }));
+    });
+
+    // 한쪽만 고쳤으면 그쪽 내용을 그대로 쓰고 수정 시각도 바꾸지 않는다.
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 10, { purpose: 'A목적' });
+    await A.push();
+    await B.push();
+    assertSame('한쪽만 수정');
+    assert.strictEqual(B.get(code).updatedAt, at(10));
+
+    // 백업 복원처럼 원본보다 오래된 로컬 레코드는 수정으로 보지 않는다.
+    B.edit(code, 0, { purpose: '원목적' });
+    A.edit(code, 30, { title: 'A제목' });
+    await A.push();
+    await B.push();
+    assertSame('오래된 로컬');
+    assert.strictEqual(B.get(code).purpose, 'A목적');
+
+    // 프로필을 초기화하면 원본도 지운다.
+    const cloud = require('../scripts/acm/cloud/cloud-sync.cjs');
+    assert.ok(B.basePath());
+    await cloud.resetCloudProfile(B.dir, { profileId: 'default' });
+    assert.strictEqual(B.basePath(), null);
+    // 다른 PC에 남은 원본은 새 계보에 쓰지 않는다.
+    B.edit(code, 40, { results: ['B결과'] });
+    await B.push();
+    A.edit(code, 50, { owner: 'A담당' });
+    await A.push();
+    assert.deepStrictEqual([A.get(code).results, A.get(code).owner], [['원결과'], 'A담당']);
+  }
+
+  console.log('[M7] a push that retries after CONFLICT keeps every edit and every report');
+  {
+    const { A, B, code, assertSame } = await createTwoPcs(tempRoots);
+    A.edit(code, 20, { purpose: 'A목적' });
+    await A.push();
+    B.edit(code, 10, { purpose: 'B목적', results: ['B결과'] });
+    const original = LocalFolderProvider.prototype.writeProject;
+    LocalFolderProvider.prototype.writeProject = async function (...args) {
+      LocalFolderProvider.prototype.writeProject = original;
+      A.edit(code, 30, { title: 'A제목' });
+      await A.push();
+      return original.apply(this, args);
+    };
+    let res;
+    try {
+      res = await B.push();
+    } finally {
+      LocalFolderProvider.prototype.writeProject = original;
+    }
+    assert.strictEqual(res.retries, 1);
+    assert.deepStrictEqual(res.fieldConflicts.map((c) => [c.field, c.kept, c.discardedValue]), [['purpose', 'remote', 'B목적']]);
+    await A.pull();
+    assertSame('재시도');
+    const final = A.get(code);
+    assert.deepStrictEqual([final.purpose, final.results, final.title], ['A목적', ['B결과'], 'A제목']);
+
+    // 병합 결과가 로컬에 남은 채 업로드가 실패하면 오류에 버려진 값을 담는다.
+    A.edit(code, 60, { purpose: 'A목적2' });
+    await A.push();
+    B.edit(code, 50, { purpose: 'B목적2', owner: 'B담당' });
+    LocalFolderProvider.prototype.writeProject = async () => {
+      throw new Error('disk full');
+    };
+    try {
+      await assert.rejects(B.push(), (err) => err.message === 'disk full' && err.fieldConflicts[0].discardedValue === 'B목적2');
+    } finally {
+      LocalFolderProvider.prototype.writeProject = original;
+    }
+    await B.push();
+    await A.pull();
+    assertSame('실패 후 재실행');
+    assert.deepStrictEqual([A.get(code).purpose, A.get(code).owner], ['A목적2', 'B담당']);
+  }
+
+  console.log('[M8] patterns and ADRs merge by field, Markdown storage keeps its own state only');
+  {
+    const { A, B } = await createTwoPcs(tempRoots);
+    const pattern = A.withStore((s) => s.upsertPattern({ title: '패턴', category: 'x', summary: '원요약', solution: '원해법', updatedAt: at(0) }));
+    const adr = A.withStore((s) => s.upsertAdr({ title: '결정', context: '원배경', decision: '원결정', updatedAt: at(0) }));
+    await A.push();
+    await B.pull();
+    A.withStore((s) => {
+      s.upsertPattern({ uid: pattern.uid, summary: 'A요약', updatedAt: at(10) });
+      s.upsertAdr({ uid: adr.uid, context: 'A배경', updatedAt: at(10) });
+    });
+    await A.push();
+    B.withStore((s) => {
+      s.upsertPattern({ uid: pattern.uid, solution: 'B해법', updatedAt: at(20) });
+      s.upsertAdr({ uid: adr.uid, decision: 'B결정', updatedAt: at(20) });
+    });
+    await B.push();
+    await A.pull();
+    for (const pc of [A, B]) {
+      const [p, a] = pc.withStore((s) => [s.getPattern(pattern.uid), s.getAdr(adr.uid)]);
+      assert.deepStrictEqual([p.summary, p.solution, a.context, a.decision], ['A요약', 'B해법', 'A배경', 'B결정']);
+    }
+
+    const { mergeSnapshots } = require('../scripts/acm/cloud/merge-engine.cjs');
+    const rec = (second, fields) => ({ uid: 'u1', code: 'TSK-AAAAAA', title: 't', purpose: 'o', owner: '', status: 'todo', createdAt: at(0), updatedAt: at(second), ...fields });
+    const merged = mergeSnapshots(
+      { tasks: [rec(20, { owner: 'L' })] },
+      { schemaVersion: 'markdown', tasks: [rec(10, { purpose: 'R' })] },
+      { syncBase: { tasks: [rec(0, {})] } }
+    );
+    assert.deepStrictEqual([merged.tasks[0].purpose, merged.fieldConflicts], ['o', []], 'Markdown merges stay record-level');
+  }
+  console.log('[PASS] M. Field-level merge scenarios verified.');
+}
+
 function setupMarkdownProject(dir, opts = {}) {
   saveConfig(dir, {
     version: 1,
@@ -120,548 +456,88 @@ function setupMarkdownProject(dir, opts = {}) {
   store.close();
 }
 
-function createMockGitHubServer() {
-  let seq = 1;
-  const nextSha = (tag) =>
-    crypto.createHash('sha1').update(`${tag}-${seq++}`).digest('hex');
 
-  const state = {
-    user: { login: 'vaultowner', name: 'Vault Owner', html_url: 'https://github.com/vaultowner' },
-    forbidCreate: false,
-    emptyOnCreate: false,
-    injectConflictOnceForRepo: null,
-    repos: new Map(),
-    commitCalls: 0,
+async function checkProfiles(root, opts = {}) {
+  const cloud = require('../scripts/acm/cloud/cloud-sync.cjs');
+  const list = () => cloud.listCloudProfiles(root, opts);
+  const status = () => cloud.getCloudStatus(root, opts);
+  const initial = await status();
+  const foreign = initial.provider === 'github-vault' ? null : {
+    ...opts, projectId: 'separate-project', folderPath: initial.folderPath,
   };
-
-  function seedRepo(fullName, { isPrivate = true, empty = false, defaultBranch = 'main' } = {}) {
-    const [owner, name] = fullName.split('/');
-    const repoObj = {
-      owner,
-      name,
-      full_name: fullName,
-      private: isPrivate,
-      default_branch: defaultBranch,
-      html_url: `https://github.com/${fullName}`,
-      refs: new Map(),
-      commits: new Map(),
-      trees: new Map(),
-      blobs: new Map(),
-    };
-
-    if (!empty) {
-      const initBlobSha = nextSha('blob');
-      repoObj.blobs.set(initBlobSha, {
-        encoding: 'base64',
-        content: Buffer.from('# ACM Vault\n', 'utf-8').toString('base64'),
-      });
-      const initTreeSha = nextSha('tree');
-      repoObj.trees.set(initTreeSha, [{ path: 'README.md', mode: '100644', type: 'blob', sha: initBlobSha }]);
-      const initCommitSha = nextSha('commit');
-      repoObj.commits.set(initCommitSha, { sha: initCommitSha, tree: { sha: initTreeSha }, parents: [] });
-      repoObj.refs.set(defaultBranch, initCommitSha);
-    }
-
-    state.repos.set(fullName.toLowerCase(), repoObj);
-    return repoObj;
+  if (foreign) await cloud.pushCloudSync(root, foreign);
+  assert.strictEqual((await list()).currentId, 'default');
+  const primary = { ...opts, profileId: 'default' };
+  await assert.rejects(cloud.deleteCloudProfile(root, primary), { code: 'PROFILE_PROTECTED' });
+  await assert.rejects(cloud.createCloudProfile(root, primary), { code: 'PROFILE_AUTO_ID' });
+  const empty = await cloud.createCloudProfile(root, { ...opts, displayName: '빈 프로필' });
+  const other = { ...opts, profileId: empty.profile.id };
+  assert.match(other.profileId, /^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{5}$/);
+  assert.ok((await cloud.switchCloudProfile(root, other)).localKept);
+  assert.strictEqual((await status()).localRevision, 0);
+  assert.strictEqual((await cloud.pushCloudSync(root, opts)).revision, 1);
+  assert.strictEqual((await status()).localRevision, 1);
+  await assert.rejects(cloud.deleteCloudProfile(root, other), { code: 'PROFILE_PROTECTED' });
+  const clone = await cloud.cloneCloudProfile(root, { ...other, displayName: '복제본' });
+  const copy = { ...opts, profileId: clone.profile.id };
+  const local = createMemoryStore(root);
+  const added = local.upsertTask({ title: '복제 후 원본에서만 추가', status: 'in_progress' });
+  local.close();
+  function hasAddedTask() {
+    const memory = createMemoryStore(root);
+    try { return memory.listTasks({ includeDone: true }).some(t => t.title === added.title); }
+    finally { memory.close(); }
   }
-
-  function readBody(req) {
-    return new Promise((resolve) => {
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf-8');
-        resolve(raw ? JSON.parse(raw) : {});
-      });
-    });
-  }
-
-  function sendJson(res, status, obj) {
-    res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(obj));
-  }
-
-  const server = http.createServer(async (req, res) => {
-    const urlObj = new URL(req.url, 'http://127.0.0.1');
-    const pathname = urlObj.pathname;
-    const method = req.method;
-
-    if (!req.headers.authorization || !req.headers.authorization.startsWith('Bearer ')) {
-      return sendJson(res, 401, { message: 'Requires authentication' });
-    }
-
-    if (method === 'GET' && pathname === '/user') {
-      return sendJson(res, 200, state.user);
-    }
-
-    if (method === 'POST' && (pathname === '/user/repos' || /^\/orgs\/[^/]+\/repos$/.test(pathname))) {
-      if (state.forbidCreate) {
-        return sendJson(res, 403, { message: 'Resource not accessible by personal access token' });
+  await cloud.renameCloudProfile(root, { ...copy, displayName: '개인용' });
+  assert.strictEqual((await list()).profiles.find(p => p.id === copy.profileId).displayName, '개인용');
+  assert.strictEqual((await cloud.pushCloudSync(root, { ...opts, maxHistory: 1 })).revision, 2);
+  assert.strictEqual((await list()).profiles.find(p => p.id === copy.profileId).revision, 1);
+  // 데이터 적용이 끝나고 선택 정보를 기록하는 시점에 한 번만 실패시킨다.
+  const write = fs.writeFileSync;
+  fs.writeFileSync = function (file, data, ...rest) {
+    if (file === path.join(root, '.agents/acm/config.json')) {
+      const { online } = JSON.parse(data);
+      if (online.profileId === copy.profileId || (clone.profile.branch && online.githubVault.branch === clone.profile.branch)) {
+        fs.writeFileSync = write;
+        throw new Error('전환 저장 실패 주입');
       }
-      const body = await readBody(req);
-      const owner = pathname === '/user/repos' ? state.user.login : pathname.split('/')[2];
-      const fullName = `${owner}/${body.name}`;
-      if (state.repos.has(fullName.toLowerCase())) {
-        return sendJson(res, 422, { message: 'Repository already exists' });
-      }
-      const created = seedRepo(fullName, {
-        isPrivate: Boolean(body.private),
-        empty: state.emptyOnCreate || !body.auto_init,
-        defaultBranch: 'main',
-      });
-      return sendJson(res, 201, {
-        full_name: created.full_name,
-        private: created.private,
-        default_branch: created.default_branch,
-        html_url: created.html_url,
-      });
     }
-
-    const repoMatch = pathname.match(/^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/);
-    if (!repoMatch) {
-      return sendJson(res, 404, { message: 'Not Found' });
-    }
-
-    const fullName = `${repoMatch[1]}/${repoMatch[2]}`;
-    const repoObj = state.repos.get(fullName.toLowerCase());
-    const subPath = repoMatch[3] || '';
-
-    if (!repoObj) {
-      return sendJson(res, 404, { message: 'Not Found' });
-    }
-
-    if (method === 'GET' && subPath === '') {
-      return sendJson(res, 200, {
-        full_name: repoObj.full_name,
-        private: repoObj.private,
-        default_branch: repoObj.default_branch,
-        html_url: repoObj.html_url,
-      });
-    }
-
-    const refMatch = subPath.match(/^\/git\/ref\/heads\/(.+)$/);
-    if (method === 'GET' && refMatch) {
-      const branch = decodeURIComponent(refMatch[1]);
-      if (repoObj.commits.size === 0) {
-        return sendJson(res, 409, { message: 'Git Repository is empty.' });
-      }
-      const sha = repoObj.refs.get(branch);
-      if (!sha) return sendJson(res, 404, { message: 'Ref not found' });
-      return sendJson(res, 200, { ref: `refs/heads/${branch}`, object: { sha, type: 'commit' } });
-    }
-
-    if (method === 'POST' && subPath === '/git/refs') {
-      const body = await readBody(req);
-      const branch = String(body.ref || '').replace(/^refs\/heads\//, '');
-      repoObj.refs.set(branch, body.sha);
-      return sendJson(res, 201, { ref: `refs/heads/${branch}`, object: { sha: body.sha } });
-    }
-
-    const contentsMatch = subPath.match(/^\/contents\/(.+)$/);
-    if (method === 'PUT' && contentsMatch) {
-      const filePath = contentsMatch[1];
-      const body = await readBody(req);
-      const branch = body.branch || 'main';
-      const blobSha = nextSha('blob');
-      repoObj.blobs.set(blobSha, { encoding: 'base64', content: body.content });
-      const baseEntries = [];
-      const treeSha = nextSha('tree');
-      baseEntries.push({ path: filePath, mode: '100644', type: 'blob', sha: blobSha });
-      repoObj.trees.set(treeSha, baseEntries);
-      const commitSha = nextSha('commit');
-      repoObj.commits.set(commitSha, { sha: commitSha, tree: { sha: treeSha }, parents: [] });
-      repoObj.refs.set(branch, commitSha);
-      return sendJson(res, 201, { commit: { sha: commitSha } });
-    }
-
-    const commitMatch = subPath.match(/^\/git\/commits\/([^/]+)$/);
-    if (method === 'GET' && commitMatch) {
-      const commit = repoObj.commits.get(commitMatch[1]);
-      if (!commit) return sendJson(res, 404, { message: 'Commit not found' });
-      return sendJson(res, 200, commit);
-    }
-
-    const treeMatch = subPath.match(/^\/git\/trees\/([^/]+)$/);
-    if (method === 'GET' && treeMatch) {
-      const entries = repoObj.trees.get(treeMatch[1]);
-      if (!entries) return sendJson(res, 404, { message: 'Tree not found' });
-      return sendJson(res, 200, { sha: treeMatch[1], tree: entries });
-    }
-
-    const blobMatch = subPath.match(/^\/git\/blobs\/([^/]+)$/);
-    if (method === 'GET' && blobMatch) {
-      const blob = repoObj.blobs.get(blobMatch[1]);
-      if (!blob) return sendJson(res, 404, { message: 'Blob not found' });
-      return sendJson(res, 200, { sha: blobMatch[1], ...blob });
-    }
-
-    if (method === 'POST' && subPath === '/git/blobs') {
-      const body = await readBody(req);
-      const sha = nextSha('blob');
-      repoObj.blobs.set(sha, {
-        encoding: body.encoding || 'utf-8',
-        content: body.content || '',
-      });
-      return sendJson(res, 201, { sha });
-    }
-
-    if (method === 'POST' && subPath === '/git/trees') {
-      const body = await readBody(req);
-      const baseEntries = body.base_tree ? [...(repoObj.trees.get(body.base_tree) || [])] : [];
-      const entryMap = new Map(baseEntries.map((e) => [e.path, { ...e }]));
-      for (const item of body.tree || []) {
-        if (item.sha === null) {
-          entryMap.delete(item.path);
-        } else {
-          entryMap.set(item.path, {
-            path: item.path,
-            mode: item.mode || '100644',
-            type: item.type || 'blob',
-            sha: item.sha,
-          });
-        }
-      }
-      const sha = nextSha('tree');
-      repoObj.trees.set(sha, Array.from(entryMap.values()));
-      return sendJson(res, 201, { sha });
-    }
-
-    if (method === 'POST' && subPath === '/git/commits') {
-      const body = await readBody(req);
-      state.commitCalls += 1;
-      const sha = nextSha('commit');
-      repoObj.commits.set(sha, {
-        sha,
-        message: body.message,
-        tree: { sha: body.tree },
-        parents: body.parents || [],
-      });
-      return sendJson(res, 201, { sha });
-    }
-
-    const patchRefMatch = subPath.match(/^\/git\/refs\/heads\/(.+)$/);
-    if (method === 'PATCH' && patchRefMatch) {
-      const branch = decodeURIComponent(patchRefMatch[1]);
-      const body = await readBody(req);
-
-      if (
-        state.injectConflictOnceForRepo &&
-        state.injectConflictOnceForRepo.toLowerCase() === fullName.toLowerCase() &&
-        !body.force
-      ) {
-        state.injectConflictOnceForRepo = null;
-        return sendJson(res, 422, { message: 'Update is not a fast forward' });
-      }
-
-      const currentHead = repoObj.refs.get(branch);
-      const nextCommit = repoObj.commits.get(body.sha);
-      if (
-        !body.force &&
-        currentHead &&
-        nextCommit &&
-        !(nextCommit.parents || []).includes(currentHead)
-      ) {
-        return sendJson(res, 422, { message: 'Update is not a fast forward' });
-      }
-
-      repoObj.refs.set(branch, body.sha);
-      return sendJson(res, 200, { ref: `refs/heads/${branch}`, object: { sha: body.sha } });
-    }
-
-    if (method === 'GET' && subPath === '/branches') {
-      const page = Number(urlObj.searchParams.get('page') || '1');
-      if (page > 1) return sendJson(res, 200, []);
-      return sendJson(
-        res,
-        200,
-        Array.from(repoObj.refs.entries()).map(([name, sha]) => ({ name, commit: { sha }, protected: false }))
-      );
-    }
-
-    if (method === 'GET' && contentsMatch) {
-      const filePath = contentsMatch[1];
-      const branch = urlObj.searchParams.get('ref') || repoObj.default_branch;
-      const headSha = repoObj.refs.get(branch);
-      const commit = headSha && repoObj.commits.get(headSha);
-      const entries = commit ? repoObj.trees.get(commit.tree.sha) || [] : [];
-      const entry = entries.find((e) => e.path === filePath && e.type === 'blob');
-      if (!entry) return sendJson(res, 404, { message: 'Not Found' });
-      const blob = repoObj.blobs.get(entry.sha);
-      const content =
-        blob.encoding === 'base64' ? blob.content : Buffer.from(blob.content, 'utf-8').toString('base64');
-      return sendJson(res, 200, { path: filePath, sha: entry.sha, encoding: 'base64', content });
-    }
-
-    const deleteRefMatch = subPath.match(/^\/git\/refs\/heads\/(.+)$/);
-    if (method === 'DELETE' && deleteRefMatch) {
-      const branch = decodeURIComponent(deleteRefMatch[1]);
-      if (!repoObj.refs.has(branch)) return sendJson(res, 422, { message: 'Reference does not exist' });
-      repoObj.refs.delete(branch);
-      res.writeHead(204);
-      return res.end();
-    }
-
-    return sendJson(res, 404, { message: `Unhandled route ${method} ${pathname}` });
-  });
-
-  return {
-    state,
-    seedRepo,
-    listen: () =>
-      new Promise((resolve) => {
-        server.listen(0, '127.0.0.1', () => {
-          const addr = server.address();
-          resolve(`http://127.0.0.1:${addr.port}`);
-        });
-      }),
-    close: () =>
-      new Promise((resolve) => {
-        server.close(() => resolve());
-      }),
+    return write(file, data, ...rest);
   };
-}
-
-// ----------------------------------------------------------------------
-// Google Drive (appDataFolder) mock: OAuth token endpoint + Drive v3 API via fetchImpl
-// ----------------------------------------------------------------------
-const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-
-function b64url(buf) {
-  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function httpGetStatus(url) {
-  return new Promise((resolve, reject) => {
-    http
-      .get(url, (res) => {
-        res.resume();
-        res.on('end', () => resolve(res.statusCode));
-      })
-      .on('error', reject);
-  });
-}
-
-function createMockGoogleDrive() {
-  const state = {
-    files: new Map(),
-    seq: 0,
-    clock: 0,
-    account: 'owner@example.com',
-    validAccessTokens: new Set(),
-    refreshTokens: new Set(),
-    issuedCodes: new Map(),
-    tokenCalls: { authorization_code: 0, refresh_token: 0 },
-    invalidGrant: false,
-    failQueue: [],
-    onBlobCreated: null,
-    resumableSessions: new Map(),
-    lastAuthUrl: null,
-    forgedStateRejected: false,
-  };
-
-  const nextIso = () => new Date(Date.UTC(2026, 0, 1) + state.clock++ * 1000).toISOString();
-  const json = (status, obj, headers = {}) =>
-    new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json', ...headers } });
-  const apiError = (status, reason, message = 'mock error') =>
-    json(status, { error: { code: status, message, errors: [{ reason, message }] } });
-  const toBuf = (body) => {
-    if (!body) return Buffer.alloc(0);
-    if (Buffer.isBuffer(body)) return body;
-    if (body instanceof Uint8Array) return Buffer.from(body);
-    return Buffer.from(String(body), 'utf-8');
-  };
-  const metaOf = (f) => ({
-    id: f.id,
-    name: f.name,
-    version: String(f.version),
-    createdTime: f.createdTime,
-    modifiedTime: f.modifiedTime,
-    size: String(f.content.length),
-    appProperties: { ...f.appProperties },
-  });
-  const unescapeQ = (s) => s.replace(/\\(.)/g, '$1');
-
-  function matchQuery(f, q) {
-    if (f.trashed) return false;
-    const apRe = /appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}/g;
-    let m;
-    while ((m = apRe.exec(q))) {
-      if ((f.appProperties || {})[unescapeQ(m[1])] !== unescapeQ(m[2])) return false;
+  try {
+    await assert.rejects(cloud.switchCloudProfile(root, copy), e =>
+      e.message === '전환 저장 실패 주입' && fs.existsSync(path.join(root, e.backupPath)));
+  } finally { fs.writeFileSync = write; }
+  assert.strictEqual((await list()).currentId, other.profileId);
+  assert.strictEqual((await status()).localRevision, 2);
+  assert.ok(hasAddedTask());
+  const switched = await cloud.switchCloudProfile(root, copy);
+  assert.ok(!hasAddedTask());
+  const history = createMemoryStore(root);
+  try {
+    if (history.getSyncHistory) {
+      const [copied, original] = history.getSyncHistory(2);
+      assert.ok(copied.target && original.target && copied.target !== original.target);
+      const logs = history.getSyncHistory(10, original.target);
+      assert.deepStrictEqual(logs.map(row => row.direction), ['push', 'push']);
     }
-    const nm = /(?:^| )name = '((?:[^'\\]|\\.)*)'/.exec(q);
-    if (nm && f.name !== unescapeQ(nm[1])) return false;
-    return true;
+  } finally { history.close(); }
+  assert.ok(switched.replaced && fs.existsSync(path.join(root, switched.backupPath)));
+  assert.strictEqual((await status()).localRevision, 1);
+  await cloud.resetCloudProfile(root, other);
+  assert.strictEqual((await list()).profiles.find(p => p.id === other.profileId).revision, 0);
+  assert.strictEqual((await status()).remoteRevision, 1);
+  await cloud.switchCloudProfile(root, other);
+  assert.strictEqual((await status()).localRevision, 0);
+  await cloud.switchCloudProfile(root, primary);
+  assert.strictEqual((await status()).remoteRevision, initial.remoteRevision);
+  await cloud.deleteCloudProfile(root, copy);
+  await cloud.deleteCloudProfile(root, other);
+  await assert.rejects(cloud.switchCloudProfile(root, other), { code: 'PROFILE_NOT_FOUND' });
+  if (foreign) {
+    await assert.rejects(cloud.pushCloudSync(root, other), { code: 'PROFILE_NOT_FOUND' });
+    assert.strictEqual((await cloud.getCloudStatus(root, foreign)).remoteRevision, 1);
   }
-
-  function createFile(metadata, content) {
-    assert.ok(Array.isArray(metadata.parents) && metadata.parents.includes('appDataFolder'), 'uploads must target appDataFolder');
-    const now = nextIso();
-    const f = {
-      id: `f${++state.seq}`,
-      name: metadata.name,
-      appProperties: metadata.appProperties || {},
-      content,
-      version: 1,
-      createdTime: now,
-      modifiedTime: now,
-      trashed: false,
-    };
-    state.files.set(f.id, f);
-    if (f.appProperties.acmKind === 'blob' && typeof state.onBlobCreated === 'function') {
-      state.onBlobCreated(f);
-    }
-    return f;
-  }
-
-  function parseMultipart(contentType, buf) {
-    const boundary = /boundary=([^;]+)/.exec(contentType)[1];
-    const parts = buf.toString('latin1').split(`--${boundary}`).slice(1, -1);
-    const bodies = parts.map((p) => {
-      const idx = p.indexOf('\r\n\r\n');
-      return Buffer.from(p.slice(idx + 4).replace(/\r\n$/, ''), 'latin1');
-    });
-    return { metadata: JSON.parse(bodies[0].toString('utf-8')), content: bodies[1] };
-  }
-
-  function bumpHead(projectId) {
-    for (const f of state.files.values()) {
-      if (f.name === `projects/${projectId}/head.json`) {
-        f.version += 1;
-        f.modifiedTime = nextIso();
-      }
-    }
-  }
-
-  async function fetchImpl(url, init = {}) {
-    const u = new URL(url);
-    const method = String(init.method || 'GET').toUpperCase();
-    const headers = init.headers || {};
-
-    if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
-      const params = new URLSearchParams(String(init.body || ''));
-      const grant = params.get('grant_type');
-      state.tokenCalls[grant] = (state.tokenCalls[grant] || 0) + 1;
-      if (grant === 'authorization_code') {
-        const rec = state.issuedCodes.get(params.get('code'));
-        if (!rec) return json(400, { error: 'invalid_grant' });
-        const challenge = b64url(crypto.createHash('sha256').update(params.get('code_verifier') || '').digest());
-        if (
-          challenge !== rec.challenge ||
-          params.get('redirect_uri') !== rec.redirectUri ||
-          params.get('client_id') !== rec.clientId
-        ) {
-          return json(400, { error: 'invalid_grant', error_description: 'PKCE/redirect/client mismatch' });
-        }
-        state.issuedCodes.delete(params.get('code'));
-        state.lastClientSecret = params.get('client_secret');
-        const n = ++state.seq;
-        state.validAccessTokens.add(`at-${n}`);
-        state.refreshTokens.add(`rt-${n}`);
-        return json(200, { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
-      }
-      if (grant === 'refresh_token') {
-        if (state.invalidGrant || !state.refreshTokens.has(params.get('refresh_token'))) {
-          return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
-        }
-        const n = ++state.seq;
-        state.validAccessTokens.add(`at-${n}`);
-        return json(200, { access_token: `at-${n}`, expires_in: 3599, scope: GDRIVE_SCOPE, token_type: 'Bearer' });
-      }
-      return json(400, { error: 'unsupported_grant_type' });
-    }
-
-    if (u.host !== 'www.googleapis.com') return json(404, {});
-    const bearer = String(headers.Authorization || headers.authorization || '').replace(/^Bearer /, '');
-    if (!state.validAccessTokens.has(bearer)) return apiError(401, 'authError', 'Invalid Credentials');
-    if (state.failQueue.length > 0) {
-      const f = state.failQueue.shift();
-      return apiError(f.status, f.reason, 'injected failure');
-    }
-
-    const p = u.pathname;
-    if (method === 'GET' && p === '/drive/v3/about') {
-      return json(200, { user: { emailAddress: state.account, displayName: 'Owner' } });
-    }
-    if (method === 'GET' && p === '/drive/v3/files') {
-      assert.strictEqual(u.searchParams.get('spaces'), 'appDataFolder');
-      const q = u.searchParams.get('q') || '';
-      const all = Array.from(state.files.values()).filter((f) => matchQuery(f, q));
-      const pageSize = Math.min(Number(u.searchParams.get('pageSize')) || 100, 2);
-      const start = Number(u.searchParams.get('pageToken') || 0);
-      const page = all.slice(start, start + pageSize);
-      const body = { files: page.map(metaOf) };
-      if (start + pageSize < all.length) body.nextPageToken = String(start + pageSize);
-      return json(200, body);
-    }
-    const fileMatch = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
-    if (fileMatch) {
-      const f = state.files.get(decodeURIComponent(fileMatch[1]));
-      if (!f) return apiError(404, 'notFound', 'File not found');
-      if (method === 'DELETE') {
-        state.files.delete(f.id);
-        return new Response(null, { status: 204 });
-      }
-      if (method === 'GET') {
-        if (u.searchParams.get('alt') === 'media') return new Response(f.content, { status: 200 });
-        return json(200, metaOf(f));
-      }
-    }
-    if (p === '/upload/drive/v3/files' && method === 'POST') {
-      const type = u.searchParams.get('uploadType');
-      const ct = String(headers['Content-Type'] || headers['content-type'] || '');
-      if (type === 'multipart') {
-        const { metadata, content } = parseMultipart(ct, toBuf(init.body));
-        return json(200, metaOf(createFile(metadata, content)));
-      }
-      if (type === 'resumable') {
-        const sid = `s${++state.seq}`;
-        state.resumableSessions.set(sid, JSON.parse(toBuf(init.body).toString('utf-8')));
-        return json(200, {}, { location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${sid}` });
-      }
-    }
-    if (p === '/upload/drive/v3/files' && method === 'PUT') {
-      const sid = u.searchParams.get('upload_id');
-      const metadata = state.resumableSessions.get(sid);
-      if (!metadata) return apiError(404, 'notFound', 'Upload session not found');
-      state.resumableSessions.delete(sid);
-      return json(200, metaOf(createFile(metadata, toBuf(init.body))));
-    }
-    const upd = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(p);
-    if (upd && method === 'PATCH') {
-      const f = state.files.get(decodeURIComponent(upd[1]));
-      if (!f) return apiError(404, 'notFound', 'File not found');
-      f.content = toBuf(init.body);
-      f.version += 1;
-      f.modifiedTime = nextIso();
-      return json(200, metaOf(f));
-    }
-    return apiError(400, 'badRequest', `Unhandled mock route ${method} ${p}`);
-  }
-
-  // 브라우저 대역: 위조 state 콜백이 거부되는지 확인한 뒤 정상 콜백을 보낸다.
-  async function openBrowser(authUrl) {
-    const au = new URL(authUrl);
-    state.lastAuthUrl = au;
-    const code = `code-${++state.seq}`;
-    state.issuedCodes.set(code, {
-      challenge: au.searchParams.get('code_challenge'),
-      redirectUri: au.searchParams.get('redirect_uri'),
-      clientId: au.searchParams.get('client_id'),
-    });
-    const redirect = au.searchParams.get('redirect_uri');
-    const forged = await httpGetStatus(`${redirect}/?code=${code}&state=forged-state`);
-    state.forgedStateRejected = forged === 400;
-    const ok = await httpGetStatus(`${redirect}/?code=${code}&state=${encodeURIComponent(au.searchParams.get('state'))}`);
-    assert.strictEqual(ok, 200, 'valid OAuth callback must succeed');
-  }
-
-  const listByKind = (projectId, kind) =>
-    Array.from(state.files.values()).filter(
-      (f) => f.appProperties.acmProjectId === projectId && f.appProperties.acmKind === kind
-    );
-
-  return { state, fetchImpl, openBrowser, bumpHead, listByKind };
 }
 
 async function runGoogleDriveScenarios(tempRoots) {
@@ -713,6 +589,18 @@ async function runGoogleDriveScenarios(tempRoots) {
       { env: {}, bundledClient: bundled }
     );
     assert.strictEqual(storedRes.clientSecret, 'bundled-secret', 'bundled secret must be re-resolved, not stored');
+
+    // [G1c] 릴리스 보호: ACM_GDRIVE_REQUIRE_CLIENT=1이면 Client 없이 패키징을 거부(생성 파일이 없을 때만 검증)
+    console.log('[G1c] generate-google-client refuses to package without a client when required');
+    const {
+      main: generateGoogleClient,
+      TARGET: generatedClientPath,
+    } = require('../scripts/generate-google-client.cjs');
+    if (!fs.existsSync(generatedClientPath)) {
+      assert.strictEqual(generateGoogleClient({ ACM_GDRIVE_REQUIRE_CLIENT: '1' }), 1);
+      assert.strictEqual(generateGoogleClient({}), 0, 'BYO-only packaging is allowed outside the release pipeline');
+      assert.strictEqual(fs.existsSync(generatedClientPath), false);
+    }
 
     // [G2] PKCE/state 유틸, 타임아웃, 브라우저 실패/--no-browser URL 출력
     console.log('[G2] OAuth PKCE S256, timingSafe state, timeout, browser failure URL output');
@@ -815,7 +703,7 @@ async function runGoogleDriveScenarios(tempRoots) {
     assert.strictEqual(drive.state.tokenCalls.authorization_code, 1, 'second setup must not re-run OAuth');
 
     // [G4] push/pull/list/status
-    console.log('[G4] google-drive push/pull/list/status via appDataFolder head.json + rev files');
+    console.log('[G4] google-drive push/pull/list/status via appDataFolder schema 2 (anchor + reserved-id commits)');
     const gStoreA = createMemoryStore(gdA);
     gStoreA.upsertTask({ title: 'Drive task from A', status: 'in_progress', purpose: 'gdrive sync', targets: ['src/a.ts'] });
     gStoreA.upsertPattern({ title: 'Drive pattern', summary: 'appDataFolder head swap', category: 'cloud' });
@@ -824,11 +712,15 @@ async function runGoogleDriveScenarios(tempRoots) {
     const gPush1 = await pushCloudSync(gdA, gdOpts);
     assert.strictEqual(gPush1.revision, 1);
     const pidGd = gPush1.projectId;
-    const heads = drive.listByKind(pidGd, 'head');
-    assert.strictEqual(heads.length, 1);
-    assert.strictEqual(heads[0].name, `projects/${pidGd}/head.json`);
-    const rev1Blobs = drive.listByKind(pidGd, 'blob');
-    assert.ok(rev1Blobs.length >= 2 && rev1Blobs.every((f) => /\.rev-1$/.test(f.name)));
+    const anchors = drive.listByKind(pidGd, 'anchor');
+    assert.strictEqual(anchors.length, 1);
+    assert.strictEqual(anchors[0].name, `projects/${pidGd}/anchor.json`);
+    assert.strictEqual(drive.listByKind(pidGd, 'head').length, 0, 'schema 2 must not create a legacy head.json');
+    const commits1 = drive.listByKind(pidGd, 'commit');
+    assert.strictEqual(commits1.length, 1);
+    assert.strictEqual(commits1[0].id, anchors[0].appProperties.acmRoot, 'first commit must be created at the anchored root id');
+    const rev1Blobs = drive.listByKind(pidGd, 'blob2');
+    assert.ok(rev1Blobs.length >= 2 && rev1Blobs.every((f) => /\.c1$/.test(f.name) && drive.state.generatedIds.has(f.id)));
 
     const gPull1 = await pullCloudSync(gdB, gdOpts);
     assert.strictEqual(gPull1.revision, 1);
@@ -844,7 +736,20 @@ async function runGoogleDriveScenarios(tempRoots) {
     const gStatus = await getCloudStatus(gdA, gdOpts);
     assert.strictEqual(gStatus.syncState, 'in-sync');
     assert.strictEqual(gStatus.account, 'owner@example.com');
+    assert.deepStrictEqual([gStatus.driveSchema, gStatus.forks, gStatus.legacyDiverged], [2, 0, false]);
     // 뷰어 전달용 sanitize: google-drive 상태의 provider/account는 유지하고 자격 증명 키는 제거한다.
+    const { cloudViewerPayload } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const safe = cloudViewerPayload({
+      refresh_token: 'secret', remoteManifest: { config: 'secret' },
+      diff: {
+        summary: { recordConflicts: 24 },
+        records: { conflicts: Array(24).fill({ title: 'visible', fields: ['secret'] }) },
+        files: { changed: [{ hunk: 'secret' }] }, config: ['secret'],
+      },
+    });
+    assert.strictEqual(safe.diff.conflicts.length, 20);
+    assert.strictEqual(safe.diff.conflicts[0].title, 'visible');
+    assert.ok(!JSON.stringify(safe).includes('secret'));
     const gViewerStatus = sanitizeCloudViewerResult({
       ...gStatus,
       refreshToken: 'rt-leak',
@@ -876,12 +781,12 @@ async function runGoogleDriveScenarios(tempRoots) {
       },
     });
     const staleRemote = await directProvider.readProject(pidGd);
-    assert.ok(/^rev-1@v\d+$/.test(staleRemote.ref));
+    assert.ok(/^c:r\d+$/.test(staleRemote.ref));
 
     const gPushB = await pushCloudSync(gdB, gdOpts);
     assert.strictEqual(gPushB.revision, 2);
 
-    const blobCountBefore = drive.listByKind(pidGd, 'blob').length;
+    const blobCountBefore = drive.listByKind(pidGd, 'blob2').length;
     await assert.rejects(
       directProvider.writeProject(pidGd, staleRemote.filesMap, {
         manifest: { ...staleRemote.manifest, revision: 2 },
@@ -890,37 +795,45 @@ async function runGoogleDriveScenarios(tempRoots) {
       }),
       (err) => err.code === 'CONFLICT'
     );
-    assert.strictEqual(drive.listByKind(pidGd, 'blob').length, blobCountBefore, 'stale write must not upload files');
+    assert.strictEqual(drive.listByKind(pidGd, 'blob2').length, blobCountBefore, 'stale write must not upload files');
 
-    const fresh = await directProvider.readProject(pidGd);
-    drive.state.onBlobCreated = () => {
-      drive.state.onBlobCreated = null;
-      drive.bumpHead(pidGd);
+    // 업로드 중 다른 PC가 같은 예약 ID에 커밋을 먼저 만들면 409로 지고, 자신의 업로드분만 정리한다.
+    const orphanBlobs = () => {
+      const referenced = new Set();
+      for (const c of drive.listByKind(pidGd, 'commit')) {
+        for (const entry of Object.values(JSON.parse(c.content.toString('utf-8')).files || {})) referenced.add(entry.id);
+      }
+      return drive.listByKind(pidGd, 'blob2').filter((f) => !referenced.has(f.id)).map((f) => f.id);
     };
+    const raceOnFirstBlob = () => {
+      drive.state.createHook = async (meta) => {
+        if (!meta.appProperties || meta.appProperties.acmKind !== 'blob2') return undefined;
+        drive.state.createHook = null;
+        await pushCloudSync(gdB, gdOpts);
+        return undefined;
+      };
+    };
+    const fresh = await directProvider.readProject(pidGd);
+    raceOnFirstBlob();
     await assert.rejects(
       directProvider.writeProject(pidGd, fresh.filesMap, {
         manifest: { ...fresh.manifest, revision: 3 },
         expectedRevision: 2,
         expectedRefSha: fresh.ref,
       }),
-      (err) => err.code === 'CONFLICT'
+      (err) => err.code === 'CONFLICT' && err.remoteRevision === 3 && !err.remoteReset
     );
-    assert.strictEqual(
-      drive.listByKind(pidGd, 'blob').filter((f) => f.appProperties.acmRev === '3').length,
-      0,
-      'uploads of a conflicted write must be discarded'
-    );
+    assert.strictEqual(drive.state.createHook, null);
+    assert.deepStrictEqual(orphanBlobs(), [], 'uploads of a conflicted write must be discarded');
 
     const gStoreA2 = createMemoryStore(gdA);
     gStoreA2.upsertTask({ title: 'Drive task A2', status: 'todo', purpose: 'after conflict', targets: ['src/a2.ts'] });
     gStoreA2.close();
-    drive.state.onBlobCreated = () => {
-      drive.state.onBlobCreated = null;
-      drive.bumpHead(pidGd);
-    };
+    raceOnFirstBlob();
     const gPushRetry = await pushCloudSync(gdA, gdOpts);
-    assert.strictEqual(gPushRetry.retries, 1, 'push must auto-retry once after a head conflict');
-    assert.strictEqual(gPushRetry.revision, 3);
+    assert.strictEqual(gPushRetry.retries, 1, 'push must auto-retry once after losing the reserved commit id');
+    assert.strictEqual(gPushRetry.revision, 5);
+    assert.deepStrictEqual(orphanBlobs(), []);
     const mergedRemote = await directProvider.readProject(pidGd);
     const mergedSnap = JSON.parse(mergedRemote.filesMap['memory-snapshot.json'].toString('utf-8'));
     const mergedTitles = mergedSnap.tasks.map((tk) => tk.title);
@@ -957,15 +870,28 @@ async function runGoogleDriveScenarios(tempRoots) {
 
     // [G8] maxHistory 초과 revision 정리 + 4MiB 초과 Resumable 업로드
     console.log('[G8] google-drive maxHistory cleanup and resumable upload');
+    const commitsBefore = drive.listByKind(pidGd, 'commit').length;
     for (let i = 0; i < 3; i++) {
       await pushCloudSync(gdA, { ...gdOpts, maxHistory: 2 });
     }
-    const revsLeft = new Set(drive.listByKind(pidGd, 'blob').map((f) => f.appProperties.acmRev));
-    assert.deepStrictEqual(Array.from(revsLeft).sort(), ['5', '6'], 'only the latest maxHistory revisions may remain');
+    const commitDocs = drive
+      .listByKind(pidGd, 'commit')
+      .map((c) => JSON.parse(c.content.toString('utf-8')))
+      .sort((a, b) => b.gen - a.gen);
+    assert.strictEqual(commitDocs.length, commitsBefore + 3, 'commit files are immutable and never deleted');
+    const keptIds = new Set(commitDocs.slice(0, 2).flatMap((c) => Object.values(c.files).map((e) => e.id)));
+    const blobIdsLeft = new Set(drive.listByKind(pidGd, 'blob2').map((f) => f.id));
+    assert.deepStrictEqual(Array.from(blobIdsLeft).sort(), Array.from(keptIds).sort(), 'only payloads of the latest maxHistory commits may remain');
+    assert.deepStrictEqual(commitDocs.slice(0, 2).map((c) => c.revision), [8, 7]);
     const bigPayload = crypto.randomBytes(4 * 1024 * 1024 + 1024);
     const bigMeta = await directProvider._createFile('projects/big/x.rev-1', { acmProjectId: 'big', acmKind: 'blob', acmRev: '1' }, bigPayload);
     assert.ok(Buffer.compare(await directProvider._download(bigMeta.id), bigPayload) === 0);
+    const [bigId] = await directProvider._generateIds(1);
+    const bigReserved = await directProvider._createReserved(bigId, 'projects/big/y.c1', { acmProjectId: 'big', acmKind: 'blob2' }, bigPayload);
+    assert.strictEqual(bigReserved.status, 'mine', 'resumable uploads must keep the reserved id');
+    assert.ok(Buffer.compare(await directProvider._download(bigId), bigPayload) === 0);
 
+    await checkProfiles(gdA, gdOpts);
     // [G9] invalid_grant -> AUTH_REQUIRED
     console.log('[G9] google-drive invalid_grant maps to AUTH_REQUIRED');
     drive.state.invalidGrant = true;
@@ -979,9 +905,112 @@ async function runGoogleDriveScenarios(tempRoots) {
     console.log('[G10] google-drive unlink and logout');
     unlinkCloudSync(gdB);
     assert.strictEqual(loadConfig(gdB).online.googleDrive.account, null);
-    logoutCloudSync('google-drive');
+    // logout(--revoke 없음): 이 PC 토큰만 삭제하고 Google 승인은 유지(다른 PC 영향 없음)
+    const logoutLocal = await logoutCloudSync('google-drive', gdOpts);
+    assert.strictEqual(logoutLocal.cleared, true);
+    assert.strictEqual(logoutLocal.googleGrantRemains, true);
+    assert.strictEqual(logoutLocal.revoke, undefined);
+    assert.strictEqual(drive.state.revokeCalls, 0, 'logout without --revoke must not call the revoke endpoint');
+    assert.ok(drive.state.refreshTokens.size > 0, 'grant must remain without --revoke');
     assert.strictEqual(getProviderCredentials('google-drive'), null);
     await assert.rejects(pushCloudSync(gdA, gdOpts), (err) => err.code === 'AUTH_REQUIRED');
+
+    // [G10c] logout --revoke: Google 승인 철회 상태별 처리, 실패해도 로컬 자격 증명은 항상 삭제
+    console.log('[G10c] google-drive logout --revoke (revoked / already / failed / skipped / unsupported)');
+    const revokeClient = { clientId: 'test-client.apps.googleusercontent.com', clientSource: 'explicit' };
+    drive.state.refreshTokens.add('rt-revoke');
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-revoke' });
+    const revoked = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(revoked.revoke.status, 'revoked');
+    assert.strictEqual(revoked.googleGrantRemains, false);
+    assert.strictEqual(drive.state.revokeCalls, 1);
+    assert.strictEqual(drive.state.refreshTokens.size, 0, 'revoke must invalidate the whole grant');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-gone' });
+    const already = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(already.revoke.status, 'already_revoked');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    drive.state.refreshTokens.add('rt-outage');
+    drive.state.revokeFail = true;
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-outage' });
+    const failed = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(failed.revoke.status, 'failed');
+    assert.strictEqual(failed.revoke.reason, 'backend_error');
+    assert.strictEqual(getProviderCredentials('google-drive'), null, 'local credentials must be removed even if revoke fails');
+    drive.state.revokeFail = false;
+
+    setProviderCredentials('google-drive', { ...revokeClient, refreshToken: 'rt-offline' });
+    const offline = await logoutCloudSync(null, {
+      revoke: true,
+      fetchImpl: async () => {
+        throw new Error('getaddrinfo ENOTFOUND oauth2.googleapis.com');
+      },
+    });
+    assert.strictEqual(offline.revoke.status, 'failed');
+    assert.strictEqual(offline.revoke.reason, 'network_error');
+    assert.strictEqual(getProviderCredentials('google-drive'), null);
+
+    const skipped = await logoutCloudSync('google-drive', { ...gdOpts, revoke: true });
+    assert.strictEqual(skipped.revoke.status, 'skipped');
+    assert.strictEqual(skipped.googleGrantRemains, false);
+
+    const prevVaultCreds = getProviderCredentials('github-vault');
+    setProviderCredentials('github-vault', { token: 'ghp_keep' });
+    await assert.rejects(
+      logoutCloudSync('github-vault', { revoke: true }),
+      (err) => err.code === 'REVOKE_UNSUPPORTED_PROVIDER'
+    );
+    assert.strictEqual(getProviderCredentials('github-vault').token, 'ghp_keep', 'unsupported --revoke must not clear credentials');
+    if (prevVaultCreds) setProviderCredentials('github-vault', prevVaultCreds);
+    else await logoutCloudSync('github-vault');
+
+    const { viewerCloudAccount, viewerCloudStatus } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const viewerOpts = { ...gdOpts, ...revokeClient, clientSecret: 'test-desktop-secret', openBrowser: drive.openBrowser };
+    const login = { provider: 'google-drive', confirm: true };
+    const poll = async pending => {
+      assert.strictEqual(pending.state, 'pending');
+      for (let n = 0; n < 200; n++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const result = await viewerCloudAccount(gdA, 'auth_status', pending);
+        if (result.state !== 'pending') return result;
+      }
+      throw new Error('인증 결과 대기 시간 초과');
+    };
+    const pending = await viewerCloudAccount(gdA, 'setup', login, viewerOpts);
+    assert.deepStrictEqual(Object.keys(pending), ['state', 'jobId']);
+    assert.strictEqual((await viewerCloudAccount(gdB, 'auth_status', pending)).state, 'failed');
+    assert.strictEqual((await viewerCloudAccount(gdA, 'setup', login, viewerOpts)).reason, 'BUSY');
+    assert.deepStrictEqual(await poll(pending), { state: 'done' });
+    const connected = await viewerCloudStatus(gdA, gdOpts);
+    assert.strictEqual(connected.account, 'owner@example.com');
+    const logout = { ...login, account: connected.account, projectId: connected.projectId, revoke: true };
+    assert.strictEqual((await viewerCloudAccount(gdA, 'logout', logout, gdOpts)).state, 'failed');
+    assert.ok(getProviderCredentials('google-drive').refreshToken);
+    const failedLogout = await viewerCloudAccount(gdA, 'logout', { ...logout, confirmRevoke: true },
+      { fetchImpl: async () => { throw new Error('secret-response'); } });
+    assert.deepStrictEqual(failedLogout, { state: 'done', cleared: true, revoke: 'failed' });
+    assert.strictEqual((await viewerCloudStatus(gdA, gdOpts)).remoteError, 'AUTH_REQUIRED');
+    const denied = await viewerCloudAccount(gdA, 'setup', login, {
+      ...viewerOpts, openBrowser: async url => {
+        const params = new URL(url).searchParams;
+        await httpGetStatus(params.get('redirect_uri') + '/?error=secret&state=' + params.get('state'));
+      },
+    });
+    assert.deepStrictEqual(await poll(denied), { state: 'failed', reason: 'AUTH_DENIED' });
+    const timeout = await viewerCloudAccount(gdA, 'setup', login, {
+      ...viewerOpts, openBrowser: async () => {}, authTimeoutMs: 25,
+    });
+    assert.strictEqual((await poll(timeout)).reason, 'AUTH_TIMEOUT');
+    const revokeCount = drive.state.revokeCalls;
+    for (const revoke of [false, true]) {
+      assert.strictEqual((await poll(await viewerCloudAccount(gdA, 'setup', login, viewerOpts))).state, 'done');
+      const result = await viewerCloudAccount(gdA, 'logout', { ...logout, revoke, confirmRevoke: revoke }, gdOpts);
+      assert.deepStrictEqual(result, { state: 'done', cleared: true, revoke: revoke ? 'revoked' : null });
+      assert.strictEqual(drive.state.revokeCalls, revokeCount + Number(revoke));
+      assert.strictEqual(getProviderCredentials('google-drive'), null);
+    }
 
     // [G10b] dry-run도 Client 미설정이면 GDRIVE_CLIENT_MISSING (config 미변경, OAuth 미실행)
     console.log('[G10b] google-drive setup --dry-run requires a configured OAuth client');
@@ -1211,6 +1240,7 @@ async function main() {
     const historyDir = path.join(cloudFolder, 'projects', projIdMulti, 'history');
     assert.ok(fs.existsSync(path.join(historyDir, 'rev-1.zip')), 'history/rev-1.zip must be archived');
     assert.ok(fs.existsSync(path.join(historyDir, 'rev-2.zip')), 'history/rev-2.zip must be archived');
+    await checkProfiles(pcB);
 
     // Verify SHA-256 tamper detection on pull
     const snapshotRemotePath = path.join(cloudFolder, 'projects', projIdMulti, 'memory-snapshot.json');
@@ -1304,6 +1334,12 @@ async function main() {
     assert.strictEqual(ghSetupRes.repoCreated, true);
     assert.ok(ghSetupRes.repoUrl.includes('vaultowner/acm-memory-vault'));
     assert.ok(ghSetupRes.notice && ghSetupRes.notice.length > 10);
+    const { viewerCloudAccount } = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const ghInput = { provider: 'github-vault', repo: ghSetupRes.repo, token: 'tok_test',
+      projectId: 'shared-gh-proj', confirm: true, apiBaseUrl: 'https://invalid.invalid' };
+    assert.strictEqual((await viewerCloudAccount(ghProjA, 'setup', ghInput)).state, 'failed');
+    assert.deepStrictEqual(await viewerCloudAccount(ghProjA, 'setup', ghInput,
+      { allowToken: true, apiBaseUrl: mockApiBase }), { state: 'done' });
 
     const ghStoreA = createMemoryStore(ghProjA);
     ghStoreA.upsertTask({ title: 'GitHub Vault Task 1', status: 'in_progress' });
@@ -1390,6 +1426,18 @@ async function main() {
     assert.strictEqual(brWork.from, 'main');
     assert.ok(PROFILE_RE.test(brWork.branch), 'created profile name is issued automatically');
     const WORK = brWork.branch;
+    const profilesApi = require('../scripts/acm/cloud/cloud-sync.cjs');
+    const legacy = (await profilesApi.listCloudProfiles(ghProjB, ghOpts)).profiles.find(p => p.branch === WORK);
+    assert.strictEqual(legacy.revision, 2);
+    const mixed = await createCloudBranch(ghProjB, ghOpts);
+    const foreign = { ...ghOpts, branch: mixed.branch, projectId: 'other-project' };
+    await pushCloudSync(ghProjB, foreign);
+    const mixedOptions = { ...ghOpts, profileId: mixed.branch.slice(PID.length + 2) };
+    await assert.rejects(profilesApi.deleteCloudProfile(ghProjB, mixedOptions), { code: 'PROFILE_SHARED_BRANCH' });
+    await profilesApi.resetCloudProfile(ghProjB, mixedOptions);
+    assert.strictEqual((await getCloudStatus(ghProjB, foreign)).remoteRevision, 1);
+    vaultRefs().delete(mixed.branch);
+    await checkProfiles(ghProjB, ghOpts);
     assert.ok(vaultRefs().has(WORK));
     await assert.rejects(
       () => createCloudBranch(ghProjB, { ...ghOpts, branch: 'work' }),
@@ -1471,6 +1519,21 @@ async function main() {
     const swPersonal2 = await switchCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL, noBackup: true });
     assert.strictEqual(swPersonal2.replaced, true);
     assert.ok(localTitles(ghProjB).includes('Personal Only Task'));
+
+    // profile API and branch commands share online.githubVault.branch, so either sees the other's switch
+    const sharedProfiles = await profilesApi.listCloudProfiles(ghProjB, ghOpts);
+    const personalProfile = sharedProfiles.profiles.find((p) => p.branch === PERSONAL);
+    assert.strictEqual(sharedProfiles.currentId, personalProfile.id, 'branch switch is visible as the current profile');
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).profileId, personalProfile.id);
+    const profileToMain = await profilesApi.switchCloudProfile(ghProjB, { ...ghOpts, profileId: 'default' });
+    assert.ok(profileToMain.switched && profileToMain.replaced);
+    const afterProfileSwitch = await listCloudBranches(ghProjB, ghOpts);
+    assert.strictEqual(afterProfileSwitch.currentBranch, 'main', 'profile switch is visible to branch list');
+    assert.strictEqual(branchByName(afterProfileSwitch, 'main').current, true);
+    assert.deepStrictEqual(localTitles(ghProjB), mainTitles);
+    assert.strictEqual((await getCloudStatus(ghProjB, ghOpts)).profileId, null);
+    await switchCloudBranch(ghProjB, { ...ghOpts, branch: PERSONAL, noBackup: true });
+    assert.strictEqual((await profilesApi.listCloudProfiles(ghProjB, ghOpts)).currentId, personalProfile.id);
 
     // missing named branch is rejected (even with create); create issues a fresh profile instead
     await assert.rejects(
@@ -1740,6 +1803,7 @@ async function main() {
     sqlStore2.close();
     await pushCloudSync(sqlProj);
     await pullCloudSync(mdProj);
+    await checkProfiles(mdProj);
 
     assert.strictEqual(loadConfig(mdProj).storage.provider, 'markdown', 'Markdown machine must keep storage.provider=markdown');
     const mdStore2 = createMemoryStore(mdProj);
@@ -1820,6 +1884,129 @@ async function main() {
     const mcpByList = mcpResponses.find((r) => r.id === 4);
     assert.ok(mcpByList.result.isError, 'branch_list must reject non-github-vault providers');
     assert.ok(/github-vault/.test(mcpByList.result.content[0].text));
+
+    // 7a. `acm cloud profile` CLI and the viewer profile bridge on local-folder
+    console.log('[7a] Testing `acm cloud profile` CLI and viewerCloudProfile');
+    {
+      const profileApi = require('../scripts/acm/cloud/cloud-sync.cjs');
+      const cli = (...args) =>
+        spawnSync(process.execPath, [BIN_PATH, 'cloud', ...args], { cwd: cliDir, encoding: 'utf-8', shell: false });
+      const cliJson = (...args) => {
+        const res = cli(...args, '--json');
+        assert.strictEqual(res.status, 0, `acm cloud ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+        return JSON.parse(res.stdout);
+      };
+      const cliFail = (code, ...args) => {
+        const res = cli(...args, '--json');
+        assert.notStrictEqual(res.status, 0, `acm cloud ${args.join(' ')} must fail`);
+        assert.strictEqual(JSON.parse(res.stdout).code, code);
+      };
+      const PID_CLI = 'cli-mcp-proj';
+      assert.strictEqual(cliJson('profile', 'list').currentId, 'default');
+      const work = cliJson('profile', 'create', '--name=Work').profile;
+      assert.match(work.id, /^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{5}$/);
+      assert.strictEqual(cliJson('profile', 'rename', work.id, '--name=Office').profile.displayName, 'Office');
+      cliFail('PROFILE_AUTO_ID', 'profile', 'create', 'ABCDEF');
+      cliFail('PROFILE_ID_REQUIRED', 'profile', 'clone');
+      cliFail('CONFIRMATION_REQUIRED', 'profile', 'switch', work.id);
+      assert.strictEqual(cliJson('profile', 'switch', work.id, '--dry-run').switched, false);
+      assert.strictEqual(cliJson('profile', 'list').currentId, 'default', 'dry-run must not switch');
+      const switched = cliJson('profile', 'switch', work.id, '--yes');
+      assert.ok(switched.switched && switched.localKept && switched.backupPath);
+      assert.strictEqual(cliJson('status').profileId, work.id);
+      cliFail('PROFILE_PROTECTED', 'profile', 'delete', work.id, '--yes');
+      const protectedText = cli('profile', 'delete', work.id, '--yes', '--lang=en');
+      assert.ok(/default and current profiles cannot be deleted/.test(protectedText.stderr), protectedText.stderr);
+      const listText = cli('profile', 'list', '--lang=en').stdout;
+      assert.ok(listText.includes(`* ${work.id} | Office (current)`), listText);
+      const unknown = cli('profile', 'bogus', '--lang=en');
+      assert.ok(/Unknown profile action/.test(unknown.stderr));
+      // 기존 branch 명령은 그대로 github-vault 전용이며 profile 명령을 안내한다.
+      const branchRes = cli('branch', 'list', '--json', '--lang=en');
+      const branchJson = JSON.parse(branchRes.stdout);
+      assert.strictEqual(branchJson.code, 'BRANCH_UNSUPPORTED_PROVIDER');
+      assert.ok(branchJson.error.includes('acm cloud profile'));
+
+      // viewer bridge: strict input, stale guard, then the same profile API
+      const view = (input) => profileApi.viewerCloudProfile(cliDir, input, { lang: 'en' });
+      const live = { confirm: true, projectId: PID_CLI, currentId: work.id };
+      // 확인 창이 보여 준 상태 식별자(stateId): 초기화 후 같은 리비전이 다시 만들어져도 달라진다.
+      const stateOf = (id) => cliJson('profile', 'list').profiles.find((p) => p.id === id)?.stateId;
+      const revOf = (id) => cliJson('profile', 'list').profiles.find((p) => p.id === id)?.revision;
+      const defaultState = stateOf('default');
+      assert.match(defaultState, /^[0-9a-f]{32}$/);
+      assert.strictEqual((await view({ ...live, confirm: undefined, op: 'reset', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'drop', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default', stateId: defaultState })).reason, 'INVALID', 'switch needs revision');
+      assert.strictEqual((await view({ ...live, op: 'create', profileId: 'ABCDEF' })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id })).reason, 'INVALID');
+      assert.strictEqual((await view({ ...live, projectId: 123, op: 'reset', profileId: work.id, revision: 0, stateId: stateOf(work.id) })).reason, 'INVALID');
+      // reset·delete도 확인 당시 리비전이 필수다(없거나 0 이상의 정수가 아니면 거부).
+      for (const op of ['reset', 'delete']) {
+        for (const revision of [undefined, -1, 1.5, '0', null]) {
+          const input = { ...live, op, profileId: work.id, stateId: stateOf(work.id) };
+          if (revision !== undefined) input.revision = revision;
+          assert.strictEqual((await view(input)).reason, 'INVALID', `${op} must require revision (${revision})`);
+        }
+      }
+      // 전환·초기화·삭제는 stateId도 필수다(없거나 비어 있거나 문자열이 아니면 거부).
+      for (const op of ['switch', 'reset', 'delete']) {
+        for (const stateId of [undefined, '', 123, null]) {
+          const input = { ...live, op, profileId: 'default', revision: revOf('default') };
+          if (stateId !== undefined) input.stateId = stateId;
+          assert.strictEqual((await view(input)).reason, 'INVALID', `${op} must require stateId (${stateId})`);
+        }
+      }
+      assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id, displayName: 'X', revision: 0 })).reason,
+        'INVALID', 'rename takes no revision');
+      assert.strictEqual((await view({ ...live, op: 'rename', profileId: work.id, displayName: 'X', stateId: stateOf(work.id) })).reason,
+        'INVALID', 'rename takes no stateId');
+      assert.strictEqual((await view({ ...live, currentId: 'default', op: 'switch', profileId: 'default', revision: 2, stateId: defaultState })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, projectId: 'other-proj', op: 'switch', profileId: 'default', revision: 2, stateId: defaultState })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default', revision: 99, stateId: defaultState })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'switch', profileId: 'default', revision: revOf('default'), stateId: 'f'.repeat(32) })).reason,
+        'PROFILE_STALE', 'same revision with a different stateId must be rejected');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: 'ZZZZZZ', revision: 0, stateId: 'f'.repeat(32) })).reason, 'PROFILE_STALE');
+      assert.strictEqual(cliJson('profile', 'list').currentId, work.id, 'rejected viewer requests must not change anything');
+      const viewCreated = await view({ ...live, op: 'create', displayName: 'Viewer' });
+      assert.strictEqual(viewCreated.ok, true);
+      assert.strictEqual(viewCreated.profile.displayName, 'Viewer');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: work.id, revision: revOf(work.id), stateId: stateOf(work.id) })).reason, 'PROFILE_PROTECTED');
+
+      // 회귀: 확인 창을 연 뒤(Rev 1) 다른 PC가 대상을 Rev 2로 갱신하면 초기화·삭제하지 않고 최신 데이터를 보존한다.
+      const snap = await view({ ...live, op: 'clone', profileId: 'default', displayName: 'Snap' });
+      assert.ok(snap.ok, JSON.stringify(snap));
+      assert.strictEqual(snap.profile.revision, 1);
+      const snapDir = path.join(cliVault, 'projects', PID_CLI, 'profiles', snap.profile.id);
+      const snapManifest = path.join(snapDir, 'manifest.json');
+      const shownRevision = revOf(snap.profile.id);
+      const shownState = stateOf(snap.profile.id);
+      assert.strictEqual(shownRevision, 1);
+      fs.writeFileSync(snapManifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(snapManifest, 'utf8')), revision: 2 }));
+      for (const op of ['reset', 'delete']) {
+        const stale = await view({ ...live, op, profileId: snap.profile.id, revision: shownRevision, stateId: shownState });
+        assert.strictEqual(stale.reason, 'PROFILE_STALE', `${op} must reject a changed target: ${JSON.stringify(stale)}`);
+      }
+      assert.strictEqual(revOf(snap.profile.id), 2, 'stale reset/delete must keep the newer revision');
+      assert.ok(fs.existsSync(snapManifest) && fs.existsSync(path.join(snapDir, 'profile.json')));
+      // 정상: 최신 리비전으로 확인하면 초기화(Rev 0)와 삭제가 적용된다.
+      const resetDone = await view({ ...live, op: 'reset', profileId: snap.profile.id, revision: 2, stateId: stateOf(snap.profile.id) });
+      assert.ok(resetDone.ok && resetDone.deleted === false, JSON.stringify(resetDone));
+      assert.strictEqual(revOf(snap.profile.id), 0);
+      assert.ok(!fs.existsSync(snapManifest) && fs.existsSync(path.join(snapDir, 'profile.json')));
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: snap.profile.id, revision: 1, stateId: stateOf(snap.profile.id) })).reason, 'PROFILE_STALE');
+      assert.strictEqual((await view({ ...live, op: 'delete', profileId: snap.profile.id, revision: 0, stateId: stateOf(snap.profile.id) })).deleted, true);
+      assert.ok(!fs.existsSync(snapDir));
+
+      const viewSwitch = await view({ ...live, op: 'switch', profileId: 'default', revision: 2, stateId: stateOf('default') });
+      assert.ok(viewSwitch.ok && viewSwitch.switched && viewSwitch.replaced);
+      const back = { ...live, currentId: 'default' };
+      assert.strictEqual((await view({ ...back, op: 'delete', profileId: viewCreated.profile.id, revision: 0,
+        stateId: stateOf(viewCreated.profile.id) })).deleted, true);
+      assert.strictEqual(cliJson('profile', 'delete', work.id, '--yes').deleted, true);
+      assert.deepStrictEqual(cliJson('profile', 'list').profiles.map((p) => p.id), ['default']);
+      assert.strictEqual(cliJson('status').remoteRevision, 2);
+    }
 
     const unlinkRes = unlinkCloudSync(cliDir);
     assert.strictEqual(unlinkRes.ok, true);
@@ -2108,9 +2295,40 @@ async function main() {
     }
 
     // ------------------------------------------------------------------
+    // F-2. Subtask sortOrder fingerprint compatibility & LWW sync propagation
+    // ------------------------------------------------------------------
+    {
+      const { recordContentFingerprint } = require('../scripts/acm/cloud/merge-engine.cjs');
+      const fpNull = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+        sortOrder: null,
+      });
+      const fpUndef = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+      });
+      const fpZero = recordContentFingerprint('task', {
+        code: 'TSK-FP0001',
+        title: 'Legacy',
+        status: 'todo',
+        parentUid: 'p1',
+        sortOrder: 0,
+      });
+      assert.strictEqual(fpNull, fpUndef, 'null sortOrder must match legacy fingerprint without sortOrder');
+      assert.notStrictEqual(fpZero, fpUndef, 'explicit sortOrder=0 must change fingerprint for sync propagation');
+      console.log('[PASS] F-2. Subtask sortOrder fingerprint compatibility verified.');
+    }
+
+    // ------------------------------------------------------------------
     // G. google-drive Provider (appDataFolder, OAuth PKCE, fetchImpl mock) + archive limits
     // ------------------------------------------------------------------
     await runGoogleDriveScenarios(tempRoots);
+    await runFieldMergeScenarios(tempRoots);
 
     console.log('[PASS] All cloud-sync test assertions passed.');
   } finally {

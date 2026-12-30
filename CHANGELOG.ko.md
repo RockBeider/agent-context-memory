@@ -7,6 +7,68 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+기존 프로젝트에서는 `acm update`를 실행해야 새 거버넌스 규칙과 세션 hook이 적용됩니다.
+
+### 호환성 변경
+
+- **커밋 없이 완료하려면 승인이 필요합니다**: `acm task complete`와 MCP `acm_task_complete`에 `--approved`와 `--reason="..."`(MCP는 `approved: true`와 `reason`)을 지정해야 합니다. 서브태스크가 모두 완료된 상위 태스크는 `--approved`만 있으면 됩니다. `--sha`로 완료하려면 태스크가 목적·수행결과·대상영역을 갖춘 `ready` 상태이고, 커밋이 저장소에 실제로 있어야 합니다.
+- **일반 수정으로는 `done`을 지정할 수 없습니다**: `acm task add`, `acm task update --status=done`, MCP `acm_task_upsert`가 거부합니다. `acm commit`이나 `acm task complete`를 사용하세요.
+- **끝나지 않은 서브태스크가 있는 상위 태스크는 커밋하거나 완료할 수 없습니다**: 서브태스크를 먼저 끝내거나 `--parent=none`으로 분리하세요. `acm commit --all`은 함께 커밋할 서브태스크를 상위 태스크보다 먼저 커밋합니다.
+- **`acm commit`은 `ready` 태스크에 속한 파일만 커밋합니다**: 태스크에 연결되지 않은 변경 파일은 더 이상 그룹 번호로 커밋할 수 없습니다. 태스크의 대상영역에 추가하거나 Git으로 직접 커밋하세요.
+- **MCP `acm_search`가 기본으로 요약을 반환합니다**: 전체 기록이 필요하면 `detail: "full"`을 지정하세요. `tokenBudget`과 CLI `--budget`은 이제 응답 전체에 적용되며, 들어가지 못한 결과는 건수로 알려 줍니다. CLI `--json`은 `--detail=summary`를 붙이지 않으면 지금처럼 전체 기록을 출력합니다.
+- **`acm commit --json`이 실제로 커밋합니다**: 대상을 지정하지 않으면 `acm commit`처럼 `ready` 태스크를 모두 커밋합니다. 이전에는 옵션을 무시하고 상태만 출력했습니다. 커밋, 미리보기, 오류 결과를 JSON 하나로 출력하며 모르는 인자는 거부합니다. 미리 보려면 `acm commit --dry-run --json`을 쓰세요.
+
+### 추가
+
+- **에이전트 세션과 태스크 연결** (SQLite): `acm init`과 `acm update`가 Claude Code, Codex, Gemini CLI, VS Code Chat 중 감지한 에이전트에 세션 hook을 추가합니다. 에이전트가 태스크를 `in_progress`로 바꾸면 세션이 그 태스크에 연결됩니다. 태스크 카드에는 최근 에이전트와 활동 시각이 표시되고, 상세의 **연결된 세션**에서 세션을 재개할 수 있습니다. VS Code에서는 **세션 열기**를 누르면 CLI가 PATH에 없어도 Claude Code나 Codex 확장에서 기존 대화를 엽니다. VS Code 뷰어에서 시작한 세션은 프롬프트에 든 일회용 토큰으로 연결됩니다. 세션 정보는 이 PC에만 저장하며 동기화하지 않습니다.
+- **세션 파일 이력** (SQLite): 연결된 세션이 생성·수정·삭제한 파일을 태스크 상세에 확정과 추정으로 구분해 표시하고, 대상영역 후보를 제안합니다. 파일 내용은 저장하지 않습니다.
+- **세션 hook만 설치·제거** (`acm hook install`, `acm hook uninstall`): 규칙 파일과 템플릿은 건드리지 않습니다. `--agent`, `--dry-run`, `--json`을 지원하며 직접 수정한 등록은 바꾸지 않습니다. Codex는 승인하지 않은 hook을 알림 없이 건너뛰므로, `acm init`, `acm update`, `acm hook install`이 승인 상태와 승인 방법을 알려 줍니다.
+- **공유 파일을 태스크별로 나눠 커밋** (SQLite): 여러 태스크가 같은 파일을 고쳤으면 `acm commit`이 세션 파일 이력을 바탕으로 해당 태스크의 변경만 커밋하고 나머지는 작업 트리에 남깁니다. 끝나지 않은 태스크 여러 개가 같은 경로를 대상으로 하면 더 이상 파일 전체를 한 태스크로 커밋하지 않습니다. 안전하게 나눌 수 없으면 커밋을 보류하고 줄 위치, 바뀐 내용, 기록된 태스크, 사유를 표시합니다.
+  - 보류된 변경은 확인한 뒤 표시된 `--approve=<코드>`로 커밋하거나, 겹치는 두 태스크를 `--with=TSK-Y`로 묶어 한 커밋으로 처리할 수 있습니다.
+  - 상대 태스크가 아직 진행 중이면 `--with=TSK-Y`는 먼저 끝난 태스크를 상대의 커밋에 함께 넣도록 등록합니다. `--with=none`으로 해제합니다.
+  - 뷰어의 커밋 창에서도 같은 작업을 할 수 있습니다.
+- **인수인계 체크포인트와 다른 에이전트로 이어받기** (SQLite): 에이전트가 `acm task checkpoint`나 MCP `acm_task_checkpoint`로 요구 사항, 결정, 실패, 남은 일, 다음 할 일을 태스크별로 저장합니다. `acm task handoff`와 뷰어의 **다른 에이전트로 이어받기**는 최신 체크포인트로 프롬프트를 만들고, 그 뒤 브랜치·커밋·파일이 바뀌었으면 알려 줍니다.
+- **연결된 대화 조회와 검색** (`acm task transcript`, MCP `acm_task_transcript`, 뷰어): 요청할 때만 에이전트의 로컬 대화 파일을 페이지 단위로 읽고, 알려진 인증 정보는 가립니다. 파일이 없으면 보관본이나 최신 체크포인트를 보여 줍니다.
+- **세션 보관과 공유** (`acm archive`, MCP `acm_session_archive`, 뷰어): 용량과 기간 한도 안에서 압축 사본을 로컬에 보관합니다. `full` 모드를 고르거나 `custom`에서 대화를 선택하지 않으면 대화 원문은 수집하지 않습니다. 공유용 정제 요약도 만들 수 있으며, 외부로 전송하지는 않습니다.
+- **연관 기록**: 서로 참조하는 태스크, 패턴, ADR을 양방향으로 연결합니다. 뷰어에서 연관 기록으로 이동했다가 출발한 기록으로 돌아올 수 있습니다. `acm task show`와 `in_progress` 전환 시에도 최대 5건을 안내합니다.
+- **서브태스크 순서 변경**: `acm task reorder`, MCP `acm_task_reorder`, 뷰어의 끌어서 놓기로 순서를 바꿀 수 있습니다.
+- **완료 태스크를 개별로 아카이브로 이동** (SQLite): 보관 기간을 기다리지 않고 뷰어에서 바로 옮길 수 있습니다. 푸시 대기 중인 태스크는 옮기지 않습니다.
+- **VS Code 뷰어에서 실행할 수 있는 에이전트 추가**: Claude Code, VS Code Chat에 더해 Codex, Codex CLI, Gemini CLI로 태스크를 시작할 수 있습니다. 실행 버튼은 마지막에 쓴 에이전트를 열고, 옆의 화살표 메뉴에서 다른 에이전트를 고릅니다. 로컬 Windows에서는 Codex 사이드바를 열고 프롬프트를 채웁니다. CLI 터미널에서는 빈 입력창이 준비되면 프롬프트를 한 번 채우며, 30초 안에 확인하지 못하거나 VS Code 1.93 미만이면 **프롬프트 채우기** 버튼을 사용합니다. 전송은 항상 직접 합니다.
+- **모든 뷰어에서 Cloud Sync 사용**: Provider 연결과 로그아웃, 상태와 원격 프로젝트 확인, Push와 병합 Pull 미리보기, 충돌 처리 방식 선택을 지원하며 확인한 뒤 실행합니다.
+- **모든 Provider 공통 클라우드 프로필** (`acm cloud profile`): github-vault, google-drive, local-folder에서 이 프로젝트의 메모리를 프로필별로 따로 보관합니다. CLI, MCP(`profile_*` 액션), 뷰어에서 조회, 생성(빈 프로필 또는 `--from` 복제), 복제, 이름 변경, 전환, 초기화, 삭제할 수 있습니다. `push`와 `pull`은 항상 현재 프로필을 대상으로 합니다. 전환하면 로컬 파일을 백업한 뒤 로컬 메모리를 대상 프로필로 **교체**하므로, Push하지 않은 변경은 백업에만 남습니다. github-vault에서는 `acm cloud branch`와 상태를 공유합니다.
+- **`acm cloud logout --provider=google-drive --revoke`**: Google 계정의 ACM 접근 권한까지 철회합니다. 같은 Google 계정을 쓰는 모든 PC에서 setup을 다시 실행해야 합니다. 요청이 실패해도 로컬 토큰은 삭제하고, 직접 철회하는 방법을 안내합니다.
+- **커밋 유형과 범위 지정**: `acm commit --commit=TSK-X`에 `--type=fix`나 `--scope=scripts`를 붙이면 추정값 대신 사용합니다.
+- **패턴·ADR 활용 확인**: `acm stats`와 뷰어에서 패턴과 ADR이 검색 결과에 나온 횟수, 추천된 횟수, 상세를 연 횟수를 확인할 수 있습니다. 항상 0이던 뷰어의 "조회수"를 대체합니다. `acm stats`는 `retention.stalePatternDays`일 동안 열거나 수정하지 않은 패턴도 표시합니다. 횟수는 PC별로 집계하며 동기화하지 않습니다.
+- **뷰어 목록 더보기와 ACM 설정**: 목록에 처음에는 `viewer.listInitialSize`건을 표시하고, **더보기**를 누를 때마다 `viewer.listPageSize`건을 추가합니다(기본값은 모두 100건). **더보기 → ACM 설정**에서 자동 갱신, 보기 방식, 정렬, 테마, 표시 건수를 한곳에서 바꿀 수 있습니다.
+
+### 변경
+
+- **조사가 붙은 단어도 검색**: `로그인`으로 `로그인을`을, `DB`로 `DB를`을 찾습니다. 정확히 일치한 결과를 먼저 보여 주며, `dbx` 같은 다른 영문 단어는 나오지 않습니다.
+- **클라우드 병합에서 서로 다른 필드의 수정을 모두 보존** (SQLite): 두 PC가 같은 기록을 고쳤으면 한쪽만 바꾼 필드는 모두 유지합니다. 양쪽이 같은 필드를 바꿨으면 최근 수정을 쓰고 버려진 값을 알려 줍니다.
+- **Secret Scrubber가 가리는 형식 추가**: JWT, npm·Stripe·GitLab·Google OAuth 시크릿, AWS 시크릿 키, `NPM_TOKEN=...` 같은 대입, 따옴표로 묶은 JSON 키의 값을 가립니다. `${VAR}` 같은 참조는 그대로 둡니다.
+- **완료 여부와 커밋 여부를 한 번에 질문**: 에이전트가 두 가지를 한 질문으로 묻도록 거버넌스 규칙을 바꿨습니다. 커밋에 동의하면 해당 태스크만 커밋하고, 답변이 불분명하면 커밋하지 않습니다. 계획은 더 구체적으로 쓰게 하고, 계획·보고 파일 이름은 더 이상 지정하지 않습니다.
+- **정리 제안의 정확도 개선**: 제목이 똑같을 때만 완료된 작업과 비교하므로, 태스크 코드를 언급했거나 제목이 비슷하다는 이유로는 제안하지 않습니다. 갱신이 없는 태스크는 `in_progress`는 14일, `todo`와 `paused`는 30일 뒤에 제안합니다. 뷰어 배너는 태스크를 바꾸지 않고 닫을 수 있습니다.
+- **뷰어 목록·검색 대상을 전체 기록으로 확대**: 이전에는 목록 200건, 뷰어 검색 50건, 아카이브 검색은 최근 보관 기록 1,000건, 오프라인 HTML 스냅샷은 탭별 1,000건까지만 다뤘습니다. `acm_search`와 `acm view`의 기본 상한은 그대로입니다.
+- **뷰어 상세 화면**: 좁은 창에 맞춰 상단 배치가 바뀌고, 이전·다음은 목록 순서대로 이동합니다. 패턴과 ADR에도 생성 일시를 표시하며, VS Code 에디터 탭으로 열어도 보던 화면을 유지합니다.
+- **일괄 커밋의 실패를 명확히 안내**: `acm commit --all`은 첫 커밋 전에 모든 태스크를 검사합니다. 중간에 실패하면 그 태스크의 스테이징을 되돌리고 커밋한 태스크, 실패한 태스크, 남은 태스크를 보여 줍니다. `ready`로 바꿀 때 대상영역과 일치하는 Git 변경이 없으면 경고합니다.
+- **npm 패키지에 기본 Google OAuth Client 포함**: Google Cloud Client를 직접 만들지 않아도 `acm cloud setup --provider=google-drive`를 사용할 수 있습니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)가 여전히 우선합니다. Git `dist` 브랜치 설치본은 계속 Client를 직접 지정해야 합니다.
+
+### 수정
+
+- `acm commit --commit=TSK-X`와 `acm commit --all`이 함께 쓴 `--dry-run`을 무시하고 실제로 커밋하던 문제를 고쳤습니다. 이제 대상 태스크, 파일, 커밋 메시지, 보류 사유만 보여 주고 아무것도 바꾸지 않습니다. 종료 코드는 실제 실행과 같습니다. 미리보기에서는 Git 커밋 훅을 실행하지 않습니다.
+- `acm commit`이 커밋을 만든 뒤 태스크를 완료로 기록하지 못해도 성공으로 끝나던 문제를 고쳤습니다. 이제 종료 코드 1로 끝나고 복구 명령을 표시하며, `--all`은 그 자리에서 멈춥니다. `acm status`, MCP `acm_status`, 뷰어에서도 알려 줍니다.
+- 여러 프로세스가 같은 SQLite 저장소를 동시에 열 때 `database is locked`나 `duplicate column name` 오류로 기록이 저장되지 않던 문제를 고쳤습니다.
+- `TSK-CDFZ14`의 `CD`처럼 태스크 코드에 든 글자 때문에 `acm commit`이 커밋 유형을 잘못 정하던 문제를 고쳤습니다.
+- 충돌 마커 검사가 공백 문제나 마커처럼 보이는 일반 문자열 때문에 커밋을 막던 문제를 고쳤습니다.
+- `acm task complete --sha`, MCP, 뷰어로 완료한 태스크도 `acm commit`으로 커밋한 태스크처럼 푸시할 때까지 `커밋 완료`로 표시합니다.
+- Codex `workspace-write` 같은 에이전트 샌드박스에서 `unable to open database file`만 표시하고 실패하던 `acm` 명령이 이제 원인과 해결 방법을 안내합니다. 샌드박스가 Git 실행을 막으면 `acm commit`, `status`, `pull`, `resolve`, `audit`이 Git 저장소가 아니라고 판단하지 않고, 실행이 거부되었다고 알린 뒤 종료 코드 1로 끝납니다.
+- `acm status`가 SQLite 프로젝트에서도 `task.md`에 등록하라고 안내하던 문구를 고치고, 없을 수 있는 스크립트 대신 `acm commit`을 안내합니다.
+- 비교할 원격 브랜치가 없는데도 `acm audit-push`가 이미 최신 상태라고 표시하던 문제를 고쳤습니다.
+- Markdown 저장소를 다시 읽어도 `task.md`의 태스크 순서를 유지합니다. 목록과 일괄 커밋의 순서가 실행할 때마다 바뀌던 문제를 고쳤습니다.
+- `acm help`의 클라우드 Provider 목록에 빠져 있던 `google-drive`를 추가했습니다.
+
 ## [0.8.0] - 2026-12-18
 
 ### 추가
@@ -187,6 +249,7 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 - Git 프로젝트의 `.gitignore` 항목 자동 추가.
 - ACM 파일만 지우고 사용자가 수정한 파일은 남기는 제거 기능.
 
+[0.9.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0

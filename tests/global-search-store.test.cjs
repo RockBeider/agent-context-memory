@@ -338,7 +338,7 @@ async function runTests() {
         results: ['Done'],
         targets: ['beta.js'],
         archivedAt: '2025-01-01T00:00:00.000Z',
-      });
+      }, { skipValidation: true });
       assert.ok(archivedTask.archivedAt);
 
       const patBV1 = storeB.upsertPattern({

@@ -8,8 +8,14 @@
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
-const { generateShortCode } = require('../storage/id-utils.cjs');
+const { generateShortCode, SHORT_ID_LENGTH } = require('../storage/id-utils.cjs');
 const checkGitMod = require('../check-git.cjs');
+
+const PROFILE_CODE_RE = new RegExp(`^[A-HJKMNP-TV-Z][0-9A-HJKMNP-TV-Z]{${SHORT_ID_LENGTH - 1}}$`);
+
+function isProfileId(id) {
+  return typeof id === 'string' && PROFILE_CODE_RE.test(id);
+}
 
 /**
  * SSH/HTTPS/인증정보가 포함된 Git 원격 URL을 `host/owner/repo` 소문자 형태로 정규화한다.
@@ -140,6 +146,7 @@ module.exports = {
   normalizeGitRemoteUrl,
   slugifyName,
   isValidProjectId,
+  isProfileId,
   getGitOriginUrl,
   deriveProjectId,
 };

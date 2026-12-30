@@ -1,12 +1,12 @@
 /**
  * viewer-src/components/ConfirmModal.jsx
  *
- * 태스크 삭제(비원복 고지 포함) 및 완료 처리 재확인 모달.
+ * 태스크 삭제(비원복 고지 포함), 완료 처리, 아카이브 이동 재확인 모달.
  * 샌드박스 MCP App iframe과 호환되도록 window.confirm 대신 모달 UI를 사용한다.
  */
 
 import { useEffect, useState } from 'preact/hooks';
-import { AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-preact';
+import { AlertTriangle, Archive, CheckCircle2, Trash2, X } from 'lucide-preact';
 import { fmt } from '../utils.js';
 
 export function ConfirmModal({
@@ -21,17 +21,24 @@ export function ConfirmModal({
   onConfirm,
 }) {
   const [commitSha, setCommitSha] = useState('');
+  const [reason, setReason] = useState('');
 
   useEffect(() => {
     if (open) {
       setCommitSha(suggestedCommitSha || '');
+      setReason('');
     }
   }, [open, suggestedCommitSha, task && task.code]);
 
   if (!open || !task) return null;
 
   const isDelete = mode === 'delete';
-  const titleText = isDelete ? copy.deleteModalTitle : copy.completeModalTitle;
+  const isArchive = mode === 'archive';
+  const titleText = isDelete
+    ? copy.deleteModalTitle
+    : isArchive
+      ? copy.archiveModalTitle
+      : copy.completeModalTitle;
 
   return (
     <div
@@ -91,6 +98,8 @@ export function ConfirmModal({
                 </div>
               )}
             </>
+          ) : isArchive ? (
+            <div class="modal-hint">{copy.archiveConfirmHint}</div>
           ) : (
             <>
               <div class="modal-hint">{copy.completeConfirmHint}</div>
@@ -102,6 +111,16 @@ export function ConfirmModal({
                   value={commitSha}
                   onInput={(e) => setCommitSha(e.target.value)}
                   placeholder="e.g. 1af644c"
+                />
+              </div>
+              <div class="field">
+                <label for="confirmReasonInput">{copy.completeReasonLabel}</label>
+                <textarea
+                  id="confirmReasonInput"
+                  rows={2}
+                  value={reason}
+                  onInput={(e) => setReason(e.target.value)}
+                  placeholder={copy.completeReasonPlaceholder}
                 />
               </div>
             </>
@@ -118,10 +137,18 @@ export function ConfirmModal({
             type="button"
             class={`btn ${isDelete ? 'btn-danger' : 'btn-primary'}`}
             disabled={loading}
-            onClick={() => onConfirm(commitSha.trim())}
+            onClick={() => onConfirm(commitSha.trim(), reason.trim())}
           >
-            {isDelete ? <Trash2 size={13} class="icon" /> : <CheckCircle2 size={13} class="icon" />}
-            <span>{isDelete ? copy.deleteConfirmBtn : copy.completeConfirmBtn}</span>
+            {isDelete ? (
+              <Trash2 size={13} class="icon" />
+            ) : isArchive ? (
+              <Archive size={13} class="icon" />
+            ) : (
+              <CheckCircle2 size={13} class="icon" />
+            )}
+            <span>
+              {isDelete ? copy.deleteConfirmBtn : isArchive ? copy.archiveConfirmBtn : copy.completeConfirmBtn}
+            </span>
           </button>
         </div>
       </div>

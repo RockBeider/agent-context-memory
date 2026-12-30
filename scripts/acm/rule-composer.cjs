@@ -364,6 +364,7 @@ function resolveCliNames(runtimeRoot) {
       cli: 'acm',
       cliUsage: '`acm <cmd>` or `npx -y agent-context-memory <cmd>`',
       commit: 'acm commit',
+      commitOne: 'acm commit --commit=TSK-X',
       auditPush: 'acm audit-push',
       cloud: 'acm cloud',
     };
@@ -372,9 +373,26 @@ function resolveCliNames(runtimeRoot) {
     cli: 'npm run acm --',
     cliUsage: `\`npm run acm -- <cmd>\` or \`node ${runtimeRoot}/acm-db-cli.cjs <cmd>\``,
     commit: 'npm run acm:commit',
+    commitOne: 'npm run acm:commit -- --commit=TSK-X',
     auditPush: 'npm run acm:audit-push',
     cloud: 'npm run acm:cloud',
   };
+}
+
+/**
+ * True for every compact-block variant released before agents asked about completion and commit together.
+ * Those variants must keep the previous rule 2 and rule 5 wording for drift checks.
+ */
+function usesSeparateCommitQuestion(options) {
+  const o = options || {};
+  return Boolean(
+    o.legacyCommitQuestion ||
+      o.legacyLinks ||
+      o.legacyBeforeGroups ||
+      o.legacyBriefPlan ||
+      o.legacyReporting ||
+      o.legacyNoKnowledgeLine
+  );
 }
 
 /**
@@ -384,13 +402,24 @@ function resolveCliNames(runtimeRoot) {
 function buildCompactEnglishLines(profile, options = {}) {
   const { storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot } = profile;
   const n = resolveCliNames(runtimeRoot);
+  const separateCommitQuestion = usesSeparateCommitQuestion(options);
   // legacyNoKnowledgeLine: v0.9 개발 중(Phase 1) 블록. 지식 규칙이 없고 클라우드 규칙이 6번이다.
   const withKnowledge = !(options && options.legacyNoKnowledgeLine);
   const lines = [
     '# Context Memory & Execution Guardrails (STRICT)',
     '1. [IDs] Issue every `TSK-`/`P-`/`LOG-` ID via `acm` CLI or MCP tools; never invent IDs or treat format samples (`TSK-SAMPLE`, `P-00`, `LOG-00`) as real records.',
-    '2. [Task Lifecycle & Ready Gate] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. Finishing implementation or verification does NOT authorize `ready`: report results with draft 3 elements, keep the task `in_progress`, and ask the user every time; switch to `ready` ONLY after explicit confirmation (an explicit commit instruction counts). Every commit needs `ready` with `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed paths). Delete only `todo`/`paused`/`done` tasks after user re-confirmation that only the ACM record is removed (code and commits are NOT reverted). `/task`, `/태스크` skip exploration/plans only for task-record edits.',
-    '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.',
+    separateCommitQuestion
+      ? '2. [Task Lifecycle & Ready Gate] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. Finishing implementation or verification does NOT authorize `ready`: report results with draft 3 elements, keep the task `in_progress`, and ask the user every time; switch to `ready` ONLY after explicit confirmation (an explicit commit instruction counts). Every commit needs `ready` with `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed paths). Delete only `todo`/`paused`/`done` tasks after user re-confirmation that only the ACM record is removed (code and commits are NOT reverted). `/task`, `/태스크` skip exploration/plans only for task-record edits.'
+      : '2. [Task Lifecycle & Ready Gate] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. Finished work does NOT authorize `ready`: report results with draft 3 elements, keep status `in_progress`, and ask every time ' +
+      (hasGit ? 'if complete AND whether to commit now' : 'if complete') +
+      '; switch to `ready` ONLY on explicit confirmation (a commit instruction counts). Every commit needs `ready` with `Purpose`, `Results` (<=5 bullets per key file), and `Targets` (changed paths). Delete only `todo`/`paused`/`done` tasks after user re-confirmation that only the ACM record is removed (code/commits are NOT reverted). `/task`, `/태스크` skip exploration/plans only for task-record edits.',
+    !withKnowledge || options?.legacyReporting
+      ? '3. [Execution Gate] Run all steps of one `TSK` under its first plan approval and report concisely (no stray `walkthrough.md` in the repo root). Multi-`TSK` work: create a parent task, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.'
+      : options?.legacyBriefPlan
+        ? '3. [Execution Gate] Run each `TSK` under its initial plan approval. Prefer native planning and reporting tools or artifacts. Otherwise use structured Markdown in chat. Create plan or report files in the repo only if requested by the user or required by explicit project rules. For multiple `TSK`s, create a parent, link phases via `--parent`, and get approval per phase. Project-specific rules go only under `# Project Execution Rules`.'
+        : options?.legacyBeforeGroups
+          ? '3. [Execution Gate] One plan approval per `TSK`. Plans by scope: observed issue → file/function changes in order → tests and expected results. Prefer native planning/reporting tools. Fill gaps with structured Markdown in chat. Repo plan/report files only on user request or explicit project rule. Multiple `TSK`s require a parent, `--parent` and per-phase approval. Project rules only under `# Project Execution Rules`.'
+          : '3. [Execution Gate] One plan approval per `TSK`. Plan by scope: issue → file/function changes in order → tests and expected results. Prefer native planning/reporting, then structured Markdown in chat. Repo plans/reports only by user request or explicit project rule. Multi-`TSK`: parent, `--parent`, phase approvals. Reuse `--group` by topic (optional for one-offs). Project rules only under `# Project Execution Rules`.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -409,7 +438,11 @@ function buildCompactEnglishLines(profile, options = {}) {
 
   if (hasGit) {
     lines.push(
-      `5. [Commit Gate] Plan approval does NOT authorize commits: run \`${n.commit}\` ONCE only on an explicit user commit instruction (e.g. "commit"); it commits \`ready\` tasks atomically and archives them. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
+      separateCommitQuestion
+        ? `5. [Commit Gate] Plan approval does NOT authorize commits: run \`${n.commit}\` ONCE only on an explicit user commit instruction (e.g. "commit"); it commits \`ready\` tasks atomically and archives them. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
+        : !options.legacyCommitLabel
+          ? `5. [Commit Gate] Plan/completion approval NEVER authorizes commits: run \`${n.commit}\` (all \`ready\` tasks) ONCE only on explicit commit instruction or \`${n.commitOne}\` on a clear yes to the commit question. Wrong type/scope: \`--type\`/\`--scope\`. Never commit \`.agents/\` separately; run \`${n.auditPush}\` before pushing.`
+          : `5. [Commit Gate] Plan/completion approval alone NEVER authorizes commits: run \`${n.commit}\` ONCE only on an explicit commit instruction or \`${n.commitOne}\` on a clear yes to the commit question. It commits and archives \`ready\` tasks. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
     );
   } else {
     lines.push(
@@ -419,7 +452,9 @@ function buildCompactEnglishLines(profile, options = {}) {
 
   if (withKnowledge) {
     lines.push(
-      '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+      options.legacyLinks || options.legacyBeforeGroups || options.legacyBriefPlan || options.legacyReporting
+        ? '6. [L2 Knowledge] Check the related `P-`/`LOG-` records printed on the switch to `in_progress` before starting; when `ready` or commit output flags an L2 candidate, judge it by §3/§4, propose a draft record to the user, and record it, linked to the task, only after approval.'
+        : '6. [L2 Knowledge] On start/resume review links (max 5) and suggestions. Read relevant details only, skip unchanged rereads and recursion. For `ready`/commit L2 candidates apply §3/§4, propose a draft and link it to the task only after approval.'
     );
   }
 
@@ -444,11 +479,22 @@ function buildCompactKoreanLines(profile, options = {}) {
   const n = resolveCliNames(runtimeRoot);
   const withKnowledge = !(options && options.legacyNoKnowledgeLine);
   const cliUsageKo = n.cliUsage.replace(' or ', ' 또는 ');
+  const separateCommitQuestion = usesSeparateCommitQuestion(options);
   const lines = [
     '# Context Memory & Execution Guardrails (STRICT)',
     '1. [ID 발급] 모든 `TSK-`/`P-`/`LOG-` ID는 `acm` CLI 또는 MCP 도구로 발급하며 수기 임의 채번 및 양식 샘플(`TSK-SAMPLE`, `P-00`, `LOG-00`)의 실작업 취급을 금지한다.',
-    '2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.',
-    '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.',
+    separateCommitQuestion
+      ? '2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 구현·검증 완료만으로 `ready` 전환을 금지한다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 완료 여부를 사용자에게 매번 확인하며, 명시적 완료 확인 후에만 `ready`로 전환한다(명시적 커밋 지시는 완료 확인으로 간주). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.'
+      : '2. [태스크 라이프사이클 & ready 게이트] `todo` -> `in_progress` / `paused` -> `ready` -> `done`. 작업을 마쳐도 임의로 `ready`로 전환하지 않는다: 결과(3요소 초안 포함)를 보고하고 `in_progress`를 유지한 채 ' +
+      (hasGit ? '완료 여부와 커밋 여부를 매번 함께 묻고' : '완료 여부를 매번 묻고') +
+      ', 명시적 완료 확인 후에만 `ready`로 전환한다(커밋 지시도 완료 확인). 모든 커밋은 `ready` 상태와 `목적(Purpose)`, `수행결과(Results)`(핵심 파일별 5줄 이내), `대상영역(Targets)`(변경 경로) 3요소를 필수로 한다. 삭제는 `todo`/`paused`/`done`만 "ACM 기록만 삭제되며 코드·커밋은 원복되지 않는다"는 고지 후 사용자 재확인을 거쳐 수행한다. `/태스크`, `/task` 프리픽스는 태스크 기록 조회·갱신 시에만 탐색·계획서를 생략한다.',
+    !withKnowledge || options?.legacyReporting
+      ? '3. [실행 게이트] 단일 `TSK`의 세부 작업은 계획서 최초 승인 1회로 일괄 수행하고 간결히 보고한다(저장소 루트에 `walkthrough.md` 등 임시 파일 생성 금지). 다중 `TSK` 작업은 부모 태스크를 만들고 `--parent`로 Phase를 연결하며 Phase별 승인을 받는다. 프로젝트 전용 규칙은 `# Project Execution Rules` 하위에만 작성한다.'
+      : options?.legacyBriefPlan
+        ? '3. [실행 게이트] `TSK`별 계획 승인 1회로 일괄 수행. 계획·결과는 네이티브 기능 우선, 불가 시 구조화된 Markdown 대화로 보고. 저장소 내 보고 파일은 사용자 요청·명시적 프로젝트 규칙에 한한다. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인 필수. 프로젝트 규칙은 `# Project Execution Rules` 하위에만 둔다.'
+        : options?.legacyBeforeGroups
+          ? '3. [실행 게이트] `TSK`별 계획 승인 1회(확인한 문제→파일·함수별 변경 순서→검증·기대 결과). 계획·결과는 네이티브 우선, 구조화된 Markdown 대화로 보완. 계획·보고 파일은 요청·명시적 규칙에 한함. 다중 `TSK`는 부모 생성·`--parent` 연결·단계별 승인. 프로젝트 규칙은 `# Project Execution Rules` 아래만.'
+          : '3. [실행 게이트] `TSK`별 계획 승인 1회(문제→파일·함수별 변경 순서→검증·기대 결과). 계획·보고는 네이티브 우선, Markdown 대화로 보완. 문서 파일은 요청·명시적 규칙만. 복수 `TSK`는 부모·`--parent`·단계별 승인. 주제별 `--group` 재사용(일회성은 선택). 프로젝트 규칙은 `# Project Execution Rules` 아래만.',
   ];
 
   if (storageProvider === 'sqlite' && !markdownProjection) {
@@ -467,7 +513,11 @@ function buildCompactKoreanLines(profile, options = {}) {
 
   if (hasGit) {
     lines.push(
-      `5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`${n.commit}\`을 단 1회 실행해 \`ready\` 태스크를 원자 커밋·완료 이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
+      separateCommitQuestion
+        ? `5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`${n.commit}\`을 단 1회 실행해 \`ready\` 태스크를 원자 커밋·완료 이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
+        : !options.legacyCommitLabel
+          ? `5. [커밋 게이트] 계획·완료 승인만으로 커밋 금지. **명시적 커밋 지시("커밋해") 시 \`${n.commit}\`, 커밋 질문에 분명히 동의하면 \`${n.commitOne}\`**을 1회 실행해 \`ready\` 태스크를 커밋·이관. 유형·범위 정정은 \`--type\`·\`--scope\`. \`.agents/\`는 별도 커밋 금지, 푸시 전 \`${n.auditPush}\` 실행.`
+          : `5. [커밋 게이트] 계획·완료 승인만으로 커밋하지 않는다. **명시적 커밋 지시("커밋해") 시 \`${n.commit}\`, 커밋 질문에 분명히 동의하면 \`${n.commitOne}\`**을 1회 실행해 \`ready\` 태스크를 커밋·이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
     );
   } else {
     lines.push(
@@ -477,7 +527,9 @@ function buildCompactKoreanLines(profile, options = {}) {
 
   if (withKnowledge) {
     lines.push(
-      '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+      options.legacyLinks || options.legacyBeforeGroups || options.legacyBriefPlan || options.legacyReporting
+        ? '6. [L2 지식] `in_progress` 전환 시 표시되는 관련 `P-`/`LOG-`는 착수 전 확인하고, `ready`·커밋 출력의 L2 후보는 3·4절로 판정해 사용자에게 기록 초안을 제안하며 승인 시에만 태스크와 연결해 기록한다.'
+        : '6. [L2 지식] 착수·재개 시 연관(최대 5건)·추천 목록 검토. 필요한 본문만 읽고 재귀·미변경 재조회 생략. `ready`·커밋 L2 후보는 3·4절로 판단해 초안 제안 후 승인 시만 태스크에 연결·기록.'
     );
   }
 
@@ -514,12 +566,7 @@ function composeGovernanceRule(rawProfile = {}, options = {}) {
     : buildCompactEnglishLines(profile, options);
 }
 
-/**
- * Returns all valid governance bodies across pointers, current/legacy profile combinations,
- * and legacy v0.3-v0.5.1 canonical bodies so drift checks never false-positive.
- */
-function getAllValidGovernanceBodies() {
-  const bodies = new Set();
+function* governanceProfiles() {
   const langs = ['en', 'ko'];
   const storageModes = [
     ['sqlite', false],
@@ -531,33 +578,52 @@ function getAllValidGovernanceBodies() {
   const runtimeRoots = ['global', '.agents/acm/runtime', 'scripts/acm'];
 
   for (const lang of langs) {
-    bodies.add(composeGovernancePointer(lang));
-    bodies.add(composeGovernancePointer(lang, { legacyPointer: true }));
     for (const [storageProvider, markdownProjection] of storageModes) {
       for (const hasGit of gitModes) {
         for (const cloudEnabled of cloudModes) {
           for (const runtimeRoot of runtimeRoots) {
-            const profile = { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
-            // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
-            bodies.add(composeGovernanceRule(profile));
-            bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
-            // Pre-v0.9 long marker block and its historical wording variants.
-            for (const legacyIdeRuleRef of [false, true]) {
-              for (const legacyReadyLine of [false, true]) {
-                // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
-                for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
-                  bodies.add(
-                    composeGovernanceRule(profile, {
-                      legacyComposition: true,
-                      legacyIdeRuleRef,
-                      legacyReadyLine,
-                      legacyCloudLine,
-                    })
-                  );
-                }
-              }
-            }
+            yield { lang, storageProvider, markdownProjection, hasGit, cloudEnabled, runtimeRoot };
           }
+        }
+      }
+    }
+  }
+
+}
+
+/**
+ * Returns all valid governance bodies across pointers, current/legacy profile combinations,
+ * and legacy v0.3-v0.5.1 canonical bodies so drift checks never false-positive.
+ */
+function getAllValidGovernanceBodies() {
+  const bodies = new Set();
+  for (const lang of ['en', 'ko']) {
+    bodies.add(composeGovernancePointer(lang));
+    bodies.add(composeGovernancePointer(lang, { legacyPointer: true }));
+  }
+  for (const profile of governanceProfiles()) {
+    const { cloudEnabled } = profile;
+    // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
+    bodies.add(composeGovernanceRule(profile));
+    bodies.add(composeGovernanceRule(profile, { legacyCommitLabel: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyCommitQuestion: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyBeforeGroups: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyBriefPlan: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyReporting: true }));
+    bodies.add(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true }));
+    // Pre-v0.9 long marker block and its historical wording variants.
+    for (const legacyIdeRuleRef of [false, true]) {
+      for (const legacyReadyLine of [false, true]) {
+        // 클라우드 비활성 프로필은 6번 규칙이 없으므로 legacyCloudLine 변형이 불필요하다.
+        for (const legacyCloudLine of cloudEnabled ? [false, true] : [false]) {
+          bodies.add(
+            composeGovernanceRule(profile, {
+              legacyComposition: true,
+              legacyIdeRuleRef,
+              legacyReadyLine,
+              legacyCloudLine,
+            })
+          );
         }
       }
     }
@@ -579,6 +645,11 @@ function composeMcpInstructions() {
     'Only call ACM tools when ".agents/acm/config.json" exists in the active workspace; otherwise ignore ACM, do not create ".agents/acm/" files, and never auto-install without explicit user consent.',
     'When installed, read only the top marker block of ".agents/acm/ACM_GOVERNANCE.md" (its Canonical Spec below only on the triggers the block lists) and use acm_status / acm_search / acm_task_* for three-tier memory and task-centric commits.',
   ].join(' ');
+}
+
+// 연관 기록 규칙 도입 직전 배포된 모든 프로필을 보존한다.
+for (const profile of governanceProfiles()) {
+  LEGACY_GOVERNANCE_BODIES.push(composeGovernanceRule(profile, { legacyLinks: true }));
 }
 
 module.exports = {

@@ -2,7 +2,7 @@
   "name": "acm-memory-viewer",
   "displayName": "ACM Memory Viewer",
   "description": "Browse and manage Agent Context Memory (tasks, patterns, ADRs) from the VS Code Activity Bar sidebar.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "agent-context-memory",
   "license": "MIT",
   "icon": "media/acm-icon.png",
@@ -47,9 +47,7 @@
     "viewer"
   ],
   "main": "./extension.js",
-  "activationEvents": [
-    "onView:acm.viewer"
-  ],
+  "activationEvents": [],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",

@@ -41,6 +41,7 @@ const requiredFiles = [
   'scripts/acm/backup-archive.cjs',
   'scripts/acm/backup-git.cjs',
   'scripts/acm/acm-db-cli.cjs',
+  'scripts/acm/search-response.cjs',
   'scripts/acm/mcp-server.cjs',
   'scripts/acm/cli-viewer.cjs',
   'scripts/acm/ui-viewer.cjs',
@@ -181,6 +182,32 @@ function collectKeys(obj, prefix = '') {
 }
 assert.deepStrictEqual(collectKeys(koCatalog), collectKeys(enCatalog), 'en.cjs and ko.cjs locale keys are out of sync');
 console.log('[PASS] Required files, sample isolation, EN/KO template parity, and 1:1 script sync verified.');
+
+// 문서에 적은 MCP 도구와 테스트 스위트 수를 실제 값과 대조한다.
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT_DIR, rel), 'utf-8');
+  const tools = require('../scripts/acm/mcp-server.cjs').TOOLS.map((tool) => tool.name).sort();
+  const toolCounts = (text) => [...text.matchAll(/(\d+) (?:MCP )?tools\b|(\d+)개 (?:MCP )?도구/gi)].map((m) => Number(m[1] || m[2]));
+  for (const rel of ['.agents/acm/ACM_GOVERNANCE.md', 'acm-template/.agents/acm/ACM_GOVERNANCE.md', 'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md']) {
+    const line = read(rel).split(/\r?\n/).find((l) => /\*\*\d+(?: tools|개 도구)\*\*/.test(l));
+    assert.ok(line, `MCP tool list missing: ${rel}`);
+    assert.deepStrictEqual(line.match(/acm_[a-z_]+/g).sort(), tools, `MCP tool list is out of date: ${rel}`);
+  }
+  const suites = fs.readdirSync(path.join(ROOT_DIR, 'tests')).filter((f) => f.endsWith('.test.cjs'));
+  const runner = read('tests/run-tests.cjs');
+  for (const suite of suites) assert.ok(runner.includes(`'tests/${suite}'`), `suite is not registered in run-tests.cjs: ${suite}`);
+  for (const rel of ['README.md', 'README.ko.md', 'docs/assets/stats-light.svg', 'docs/assets/stats-dark.svg']) {
+    const badges = read(rel).match(/\b\d+\/\d+(?=(?: Test Suites| 테스트 스위트|<\/text>))/g) || [];
+    assert.ok(badges.length > 0, `test suite badge missing: ${rel}`);
+    for (const badge of badges) assert.strictEqual(badge, `${suites.length}/${suites.length}`, `test suite badge is out of date: ${rel}`);
+  }
+  for (const rel of ['README.md', 'README.ko.md', 'docs/assets/stats-light.svg', 'docs/assets/stats-dark.svg',
+    'acm-template/.agents/acm/ACM_GOVERNANCE.md', 'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md']) {
+    const counts = toolCounts(read(rel));
+    assert.ok(counts.length > 0 && counts.every((n) => n === tools.length), `MCP tool count is out of date: ${rel} (${counts})`);
+  }
+  console.log('[PASS] Documented MCP tools and test suite counts match the code.');
+}
 
 // Governance lower-body fingerprints: registry format + "previous release body is still recognized" guard
 {
@@ -670,6 +697,32 @@ async function runTests() {
             assert.ok(Buffer.byteLength(body, 'utf-8') <= 3800, `marker block exceeds 3800 bytes: ${tag}`);
             assert.ok(!body.includes(govEndMarker), `marker block must not embed the end marker: ${tag}`);
             assert.ok(validBodies.has(body), `current marker block must be valid: ${tag}`);
+            assert.match(body, /네이티브|native planning/);
+            assert.match(body, /Markdown 대화|structured Markdown in chat/);
+            assert.doesNotMatch(body, /implementation_plan\.md|walkthrough\.md/);
+            assert.match(body, /파일·함수별 변경 순서.*기대 결과|file\/function changes in order.*expected results/);
+            assert.match(body, /--group/);
+            // 완료 보고 시 커밋 여부도 함께 묻고, 동의하면 해당 태스크만 커밋한다. 비-Git에서는 커밋을 묻지 않는다.
+            const asksCommit = lang === 'ko' ? '완료 여부와 커밋 여부를 매번 함께 묻고' : 'if complete AND whether to commit now';
+            assert.strictEqual(body.includes(asksCommit), hasGit, `commit question must follow Git availability: ${tag}`);
+            const commitOne = runtimeRoot === 'global' ? 'acm commit --commit=TSK-X' : 'npm run acm:commit -- --commit=TSK-X';
+            assert.strictEqual(body.includes(`\`${commitOne}\``), hasGit, `single-task commit command must follow Git availability: ${tag}`);
+            // 유형·범위 지정 안내를 넣기 전 본문도 수정된 규칙으로 오인하지 않는다.
+            const beforeLabel = composeGovernanceRule(profile, { legacyCommitLabel: true });
+            assert.strictEqual(body.includes('--type'), hasGit, `commit type hint must follow Git availability: ${tag}`);
+            assert.ok(!beforeLabel.includes('--type') && validBodies.has(beforeLabel), tag);
+            const beforeCommitQuestion = composeGovernanceRule(profile, { legacyCommitQuestion: true });
+            assert.ok(beforeCommitQuestion !== body && !beforeCommitQuestion.includes(asksCommit) && validBodies.has(beforeCommitQuestion), tag);
+            const beforeLinks = composeGovernanceRule(profile, { legacyLinks: true });
+            assert.ok(beforeLinks !== body && validBodies.has(beforeLinks), tag);
+            assert.ok(body.includes(lang === 'ko' ? '최대 5건' : 'max 5'), tag);
+            const beforeGroups = composeGovernanceRule(profile, { legacyBeforeGroups: true });
+            assert.ok(!beforeGroups.includes('--group') && validBodies.has(beforeGroups), tag);
+            const brief = composeGovernanceRule(profile, { legacyBriefPlan: true });
+            assert.ok(brief !== body && validBodies.has(brief), tag);
+            assert.ok(Buffer.byteLength(body) <= Buffer.byteLength(brief), tag);
+            const previous = composeGovernanceRule(profile, { legacyReporting: true });
+            assert.ok(previous.includes('walkthrough.md') && validBodies.has(previous), `previous execution gate must stay valid: ${tag}`);
             assert.ok(
               validBodies.has(composeGovernanceRule(profile, { legacyNoKnowledgeLine: true })),
               `pre-knowledge-rule compact block must stay valid: ${tag}`

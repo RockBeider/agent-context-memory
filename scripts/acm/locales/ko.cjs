@@ -9,8 +9,12 @@ module.exports = {
     scriptNotFound: '[오류] 실행 대상 스크립트를 찾을 수 없습니다: {{scriptName}}',
     execError: '[오류] 스크립트 실행 중 에러가 발생했습니다:',
     unsupportedLang: '[오류] 지원하지 않는 언어입니다: "{{lang}}". 지원 언어: en, ko',
+    gitBlocked:
+      '[오류] Git 저장소이지만 이 환경에서 Git 실행이 거부되어(권한 없음) 아무것도 하지 않았습니다. ' +
+      'Codex workspace-write 같은 에이전트 샌드박스에서는 이 명령을 샌드박스 밖에서 실행하도록 승인받으십시오.',
     nonGitCommitSkip: '[안내] Git 환경이 아니므로 Git 커밋을 건너뜁니다.',
-    nonGitCommitHint: '       작업 완료 후 사용자 확인을 득하여 task-completed.md로 이관하십시오.',
+    nonGitCommitHint:
+      '       작업 완료 후 사용자 확인을 받아 acm task complete <코드> --reason="..." --approved로 완료 처리하십시오(task-completed.md).',
     nonGitToolSkip: '[안내] Git 저장소가 아니거나 Git이 비활성화된 환경이므로 {{action}} 도구를 건너뜁니다.',
     installException: '[오류] 설치 중 예외가 발생했습니다:',
     uninstallException: '[오류] 제거 중 예외가 발생했습니다:',
@@ -30,6 +34,9 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   또는 로컬 실행: node bin/agent-context-memory.js [명령어] [옵션]
 
 명령어:
+  hook <agent>            에이전트 hook의 세션 정보를 표준 입력으로 받아 로컬 태스크에 연결
+  hook install [옵션]     세션 hook만 설치하고 소유권 기록 (--agent=claude,codex,gemini,copilot --dry-run --json)
+  hook uninstall [옵션]   ACM이 설치한 세션 hook만 제거 (직접 수정한 등록은 유지)
   init [경로] [옵션]       (기본값) 지정된 경로(기본값: '.')에 Agent Context Memory 템플릿 설치
                            * 명령어 생략 시('npx agent-context-memory') 자동으로 init이 실행됩니다.
   update [경로] [옵션]     사용자 데이터 및 [보존] 파일을 유지한 채 ACM 프로젝트 설정·레거시 자산을 비파괴 업그레이드
@@ -50,7 +57,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   import <파일> [옵션]    JSON 스냅샷을 메모리 저장소로 가져오기
   sync [옵션]             Git orphan 브랜치(acm-memory)와 공유 메모리 동기화
   mirror [하위명령]       외부 섀도 미러(~/.acm/mirrors/) 관리 및 복구
-  cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / local-folder)
+  cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / google-drive / local-folder)
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력
@@ -70,6 +77,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --markdown-projection       SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
   --non-interactive           init/uninstall/status/pull/resolve 대화형 프롬프트 안전 생략 (ACM_NON_INTERACTIVE=1 / CI=true 감지)
   --dry-run                   실제 조작 없이 결과 미리보기
+  --type=<유형>               (commit --commit=<ID> 전용) 추정 대신 쓸 커밋 유형 (feat, fix, docs, refactor, perf, test, chore 등)
+  --scope=<범위>              (commit --commit=<ID> 전용) 추정 대신 쓸 커밋 범위
   --no-backup                 (uninstall 전용) .acm-backup-* 백업 생성 생략
   --purge-mirror              (uninstall 전용) 외부 섀도 미러(~/.acm/mirrors/<id>)도 함께 삭제
   --backup-format=<포맷>      (uninstall 전용) 백업 포맷: zip(기본값), tar.gz, dir
@@ -102,6 +111,30 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   npx agent-context-memory uninstall --dry-run
   npx agent-context-memory uninstall --non-interactive
 `,
+  },
+
+  hookCli: {
+    changedInstall: '[훅 설치] {{file}}',
+    changedUninstall: '[훅 제거] {{file}}',
+    previewInstall: '[미리보기] 훅을 설치하거나 갱신할 파일: {{file}}',
+    previewUninstall: '[미리보기] 훅을 제거할 파일: {{file}}',
+    adopted: '[소유권 확인] {{file}}: 이미 설치된 ACM 훅입니다. 파일 내용은 바뀌지 않습니다.',
+    kept: '[유지] {{file}}: 직접 수정했거나 소유권 기록이 없는 등록은 그대로 둡니다.',
+    skipped: '[건너뜀] {{file}}: 링크이거나 JSON으로 읽을 수 없어 바꾸지 않았습니다.',
+    unchanged: '[변경 없음] 대상: {{agents}}',
+    trust: '에이전트를 다시 시작하십시오. 프로젝트나 훅을 신뢰하도록 승인해야 할 수 있습니다.',
+    codexApproved: '[Codex 훅 승인됨] {{path}} (드라이브 문자까지 같은 경로로 연 세션에서만 실행됩니다.)',
+    codexChanged: '[Codex 훅 재승인 필요] 훅 내용이 바뀌었으면 이전 승인이 적용되지 않습니다.',
+    codexPathMismatch: '[Codex 훅 승인 경로 다름] {{approvedPath}} 경로로만 승인되어, {{path}} 경로로 연 세션에서는 훅이 알림 없이 건너뛰어집니다.',
+    codexMissing: '[Codex 훅 승인 필요] 승인 기록이 없습니다. 승인하기 전에는 Codex가 훅을 알림 없이 건너뛰어 세션이 연결되지 않습니다.',
+    codexHowTo: '이 폴더를 Codex로 열어 프로젝트를 신뢰한 뒤, CLI는 /hooks, IDE 확장은 설정의 Hooks에서 ACM 훅을 승인하십시오.',
+    noWorkspace: '[오류] ACM 설정({{file}})을 찾지 못했습니다. 먼저 "acm init"을 실행하십시오.',
+    sqliteRequired: '[오류] 세션 훅은 SQLite 저장소에서만 동작합니다.',
+    noMeta: '[오류] 설치 정보(meta.json)가 없어 소유권을 기록할 수 없습니다. 먼저 "acm update"를 실행하십시오.',
+    ownershipUnreadable: '[오류] 소유권 기록을 읽거나 저장할 수 없습니다: {{file}}',
+    invalidAgent: '[오류] 지원하지 않는 에이전트입니다: {{agent}} (claude, codex, gemini, copilot 중에서 지정하십시오.)',
+    noAgent: '[오류] 이 프로젝트에서 사용하는 에이전트를 찾지 못했습니다. --agent=claude,codex처럼 지정하십시오.',
+    unknownOption: '[오류] 알 수 없는 옵션입니다: {{option}}',
   },
 
   install: {
@@ -253,7 +286,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     updateDone: '[ACM 업데이트] v{{to}} (글로벌 엔진 모드) 업그레이드 완료: 구 런타임 {{removedRuntime}}건 정리 / 구 스크립트 {{removedScripts}}건 제거 / 보존 {{skipped}}건.',
     updateNotInitialized: '[오류] {{dir}} 경로에 ACM이 초기화되어 있지 않습니다 ("npx agent-context-memory init"을 먼저 실행하세요).',
     updateException: '[오류] 런타임 업그레이드 중 예외가 발생했습니다:',
-    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다.',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체(scripts/acm/이 단일 정본)입니다. 정본 소스 보호를 위해 init/update 실행을 차단합니다. 세션 hook만 설치하려면 "acm hook install"을 실행하십시오.',
     updateCancelled: '[취소] ACM 업데이트를 취소했습니다. 기존 프로젝트 파일은 그대로 유지됩니다.',
     mirrorPromptMessage: '외부 섀도 미러 백업 정책(~/.acm/mirrors/)을 선택하세요:',
     mirrorOptionRawLabel: '외부 미러 자동 백업 사용 - 원문 그대로 보관 (권장)',
@@ -307,7 +340,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory 제거(Uninstall) 및 롤백 시작',
-    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다.',
+    selfRepoBlocked: '[차단] {{dir}} 경로는 agent-context-memory 소스 저장소 자체입니다. 정본 저장소 자산 보호를 위해 uninstall 실행을 차단합니다. 세션 hook만 제거하려면 "acm hook uninstall"을 실행하십시오.',
     bannerTarget: '  대상 경로 : {{dir}}',
     bannerMode: '  실행 모드 : {{mode}}',
     modeDryRun: '시뮬레이션 모드 (--dry-run)',
@@ -487,10 +520,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     bucketUiPurpose: '디자인 토큰, 스타일시트 및 UI 컴포넌트 레이아웃 보완',
     bucketCoreTitle: '공통 설정 및 프로젝트 인프라 갱신',
     bucketCorePurpose: '패키지 매니페스트 및 전역 설정 파일 갱신',
-    bucketMiscTitle: 'task.md 미등록 워킹 트리 변경사항',
-    bucketMiscPurpose: 'task.md에 [커밋 대기]로 등록되지 않은 변경 파일 (커밋 전 task.md 등록 권장)',
+    bucketMiscTitle: '태스크에 등록되지 않은 워킹 트리 변경사항',
+    bucketMiscPurpose: '태스크의 대상영역(Targets)에 없는 변경 파일 (커밋 전에 태스크에 등록 권장)',
     statusAuxiliary: '보조 작업',
-    statusUnregistered: '미등록 (task.md 등록 필요)',
+    statusUnregistered: '미등록 (태스크 등록 필요)',
     sourceAuto: '자동 분류',
     autoCompleteSqlite: '[자동 이관] {{tskId}} 완료 내역이 SQLite DB{{projMsg}}에 자동 기록되었습니다.',
     pushPendingHint: '[커밋 완료] {{tskId}}: 원격에 푸시되면 다음 조회(acm status·뷰어) 시 완료로 전환되고 커밋 링크가 연결됩니다.',
@@ -500,7 +533,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     autoCompleteSqliteProj: ' 및 task-completed.md 투영',
     autoCompleteSqliteWarn: '[경고] SQLite 완료 태스크 자동 이관 중 예외 발생: {{message}}',
     autoCompleteMd: '[자동 이관] {{tskId}} 완료 내역이 {{file}}에 자동 기록되었습니다.',
-    autoCompleteMdWarn: '[경고] 완료 태스크 자동 이관 중 예외 발생: {{message}}',
+    completionFailed: '[오류] 커밋({{sha}})은 만들어졌지만 태스크를 완료로 기록하지 못했습니다.',
+    completionFailedRow: '  - {{code}}: {{message}}',
+    completionRecover: '  다시 커밋하지 마세요. 원인을 해결한 뒤 다음 명령으로 완료를 기록하세요.',
+    unrecordedTitle: '[기록 누락] 커밋됐지만 완료로 기록되지 않은 태스크 {{count}}건. 커밋 내용을 확인한 뒤 다음 명령으로 완료를 기록하세요.',
     sharedMissingSha: '[오류] 공유 태스크 이관용 HEAD SHA를 확인할 수 없습니다: {{title}}',
     sharedArchiveLog: '\n>>> [공유 커밋 이관] {{title}} (선행 커밋 SHA: {{sha}})',
     commitExecLog: '\n>>> [커밋 실행] {{title}} ({{count}}개 파일)',
@@ -508,6 +544,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     errTempIndexRm: '[오류] 임시 인덱스 git rm 실패: {{title}}',
     errTempIndexAdd: '[오류] 임시 인덱스 git add 실패: {{title}}',
     errConflictMarkers: '[오류] 미해소 충돌 마커(<<<<<<<) 감지:\n{{detail}}',
+    errConflictCheckFailed: '[오류] 커밋 대상의 충돌 마커를 검사하지 못해 커밋하지 않았습니다:\n{{detail}}',
     errWriteTree: '[오류] git write-tree 실패: {{detail}}',
     errNoActualChanges: '[오류] 커밋할 실제 변경 경로가 없습니다: {{title}}',
     errCommitTree: '[오류] git commit-tree 실패:\n{{detail}}',
@@ -515,6 +552,76 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     errGitRm: '[오류] git rm 실패: {{title}}',
     errGitAdd: '[오류] git add 실패: {{title}}',
     errGitCommit: '[오류] git commit 실패:\n{{detail}}',
+    errIndexSnapshot: '[오류] 커밋 대상의 인덱스 항목을 읽지 못해 스테이징하지 않았습니다: {{title}}',
+    indexRestored: '       커밋 대상의 스테이징을 이번 커밋 직전 상태로 되돌렸습니다(다른 스테이징은 건드리지 않음).',
+    indexRestoreFailed: '[경고] {{files}}의 스테이징을 되돌리지 못했습니다. 다시 시도하기 전에 "git status"를 확인하세요.',
+    precheckConflictMarkers: '{{code}}: 커밋 대상에 미해소 충돌 마커가 있습니다:\n{{detail}}',
+    precheckConflictCheckFailed: '{{code}}: 커밋 대상의 충돌 마커를 검사하지 못했습니다:\n{{detail}}',
+    readyResultsPerFileWarning:
+      '[경고] {{code}}: {{file}}에 귀속된 Results가 {{count}}개입니다(파일당 핵심 결과 최대 {{limit}}개). 합치는 것을 검토하세요.',
+    readyTargetsNoGitChangeWarning:
+      '[경고] {{code}}: Git 변경과 일치하는 Targets가 없습니다({{targets}}). 이미 커밋됐거나 경로가 틀렸거나 변경이 없는 경로일 수 있습니다. 일치하는 대상이 생기기 전까지 acm commit은 이 태스크를 커밋하지 않습니다.',
+    precheckGitFailed: '{{code}}: 커밋 대상을 검사하지 못했습니다: {{detail}}',
+    partialHold: {
+      noEvidence: '{{file}}: 이 작업에 확정된 변경 구간 기록이 없습니다.',
+      base: '{{file}}: 기록된 기준 커밋이 현재 HEAD의 이전 커밋이 아닙니다.',
+      newFile: '{{file}}: 기준 커밋에 없는 새 파일은 구간으로 나눌 수 없습니다.',
+      title: '{{code}}: 공유 파일의 변경을 이 작업만으로 나눌 수 없어 보류했습니다.\n      {{detail}}',
+      at: '{{file}}: {{line}}행 부근 (삭제 {{removed}}줄, 추가 {{added}}줄) - {{reason}}',
+      whole: '{{file}}: 파일 전체 (삭제 {{removed}}줄, 추가 {{added}}줄) - {{reason}}',
+      more: '... {{count}}줄 생략. 전체 내용: git diff -- "{{file}}"',
+      estimated: '간접 근거만 있는 이 작업의 변경입니다({{tasks}}). 승인하면 커밋에 넣습니다.',
+      bundled: '함께 지정한 작업이 이어서 고친 구간입니다({{tasks}}). 승인하면 한 커밋에 넣습니다.',
+      reassigned: '다른 작업에 추정으로만 기록된 변경입니다({{tasks}}). 승인하면 이 작업의 커밋에 넣습니다.',
+      left: '다른 작업의 변경으로 보입니다({{tasks}}). 커밋에 넣지 않고 작업 트리에 남깁니다.',
+      unrecorded: '어느 작업에도 기록이 없습니다. 출처를 확인해 되돌리거나 다른 작업의 Targets에서 이 파일을 빼세요.',
+      session: '다른 세션의 변경과 겹쳐 작업별로 나눌 수 없습니다({{tasks}}).',
+      crossed: '같은 세션이 여러 작업에서 이어 고친 구간입니다({{tasks}}).',
+      approve: '위 구간을 사용자에게 보여 주고 동의를 받은 뒤에만 실행하세요: {{command}}',
+      approvalMismatch: '승인 코드가 현재 내용과 다릅니다. 아래 내용을 다시 확인하세요.',
+      approvalUnneeded: '승인이 필요한 구간이 없습니다. --approve 없이 실행하세요.',
+      bundle: '두 작업을 한 커밋으로 묶으려면 사용자에게 확인한 뒤 내용을 살펴보세요: {{command}}',
+      joined: '함께 커밋할 작업들의 변경이 겹친 구간입니다({{tasks}}). 승인하면 한 커밋에 넣습니다.',
+      own: '{{tasks}}의 변경입니다. 승인하면 한 커밋에 넣습니다.',
+      joinedFile: '{{file}}: 파일의 모든 변경을 한 커밋에 넣습니다({{tasks}}).',
+      joinTitle: '{{code}}: 여러 작업을 한 커밋으로 처리하기 전에 아래 변경을 확인하세요.\n      {{detail}}',
+      deferTitle: '{{code}}: 진행 중인 작업에 커밋을 넘기기 전에 아래 변경을 확인하세요.\n      {{detail}}',
+      join: '{{target}} 작업이 아직 진행 중입니다. {{code}} 전체를 {{target}}와 함께 커밋할지 사용자에게 묻고, 동의하면 내용을 살펴보세요: {{command}}',
+      approveJoin: '사용자가 동의한 뒤에만 실행하세요. 지금은 커밋하지 않고 {{code}} 전체를 {{target}}의 커밋에 넣기로 기록합니다: {{command}}',
+      bundleUnneeded: '두 작업이 함께 고친 구간이 없습니다. --with 없이 각각 커밋하세요.',
+      changed: '{{file}}: 기록된 변경 구간이 현재 파일이나 HEAD와 다릅니다.',
+      staged: '{{file}}: 기존 스테이징과 함께 안전하게 나눌 수 없습니다.',
+      rename: '{{file}}: 이름 변경은 공유 파일과 함께 처리할 수 없습니다.',
+      unsupported: '{{file}}: 구간으로 나눌 수 없는 형식 또는 변경입니다(바이너리, 삭제, 모드 변경 등).',
+      hint: '변경 기록이 없는 경로는 한 작업의 Targets에만 남기세요. 기록이 있으면 태스크의 파일 이력과 스테이징을 확인한 뒤 다시 실행하세요.',
+    },
+    joinWaiting: '{{code}}: {{target}}와 함께 커밋 대기 중입니다. {{target}}가 준비되면 함께 커밋합니다. 따로 처리하려면: acm commit --commit={{code}} --with=none',
+    joinWaitingReady: '{{code}}: {{target}}와 함께 커밋 대기 중입니다. 지금 커밋할 수 있습니다: acm commit --commit={{target}}',
+    joinReview: '{{code}}: {{codes}}와 한 커밋으로 처리하므로 내용을 먼저 확인하세요: acm commit --commit={{code}}',
+    joinParent: '{{code}}: 하위 태스크가 함께 커밋 대기 중이라 아직 커밋하지 않습니다.',
+    joinSkipped: '[함께 커밋 대기] 일괄 커밋에서 제외한 태스크:',
+    joinSaved: '[함께 커밋 대기] {{code}}는 아직 커밋하지 않았습니다. {{target}}를 커밋할 때 두 태스크의 변경을 확인하고 한 커밋으로 처리합니다.',
+    joinCleared: '[해제] {{code}}와 {{target}}의 함께 커밋 대기를 풀었습니다. 이제 {{code}}를 따로 커밋할 수 있습니다.',
+    joinNone: '[오류] {{code}}: 함께 커밋 대기 중인 태스크가 아닙니다.',
+    jsonUnknownArg: '[오류] acm commit --json에서 쓸 수 없는 인자라 커밋하지 않았습니다: {{arg}}',
+    approvalNeedsCommit: '[오류] --with와 --approve는 값과 함께 --commit=<TSK-XXXXXX>에만 사용할 수 있습니다.',
+    labelNeedsCommit: '[오류] --type과 --scope는 값과 함께 --commit=<TSK-XXXXXX>에만 사용할 수 있습니다. 예: --type=fix',
+    labelInvalidType: '[오류] 지원하지 않는 커밋 유형입니다: {{type}} (사용 가능: {{types}})',
+    labelInvalidScope: '[오류] 커밋 범위로 쓸 수 없는 값입니다: {{scope}} (영문이나 숫자로 시작하고 영문, 숫자, -, _, ., /만 사용)',
+    labelNoCommit: '[오류] 이 명령은 커밋을 만들지 않으므로 --type과 --scope를 쓸 수 없습니다. 실제로 커밋할 때 지정하세요.',
+    batchStopped: '  [중단] 일괄 커밋이 {{code}}에서 멈췄습니다({{total}}개 중 {{step}}번째).',
+    batchCommittedTitle: '  커밋 완료({{count}}건):',
+    batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',
+    batchCommittedNone: '  커밋 완료: 없음',
+    batchFailedRow: '  실패: {{code}} ({{reason}})',
+    batchIndexUnchanged: '    {{code}}의 인덱스는 바뀌지 않았습니다.',
+    batchIndexRestored: '    {{code}}의 스테이징을 커밋 직전 상태로 되돌렸습니다.',
+    batchIndexRestoreFailed: '    [경고] {{code}}의 스테이징을 되돌리지 못했습니다. "git status"를 확인하세요.',
+    batchPendingRow: '  미처리({{count}}건): {{codes}}',
+    batchPendingNone: '  미처리: 없음',
+    batchRecordStopped: '  [중단] {{code}}의 완료 기록에 실패해 일괄 커밋을 멈췄습니다({{total}}건 중 {{step}}번째). 만들어진 커밋은 유지됩니다.',
+    batchRecordRetry: '  완료 기록을 복구한 뒤 "acm commit --all"을 다시 실행하면 남은 작업을 커밋합니다.',
+    batchRetryHint: '  재시도: {{code}}의 원인을 해결한 뒤 "acm commit --all"을 다시 실행하세요(남은 작업: {{codes}}).',
     commitSuccess: '[성공] 커밋 완료! (SHA: {{sha}})',
     commitHeader: '       헤더: {{header}}',
     nonGitCompact: '[비-Git 환경] Git 변경 감지 비활성화 | 활성 태스크: {{activeCount}}건 | 누적 패턴: {{patternCount}}건',
@@ -531,7 +638,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     nonGitNoPattern: '    (기록된 해결 패턴이 없습니다.)\n',
     nonGitFooterTitle: '  [비-Git 환경 작업 완료 안내]',
     nonGitFooter1: '  - 태스크 완료 시 사용자에게 검증 결과 보고 후 이관 여부를 확인받고,',
-    nonGitFooter2: '    완료 이관(acm task complete / task-completed.md)을 수행하십시오.',
+    nonGitFooter2: '    완료 이관(acm task complete <코드> --reason="..." --approved / task-completed.md)을 수행하십시오.',
     nonGitCommitBlocked: '[안내] Git 환경이 아니므로 Git 커밋을 실행할 수 없습니다.',
     nonGitCommitBlockedHint: '       작업 완료 후 사용자 확인을 득하여 완료 이관을 수행하십시오.',
     cleanCompact: '[CLEAN] 커밋할 변경사항 없음 (워킹 트리 깨끗함)',
@@ -542,10 +649,16 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     compactRow: '[작업 {{idx}}] {{status}} | {{title}} ({{countLabel}}) -> {{header}}',
     errNoMatchingGroup: '[오류] 일치하는 작업 그룹을 찾을 수 없습니다: {{arg}}',
     errNoReadyAll: '  [중단] 현재 작업 기억에 "[커밋 대기]" / "[Ready]" 상태로 매칭된 작업이 없습니다.',
+    allOpenSubtasksAbort:
+      '  [중단] 이번 일괄 커밋에 포함되지 않은 미완료 하위 서브태스크가 남은 "[커밋 대기]" 상위 태스크가 있어 아무것도 커밋하지 않았습니다.',
+    commitEligibilityBlocked: '[차단] 커밋하지 않았습니다. {{message}}',
+    unlinkedGroupCommitBlocked:
+      '[차단] 커밋하지 않았습니다. "{{title}}"은(는) [커밋 대기] 태스크에 연결되지 않은 그룹입니다. 해당 파일을 태스크의 대상영역(Targets)에 넣고 [커밋 대기]로 전환하거나, 일반 git 명령으로 커밋하세요.',
+    precheckAbort:
+      '  [중단] 커밋 전 사전 검사에 실패한 태스크가 있어 아무것도 커밋하지 않았습니다. 아래 항목을 해결한 뒤 다시 실행하세요.',
     errNoReadyAllHint1: '         먼저 "acm task"(SQLite) 또는 task.md(Markdown)에 "[커밋 대기] TSK-K7M29A" 양식',
     errNoReadyAllHint2: '         (목적 / 수행결과 / 대상영역)으로 기록한 뒤 다시 실행하세요.',
     allStart: '  [커밋 대기 작업 순차 원자 커밋 시작] 총 {{count}}개 작업',
-    allStepError: '\n[중단] 작업 {{idx}} 커밋 중 오류가 발생하여 후속 작업을 중단합니다.',
     allDone: '  [완료] 총 {{count}}개 작업의 개별 원자 커밋이 완료되었습니다.',
     allDoneRow: '- [작업 {{idx}}] (SHA: {{sha}}) {{header}}',
     preservedTitle: "[보존 안내] '[커밋 대기]' 태스크에 매핑되지 않은 파일 {{count}}건은",
@@ -562,17 +675,21 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     reportSharedTag: '[공유]',
     reportCommitMsgLabel: '\n  [자동 생성 커밋 메시지]:',
     optionsTitle: '  [실행 옵션 안내]',
-    optCommitOne: '  - 특정 작업만 커밋 : node .agents/acm/runtime/group-status.cjs --commit=<번호|TSK-XXXXXX|접두사>',
-    optCommitAll: '  - 전체 순차 커밋   : node .agents/acm/runtime/group-status.cjs --all',
-    optCompact: '  - 에이전트 요약    : node .agents/acm/runtime/group-status.cjs --compact',
+    optCommitOne: '  - 특정 작업만 커밋 : acm commit --commit=<번호|TSK-XXXXXX|접두사>',
+    optCommitAll: '  - 전체 순차 커밋   : acm commit --all',
+    optCompact: '  - 에이전트 요약    : acm status --compact',
     dryRunDone: '[드라이런 완료] 커밋을 실행하지 않고 종료합니다.',
+    previewStart: '[미리보기] 커밋 대상 {{count}}개 작업(처리 순서):',
+    previewJoin: '[미리보기] {{code}} 전체를 {{target}}의 커밋에 넣도록 등록합니다. {{code}}의 커밋은 만들지 않습니다.',
+    previewRelease: '[미리보기] {{code}}와 {{target}}의 함께 커밋 대기를 풉니다. 아직 풀지 않았습니다.',
+    previewBlocked: '[보류] 지금은 처리할 수 없습니다. 사유:',
+    previewKept: '[제외] [커밋 대기] 태스크에 연결되지 않아 커밋하지 않을 파일 {{count}}건:',
     nonInteractiveSkip1: '[비대화형 세션] 대화형 프롬프트를 건너뛰고 정상 종료합니다.',
     nonInteractiveSkip2: '               커밋 실행 시 --commit=<번호> 또는 --all 옵션을 사용하세요.\n',
     promptSelect: '[선택] 커밋할 작업 번호를 입력하세요 (예: 1 또는 2, 전체는 all, 종료는 q): ',
     promptCancelled: '[종료] 커밋 작업을 취소했습니다.',
-    promptNoReady: '\n[중단] task.md에 "[커밋 대기]" 상태로 매칭된 작업이 없습니다.',
+    promptNoReady: '\n[중단] 변경 파일과 연결된 "[커밋 대기]" 태스크가 없습니다.',
     promptAllStart: '\n[커밋 대기 작업 순차 원자 커밋 실행] 총 {{count}}개 작업',
-    promptAbortedError: '[오류 발생으로 중단됨]',
     promptInvalidRange: '[오류] 1부터 {{max}} 사이의 숫자를 입력해주세요.',
   },
 
@@ -688,7 +805,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gate2DirtyHint: '  -> push 전 "npm run acm:status"로 정리하거나 커밋하세요.\n',
     gate2Pass: '  -> 통과: 워킹 트리가 깨끗합니다.\n',
     gate3Start: '[3/3] 원격({{target}}) 대비 푸시 대기 파일 위생 감사...',
-    localHeadLabel: '로컬 최신',
+    gate3StartLocal: '[3/3] 푸시 대기 파일 위생 감사...',
+    gate3NoRemote: '  [주의] 비교할 원격 브랜치가 없어 푸시할 커밋을 확인하지 못했습니다. 스테이징된 파일만 검사합니다.\n',
     gate3Fallback: '  [안내] {{target}} 비교 실패. HEAD 단독 검사로 대체합니다.',
     gate3NoDiff: '  -> 원격 대비 새로 푸시할 커밋이 없습니다 (이미 최신 동기화 상태).\n',
     gate3Count: '  [안내] 총 {{count}}개 파일이 푸시 대상에 포함되어 있습니다.',
@@ -708,6 +826,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gate3Pass: '  -> 통과: 1회성 스크립트 및 불필요한 임시 파일 없음.\n',
     failBanner: '  [실패] 푸시 전 위생 감사 기준을 통과하지 못했습니다.',
     passBanner: '  [성공] 푸시 전 위생 감사 100% 통과! 안심하고 push 하세요.',
+    passNoRemoteBanner: '  [통과] 검사한 항목에서 문제를 찾지 못했습니다. 이미 커밋된 파일은 검사하지 않았습니다.',
   },
 
   storage: {
@@ -722,6 +841,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     readyMissingResults: '수행결과(results)',
     readyMissingTargets: '대상영역(targets)',
     readyValidationError: '[검증 실패] [커밋 대기](ready) 상태 전환에는 3요소가 필수입니다. 누락 항목: {{missing}}',
+    notWritable:
+      '메모리 DB를 열거나 쓸 수 없습니다: {{dbPath}} ({{detail}})\n' +
+      '  폴더에 쓸 수 없으면 조회도 실패합니다. Codex workspace-write 같은 에이전트 샌드박스는 .agents를 읽기 전용으로 막습니다.\n' +
+      '  - 에이전트: MCP acm_* 도구를 쓰거나, 이 명령을 샌드박스 밖에서 실행하도록 승인받으십시오.\n' +
+      '  - 계속 CLI를 쓰려면 샌드박스의 쓰기 허용 경로(Codex: sandbox_workspace_write.writable_roots)에 추가하십시오: {{dir}}',
     sqliteRequired:
       '[환경 오류] 로컬 SQLite 저장소는 Node.js >= 22.13.0의 내장 node:sqlite 모듈이 필요합니다. ' +
       '현재 버전({{version}})에서는 Node.js를 업그레이드하거나 --storage=markdown 옵션을 사용하십시오.',
@@ -730,6 +854,15 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskNotFoundComplete: '완료 처리할 태스크를 찾을 수 없습니다: {{id}}',
     taskNotFoundPush: '푸시 확인 처리할 태스크를 찾을 수 없습니다: {{id}}',
     taskNotDoneForPush: '완료(done) 상태 태스크만 푸시 확인 처리할 수 있습니다: {{code}}',
+    taskNotFoundArchive: '아카이브할 태스크를 찾을 수 없습니다: {{id}}',
+    taskArchiveIdsRequired: '아카이브할 태스크 ID 또는 코드가 하나 이상 필요합니다.',
+    taskArchiveNotDone: '완료(done) 상태 태스크만 아카이브할 수 있습니다: {{code}} (현재 상태: {{status}})',
+    taskAlreadyArchived: '태스크 {{code}}는 이미 아카이브되어 있습니다.',
+    taskArchivePushPending:
+      '태스크 {{code}}는 커밋은 됐지만 아직 푸시되지 않았습니다. 푸시가 확인된 뒤 아카이브하십시오.',
+    taskArchiveOpenSubtasks:
+      '완료되지 않은 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 아카이브할 수 없습니다.',
+    taskArchiveUnsupported: '개별 태스크 아카이브는 SQLite 저장소에서만 지원됩니다.',
     taskNotFoundDelete: '삭제할 태스크를 찾을 수 없습니다: {{id}}',
     taskDeleteStatusBlocked:
       '상태가 "{{status}}"인 태스크({{code}})는 삭제할 수 없습니다 (진행 중·커밋 대기 태스크는 삭제 불가). 먼저 대기(todo) 또는 보류(paused) 상태로 변경하십시오.',
@@ -738,7 +871,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     taskDeleteDoneWarning:
       '주의: {{code}}는 완료된 태스크입니다{{shaSuffix}}. 삭제 시 ACM 기록에서 제거되며 실제 Git 커밋은 유지됩니다.',
     hygieneDuplicate:
-      '완료된 태스크 {{relatedCode}}{{shaSuffix}}와 중복·통합된 것으로 보입니다. 완료 처리 또는 삭제를 검토하십시오.',
+      '완료된 태스크 {{relatedCode}}와 동일한 제목입니다. 두 작업의 내용을 비교해 보세요.',
     hygieneEmptyPaused:
       '수행 결과와 대상 영역이 없는 보류 태스크입니다. 불필요하면 삭제하거나 이미 반영되었다면 완료 처리하십시오.',
     hygieneStale:
@@ -752,8 +885,46 @@ Three-Tier Context Memory Governance & Task-Centric Engine
       '{{code}}는 이미 서브태스크이므로 하위에 다시 중첩할 수 없습니다 (1단계 부모-서브태스크 계층만 지원).',
     parentHasChildrenCannotNest:
       '{{code}}는 이미 하위 서브태스크를 보유하고 있어 다른 태스크의 서브태스크로 이동할 수 없습니다.',
+    subtaskReorderUnsupported: '현재 저장소는 서브태스크 순서 변경을 지원하지 않습니다.',
+    subtaskReorderInvalidInput:
+      'orderedIds, moveId와 beforeId/afterId/index 중 정확히 하나, 또는 reset: true를 지정하십시오.',
+    subtaskReorderNotChild: '태스크 {{id}}는 {{parent}}의 서브태스크가 아닙니다.',
+    subtaskReorderDuplicate: '순서 목록에 중복된 서브태스크({{code}})가 포함되어 있습니다.',
+    subtaskReorderSelfTarget: '서브태스크 {{code}}를 자기 자신을 기준으로 이동할 수 없습니다.',
+    subtaskReorderIndexRange: '유효하지 않은 위치 번호 "{{index}}"입니다. 1 이상 {{max}} 이하의 정수를 지정하십시오.',
+    subtaskReorderNoChildren: '상위 태스크 {{code}}에 순서를 변경할 서브태스크가 없습니다.',
+    commitJoinStatus: '{{code}}는 ready, {{target}}는 진행 중이거나 ready인 서로 다른 태스크여야 함께 커밋할 수 있습니다.',
+    commitJoinParent: '{{code}}와 {{target}}는 상위·하위 태스크이므로 함께 커밋할 수 없습니다. 하위 태스크를 먼저 커밋하세요.',
+    commitJoinChained: '{{code}} 또는 {{target}}가 이미 다른 함께 커밋 대기에 포함되어 있습니다. 기존 대기를 먼저 푸세요.',
+    commitJoinReleased: '[함께 커밋 해제] {{code}}와 {{target}}의 함께 커밋 대기가 풀렸습니다. {{code}}를 다시 커밋해 처리 방법을 확인하세요.',
     taskDeleteActiveSubtasksBlocked:
       '진행 중 또는 커밋 대기 상태의 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 삭제할 수 없습니다.',
+    commitTaskNotFound: '태스크 {{id}}를 찾을 수 없어(삭제 또는 누락) 커밋할 수 없습니다.',
+    commitTaskNotReady: '태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitTaskReadyIncomplete:
+      '태스크 {{code}}가 [커밋 대기] 상태이지만 필수 요소가 비어 있습니다: {{missing}}. `acm task update {{code}} --status=ready --purpose=... --result=... --target=...`로 채운 뒤 다시 실행하세요.',
+    taskDoneTransitionBlocked:
+      '일반 등록·수정으로는 {{code}}를 완료(done)로 바꿀 수 없어 상태를 변경하지 않았습니다. Git 작업은 [커밋 대기](목적·수행결과·대상영역)로 전환한 뒤 `acm commit`으로 커밋하세요. 비Git·조사·상위 태스크는 사용자 승인 후 `acm task complete <코드> --reason="..." --approved`(MCP: acm_task_complete의 reason과 approved: true)로 완료하세요.',
+    taskAlreadyDone: '태스크 {{code}}는 이미 완료 상태여서 변경하지 않았습니다.',
+    taskCompletionInvalidType: '알 수 없는 완료 유형 "{{type}}"입니다. 다음 중 하나를 사용하세요: {{allowed}}.',
+    taskCompletionApprovalRequired:
+      '{{code}}를 "{{type}}" 유형으로 완료하려면 사용자의 명시적 승인이 필요해 변경하지 않았습니다. 사용자에게 먼저 확인한 뒤 --approved(MCP: approved: true, 뷰어: 확인)를 지정하세요.',
+    taskCompletionReasonRequired:
+      '{{code}}를 수동 완료하려면 비어 있지 않은 사유가 필요해 변경하지 않았습니다. --reason="..."(MCP·뷰어: reason)를 지정하세요.',
+    taskCompletionRequiresReady:
+      '{{code}}를 커밋 완료로 처리하려면 목적·수행결과·대상영역을 갖춘 [커밋 대기] 상태여야 해 변경하지 않았습니다(상태: {{status}}, 누락: {{missing}}). `acm commit`을 사용하거나 --reason과 --approved로 수동 완료하세요.',
+    taskCompletionShaRequired:
+      '{{code}}를 커밋 완료로 처리하려면 커밋 SHA(--sha / commitSha)가 필요해 변경하지 않았습니다.',
+    taskCompletionShaNotFound:
+      '이 Git 저장소에서 커밋 "{{sha}}"를 찾을 수 없어 {{code}}를 완료하지 않았습니다. SHA를 확인하거나 --reason과 --approved로 수동 완료하세요.',
+    taskCompletionGitUnavailable:
+      'Git 저장소가 아닌 워크스페이스여서 {{code}}를 커밋 완료로 처리할 수 없습니다. --reason과 --approved로 수동 완료하세요.',
+    taskCompletionNotParent:
+      '{{code}}에는 하위 태스크가 없어 상위 태스크 완료로 처리할 수 없습니다. --reason과 --approved로 수동 완료하세요.',
+    taskCompleteOpenSubtasksBlocked:
+      '완료되지 않은 하위 서브태스크({{children}})가 남아 있어 상위 태스크 {{code}}를 완료 처리할 수 없습니다. 하위 서브태스크를 먼저 완료하거나, 후속 과제로 분리하려면 `acm task update <하위 코드> --parent=none`으로 상위 연결을 해제하십시오.',
+    taskReadyOpenSubtasksWarning:
+      '[경고] {{code}}에 완료되지 않은 하위 서브태스크({{children}})가 있습니다. 완료하거나 `acm task update <하위 코드> --parent=none`으로 상위 연결을 해제하기 전까지 커밋(acm commit)이 차단됩니다.',
     leaseOwnerRequired: 'Lease 점유자(owner) 식별자가 필요합니다.',
     leaseTaskNotFoundSet: 'Lease를 설정할 태스크를 찾을 수 없습니다: {{id}}',
     leaseTaskNotFoundRelease: 'Lease를 해제할 태스크를 찾을 수 없습니다: {{id}}',
@@ -775,6 +946,7 @@ ACM 메모리 DB CLI
 
 명령어:
   id [task|pattern|adr] [--count=N]                  무충돌 단축 ID 발급
+  archive [status|policy|save|cleanup|delete|share]  로컬 사본 관리와 공유 미리보기
   task [list|add|update|complete|delete|show|lease]  태스크 관리
   pattern [list|add|show]                            지식 패턴 관리
   adr [list|add|show]                                아키텍처 결정 기록(ADR) 관리
@@ -802,14 +974,21 @@ ACM 메모리 DB CLI
   show <idOrCode> [--json]
   add [제목] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  complete <idOrCode> [--sha=<sha>] [--json]
+  complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (커밋 완료(푸시 대기) 태스크를 원격 반영 확인 처리)
+  reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (별칭: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+  transcript <idOrCode> [--agent=... --session=...] [--search=... --case-sensitive] [--limit=1..100] [--cursor=...] [--json]  로컬 대화 조회 및 검색
+  checkpoint <idOrCode> [--limit=1..8] [--stdin] [--json]  SQLite 인수인계 조회 또는 JSON 갱신(expectedVersion 필수)
+  handoff <idOrCode> [--json]  최신 체크포인트와 현재 파일 상태를 비교해 인수인계 자료 생성
 
 안내:
   - 진행 중(in_progress) 및 커밋 대기(ready) 상태 태스크는 삭제할 수 없습니다 (대기·보류·완료만 가능).
   - ACM 태스크 삭제는 태스크 기록만 삭제하며, 실제 코드 변경 사항이나 Git 커밋은 원복되지 않습니다.
+  - add/update로는 완료(done)를 지정할 수 없습니다. Git 작업은 "acm commit"으로 완료합니다.
+  - complete: commit(Git, 목적·수행결과·대상영역을 갖춘 [커밋 대기] + 실제 커밋 --sha), manual(--approved + --reason, 비Git·조사 작업 등),
+    parent(하위 태스크 모두 완료 + --approved). --type 생략 시 Git에서 --reason 없이 준 --sha는 commit, 하위 태스크가 있으면 parent, 그 외는 manual입니다.
 `,
     patternHelp: `
 사용법: acm pattern <하위명령> [옵션]
@@ -849,8 +1028,9 @@ ACM 메모리 DB CLI
   --include-global                 현재 프로젝트 검색에 ~/.acm/global/ 포함
   --project=<idOrName>             전 프로젝트 검색 시 특정 프로젝트 ID 또는 이름으로 필터
   --limit=10                       최대 결과 수
-  --budget=0                       토큰 예산 상한 (0 = 무제한)
+  --budget=0                       출력 전체의 토큰 예산 (0 = 무제한). 넘치는 결과는 빼고 건수를 표시
   --json                           JSON 형식으로 출력
+  --detail=full|summary            --json 출력의 기록 상세 수준 (기본값: full)
 `,
     migrateHelp: `
 사용법: acm migrate --to=<sqlite|markdown> [옵션]
@@ -897,12 +1077,17 @@ ACM 메모리 DB CLI
     searchHeader: '[검색: "{{query}}"] - {{count}}건 일치:',
     searchScopeHeader: '[검색: "{{query}}"] (범위={{scope}}) - {{count}}건 일치:',
     invalidScope: '[오류] 유효하지 않은 scope 값입니다: "{{scope}}".',
+    searchOmitted: '(토큰 예산 때문에 {{count}}건을 표시하지 않았습니다.)',
+    invalidSearchDetail: '[오류] 유효하지 않은 상세 수준입니다: "{{detail}}". summary, full 중 하나를 지정하십시오.',
     invalidSearchScope: '[오류] 유효하지 않은 검색 범위입니다: "{{scope}}". project, global, all 중 하나를 지정하십시오.',
     taskCreated: '[태스크 등록] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[태스크 갱신] {{code}}: {{title}} [{{status}}]',
+    commitWith: '{{target}}와 함께 커밋 대기',
     taskCompleted: '[태스크 완료] {{code}}: {{title}} (커밋/참조: {{sha}})',
     taskPushed: '[푸시 확인] {{code}}: {{title}} (커밋: {{sha}})',
     taskPushedUnsupported: '푸시 확인 처리는 SQLite 저장소에서만 지원합니다.',
+    taskReordered: '[서브태스크 순서 변경] {{parent}}: {{count}}건 갱신됨.',
+    taskReorderReset: '[서브태스크 순서 초기화] {{parent}}: {{count}}건 기본 순서로 복원됨.',
     taskDeleted:
       '[태스크 삭제] {{code}}: {{title}} [{{status}}] (ACM 태스크 기록만 삭제됨; 코드 및 Git 커밋은 원복되지 않음)',
     taskDeleteCancelled: '[취소] 태스크 삭제가 취소되었습니다: {{code}}',
@@ -915,10 +1100,12 @@ ACM 메모리 DB CLI
     cleanupSuggestionsHeader:
       '[정리 제안] 완료 또는 삭제로 정리가 필요한 태스크 {{count}}건:',
     cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionCompare:
+      '    -> 비교: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제: npm run acm -- task delete {{code}}',
+      '    -> 완료 처리(사용자 승인 후): npm run acm -- task complete {{code}} --reason="..." --approved | 삭제: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> 완료 처리: npm run acm -- task complete {{code}}{{shaFlag}} | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
+      '    -> 완료 처리(사용자 승인 후): npm run acm -- task complete {{code}} --reason="..." --approved | 삭제 전 보류 전환: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease 점유] {{code}} -> {{owner}} (만료: {{expiresAt}})',
     leaseBusy: '[Lease 충돌] {{code}}는 현재 {{holder}}가 점유 중입니다 (만료: {{expiresAt}})',
     leaseReleased: '[Lease 해제] {{code}}',
@@ -982,7 +1169,8 @@ ACM 메모리 DB CLI
                               retention.stalePatternDays, retention.tombstoneRetentionDays,
                               storage.dbPath, storage.markdownProjection, sync.autoScrub,
                               mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-                              viewer.autoRefreshIntervalSec
+                              viewer.autoRefreshIntervalSec, viewer.listInitialSize,
+                              viewer.listPageSize
   set language <en|ko>        언어 전환: 수정되지 않은 ACM 규칙 블록, meta.json, task.md 투영만
                               다시 동기화 (메모리 데이터는 번역·변경하지 않음)
   --dry-run                   (set language) 파일을 쓰지 않고 변경/유지 대상만 미리 보기
@@ -1110,6 +1298,9 @@ ACM 메모리 DB CLI
     reasonBreadth: '광범위 변경(최상위 {{dirs}}개 영역, {{files}}개 경로)',
     healthLine:
       '  L2 지식  : 패턴={{patterns}}(마지막 {{lastPattern}}), ADR={{adrs}}(마지막 {{lastAdr}}), 마지막 기록 이후 완료 태스크={{since}}',
+    usageLine: '  L2 활용  : 검색 노출={{search}}, 추천 노출={{suggest}}, 상세 열람={{open}} ({{since}}부터, 이 PC 기준)',
+    usageNeverOpened: '             열람한 적 없음: 패턴 {{patterns}}/{{patternTotal}}, ADR {{adrs}}/{{adrTotal}}',
+    usageStale: '             {{days}}일 이상 열람·수정하지 않은 패턴 {{count}}건: {{codes}}',
     staleWarning:
       '[L2 경고] 마지막 패턴·ADR 기록 이후 태스크 {{since}}건이 완료되었습니다(기준 {{threshold}}건). 재사용할 지식이 기록되지 않고 있습니다.',
     staleNoCandidates: '  최근 완료 태스크 {{recent}}건에서 기록 후보를 찾지 못했습니다.',
@@ -1117,6 +1308,15 @@ ACM 메모리 DB CLI
     staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
     staleCandidatesHint:
       '  -> acm task show <코드>로 내용을 확인하고 거버넌스 3·4절 기준에 맞으면 사용자에게 기록을 제안하십시오.',
+    lookupPartialFailed: '[L2 경고] 지식 조회 일부가 실패했습니다({{sources}}): {{detail}}. 표시된 힌트가 불완전할 수 있습니다.',
+    lookupFailed: '[L2 경고] 지식 조회가 실패했습니다({{sources}}): {{detail}}. 관련 지식과 기록 후보를 확인하지 못했습니다.',
+    healthUnknown: '  L2 지식: 판단 불가 - {{sources}}을(를) 읽지 못했습니다({{detail}}). 정체 진단을 건너뛰었습니다.',
+    srcPatternSearch: '패턴 검색',
+    srcAdrSearch: 'ADR 검색',
+    srcPatternList: '패턴 목록',
+    srcAdrList: 'ADR 목록',
+    srcTaskList: '태스크 목록',
+    srcAssess: '지식 판정',
   },
 
   mcp: {
@@ -1193,12 +1393,16 @@ ACM Stdio MCP 서버
     deleteConfirmRequired: '[오류] 태스크({{code}}) 삭제에는 명시적 재확인(confirm: true)이 필요합니다.',
     completeConfirmRequired:
       '[오류] 뷰어에서 태스크({{code}}) 완료 처리에는 명시적 재확인(confirm: true)이 필요합니다.',
+    archiveConfirmRequired:
+      '[오류] 뷰어에서 태스크({{code}})를 아카이브하려면 명시적 재확인(confirm: true)이 필요합니다.',
     commitConfirmRequired:
       '[오류] 뷰어에서 커밋을 실행하려면 명시적 재확인(confirm: true)이 필요합니다.',
     commitNonGitBlocked:
       '[오류] Git 저장소가 아닌 워크스페이스에서는 커밋을 실행할 수 없습니다.',
     commitNotReady:
       '[오류] 태스크 {{code}} 상태가 {{status}}입니다. [커밋 대기] 태스크만 커밋할 수 있습니다.',
+    commitApprovalSingleOnly:
+      '[오류] 승인 코드와 태스크 묶기는 단독 커밋에만 사용할 수 있습니다. 보류된 태스크를 하나씩 커밋하세요.',
     commitInProgress:
       '[오류] 이 워크스페이스에서 다른 커밋이 이미 실행 중입니다. 잠시 후 다시 시도하세요.',
     commitEmptyMessage: '[오류] 커밋 메시지는 비어 있을 수 없습니다.',
@@ -1226,6 +1430,8 @@ ACM Stdio MCP 서버
   unlink              현재 프로젝트의 온라인 동기화 연결 해제
   logout              로컬에 저장된 온라인 인증 정보 삭제 (~/.acm/credentials.json, 특정 Provider는 --provider=<이름>)
   branch <동작>       (github-vault) 금고 브랜치를 프로필처럼 관리: list | create | switch | reset | delete
+  profile <동작>      (모든 Provider) 이 프로젝트의 클라우드 프로필 관리: list | create | clone | rename |
+                      switch | reset | delete
 
 setup 옵션:
   --provider=<이름>         Provider 지정: github-vault, google-drive 또는 local-folder
@@ -1247,7 +1453,7 @@ setup 옵션:
   --json                    JSON 형식으로 출력
 
 push / pull 옵션:
-  --strategy=<merge|replace>  (pull) LWW 병합(기본값) 또는 로컬 레코드 교체
+  --strategy=<merge|replace>  (pull) 병합(기본값) 또는 로컬 레코드 교체
   --apply-root-rules          (pull) Git 추적 중인 루트 규칙 파일(AGENTS.md 등) 덮어쓰기 허용
   --no-backup                 (pull) 적용 전 .acm-backup-cloud-*.zip 사전 백업 생성 건너뛰기
   --force                     (push) 원격 선병합 없이 강제 덮어쓰기 업로드
@@ -1260,6 +1466,14 @@ push / pull 옵션:
   대화형 터미널에서 push/pull(merge)은 먼저 로컬과 원격의 차이를 보여주고 '모두 로컬 / 모두 원격 /
   항목별 선택 / 최근 수정 우선' 중에서 고르게 합니다. 권장 쪽: push=로컬, pull=원격.
   한쪽에만 있는 레코드는 항상 자동으로 합칩니다.
+  SQLite 저장소에서는 마지막 동기화 이후 양쪽이 모두 고친 레코드를 필드별로 합칩니다. 양쪽이 다르게
+  바꾼 필드는 최근 수정 쪽을 쓰고 버려진 값을 충돌로 표시합니다. 이런 레코드가 있으면 자동 병합을
+  권장합니다. local / remote를 고르면 레코드 전체에 적용합니다.
+
+logout 옵션:
+  --revoke                    (google-drive) Google 계정에서 ACM 접근 권한까지 철회합니다. 같은 Google 계정을
+                              쓰는 모든 PC가 로그아웃되며, 각 PC에서 setup을 다시 실행해야 합니다.
+                              지정하지 않으면 이 PC에 저장된 토큰만 삭제합니다.
 
 branch (github-vault 프로필) 사용법:
   프로필 브랜치 이름은 자동 발급됩니다: <projectId>--<6자 코드> (예: my-app-1a2b3c4d--K7M29A).
@@ -1278,6 +1492,23 @@ branch (github-vault 프로필) 사용법:
       --all                               브랜치 전체를 빈 초기 커밋으로 강제 재설정
                                           (모든 프로젝트와 해당 브랜치 이력 제거)
   acm cloud branch delete [이름]          브랜치 삭제 (현재 사용 중이거나 저장소 기본 브랜치는 불가)
+  -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
+  --dry-run                               원격/로컬 변경 없이 미리보기
+
+profile 사용법 (github-vault, google-drive, local-folder):
+  프로필은 같은 Provider에 이 프로젝트의 메모리를 따로 보관합니다. ID는 6자 코드로 자동 발급되며
+  "default"는 원래 저장 위치입니다. push / pull은 항상 현재 프로필을 대상으로 합니다.
+  acm cloud profile [list]                이 프로젝트의 프로필 조회 (ID, 이름, 리비전, 현재·기본 표시)
+  acm cloud profile create [--name=<이름>]  빈 프로필 생성
+      --from=<ID>                         다른 프로필을 복제해 생성 (clone과 동일)
+  acm cloud profile clone <ID> [--name=]  <ID> 프로필을 복제해 새 프로필 생성
+  acm cloud profile rename <ID> --name=<이름>  표시 이름 변경 (default 불가)
+  acm cloud profile switch [ID]           백업 후 로컬 메모리를 해당 프로필 데이터로 교체
+                                          (프로필이 비어 있으면 로컬 유지). 병합 Pull과 달리 합치지
+                                          않으므로, 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다.
+      --skip-custom-config                프로필의 커스텀 설정 파일을 적용하지 않음
+  acm cloud profile reset [ID]            프로필의 원격 데이터 비우기 (기본: 현재 프로필, 로컬은 유지)
+  acm cloud profile delete [ID]           프로필 삭제 (기본·현재 프로필은 불가)
   -y, --yes                               확인 프롬프트 생략 (--non-interactive / --json 실행 시 필수)
   --dry-run                               원격/로컬 변경 없이 미리보기
 `,
@@ -1328,6 +1559,15 @@ branch (github-vault 프로필) 사용법:
     pullSkippedRootRules: '[안내] Git 추적 보호로 루트 규칙 파일 덮어쓰기를 건너뛰었습니다: {{files}} (강제 적용은 --apply-root-rules)',
     unlinkDone: '[Cloud] 현재 프로젝트의 온라인 동기화 연결을 해제했습니다 (projectId={{projectId}}).',
     logoutDone: '[Cloud] 로컬에 저장된 온라인 인증 정보를 삭제했습니다 (provider={{provider}}).',
+    gdriveRevokeHint:
+      '[안내] Google 계정의 ACM 접근 권한은 아직 남아 있습니다. 철회하려면(이 계정을 쓰는 모든 PC가 로그아웃됨) `acm cloud logout --provider=google-drive --revoke`를 실행하거나 https://myaccount.google.com/permissions 에서 ACM을 제거하십시오.',
+    gdriveRevoked:
+      '[Cloud] 이 Google 계정의 ACM Google Drive 접근 권한을 철회했습니다. 같은 계정을 쓰는 다른 PC에서는 `acm cloud setup --provider=google-drive`를 다시 실행해야 합니다.',
+    gdriveRevokeAlready: '[Cloud] Google 접근 권한이 이미 철회되었거나 만료되어 철회할 것이 없습니다.',
+    gdriveRevokeSkipped: '[안내] 이 PC에는 Google Drive 인증 정보가 없어 철회할 것이 없습니다.',
+    gdriveRevokeFailed:
+      '[경고] Google 접근 권한을 철회하지 못했습니다 ({{error}}). 로컬 인증 정보는 삭제했습니다. 직접 철회하려면 https://myaccount.google.com/permissions 에서 ACM을 제거하십시오.',
+    revokeUnsupported: '[오류] --revoke는 google-drive에만 사용할 수 있습니다 (provider={{provider}}). 아무것도 삭제하지 않았습니다.',
     gdriveHint: 'Google Drive의 숨김 앱 전용 폴더에 저장 (브라우저 로그인, drive.appdata 권한만 사용)',
     gdriveNotice:
       '[안내] google-drive는 Google Drive의 ACM 전용 숨김 앱 데이터 폴더(scope: drive.appdata)에만 메모리를 저장하며, 다른 Drive 파일에는 접근하지 않습니다.',
@@ -1345,7 +1585,7 @@ branch (github-vault 프로필) 사용법:
     gdriveClientMissing:
       '[오류] Google OAuth 클라이언트 ID가 설정되지 않았습니다. ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET 환경변수를 설정하거나 --client-id / --client-secret을 지정하십시오.',
     gdriveAuthTimeout: '[오류] Google 인증 대기 시간(5분)이 초과되었습니다. setup을 다시 실행해 브라우저에서 로그인을 완료하십시오.',
-    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}).',
+    branchUnsupported: '[오류] 브랜치 프로필은 github-vault에서만 사용할 수 있습니다 (현재 provider: {{provider}}). 모든 Provider의 프로필은 `acm cloud profile`로 관리하십시오.',
     branchNameRequired: '[오류] 대상 브랜치를 지정하십시오. `acm cloud branch list`로 이름을 확인하거나, 대화형 터미널에서 이름 없이 실행해 목록에서 고르십시오.',
     branchNameAutoOnly: '[오류] 프로필 브랜치 이름은 자동으로 발급되므로 직접 지정할 수 없습니다: "{{branch}}". 이름 없이 `acm cloud branch create`(또는 `switch --create`)를 실행하십시오.',
     branchNameIssueFailed: '[오류] 프로젝트 "{{projectId}}"의 새 프로필 이름을 발급하지 못했습니다(이름 충돌 반복). 잠시 후 다시 시도하십시오.',
@@ -1385,6 +1625,42 @@ branch (github-vault 프로필) 사용법:
     branchConfirmRequired: '[오류] 데이터를 변경하는 브랜치 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
     branchCancelled: '[Cloud] 브랜치 작업을 취소했습니다.',
     branchUnknownAction: '[오류] 알 수 없는 branch 동작입니다: "{{action}}". list, create, switch, reset, delete 중 하나를 지정하십시오.',
+    profileListHeader: '[Cloud] {{provider}} 프로젝트 {{projectId}}의 프로필 ({{count}}개):',
+    profileCreated: '[Cloud] 빈 프로필 {{id}}("{{name}}")를 만들었습니다.',
+    profileCloned: '[Cloud] {{from}}을 복제해 프로필 {{id}}("{{name}}")를 만들었습니다.',
+    profileSwitchHint: '  `acm cloud profile switch {{id}}`로 전환할 수 있습니다.',
+    profileRenamed: '[Cloud] 프로필 {{id}}의 이름을 "{{name}}"(으)로 바꿨습니다.',
+    profileSwitchDryRun: '[Dry-Run] 프로필 {{id}}로 전환할 예정입니다 (백업 후 로컬 메모리를 해당 데이터로 교체).',
+    profileAlreadyCurrent: '[Cloud] 이미 프로필 {{id}}를 사용 중입니다.',
+    profileSwitchedReplaced: '[Cloud] 프로필 {{id}}로 전환했습니다. 로컬 메모리를 해당 데이터로 교체했습니다 (백업={{backup}}).',
+    profileSwitchedKept: '[Cloud] 프로필 {{id}}로 전환했습니다. 아직 데이터가 없어 로컬 메모리를 유지했습니다 (백업={{backup}}). `acm cloud push`로 업로드하십시오.',
+    profileReset: '[Cloud] 프로필 {{id}}의 원격 데이터를 비웠습니다. 로컬 메모리는 변경되지 않았습니다.',
+    profileDeleted: '[Cloud] 프로필 {{id}}를 삭제했습니다.',
+    profileConfirmSwitch: '프로필 "{{id}}"로 전환할까요? 백업을 만든 뒤 로컬 메모리를 그 프로필 데이터로 교체합니다. 병합 Pull과 달리 합치지 않으므로, 현재 프로필에 Push하지 않은 로컬 변경은 백업에만 남습니다.',
+    profileConfirmReset: '프로필 "{{id}}"의 원격 데이터를 비울까요? 해당 리비전이 삭제되며 로컬 메모리는 변경되지 않습니다.',
+    profileConfirmDelete: '프로필 "{{id}}"와 원격 데이터를 삭제할까요?',
+    profileConfirmRequired: '[오류] 데이터를 변경하는 프로필 작업입니다. 확인하려면 --yes(-y)를, 미리보기는 --dry-run을 지정해 다시 실행하십시오.',
+    profileCancelled: '[Cloud] 프로필 작업을 취소했습니다.',
+    profileIdRequired: '[오류] 프로필 ID를 지정하십시오. `acm cloud profile list`로 확인하거나, 대화형 터미널에서 ID 없이 실행해 목록에서 고르십시오.',
+    profileNameRequired: '[오류] 새 표시 이름을 --name=<이름>으로 지정하십시오.',
+    profilePickPrompt: '프로필을 고르십시오',
+    profilePickNone: '[Cloud] 고를 수 있는 프로필이 없습니다.',
+    profileUnknownAction: '[오류] 알 수 없는 profile 동작입니다: "{{action}}". list, create, clone, rename, switch, reset, delete 중 하나를 지정하십시오.',
+    profileErrNotFound: '[오류] 이 프로젝트에 해당 프로필이 없습니다. `acm cloud profile list`로 ID를 확인하십시오.',
+    profileErrProtected: '[오류] 기본·현재 프로필은 삭제할 수 없고, 기본 프로필은 이름을 바꿀 수 없습니다.',
+    profileErrAutoId: '[오류] 프로필 ID는 자동으로 발급됩니다. 표시 이름은 --name=<이름>으로 지정하십시오.',
+    profileErrInvalidId: '[오류] 잘못된 프로필 ID입니다.',
+    profileErrInvalidName: '[오류] 표시 이름은 제어 문자 없이 1~100자로 입력하십시오.',
+    profileErrIdFailed: '[오류] 새 프로필 ID를 발급하지 못했습니다. 다시 시도하십시오.',
+    profileErrStale: '[오류] 그사이 프로필 상태가 바뀌었습니다. 목록을 새로 고친 뒤 다시 시도하십시오.',
+    profileErrSharedBranch: '[오류] 다른 데이터가 있는 브랜치라 삭제할 수 없습니다. 대신 reset을 사용하십시오.',
+    profileErrReadFailed: '[오류] 원격에서 프로필 목록을 읽지 못했습니다.',
+    profileErrForked: '[오류] 원격에 병합되지 않은 동시 변경이 있습니다. 먼저 `acm cloud push`로 병합한 뒤 다시 시도하십시오.',
+    profileErrOutcomeUnknown: '[오류] 원격 변경이 적용되었는지 확인하지 못했습니다. 로컬 동기화 상태는 유지했습니다. 목록을 새로 고쳐 확인한 뒤 다시 시도하십시오.',
+    remoteReset: '[오류] push를 시작한 뒤 원격이 초기화되거나 삭제되어 저장하지 않았고 자동 재시도도 하지 않았습니다. 원격을 확인한 뒤 저장하려면 push를 다시 실행하십시오.',
+    lockBusy: '[오류] 다른 작업이 동기화 폴더를 사용 중입니다. 실행 중인 ACM 작업이 없고 해당 프로세스가 끝났다면 {{path}} 파일을 지운 뒤 다시 시도하십시오.',
+    profileErrBackupFailed: '[오류] 전환 전 백업을 만들지 못했습니다. 아무것도 변경하지 않았습니다.',
+    profileErrRecoveryFailed: '[오류] 전환에 실패했고 로컬 파일을 복구하지 못했습니다. 백업에서 복원하십시오: {{backup}}',
     invalidDirection: '[오류] 잘못된 비교 방향입니다: "{{direction}}". push 또는 pull을 지정하십시오.',
     diffHeader: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}}, 갱신 {{remoteUpdatedAt}}, PC {{remoteMachine}})',
     diffHeaderShort: '[Cloud 비교] {{direction}}: {{flow}} (원격 rev {{remoteRevision}})',
@@ -1397,6 +1673,14 @@ branch (github-vault 프로필) 사용법:
     diffNewerSame: '동일 시각',
     diffSideLocal: '로컬',
     diffSideRemote: '원격',
+    diffSideAuto: '자동 병합',
+    diffFieldConflict: '양쪽 수정',
+    diffAutoMerge: '      자동 병합 가능: 양쪽이 바꾼 필드가 겹치지 않습니다',
+    diffAutoMergeOverlap: '      자동 병합 가능: 겹친 필드({{fields}})는 최근 수정 쪽을 씁니다',
+    fieldConflictHeader: '[Cloud 충돌] 양쪽이 다르게 바꾼 필드 {{count}}건 (최근 수정 쪽 사용):',
+    fieldConflictLine: '  - [{{kind}}] {{code}} "{{title}}" | {{field}} | 사용: {{kept}}',
+    fieldConflictKept: '      사용한 값: {{value}}',
+    fieldConflictDiscarded: '      버려진 값: {{value}}',
     diffConfigHeader: '  공유 설정 차이 {{count}}건:',
     diffFilesSummary: '  커스텀 설정 파일: 변경 {{changed}}개 / 로컬에만 {{localOnly}}개 / 원격에만 {{remoteOnly}}개',
     diffFileLine: '  - {{path}} (로컬 {{localSize}} / 원격 {{remoteSize}}, 로컬에만 있는 줄 {{localLines}} / 원격에만 있는 줄 {{remoteLines}})',
@@ -1412,6 +1696,7 @@ branch (github-vault 프로필) 사용법:
     diffBulkRemote: '모두 원격 버전 사용',
     diffBulkEach: '항목별로 선택',
     diffBulkNewer: '최근 수정 우선 (레코드는 수정 시각 기준, 설정·파일은 push=로컬 / pull=원격)',
+    diffBulkAuto: '자동 병합 (한쪽만 바꾼 필드는 모두 유지, 겹친 필드는 최근 수정 우선, 설정·파일은 push=로컬 / pull=원격)',
     diffBulkCancel: '취소',
     diffRecommendedHint: '권장',
     diffPromptItem: '[{{index}}/{{total}}] {{label}}: 어느 쪽 버전을 사용할까요?',

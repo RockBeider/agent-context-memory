@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 14 MCP Tools, 4 Viewer Channels, 0 External DBs, 20/20 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 18 MCP Tools, 4 Viewer Channels, 0 External DBs, 47/47 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -61,7 +61,7 @@
 
 - **Global Common Patterns (`~/.acm/global/`) & Daemonless Cross-Project Search**: Promote reusable patterns across workspaces into `~/.acm/global/` and run daemonless cross-project FTS/BM25 search (`acm search --all-projects`) across the current workspace, global store, and all project mirrors.
 
-- **4-Channel Local Viewer & Zero-Setup MCP Server (14 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 14-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
+- **4-Channel Local Viewer & Zero-Setup MCP Server (18 Tools)**: Inspect mirror health, external DB status, and global/cross-project patterns across `acm_viewer` (IDE MCP App), `acm ui` (browser UI), `acm view` (terminal static/TUI), and offline HTML snapshots—powered by a 18-tool stdio JSON-RPC 2.0 MCP server (`acm mcp`) with multi-workspace `rootDir` isolation.
 
 - **Optional Multi-PC Cloud Sync (`acm cloud`)**: Opt-in free sync across machines (office/home) via a private GitHub vault (`github-vault`), the hidden app data folder of your Google Drive (`google-drive`), or a local cloud folder (`local-folder`)—syncing SQLite/Markdown memory, `config.json`, and optional custom rules without polluting project Git history.
 
@@ -264,9 +264,9 @@ Your web browser will open automatically. You can click the **Tasks**, **Pattern
 
 ### Step 4. Finish & Save Your Progress Safely
 
-When the AI finishes coding, it does not commit or push on its own. It reports the result and asks whether the task is complete, keeping the task `In Progress` until you say so. Only after you confirm does the task move to **`Ready`**. Review the result first, then wrap up in one sentence:
+When the AI finishes coding, it does not commit or push on its own. It reports the result and asks in one question whether the task is complete and, if your folder uses Git, whether to commit it now. The task stays `In Progress` until you answer, and only moves to **`Ready`** after you confirm. Review the result first, then answer:
 
-- **If your folder uses Git**: Tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
+- **If your folder uses Git**: Answer `"Done, commit it"` to finish and commit in one step, or `"Done, but don't commit yet"` to leave the task at `Ready`. If it isn't clear that you want a commit, the AI doesn't commit. To commit later, tell your AI `"Commit this task"` (or run `npx agent-context-memory commit` / `acm commit`). ACM checks for errors, commits only that task's files, and moves the task card to **Done**.
 
 - **If your folder does NOT use Git**: No problem at all. Tell your AI `"Mark this task done"`—ACM cleanly archives the task record without any Git errors.
 
@@ -330,6 +330,7 @@ Inspect and manage your entire project memory—plus shadow mirror health, exter
       &#8226; Sort by last change or creation time, and commit SHA links to GitHub / GitLab / Bitbucket<br/>
       &#8226; Pattern &amp; search scope filters (<code>Project</code> / <code>+ Global</code> / <code>Global</code> / <code>All Projects</code>) with read-only external/mirror source badges<br/>
       &#8226; More popover diagnostics: Storage (with <code>external</code> DB tag), Shadow Mirror health, and Global Pattern count<br/>
+      &#8226; <strong>More &rarr; ACM settings</strong>: auto-refresh, view, sort, theme, and list sizes in one panel<br/>
       &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
       &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>) &amp; persistent workspace registry (<code>~/.acm/workspaces.json</code>) + <code>dataSignature</code> auto-refresh
     </td>
@@ -455,7 +456,7 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
     <td align="center" width="25%">
       <img src="https://github.com/anthropics.png?size=120" alt="Claude Code" width="44" height="44" /><br/><br/>
       <strong>Claude Code</strong><br/>
-      <sub><code>CLAUDE.md</code> + 14 MCP Tools + Task Commits</sub>
+      <sub><code>CLAUDE.md</code> + 18 MCP Tools + Task Commits</sub>
     </td>
     <td align="center" width="25%">
       <picture>
@@ -509,7 +510,7 @@ ACM keeps only workspace configuration, governance rules, and memory data inside
 | AI Coding Tool | Target Rule File(s) | What Gets Connected |
 | :--- | :--- | :--- |
 | **Antigravity IDE** | `AGENTS.md` (pointer) | Isolated `.agents/acm/` workspace (composed `ACM_GOVERNANCE.md`), and **MCP App side pane / sidebar (`acm_viewer` via `ui://acm/viewer.html`)** |
-| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (14 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
+| **Claude Code** | `CLAUDE.md` (existing file: pointer; missing file: one-line `@AGENTS.md` bridge) | Lightweight pointer read exactly once, `acm mcp` (18 tools, auto-configured via `acm mcp --sync-plugin --ide=claude`), plus global `acm commit` for per-task commits and auto-archiving |
 | **Cursor** | `AGENTS.md` (pointer; optional `.cursor/rules/*.mdc` via `--rule-file`) | Three-tier memory rules in `.agents/acm/ACM_GOVERNANCE.md`, 5KB-capped active task tracking, and stdio MCP integration (`acm mcp --sync-plugin --ide=cursor`) |
 | **Windsurf** | `AGENTS.md` (pointer; optional `.windsurf/rules/*.md` via `--rule-file`) | Cascade guardrails, task-state context alignment, and stdio MCP integration (`acm mcp --sync-plugin --ide=windsurf`) |
 | **Codex / Copilot (VS Code)** | `AGENTS.md` (pointer; optional `.github/copilot-instructions.md` via `--rule-file`) | Standard memory rules, quick `ADR Index Map` history lookup, task-based Git workflow, plus `.vscode/mcp.json` (`acm mcp --sync-plugin --ide=vscode`) &amp; Copilot Chat MCP App Webview (`acm_viewer`) |
@@ -554,17 +555,178 @@ flowchart TD
   NonGit --> Done
 ```
 
-> **Committed vs. Done**: in a repository with a remote, a task committed with `acm commit` is first shown as `Committed` (awaiting push). Once the commit reaches a remote-tracking branch, the next `acm status`, MCP `acm_status`, or viewer refresh marks it `Done` and the viewer starts linking its commit SHA to the remote commit page (unpushed links would return 404, so they are not linked). The check uses local remote-tracking refs without network access, and if a rebase or amend changes the SHA, ACM finds the commit by the `[TSK-XXXXXX]` tag in its subject and updates the SHA. For a squash without the tag, run `acm task pushed <code>`. The stored status stays `done`, so older ACM versions remain compatible.
+> **Committed vs. Done**: in a repository with a remote, a task committed with `acm commit`, or completed as a commit with `acm task complete --sha`, MCP `acm_task_complete`, or the viewer, is first shown as `Committed` (awaiting push). Once the commit reaches a remote-tracking branch, the next `acm status`, MCP `acm_status`, or viewer refresh marks it `Done` and the viewer starts linking its commit SHA to the remote commit page (unpushed links would return 404, so they are not linked). The check uses local remote-tracking refs without network access, and if a rebase or amend changes the SHA, ACM finds the commit by the `[TSK-XXXXXX]` tag in its subject and updates the SHA. For a squash without the tag, run `acm task pushed <code>`. The stored status stays `done`, so older ACM versions remain compatible.
+
+> **Committed but not recorded as done**: if the completion cannot be stored (for example, a database error), ACM keeps the commit, exits with code 1, and prints the recovery command. Do not commit again; fix the cause, then run `acm task complete <code> --sha=<SHA>`. Until then, `acm status` and MCP `acm_status` (`unrecordedCommits`) find such tasks by the `[TSK-XXXXXX]` tag in the commit subject, so a commit whose tag was removed cannot be found. `acm commit --all` stops at that point; record the completion and run it again to commit the remaining tasks.
+
+> **Previewing a commit**: add `--dry-run` to `acm commit --commit=TSK-X` or `acm commit --all` to see the tasks, files, commit messages, and any reason a task is held. Nothing changes, including `--with` registration and release (`--with=none`). The exit code matches the real run, so 1 means the commit would be held. Git commit hooks are not run, so a commit that a hook rejects still previews as ready.
+
+> **Setting the commit type and scope**: ACM infers the type in the commit subject from words in the task title, and the scope from the changed file paths. If the result is wrong, set them yourself, for example `acm commit --commit=TSK-X --type=fix --scope=scripts`. If you set only one, the other is still inferred. The type must be one of `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `build`, `ci`, `style`, or `revert`. Because each task has its own type, these options do not work with `--all`, or when handing a commit over to a task in progress. Add `--dry-run` to check the subject first.
 
 <br/>
+
+### Agent session linking
+
+Task cards show the most recent agent and activity time. Open **Linked sessions** in the task details to check session IDs and copy a resume command. In trusted VS Code workspaces with the Claude Code or Codex extension installed, **Open session** opens the existing conversation inside the IDE. Without the extension, the same button runs the CLI from the current project folder if it is on PATH. A moved directory or missing transcript may prevent resuming.
+
+For SQLite projects, `acm init` adds session hooks for Claude Code, Codex, Gemini CLI and VS Code Chat (Copilot) detected in the project or runtime. Select products explicitly with `--agent=claude,codex,gemini,copilot`. Home directory traces or a generic `AGENTS.md` alone do not trigger installation. VS Code Chat uses `.github/hooks/acm.json`.
+
+In the VS Code viewer, the run button opens a new session with the agent that last launched successfully. Use the arrow menu next to it to launch a different agent. Agents that are not installed appear disabled in the menu.
+
+On local Windows with the Codex extension installed, choosing **Codex** opens a new sidebar chat. The viewer uses Windows PowerShell and UI Automation to fill only the focused, empty Codex input. Check the sidebar if a draft already exists or the viewer cannot verify the input. If Codex CLI is on PATH, **Codex CLI** opens a separate terminal. On hosts without sidebar support, **Codex** opens the terminal. In Codex and Gemini CLI terminals, the prompt is filled once, automatically, when the empty input is ready. It is not filled while a sign-in or setup question is open, or if you have already typed something. If the input cannot be confirmed within 30 seconds, choose **Fill prompt** to fill it yourself. You always send the prompt yourself.
+
+New sessions from the VS Code viewer include `[acm-launch:TSK-X:nonce]` in the prompt. Review and submit within **10 minutes**. Linking requires an enabled submission hook with a session ID and working directory. Claude Code and Codex use `UserPromptSubmit`, Gemini CLI uses `BeforeAgent`, and VS Code Chat requires a compatible submission event. Unsupported runtimes, manual copies and resumed sessions have no guarantee of a new link.
+
+ACM stores a single-use token hash locally with its workspace, task, product and expiry. It removes consumed entries immediately and clears expired entries on the next issue. Linking leaves task status unchanged. Agent history and URI handlers may retain the token. Keep the prompt private until submission because another session of the same product in the same workspace could use it first.
+
+ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json` and `.github/hooks/acm.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks (for Codex, see below). Global installs require `acm` on PATH. npx installs use the offline npm cache. When hooks installed by ACM need to cover more tools, `acm update` updates them. Entries that you edited or that have no ownership record are left unchanged.
+
+You can also install or remove only the hooks. Rule files and templates are not touched, and it works in the ACM source repository, where `acm init` and `acm update` are blocked.
+
+```bash
+acm hook install --agent=claude,codex   # --dry-run to preview, --json for machine-readable output
+acm hook uninstall                      # removes only the entries ACM installed
+```
+
+Without `--agent`, install targets the products detected in the project or runtime, and uninstall targets the products with an ownership record. `acm hook install` reinstalls entries you deleted. If an entry has no ownership record but is identical to the one ACM creates, it is recorded as ACM's. Entries you edited are left unchanged. After `acm hook uninstall`, `acm update` does not bring the hooks back.
+
+**Approving hooks in Codex**: even in a trusted project, Codex does not run hooks until you approve them separately. `codex exec` skips them without notice. Open the project folder in Codex and trust it, then approve the ACM hooks with `/hooks` in the Codex CLI or under **Hooks** in the IDE extension settings. `acm init`, `acm update`, and `acm hook install` read your Codex config and show the approval status. ACM never records an approval for you.
+
+- If the hooks change, you need to approve them again.
+- Approvals are stored per path spelling. On Windows, if you approved the hooks under `D:\` and open a session under `d:\`, they do not run. Approve them once more in that session.
+
+**Using ACM in an agent sandbox**: the Codex `workspace-write` sandbox makes `.agents` and `.git` read-only even inside the workspace, so `acm` commands that the agent runs in the sandbox fail, including reads. The MCP `acm_*` tools run outside the sandbox and keep working. Approve running `acm commit` outside the sandbox. To view and update tasks with the CLI, add the DB folder to `~/.codex/config.toml`. Adding only `.agents` does not work.
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/path/to/project/.agents/acm/local"]
+```
+
+When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. The update can also be combined with other commands, as in `cd <project> && acm task update ...; git status`, when its output confirms that it succeeded. A session is not linked if the update fails, sits inside a quote or condition, is followed by another `task update`, or runs after `cd` to another project. Switching tasks or ending the session closes the work interval. When you resume an ended session and send a prompt, it is linked again to the task it had when it ended, if that task is still `in_progress`. Changes made between the end and the resume are not added to its file history. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
+
+SQLite sessions with post-tool hooks track files from the time they are linked. **File history** in task details shows the latest 100 creations, edits, deletions, reads and inferred artifacts. For direct edits, including Codex `apply_patch` and Claude Code `NotebookEdit`, ACM undoes the reported edit and compares the result with the base commit; ranges produced by that edit alone are confirmed. When it cannot compare them, it relies on the event and file state. Indirect evidence such as shell activity, including the Claude Code `PowerShell` tool, is estimated, and ambiguous or overlapping changes are marked unknown. Files changed by a shell command that then exits with a non-zero code are also recorded as estimated, and a failed command never links a task. For Claude Code hooks installed by an earlier version, run `acm update` to apply this. Changes first noticed when a session reads a file, switches tasks, or ends are not added to its history. Review **Targets candidates** before use. ACM does not stage them automatically. MCP-only activity is temporary and cannot be resumed.
+
+ACM compares Git status and HEAD-relative hunks at repository roots, or file hashes outside Git. The local database stores relative paths, times, evidence, hashes and ranges without file contents or diffs. Hidden paths and common secret and temporary filenames are excluded. Ordinary filenames can still disclose sensitive information. Each project retains the latest 2,048 events and up to 32 active baselines of 256 KiB each. Each observation checks up to 512 files and 8 MiB total, with a 1 MiB per-file limit, 64 events and detailed ranges for up to eight files with 32 hunks each. Hook input is read up to 1 MiB. `NotebookEdit` sends the whole notebook before and after the edit, so edits to large notebooks can be missed. Limits, HEAD changes, nested workspaces and missed hooks can leave gaps.
+
+#### Read and search linked conversations
+
+In a SQLite project, run `acm task transcript <task-code> --json` to list choices when several sessions are linked. A session reused across tasks can contain conversations from those other tasks.
+
+```sh
+acm task transcript <task-code> --agent=codex --session=<session-id> --search="test" --limit=30 --json
+```
+
+- Call `acm_task_transcript` with `idOrCode`, `agent` and `sessionId`. Use literal `search` (up to 256 characters) and optional `caseSensitive: true` (CLI `--case-sensitive`). CLI arguments may appear in shell history.
+- Pages return up to 30 messages by default, newest first (maximum 100). Each request reads up to 1 MiB and returns up to 8 KiB per message and 128 KiB total. When `hasMore` is true, pass `nextCursor` as `cursor` (CLI `--cursor=...`) with the same search options, even after an empty page. Restart without a cursor after file replacement.
+- Supported hook-provided local JSONL files include Codex rollouts under `sessions`, Claude Code sessions under `projects` and Gemini CLI records with metadata under `~/.gemini/tmp/<project>/chats`. VS Code Chat, legacy JSON, missing paths and deleted files fall back to the latest checkpoint when available.
+- By default ACM reads on request and creates no transcript copy or search index. If the original is missing, ACM tries the same task and session’s archived copy before the checkpoint. Search operates on messages after filtering tool events and internal reasoning and masking known credentials. Pasted files and sensitive text may remain. Review results including MCP responses before sharing. Malformed and oversized records are skipped with warnings.
+
+#### Session storage and sanitized sharing
+
+In SQLite task details, open **Linked sessions → ···** to manage session copies and prepare a handoff summary from a checkpoint. Use **More → ACM settings → Session storage settings** for project-wide policy, usage and cleanup previews.
+
+| Mode | Compressed quota | Retention | Collection |
+|---|---:|---:|---|
+| `light` | 0 | None | Session metadata and checkpoint summaries |
+| `balanced` (default) | 50 MiB | 30 days | Selected checkpoint requirements, decisions, failures, resolutions and excerpts. Manual patches and files |
+| `full` | 500 MiB | 90 days | Raw transcripts on supported session-end hooks. Manual patches and files |
+| `custom` | 1–10240 MiB | 1–3650 days | Select `transcript`, `patch`, `artifact`. Selecting transcripts enables session-end collection |
+
+**Raw transcripts may include tool output and secrets.** Storage is unencrypted. Enable it only in trusted projects. Message filters and masking apply when reading. Save manually if the end hook is unavailable or the file was still changing. Earlier sessions are never collected retroactively.
+
+```sh
+acm archive status --json
+acm archive policy --mode=full
+acm archive policy --mode=custom --max-mib=100 --days=30 --types=transcript,patch,artifact --overflow=stop
+acm archive save <task-code> --agent=codex --session=<session-id>
+acm archive save <task-code> --agent=codex --session=<session-id> --kind=patch --path=src/app.js
+acm archive cleanup --dry-run
+acm archive delete --agent=codex --session=<session-id>
+acm archive share <task-code> --fields=requirements,decisions,next --preview
+```
+
+- Patches contain the selected file’s Git diff against HEAD (up to 8 MiB). Use `--kind=artifact` for a file copy. Select regular files with confirmed changes in recent session history. Saving the same task, session and target replaces its previous copy.
+- Project storage and policy live in `.agents/acm/local/archives/sessions.db`. Identical 256 KiB chunks are stored once with gzip compression. Quotas count unique compressed payloads. SQLite overhead and checkpoints are separate. ACM excludes this directory from sync, task exports, backup and restore. Whole-machine backups and project folder copies may include it.
+- The default `stop` rolls back saves exceeding the quota. With `--overflow=oldest`, saves also remove expired copies and then the oldest copies needed to meet the quota. No timer runs. Changing modes keeps existing copies. Cleanup and session deletion preserve agent originals and checkpoints.
+- Review cleanup, deletion and sharing first. Once approved, rerun without `--dry-run` or `--preview`, adding `--confirm --review=<returned-review-value>`. Sharing prepares selected sanitized checkpoint fields locally. Nothing is sent externally. Check for sensitive details before distributing the text.
+- In MCP use `acm_session_archive` with the subcommand as `action`, a `policy` object, a `fields` array for sharing, and `confirm: true` plus `review` for confirmation.
+
+#### Task handoff checkpoints
+
+In SQLite projects, run `acm task checkpoint <task-code> --json` to read the latest summary and its `version`. To save, add `--stdin` and supply JSON like the example below. With MCP, call `acm_task_checkpoint` with `idOrCode` to read. Include the following object as `patch` to write. The agent supplies the summary without calling an external summarization API.
+
+```json
+{"expectedVersion":0,"requirements":"Keep existing settings","completed":"Implemented merge","verification":"Unit tests passed","remaining":"Check installation","next":"Reinstall in a temporary directory","files":["src/config.js"]}
+```
+
+Use `expectedVersion: 0` for the first write and the latest version thereafter. If another session writes first, read again and merge your changes. Omitted summary fields are retained. Empty strings clear individual fields. Empty summaries and oversized updates are rejected. Consecutive identical writes with the same source are skipped.
+
+- The five summary fields above plus `decisions` and `failures` each allow 2 KiB of UTF-8 text. Include up to 20 project-relative `files` of 300 bytes each within a 24 KiB summary JSON limit. Git HEAD is recorded when available. To attribute a write, supply both `agent` and `sessionId` from a session linked to this task.
+- The default `balanced` mode accepts a manually selected `excerpt` of up to 1 KiB separately. Saving with `mode: "light"` clears excerpts from retained history and keeps light mode for subsequent writes. Transcripts are never imported automatically. Remove sensitive information before submitting, even with known secrets masked.
+- Each task retains eight versions. Use `--limit=8` or MCP `limit` for history. The local database remains readable after transcript deletion. Task snapshots exclude checkpoints. Full database backups include them.
+
+#### Continuing with another agent
+
+Run `acm task handoff <task-code>` for a task with a checkpoint to generate a prompt. Use `--json` to inspect warnings and truncation. With MCP, pass `idOrCode` and `handoff: true` to `acm_task_checkpoint`. Submit updates separately.
+
+In the viewer, choose **Continue with another agent** on a pending, paused or active task. Review the preview before copying it. In trusted VS Code workspaces you can also select an installed target agent. Send the prompt with its one-time token yourself. A supported submission hook links the new session to the same task. Manual copies omit the token. The original agent and transcript are unnecessary. Prior instructions and approvals do not transfer.
+
+New checkpoints record the branch and referenced file hashes locally. Handoff compares the current branch, commit and files. Review warnings for legacy checkpoints, missing Git information, missing files, symlinks and files exceeding the 1 MiB per-file or 8 MiB aggregate inspection limit. The prompt is limited to 8 KiB of UTF-8 text, including the latest summary, selected excerpt, file status and recent evidence for referenced paths. File bodies and original transcripts are excluded.
+
+#### Committing shared files
+
+For shared files tracked by SQLite sessions, the CLI, viewer and MCP compare recorded changes against Git again before committing. The preview shows the original line number and removed and added line counts. Each ready task gets its own commit through a temporary index. Other sessions’ edits stay in the working tree and separate staged changes remain staged. When two or more unfinished tasks, including paused ones, target the same path, ACM never assigns the whole file to one of them automatically, even without session records. This also applies when one task targets a directory and another targets a file inside it. Tasks that have not started count only if they have recorded changes.
+
+Automatic splitting requires confirmed, non-overlapping changes in tracked UTF-8 text. A session that switches between tasks and edits separate ranges still gets one commit per task. When a session directly edits a confirmed change of the same task again, the change stays confirmed and the final content is committed. Recorded changes remain valid when HEAD moves because only other files were committed. If a commit changes the shared file itself, records from before and after it are not compared, so a commit may be held. Changes that overlap another task, another session, or shell activity, or that restore the original text, stay blocked. Nearly simultaneous edits to one file by two sessions are also blocked; check the file, because the agents' edit tools may have overwritten one of the changes. Missing evidence, changed hunks, incompatible staging, new or deleted files, binary files and renames block splitting, and ACM lists each path with the reason. If a path has no recorded changes, keep it in the Targets of one task only and the whole file is committed with that task. If another unfinished task has recorded changes to the path, it stays blocked even after you adjust the Targets, unless you can approve it as described below. A record no longer blocks commits once a later commit contains exactly the recorded file content. Review the file history and staging before retrying. Before pushing, run `acm audit-push`. It checks staged changes separately for conflict markers. The local Sentinel reviews the results and task SHAs. It cannot authorize a commit or push.
+
+##### Reviewing and committing held changes
+
+When a commit is held, ACM shows each change with its line, content, recorded task and reason. You can commit it after review in these cases.
+
+| Held change | How to commit |
+| :--- | :--- |
+| Recorded by one session of this task only, but with indirect evidence such as a shell edit | Commit it to this task with the displayed `--approve=<code>` |
+| Recorded only as an estimate for one other task whose Targets do not include the file | Commit it to this task with the displayed `--approve=<code>` |
+| Changes of two tasks overlap, whether one session edited both in turn or different sessions did | When both tasks are `ready`, bundle them with `--with=TSK-Y` and approve the displayed code to make one commit. If TSK-Y is still in progress, register a joint commit as described below |
+| Has no recorded ranges, such as a bundle rebuilt from the shell, but the recorded file contents form an unbroken chain from HEAD to the current file | Review the whole file and approve the displayed code. If several tasks built it, bundle them with `--with=TSK-Y` |
+| Overlaps a task you are not committing together, is not recorded for any task, or changed after it was recorded | Cannot be approved |
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX                          # Show held changes and the approval code
+npx agent-context-memory commit --commit=TSK-K7M2QX --approve=<code>          # Commit the reviewed changes
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN         # Show the changes to bundle and the approval code
+```
+
+In the viewer, select **Commit** on a `ready` task to see where each held change is, why it is held, and which lines were added or removed. Review them and select **Approve Reviewed Changes**, then check the file list and commit message and select **Commit**. If changes of two tasks overlap, select **Review Together with TSK-Y** first. **Commit All Ready** cannot approve changes; open each held task from there to review it.
+
+##### Committing together with a task in progress
+
+If a finished task overlaps TSK-Y, which is still in progress, and the changes cannot be separated, you can register the whole finished task to go into the commit of TSK-Y. Registering commits nothing, and the task stays `ready`.
+
+```bash
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN                    # Show the overlap and the approval code
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=TSK-P4R8ZN --approve=<code>   # Register the joint commit
+npx agent-context-memory commit --commit=TSK-P4R8ZN                                      # Once TSK-P4R8ZN is ready, review the changes of both tasks
+npx agent-context-memory commit --commit=TSK-P4R8ZN --approve=<code>                     # Make one commit and complete both tasks
+npx agent-context-memory commit --commit=TSK-K7M2QX --with=none                          # Cancel the registration
+```
+
+- `--all` skips the waiting task, and the other task once it is ready. Remaining tasks are committed as usual.
+- Pausing the other task or completing it separately ends the wait and shows a notice. Resuming the waiting task also ends it.
+- You cannot register tasks that can be committed separately, a parent and its subtask, or a task that is already waiting for another commit.
+- The registration stays in the SQLite store on this computer and is never synced. In the viewer, use **Commit Later with TSK-Y** and **Stop Waiting** in the commit window.
+
+A code is valid only for the displayed content and HEAD. If a file or HEAD changes, ACM commits nothing and shows the new content. Files without recorded line ranges, such as bundles and files from large bulk edits, can be approved as a whole only when the recorded shell edits lead to the current content without a gap. Approval does not work with batch commits (`--all`). Agents can see the code too, so it does not prove that a person reviewed the change. The governance rules tell agents to approve only after showing the changes to you and getting your consent.
 
 ### Knowledge Capture &amp; Reuse (Patterns · ADRs)
 
 L2 knowledge pays off only when it is both recorded and found again, so ACM prompts for both at points where the task record already describes the work:
 
+- **Direct links** — On start/resume, SQLite and Markdown show up to five direct links (task codes in titles, purposes or results in either direction, pattern tags and ADR task links) plus an overflow count. If needed, use `acm task show <code>` or `acm_task_list` with `idOrCode` for one task. Direct links take priority, with at most five records including suggestions. JSON/MCP separates `relatedRecords` (code, title, relations only) from keyword-based `knowledgeHints`.
 - **Task start**: when a task switches to `in_progress` (`acm task add/update`, MCP `acm_task_upsert`), ACM searches patterns and ADRs with the task title keywords and prints up to 3 related records. Nothing is printed when nothing matches.
 - **Completion and commit**: when a task switches to `ready` and after `acm commit`, ACM reads the task's Purpose, Results, and Targets and flags pattern or ADR candidates together with the signals it found. The agent judges the flag, proposes a draft record to you, and records it only after you approve, linked to the task (`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
 - **Stalled knowledge**: `acm stats` (and MCP `acm_status`) warns when 20 or more tasks were completed since the last pattern or ADR, and lists recent completed tasks that look worth recording.
+- **Usage**: `acm stats` and the viewer's detail pane show how often patterns and ADRs appeared in search results, were suggested at task start, and were opened. `acm stats` also lists patterns that have not been opened or edited for `retention.stalePatternDays` days (default 180, `-1` turns it off). It only lists them and never archives or deletes anything. Counts stay in the SQLite store on this computer and are never synced. Viewing a record in the viewer and global patterns are not counted.
 
 | Record | Record it for | Not for |
 | --- | --- | --- |
@@ -584,9 +746,11 @@ Flags come from keywords and changed paths, so they are hints for the agent to j
 
 Split large, multi-phase work into a parent task with subtasks (one level deep) so progress rolls up under one card.
 
-- **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`.
+- **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`. A parent also cannot be committed or completed until every subtask is done; detach a follow-up subtask with `acm task update <code> --parent=none`.
+- **Subtask order**: Change it with `acm task reorder`, MCP `acm_task_reorder`, or by dragging subtasks in the viewer's parent task details.
 - **Groups**: Use `--group=<name>` to label related tasks, and filter with `acm task list --group=<name>` or `--parent=<code>`.
-- **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title.
+- **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title. Select the group name beside its total task count to see all tasks in that group. The list filter also lets you combine a group with a status.
+- **Task references**: Follow task codes in the title, purpose, or results. Expand “Tasks referencing this task” for incoming links. Related records on tasks show patterns and ADRs only.
 
 ```bash
 acm task add "Payment module" --group=payments
@@ -603,7 +767,9 @@ acm task list --parent=K7M2
 
 - **Explicit Confirmation Gates**: CLI `task delete` prompts interactively unless `-y` / `--yes` is passed; MCP `acm_task_delete` returns a `requiresConfirmation` preview unless `confirm: true` is provided; the viewer displays dedicated `Delete` and `Mark Done` confirmation modals.
 
-- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner flag tasks that appear duplicated or superseded by a completed task, empty `paused` tasks without results/targets, or unfinished tasks inactive for 14+ days.
+- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner suggest comparing tasks with identical normalized titles to completed work. References and similar titles alone do not trigger a match. Suggestions also cover empty `paused` tasks without results or targets and inactive tasks (14 days for `in_progress`, 30 for `todo` or `paused`). `ready` and `done` tasks are excluded from cleanup. You can dismiss the viewer banner without changing the tasks.
+
+- **Archive a Done Task Early**: In SQLite projects, choose **Move to Archive** in the viewer's task details menu instead of waiting for the retention period. Tasks awaiting push and parents with unfinished subtasks are not moved.
 
 - **Zero-Drift SQLite Default**: With `storage.markdownProjection: false`, ACM avoids duplicate Markdown drift. Export Markdown anytime via `acm export --format=md`, opt into live projection via `--markdown-projection` or `acm config set storage.markdownProjection true`, or use `--storage=markdown` / custom `registerProvider()` adapters.
 
@@ -612,6 +778,7 @@ acm task list --parent=K7M2
 - **External Shadow Mirror (`~/.acm/mirrors/<projectId>/`)**: Automatically writes SHA-256 verified atomic JSON snapshots (`snapshot.json`, `manifest.json`, and `history/` rotation up to `mirror.maxHistory`) whenever SQLite records change or Markdown files show a newer mtime. Protects against empty accidental overwrites, falls back to `history/` if `snapshot.json` is corrupted, and survives project folder deletion (`acm init --restore-mirror`).
 - **Global Common Patterns (`~/.acm/global/`)**: Stores reusable cross-project patterns (`scope: 'global'`) in `memory.db` (or atomic `patterns.json` fallback) with lazy read-only guards (never creating empty DBs or directories on read) and explicit `acm pattern promote` / `acm pattern delete --global` workflows. Global patterns are never leaked into project `acm sync` (`acm-memory`) team branches.
 - **Daemonless Cross-Project Search &amp; External DB (`--external-db`)**: `acm search --all-projects` and MCP `acm_search` (`searchScope: 'all'`) scan the live project store, `~/.acm/global/`, and `~/.acm/mirrors/*` in a single pass with unified scoring and `uid` deduplication (`project > global > mirror`)—zero background daemons required. `--external-db` or `acm config set storage.dbPath <path|default|external>` moves the project SQLite DB outside the repository (`~/.acm/projects/<projectId>/memory.db` by default) with non-destructive snapshot migration.
+- **Korean search**: Korean search words of two or more syllables also match words with particles attached. Searching `로그인` also finds `로그인을` and `로그인이`, with exact matches listed first. English words also match when Korean text follows directly: searching `DB` finds `DB를` and `DB가`, but not other words such as `dbx`. Single Korean syllables and numbers match whole words only.
 - **3-Axis Secret Scrubber Policy**: Local external mirrors default to raw preservation (`mirror.autoScrub: false`) for full fidelity on local recovery, whereas team Git sync (`sync.autoScrub: true`) and online cloud sync (`online.autoScrub: true`) default to automatic secret redaction—each independently controllable via `--scrub` / `--no-scrub` or `acm config set`.
 
 <details>
@@ -667,7 +834,7 @@ ACM stays 100% local-first by default. When you work across multiple computers (
       <code>acm cloud setup --provider=google-drive</code><br/><br/>
       Signs in through your browser (OAuth PKCE, loopback redirect) and stores snapshots only in the hidden ACM <code>appDataFolder</code> of your Google Drive.<br/><br/>
       &#8226; Requests only the <code>drive.appdata</code> scope: ACM cannot see or change your other Drive files<br/>
-      &#8226; Bring your own OAuth Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
+      &#8226; npm installs include ACM's default OAuth client, so no Google Cloud setup is needed; you can still bring your own Desktop client via <code>ACM_GDRIVE_CLIENT_ID</code> / <code>ACM_GDRIVE_CLIENT_SECRET</code> or <code>--client-id</code> / <code>--client-secret</code> (see <a href="#gdrive-setup">Google Drive setup</a>)<br/>
       &#8226; The refresh token is stored only in <code>~/.acm/credentials.json</code> (mode <code>0600</code>); <code>config.json</code> keeps just the account email<br/>
       &#8226; <code>--no-browser</code> prints the sign-in URL instead of opening a browser (5-minute timeout)<br/>
       &#8226; ACM has no server or telemetry; your Google data moves only between your PC and your own Drive (see the <a href="https://acm.rockbeider.dev/privacy/">Privacy Policy</a>)
@@ -697,16 +864,23 @@ npx agent-context-memory cloud diff --direction=pull
 npx agent-context-memory cloud branch list
 npx agent-context-memory cloud branch create --empty --switch   # name issued: <projectId>--<code>
 npx agent-context-memory cloud branch switch main
+
+# (any provider) Keep separate copies of this project's memory as profiles
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="Experiment"
+npx agent-context-memory cloud profile switch K7M29A
 ```
 
 <br/>
 
 <details id="gdrive-setup">
-<summary><strong>Google Drive setup (bring your own OAuth client)</strong></summary>
+<summary><strong>Google Drive setup (OAuth client)</strong></summary>
 
 <br/>
 
-`google-drive` needs an OAuth client from your own Google Cloud project. If no client is configured, `acm cloud setup --provider=google-drive` (including `--dry-run`) stops with `GDRIVE_CLIENT_MISSING`.
+Packages installed from npm include ACM's default OAuth client, so `npx agent-context-memory cloud setup --provider=google-drive` works without any Google Cloud configuration. Bring your own client only when you install from the Git `dist` branch, which never bundles a client, or when you want to use your own Google Cloud project. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) always takes precedence over the default one. If no client is available, `acm cloud setup --provider=google-drive` (including `--dry-run`) stops with `GDRIVE_CLIENT_MISSING`.
+
+To bring your own client:
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
 2. Configure the **OAuth consent screen** and add the scope `https://www.googleapis.com/auth/drive.appdata`.
@@ -726,12 +900,11 @@ npx agent-context-memory cloud setup --provider=google-drive
 npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --client-secret=<secret> --no-browser
 ```
 
-- **Publish the app to production.** While the consent screen's publishing status is **Testing**, only listed test users can sign in and Google expires refresh tokens after **7 days**, so sync stops with `AUTH_REQUIRED` and setup must be run again. Set the publishing status to **In production** for long-lived sign-in.
+- **Publish your own app to production.** While the consent screen's publishing status is **Testing**, only listed test users can sign in and Google expires refresh tokens after **7 days**, so sync stops with `AUTH_REQUIRED` and setup must be run again. Set the publishing status to **In production** for long-lived sign-in.
 - **Each PC signs in once.** Tokens live in each machine's `~/.acm/credentials.json`; on the second PC run setup with the same client and choose the existing project slot.
 - **Where the data lives.** `appDataFolder` is hidden from the Drive UI. Removing ACM's connection or its hidden app data under Google Drive **Settings > Manage apps** permanently deletes the synced snapshots, so pull or back up first.
-- **Installs from the Git `dist` branch.** They never include a bundled OAuth client, so always provide `--client-id` / `--client-secret` or `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`.
 - **Concurrent pushes.** The Drive API has no conditional write. ACM uploads the new revision first, re-checks the `head.json` version, and only then updates `head.json` (detected changes fail with `CONFLICT` and are retried), but a short race window remains between that re-check and the update. Avoid pushing the same project from two PCs at the same moment.
-- **Signing out.** `acm cloud logout --provider=google-drive` removes the refresh token from this machine. To revoke ACM's access to your Google account as well, remove it at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+- **Signing out.** `acm cloud logout --provider=google-drive` removes the refresh token from this machine only; your other PCs keep syncing. Add `--revoke` to also revoke ACM's access in your Google account. Google revokes the whole grant, so every PC that uses the same Google account must run setup again. If the revoke request fails (for example, while offline), the local token is still removed; you can then revoke access manually at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 
 </details>
 
@@ -745,7 +918,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 | **Storage Location** | `~/.acm/mirrors/<projectId>/` (or `mirror.dir`) | Project Git orphan branch (`acm-memory`) | Dedicated private GitHub vault, Google Drive `appDataFolder`, or local cloud sync folder |
 | **Project Git Impact** | Zero impact (works outside Git; external to project) | Pushes an isolated orphan branch to project `origin` | Zero impact on project Git history (works in Non-Git folders too) |
 | **Synced Data** | Full project snapshot (`tasks`, `patterns`, `adrs`, `configSnapshot`) | Shared project patterns, ADRs, and `done` tasks only (excludes `global`) | Full memory (including `todo` / `in_progress` / `ready`), `config.json`, optional custom rules |
-| **Safety &amp; Scrubber** | SHA-256 + `history/` rotation + empty-overwrite guard; default raw (`mirror.autoScrub: false`, `--scrub` opt-in) | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber (`sync.autoScrub: true`) | Record-level LWW merge, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber (`online.autoScrub: true`) |
+| **Safety &amp; Scrubber** | SHA-256 + `history/` rotation + empty-overwrite guard; default raw (`mirror.autoScrub: false`, `--scrub` opt-in) | `GIT_INDEX_FILE` plumbing + outbound Secret Scrubber (`sync.autoScrub: true`) | Record-level LWW merge with field-level merge for records edited on both sides, SHA-256 verification, pre-pull `.zip` backup, root-rule guard, Secret Scrubber (`online.autoScrub: true`) |
 
 <details>
 <summary><strong>Security, Backup &amp; Conflict Guarantees</strong></summary>
@@ -754,11 +927,13 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 - **Strict Private Vault Enforcement**: `github-vault` rejects any public target repository before uploading so private context never leaks publicly.
 - **Out-of-Repo Credential & Path Isolation**: Tokens (`~/.acm/credentials.json`, `0600`), per-machine sync folder paths (`~/.acm/machine.json`), global patterns (`~/.acm/global/`), shadow mirrors (`~/.acm/mirrors/`), and default external DBs (`~/.acm/projects/`) stay outside project directories (`ACM_HOME` override supported) and accidental staging is flagged by `acm audit`.
-- **Outbound Secret Scrubber Policies**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before `acm sync` and `acm cloud` uploads (`--no-scrub` to disable), while local external shadow mirrors preserve raw records by default (`--scrub` or `mirror.autoScrub: true` to redact).
+- **Outbound Secret Scrubber Policies**: Sensitive keys and tokens in records and optional custom config files are redacted automatically before `acm sync` and `acm cloud` uploads (`--no-scrub` to disable), while local external shadow mirrors preserve raw records by default (`--scrub` or `mirror.autoScrub: true` to redact). Redaction covers private keys, JWTs, tokens from common services (AWS, GitHub, GitLab, npm, Stripe, Google, Slack, OpenAI, Anthropic), and assignments such as `NPM_TOKEN=...` or `"password": "..."`. References such as `${env:GITHUB_TOKEN}` are kept. Secrets written in plain sentences, values shorter than 8 characters, and quoted values with spaces or non-ASCII characters are not detected.
 - **Pre-Pull Backups & Root Rule Guard**: `acm cloud pull` creates `.acm-backup-cloud-*.zip` before applying remote changes (`--no-backup` to skip) and protects Git-tracked root rule files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.windsurfrules`) from accidental overwrite unless `--apply-root-rules` is passed.
 - **Record-Level LWW & SHA-256 Verification**: Snapshots verify payload checksums and default to Last-Write-Wins merging (`--strategy=merge`), with `--strategy=replace` available when an exact remote mirror is desired.
-- **Diff & Choose Before Push/Pull**: In an interactive terminal, `acm cloud push`/`pull` (merge) first show how local and remote differ (changed fields and edit times per record, shared config keys, line-level changes in custom config files) and let you pick `all local / all remote / item by item / newer wins`. The recommended side is local for push and remote for pull; records that exist on only one side are always merged automatically. Choosing the older side bumps that record's edit time so the choice survives later merges on other PCs. Non-interactive runs (`--json`, `--non-interactive`, MCP) keep the previous behavior (records: newer wins; config/files: by direction) and accept `--prefer=local|remote|newer`.
+- **Field-Level Merge for Records Edited on Two PCs**: With SQLite storage, ACM keeps the last seen remote content in `.agents/acm/local/cloud-sync/`. When both PCs edited the same record since then, fields changed on only one side are all kept. Fields changed differently on both sides use the latest edit, and the discarded value is reported (`fieldConflicts`). Status, commit, and completion fields move together, as do parent fields. If one side deleted the record, the latest edit decides and the result is reported as a conflict. The first sync after upgrading has no saved content to compare with, so it uses record-level LWW. Merges that involve Markdown storage also stay record-level.
+- **Diff & Choose Before Push/Pull**: In an interactive terminal, `acm cloud push`/`pull` (merge) first show how local and remote differ (changed fields and edit times per record, shared config keys, line-level changes in custom config files) and let you pick `all local / all remote / item by item / newer wins`. The recommended side is local for push and remote for pull, or auto-merge (`newer`) when a record can be merged field by field; `local` and `remote` replace the whole record. Records that exist on only one side are always merged automatically. Choosing the older side bumps that record's edit time so the choice survives later merges on other PCs. Non-interactive runs (`--json`, `--non-interactive`, MCP) keep the previous behavior (records: newer wins; config/files: by direction) and accept `--prefer=local|remote|newer`.
 - **github-vault Branch Profiles**: `acm cloud branch` manages vault branches like profiles. Profile names are never typed: `create` issues a unique `<projectId>--<6-char code>` name (e.g. `my-app-1a2b3c4d--K7M29A`), `list` shows the default/current branches and this project's profiles (`--all` for every branch), and `switch`/`delete` without a name let you pick from a list in an interactive terminal. Actions: `create` (copy the current branch or `--empty`), `switch` (back up, then replace local memory with the branch slot; local data is kept when the slot does not exist yet), `reset` (remove only this project's slot, or `--all` to force the whole branch back to an empty initial commit), and `delete` (not the current or default branch). Data-changing actions ask for confirmation and need `--yes` when non-interactive.
+- **Cloud Profiles on Every Provider**: `acm cloud profile` keeps separate copies of this project's memory on github-vault, google-drive, and local-folder alike. IDs are issued automatically (6-char code) and `default` is the original slot. Actions: `list`, `create` (empty, or `--from=<id>` to copy), `clone`, `rename --name=`, `switch`, `reset` (empty the profile's remote data), and `delete` (not the default or current profile). `push`/`pull` always target the current profile. Switching is **not** a merge pull: ACM backs up local files, then replaces local memory with the target profile (kept as is when the profile is empty), so local changes you have not pushed to the current profile remain only in the backup. On github-vault, profiles are the same branches that `acm cloud branch` manages, so both commands see each other's switches. The Cloud Sync screen of every viewer (browser, VS Code sidebar and editor tab, MCP App) shows a profile card for the current project, apart from other remote projects, and confirms switch/reset/delete with the expected effect before applying it.
 
 </details>
 
@@ -770,7 +945,7 @@ npx agent-context-memory cloud setup --provider=google-drive --client-id=<id> --
 
 <h2 id="mcp-server">7. Stdio MCP Server (<code>acm mcp</code>)</h2>
 
-Expose 14 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
+Expose 18 structured tools and the `ui://acm/viewer.html` MCP App resource over standard newline-delimited stdio JSON-RPC 2.0—with zero background daemons or extra packages (diagnostics log strictly to `stderr`).
 
 ```bash
 # Print ready-to-paste client configs (recommendedNpx, globalCli, globalMultiWorkspace, vscodeProject, localNodeScript)
@@ -876,17 +1051,21 @@ Safely merges `agent-context-memory` into existing IDE configs without overwriti
 
 <br/>
 
-### MCP Tools Reference (14 Tools)
+### MCP Tools Reference (18 Tools)
 
-All 14 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
+All 18 tools accept an optional `rootDir` argument (absolute path) for multi-workspace targeting.
 
 | Tool | Key Arguments | Purpose |
 | :--- | :--- | :--- |
-| `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, cleanup suggestions, Git state, and sync status |
-| `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*` with token budget packing |
-| `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
-| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true` |
-| `acm_task_complete` | `idOrCode` (req), `commitSha`, `rootDir` | Mark a task `done` with an optional commit SHA and archive it |
+| `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, commits not recorded as done, cleanup suggestions, Git state, and sync status |
+| `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*`. Returns summaries by default and complete records with `detail: 'full'`. `tokenBudget` limits the whole response (2.5 characters per token), and results that do not fit are counted in `omittedByBudget`. An empty response already takes about 50 tokens, more with `global`/`all` scope |
+| `acm_task_list` | `idOrCode`, `status`, `includeDone`, `parentCode`, `groupName`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`), or pass `idOrCode` for one task with up to five direct links |
+| `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | Manage local copies and prepare sanitized text |
+| `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | Read or search a linked local conversation |
+| `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | Read or update SQLite checkpoints or prepare a handoff |
+| `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | Reorder subtasks or reset their order |
+| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `parentCode`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true`. `done` cannot be set here |
+| `acm_task_complete` | `idOrCode` (req), `completionType` (`commit\|manual\|parent`), `commitSha`, `reason`, `approved`, `rootDir` | Mark a task `done` outside `acm commit`. `commit` needs a `ready` task and an existing `commitSha`, `manual` needs `approved: true` and a `reason`, and `parent` needs `approved: true` with all subtasks done. The type is inferred when omitted |
 | `acm_task_delete` | `idOrCode` (req), `confirm`, `rootDir` | Delete `todo`/`paused`/`done` tracking record only; returns `requiresConfirmation` preview when `confirm` is omitted |
 | `acm_pattern_save` | `title` (req), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope` (`shared\|local\|global`), `rootDir` | Save or update a learned pattern (`P-XXXXXX`) in project store or `~/.acm/global/` (`scope: 'global'`) with `supersedes` chaining |
 | `acm_pattern_get` | `idOrCode` (req), `scope` (`auto\|project\|global`), `rootDir` | Fetch a full pattern record by UID, code, or 3–5 char prefix (defaults to `auto`: project first, then `~/.acm/global/`) |
@@ -895,7 +1074,7 @@ All 14 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | `acm_compact` | `dryRun` (default `true`), `doneTaskFtsDays`, `syncLogMaxRows`, `vacuum`, `exportArchive`, `rootDir` | Archive aged done tasks, prune `sync_log`, and run FTS5 optimize + WAL truncate + `VACUUM` |
 | `acm_viewer` | `tab`, `status`, `scope`, `query`, `readOnly`, `rootDir` | Open interactive MCP App UI (`ui://acm/viewer.html`) in IDE side pane / sidebar (text fallback for non-UI clients) |
 | `acm_viewer_data` | `action` (req), `tab`, `status`, `scope`, `query`, `kind`, `idOrCode`, `limit`, `payload`, `rootDir` | App-only data bridge (`visibility: ['app']`) powering live reads, mirror/global overview, cross-project pattern/search scopes, task actions, cloud sync, and compact inside `acm_viewer` |
-| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, and manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name; data-changing actions need `confirm: true`) (`github-vault` / `google-drive` / `local-folder`) |
+| `acm_cloud_sync` | `action`, `strategy`, `dryRun`, `includeCustomConfig`, `applyRootRules`, `force`, `direction`, `prefer`, `choices`, `branch`, `allBranches`, `fromBranch`, `emptyBranch`, `createIfMissing`, `switchAfterCreate`, `resetAll`, `profileId`, `displayName`, `fromProfile`, `confirm`, `noBackup`, `rootDir` | Inspect status, list remote projects, compare local vs. remote (`diff`), push, or pull with `prefer` / per-item `choices`, manage github-vault branch profiles (`branch_list` / `branch_create` / `branch_switch` / `branch_reset` / `branch_delete`; profile names are issued automatically as `<projectId>--<code>`, so `branch_create` takes no name), and manage common profiles on every provider (`profile_list` / `profile_create` / `profile_clone` / `profile_rename` / `profile_switch` / `profile_reset` / `profile_delete`; IDs are issued automatically). Data-changing branch and profile actions need `confirm: true` (`github-vault` / `google-drive` / `local-folder`) |
 
 <br/>
 
@@ -953,6 +1132,9 @@ npx agent-context-memory status --compact
 # Commit [Ready] tasks atomically (supports index, full ID, or 3-5 char prefix)
 npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
+npx agent-context-memory commit --commit=K7M2 --approve=<code>   # Approve held changes after review
+npx agent-context-memory commit --commit=K7M2 --type=fix         # Set the commit type instead of inferring it (--scope for the scope)
+npx agent-context-memory commit --json                          # Commit and print one JSON result (add --dry-run to preview)
 
 # Safely pull and resolve remote changes (3-Way hybrid merge, Git only)
 npx agent-context-memory pull
@@ -985,7 +1167,9 @@ npx agent-context-memory task update K7M2 --status=ready \
   --purpose="Add OAuth2 PKCE login flow" \
   --result="Added PKCE verifier and callback verification" \
   --target="src/auth/oauth.js"
-npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task complete K7M2 --sha=a1b2c3d             # [Ready] task whose commit already exists
+npx agent-context-memory task complete K7M2 --reason="Research only" --approved   # without a commit, after the user approves
+npx agent-context-memory task reorder K7M2 --move=R9A4 --before=T5B8  # change the subtask order (--reset to restore it)
 npx agent-context-memory task list --status=unpushed   # committed tasks awaiting push
 npx agent-context-memory task pushed K7M2              # mark the push as confirmed manually
 npx agent-context-memory task delete K7M2 --yes
@@ -1019,7 +1203,8 @@ npx agent-context-memory adr add "Adopt Local SQLite" \
   --task=TSK-K7M29A --area="scripts/acm/storage/" --branch=main
 
 # Token-budgeted FTS5 BM25 & Daemonless Cross-Project Search
-npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1500 --json
+npx agent-context-memory search "atomic commit" --kind=all --limit=10 --budget=1500 --json   # full records; the budget covers the whole output
+npx agent-context-memory search "atomic commit" --json --detail=summary                      # short summaries
 npx agent-context-memory search "retry backoff" --global
 npx agent-context-memory search "retry backoff" --include-global
 npx agent-context-memory search "oauth" --all-projects --project=my-app
@@ -1056,7 +1241,9 @@ npx agent-context-memory config set language ko                     # switch lan
 # retention.syncLogMaxRows, retention.stalePatternDays, retention.tombstoneRetentionDays,
 # storage.dbPath, storage.markdownProjection, sync.autoScrub,
 # mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-# viewer.autoRefreshIntervalSec
+# viewer.autoRefreshIntervalSec, viewer.listInitialSize, viewer.listPageSize
+npx agent-context-memory config set viewer.listInitialSize 50       # viewer list: records shown first (10-1000, default 100)
+npx agent-context-memory config set viewer.listPageSize 200         # records added per "Show more" click (10-1000, default 100)
 
 # External shadow mirror management (~/.acm/mirrors/)
 npx agent-context-memory mirror status
@@ -1106,7 +1293,7 @@ npx agent-context-memory sync --push --no-scrub   # disable Secret Scrubber (not
 </details>
 
 <details>
-<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
+<summary><strong>8.4 Online Cloud Sync Commands (<code>cloud setup</code>, <code>status</code>, <code>list</code>, <code>diff</code>, <code>push</code>, <code>pull</code>, <code>branch</code>, <code>profile</code>, <code>unlink</code>, <code>logout</code>)</strong></summary>
 
 <br/>
 
@@ -1117,7 +1304,7 @@ npx agent-context-memory cloud setup
 # Non-interactive setup examples
 npx agent-context-memory cloud setup --provider=github-vault --repo=owner/acm-memory-vault --non-interactive
 npx agent-context-memory cloud setup --provider=local-folder --folder="C:/Users/me/OneDrive/acm-vault" --project-id=my-app --non-interactive
-npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # needs ACM_GDRIVE_CLIENT_ID (see Google Drive setup)
+npx agent-context-memory cloud setup --provider=google-drive --no-browser --non-interactive   # npm installs include a default client (see Google Drive setup)
 
 # Check revision & link state, or list remote project slots
 npx agent-context-memory cloud status --json
@@ -1146,10 +1333,21 @@ npx agent-context-memory cloud branch reset            # remove only this projec
 npx agent-context-memory cloud branch reset my-app-1a2b3c4d--K7M29A --all --yes
 npx agent-context-memory cloud branch delete my-app-1a2b3c4d--K7M29A --yes
 
+# (any provider) Common profiles: list, create, clone, rename, switch, reset, delete
+npx agent-context-memory cloud profile list
+npx agent-context-memory cloud profile create --name="Experiment"
+npx agent-context-memory cloud profile clone default --name="Backup copy"
+npx agent-context-memory cloud profile rename K7M29A --name="Client A"
+npx agent-context-memory cloud profile switch K7M29A --yes   # back up, then replace local memory
+npx agent-context-memory cloud profile switch                # interactive: pick from the list
+npx agent-context-memory cloud profile reset K7M29A --yes    # empty that profile's remote data
+npx agent-context-memory cloud profile delete K7M29A --yes
+
 # Disconnect current project or clear saved ~/.acm/credentials.json tokens
 npx agent-context-memory cloud unlink
 npx agent-context-memory cloud logout --provider=github-vault
 npx agent-context-memory cloud logout --provider=google-drive
+npx agent-context-memory cloud logout --provider=google-drive --revoke   # also revoke Google access (signs out every PC)
 ```
 
 | Option | Subcommand(s) | Description |
@@ -1157,6 +1355,7 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--provider=<github-vault\|google-drive\|local-folder>` | `setup`, `list`, `logout` | Target online sync provider |
 | `--client-id=<id>`, `--client-secret=<secret>` | `setup` | Google OAuth Desktop client for `google-drive` (default: `ACM_GDRIVE_CLIENT_ID` / `ACM_GDRIVE_CLIENT_SECRET`) |
 | `--no-browser` | `setup` | `google-drive`: print the sign-in URL instead of opening a browser |
+| `--revoke` | `logout` | `google-drive`: also revoke ACM's access in your Google account (every PC on that account must run setup again) |
 | `--repo=<owner/repo>`, `--branch=<name>` | `setup`, `list` | Private GitHub vault repo (default `<user>/acm-memory-vault`) and branch (default `main`) |
 | `--token=<pat>`, `--no-create-repo` | `setup`, `list` | GitHub PAT (stored only in `~/.acm/credentials.json`) / skip auto-creating missing private repo |
 | `--folder=<path>` | `setup`, `list` | Local OneDrive / Google Drive / iCloud / Dropbox folder path |
@@ -1166,10 +1365,12 @@ npx agent-context-memory cloud logout --provider=google-drive
 | `--strategy=<merge\|replace>` | `pull` | Record-level LWW merge (default) or replace local records |
 | `--apply-root-rules`, `--no-backup` | `pull` | Overwrite Git-tracked root rule files / skip pre-pull `.acm-backup-cloud-*.zip` |
 | `--force` | `push` | Force overwrite remote snapshot without merging remote changes first |
-| `--prefer=<newer\|local\|remote>` | `push`, `pull` | Resolve differing items without prompting (default `newer`: records by latest edit, config/files push=local / pull=remote) |
+| `--prefer=<newer\|local\|remote>` | `push`, `pull` | Resolve differing items without prompting (default `newer`: field-level merge for records edited on both sides, latest edit for other records, config/files push=local / pull=remote) |
 | `--direction=<push\|pull>` | `diff` | Comparison direction that sets the recommended side (default: `push`) |
 | `--from=<branch>`, `--empty`, `--switch`, `--create` | `branch create`, `branch switch` | Source branch to copy / start empty / switch after creating / issue and create a new profile, then switch |
 | `--all`, `-y`/`--yes` | `branch list`, `branch reset`, `branch switch`, `branch delete` | Show every branch (list) or reset the whole branch (reset) / skip the confirmation prompt (required when non-interactive) |
+| `--name=<display name>`, `--from=<profile id>` | `profile create`, `profile clone`, `profile rename` | Display name (1-100 chars) / copy another profile when creating |
+| `-y`/`--yes`, `--skip-custom-config` | `profile switch`, `profile reset`, `profile delete` | Skip the confirmation prompt (required when non-interactive) / do not apply the profile's custom config files on switch |
 | `--dry-run`, `--non-interactive`, `--json` | All | Preview actions / skip prompts / machine-readable JSON output |
 
 </details>
@@ -1182,22 +1383,23 @@ npx agent-context-memory cloud logout --provider=google-drive
 ACM does **not** inject `acm:*` scripts into your project's `package.json`. Install globally once (`npm install -g agent-context-memory`) or invoke via `npx agent-context-memory`:
 
 ```bash
-acm stats                   # Store counts, external DB path, globalStore, retention policy & L2 knowledge warning
+acm stats                   # Store counts, external DB path, globalStore, retention policy, L2 knowledge warning & usage
 acm stats --tokens          # ACM token overhead share from Claude Code session logs
 acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns
 acm search "query" --all-projects  # Daemonless cross-project search
 acm mirror status           # Inspect external shadow mirror status & history
-acm mcp                     # Start stdio JSON-RPC 2.0 MCP server (14 tools)
+acm mcp                     # Start stdio JSON-RPC 2.0 MCP server (18 tools)
 acm view                    # Open terminal viewer (static text or -i interactive TUI)
 acm ui                      # Launch one-shot loopback browser viewer
 acm status                  # Preview task groupings & commit messages
 acm status --compact        # One-line summary to save agent tokens
 acm commit                  # Commit all [Ready] tasks atomically & archive them
+acm commit --all --dry-run  # Preview that commit without changing anything
 acm pull                    # Safe remote pull with 3-Way hybrid merge
 acm resolve                 # Verify conflict resolution & complete merge commit
 acm audit                   # Pre-push check for temp files, DB leaks, and conflict markers
-acm cloud status            # Online multi-PC sync CLI (setup, status, list, push, pull, unlink, logout)
+acm cloud status            # Online multi-PC sync CLI (setup, status, list, diff, push, pull, branch, profile, unlink, logout)
 ```
 
 > [!NOTE]
@@ -1266,7 +1468,7 @@ agent-context-memory/
 │   ├── knowledge-advisor.cjs   # Pattern/ADR candidate judgment, task-start related knowledge & L2 health check
 │   ├── cloud-cli.cjs           # Online multi-PC sync CLI (`acm cloud`)
 │   ├── cloud/                  # Credential isolation, project identity, LWW merge, bundle/checksum engine, github-vault, google-drive & local-folder providers
-│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (14 tools + ui://acm/viewer.html)
+│   ├── mcp-server.cjs          # Stdio JSON-RPC 2.0 MCP server (18 tools + ui://acm/viewer.html)
 │   ├── ide-plugin-sync.cjs     # Non-destructive MCP config & Antigravity plugin sync (`acm mcp --sync-plugin`)
 │   ├── cli-viewer.cjs          # Terminal static / interactive TUI viewer (`acm view`)
 │   ├── ui-viewer.cjs           # One-shot loopback HTTP viewer server (`acm ui`)
@@ -1274,7 +1476,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
-├── tests/                      # 20 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
+├── tests/                      # Parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

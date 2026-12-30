@@ -18,6 +18,7 @@ const VIEWER_COMMANDS = new Set(['newTask']);
 function createCommandChannel(post) {
   let ready = false;
   let pending = null;
+  let pendingView = null;
 
   function deliver(name) {
     post(VIEWER_COMMAND_METHOD, { name });
@@ -27,6 +28,10 @@ function createCommandChannel(post) {
     /** 웹뷰가 `acm/ready`를 보내 연결을 마쳤을 때 호출한다. 보류 명령이 있으면 1회 전달한다. */
     markReady() {
       ready = true;
+      if (pendingView) {
+        post('acm/restoreView', pendingView);
+        pendingView = null;
+      }
       if (pending) {
         const name = pending;
         pending = null;
@@ -38,6 +43,11 @@ function createCommandChannel(post) {
       ready = false;
     },
     isReady: () => ready,
+    restoreView(view) {
+      if (!['tasks', 'patterns', 'adrs', 'archive'].includes(view?.tab)) return;
+      if (ready) post('acm/restoreView', view);
+      else pendingView = view;
+    },
     /**
      * 명령을 전달하거나, 준비 전이면 보류한다(여러 번 호출돼도 1건으로 합친다).
      * @returns {boolean} 허용된 명령이면 true
@@ -52,6 +62,7 @@ function createCommandChannel(post) {
       return true;
     },
     dispose() {
+      pendingView = null;
       ready = false;
       pending = null;
     },

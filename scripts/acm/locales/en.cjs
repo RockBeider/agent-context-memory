@@ -9,8 +9,12 @@ module.exports = {
     scriptNotFound: '[Error] Target script not found: {{scriptName}}',
     execError: '[Error] Failed to execute script:',
     unsupportedLang: '[Error] Unsupported language: "{{lang}}". Supported languages: en, ko',
+    gitBlocked:
+      '[Error] This is a Git repository, but running Git was denied in this environment (no permission), so nothing was done. ' +
+      'In an agent sandbox such as Codex workspace-write, ask for approval to run this command outside the sandbox.',
     nonGitCommitSkip: '[Notice] Non-Git environment detected; skipping Git commit.',
-    nonGitCommitHint: '         After user verification and approval, archive to task-completed.md.',
+    nonGitCommitHint:
+      '         After user verification and approval, complete it with acm task complete <code> --reason="..." --approved (task-completed.md).',
     nonGitToolSkip: '[Notice] Not a Git repository or Git is unavailable; skipping {{action}} tool.',
     installException: '[Error] Exception during installation:',
     uninstallException: '[Error] Exception during uninstallation:',
@@ -30,6 +34,9 @@ Usage:
   Or local: node bin/agent-context-memory.js [command] [options]
 
 Commands:
+  hook <agent>                Link agent hook events from stdin to a local task
+  hook install [options]      Install session hooks only and record ownership (--agent=claude,codex,gemini,copilot --dry-run --json)
+  hook uninstall [options]    Remove only the session hooks ACM installed (edited entries are kept)
   init [path] [options]       (default) Install Agent Context Memory templates into target path (default: '.')
                               * Omitting the command ('npx agent-context-memory') automatically runs init.
   update [path] [options]     Non-destructively migrate/update ACM project setup while preserving data & [KEEP] files
@@ -50,7 +57,7 @@ Commands:
   import <file> [options]     Import a JSON snapshot into memory store
   sync [options]              Sync shared memories with Git orphan branch (acm-memory)
   mirror [subcommand]         Manage external shadow mirror (~/.acm/mirrors/) & recovery
-  cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / local-folder)
+  cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / google-drive / local-folder)
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
   stats [--json]              Display memory store counts, DB size, and active retention policy
@@ -70,6 +77,8 @@ Options:
   --markdown-projection       Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
   --non-interactive           Skip prompts on init/uninstall/status/pull/resolve safely (also ACM_NON_INTERACTIVE=1 / CI=true)
   --dry-run                   Preview actions without modifying files
+  --type=<type>               (commit --commit=<ID> only) Commit type to use instead of the inferred one (feat, fix, docs, refactor, perf, test, chore, ...)
+  --scope=<scope>             (commit --commit=<ID> only) Commit scope to use instead of the inferred one
   --no-backup                 (uninstall only) Skip creating .acm-backup-* backup
   --purge-mirror              (uninstall only) Also delete external shadow mirror (~/.acm/mirrors/<id>)
   --backup-format=<fmt>       (uninstall only) Backup format: zip (default), tar.gz, dir
@@ -102,6 +111,30 @@ Examples:
   npx agent-context-memory uninstall --dry-run
   npx agent-context-memory uninstall --non-interactive
 `,
+  },
+
+  hookCli: {
+    changedInstall: '[Hooks installed] {{file}}',
+    changedUninstall: '[Hooks removed] {{file}}',
+    previewInstall: '[Preview] Hooks would be installed or updated in {{file}}',
+    previewUninstall: '[Preview] Hooks would be removed from {{file}}',
+    adopted: '[Ownership] {{file}}: ACM hooks are already installed. The file content does not change.',
+    kept: '[Kept] {{file}}: entries you edited or that have no ownership record are left unchanged.',
+    skipped: '[Skipped] {{file}}: it is a link or cannot be parsed as JSON, so it was not changed.',
+    unchanged: '[No changes] Agents: {{agents}}',
+    trust: 'Restart the agent. It may ask you to trust the project or approve the hooks.',
+    codexApproved: '[Codex hooks approved] {{path}} (They run only in sessions opened with exactly this path, including the drive letter case.)',
+    codexChanged: '[Codex hooks need approval again] If the hooks changed, the previous approval no longer applies.',
+    codexPathMismatch: '[Codex hooks approved for another path] Only {{approvedPath}} is approved, so sessions opened as {{path}} skip the hooks without notice.',
+    codexMissing: '[Codex hooks need approval] No approval was found. Until you approve them, Codex skips the hooks without notice and sessions are not linked.',
+    codexHowTo: 'Open this folder in Codex, trust the project, then approve the ACM hooks with /hooks in the CLI or under Hooks in the IDE extension settings.',
+    noWorkspace: '[Error] ACM config ({{file}}) was not found. Run "acm init" first.',
+    sqliteRequired: '[Error] Session hooks require SQLite storage.',
+    noMeta: '[Error] Install metadata (meta.json) is missing, so ownership cannot be recorded. Run "acm update" first.',
+    ownershipUnreadable: '[Error] The ownership record cannot be read or saved: {{file}}',
+    invalidAgent: '[Error] Unsupported agent: {{agent}} (use claude, codex, gemini or copilot).',
+    noAgent: '[Error] No supported agent was detected in this project. Specify one, for example --agent=claude,codex.',
+    unknownOption: '[Error] Unknown option: {{option}}',
   },
 
   install: {
@@ -253,7 +286,7 @@ Examples:
     updateDone: '[ACM Update] Upgraded to v{{to}} (Global Engine Mode): {{removedRuntime}} legacy runtime file(s) pruned / {{removedScripts}} legacy script(s) cleaned / {{skipped}} preserved.',
     updateNotInitialized: '[Error] ACM is not initialized in {{dir}} (run "npx agent-context-memory init" first).',
     updateException: '[Error] Exception during runtime update:',
-    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files.',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself (scripts/acm/ is the canonical source). Running init/update here is blocked to protect canonical source files. To install session hooks only, run "acm hook install".',
     updateCancelled: '[Cancelled] ACM update cancelled; existing project files were left untouched.',
     mirrorPromptMessage: 'Select external shadow mirror backup policy (~/.acm/mirrors/):',
     mirrorOptionRawLabel: 'Enable shadow mirror - keep full original content (Recommended)',
@@ -307,7 +340,7 @@ Examples:
   node scripts/acm/uninstall-template.cjs ./my-app --force --backup-target=both --backup-format=tar.gz
 `,
     bannerTitle: '  Agent Context Memory Uninstall & Rollback',
-    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself. Running uninstall here is blocked to protect canonical repository files.',
+    selfRepoBlocked: '[Blocked] {{dir}} is the agent-context-memory source repository itself. Running uninstall here is blocked to protect canonical repository files. To remove session hooks only, run "acm hook uninstall".',
     bannerTarget: '  Target : {{dir}}',
     bannerMode: '  Mode   : {{mode}}',
     modeDryRun: 'Simulation mode (--dry-run)',
@@ -487,10 +520,10 @@ Examples:
     bucketUiPurpose: 'Update design tokens, stylesheets, and UI components',
     bucketCoreTitle: 'Update shared config & project infrastructure',
     bucketCorePurpose: 'Update package manifests and global configuration files',
-    bucketMiscTitle: 'Unregistered working tree changes (not in task.md)',
-    bucketMiscPurpose: 'Files not registered as [Ready] in task.md (register in task.md before committing)',
+    bucketMiscTitle: 'Working tree changes not registered to a task',
+    bucketMiscPurpose: 'Changed files that no task lists in its Targets (register them to a task before committing)',
     statusAuxiliary: 'Auxiliary',
-    statusUnregistered: 'Unregistered (Needs task.md entry)',
+    statusUnregistered: 'Unregistered (needs a task)',
     sourceAuto: 'Auto-classified',
     autoCompleteSqlite: '[Auto-Archive] {{tskId}} completion recorded in SQLite DB{{projMsg}}.',
     pushPendingHint: '[Committed] {{tskId}}: once pushed to the remote, the next lookup (acm status / viewer) marks it done and links the commit.',
@@ -500,7 +533,10 @@ Examples:
     autoCompleteSqliteProj: ' and projected to task-completed.md',
     autoCompleteSqliteWarn: '[Warn] Failed to auto-archive completed task in SQLite: {{message}}',
     autoCompleteMd: '[Auto-Archive] {{tskId}} archived to {{file}}.',
-    autoCompleteMdWarn: '[Warn] Failed to auto-archive completed task: {{message}}',
+    completionFailed: '[Error] The commit ({{sha}}) was created, but the task could not be recorded as done.',
+    completionFailedRow: '  - {{code}}: {{message}}',
+    completionRecover: '  Do not commit again. Fix the cause, then record the completion with:',
+    unrecordedTitle: '[Not Recorded] {{count}} task(s) committed but not recorded as done. Check the commit, then record the completion with:',
     sharedMissingSha: '[Error] Cannot verify HEAD SHA for shared task archive: {{title}}',
     sharedArchiveLog: '\n>>> [Shared Commit Archive] {{title}} (Preceding SHA: {{sha}})',
     commitExecLog: '\n>>> [Executing Commit] {{title}} ({{count}} file(s))',
@@ -508,6 +544,8 @@ Examples:
     errTempIndexRm: '[Error] Failed git rm in temporary index: {{title}}',
     errTempIndexAdd: '[Error] Failed git add in temporary index: {{title}}',
     errConflictMarkers: '[Error] Unresolved conflict marker(s) (<<<<<<<) detected:\n{{detail}}',
+    errConflictCheckFailed:
+      '[Error] Could not check the commit targets for conflict markers, so nothing was committed:\n{{detail}}',
     errWriteTree: '[Error] git write-tree failed: {{detail}}',
     errNoActualChanges: '[Error] No actual file changes to commit: {{title}}',
     errCommitTree: '[Error] git commit-tree failed:\n{{detail}}',
@@ -515,6 +553,77 @@ Examples:
     errGitRm: '[Error] git rm failed: {{title}}',
     errGitAdd: '[Error] git add failed: {{title}}',
     errGitCommit: '[Error] git commit failed:\n{{detail}}',
+    errIndexSnapshot: '[Error] Could not read the index entries of the commit targets, so nothing was staged: {{title}}',
+    indexRestored:
+      '        Staging of the commit targets was restored to its state before this commit (other staged changes were not touched).',
+    indexRestoreFailed: '[Warning] Could not restore the staging of {{files}}. Check "git status" before retrying.',
+    precheckConflictMarkers: '{{code}}: unresolved conflict marker(s) in the commit targets:\n{{detail}}',
+    precheckConflictCheckFailed: '{{code}}: could not check the commit targets for conflict markers:\n{{detail}}',
+    readyResultsPerFileWarning:
+      '[Warning] {{code}}: {{count}} Results are attributed to {{file}} (at most {{limit}} key results per file). Consider merging them.',
+    readyTargetsNoGitChangeWarning:
+      '[Warning] {{code}}: none of the Targets matches a Git change ({{targets}}). The paths may be already committed, misspelled or unchanged; acm commit will not pick up this task until a target matches.',
+    precheckGitFailed: '{{code}}: could not check the commit targets: {{detail}}',
+    partialHold: {
+      noEvidence: '{{file}}: no confirmed change ranges are recorded for this task.',
+      base: '{{file}}: the recorded base commit is not an ancestor of HEAD.',
+      newFile: '{{file}}: a new file that is missing from the base commit cannot be split.',
+      title: '{{code}}: held because shared file changes cannot be split for this task alone.\n      {{detail}}',
+      at: '{{file}}: near line {{line}} ({{removed}} removed, {{added}} added) - {{reason}}',
+      whole: '{{file}}: whole file ({{removed}} removed, {{added}} added) - {{reason}}',
+      more: '... {{count}} more lines. Full content: git diff -- "{{file}}"',
+      estimated: 'a change of this task with indirect evidence only ({{tasks}}). Approval includes it in the commit.',
+      bundled: 'a range that the bundled tasks edited in turn ({{tasks}}). Approval includes it in one commit.',
+      reassigned: 'recorded only as an estimate for another task ({{tasks}}). Approval includes it in this commit.',
+      left: 'appears to belong to another task ({{tasks}}). It is left out of the commit and stays in the working tree.',
+      unrecorded: 'not recorded for any task. Check where it came from, then revert it or remove this file from the Targets of the other tasks.',
+      session: 'overlaps a change from another session and cannot be attributed to one task ({{tasks}}).',
+      crossed: 'one session edited this range for several tasks in turn ({{tasks}}).',
+      approve: 'Run this only after showing the ranges above to the user and getting their consent: {{command}}',
+      approvalMismatch: 'The approval code does not match the current content. Review the ranges below again.',
+      approvalUnneeded: 'No range needs approval. Run the command without --approve.',
+      bundle: 'To combine the two tasks in one commit, confirm with the user and review the content: {{command}}',
+      joined: 'a range where changes of the tasks to commit together overlap ({{tasks}}). Approval includes it in one commit.',
+      own: 'a change of {{tasks}}. Approval includes it in one commit.',
+      joinedFile: '{{file}}: every change in this file goes into one commit ({{tasks}}).',
+      joinTitle: '{{code}}: review the changes below before committing several tasks together.\n      {{detail}}',
+      deferTitle: '{{code}}: review the changes below before handing this commit over to a task in progress.\n      {{detail}}',
+      join: '{{target}} is still in progress. Ask the user whether to commit all of {{code}} together with {{target}}. If they agree, review the content: {{command}}',
+      approveJoin: 'Run this only after the user agrees. Nothing is committed now; all of {{code}} is recorded to go into the commit of {{target}}: {{command}}',
+      bundleUnneeded: 'These tasks did not edit the same range. Commit them separately without --with.',
+      changed: '{{file}}: the recorded change ranges differ from the current file or HEAD.',
+      staged: '{{file}}: cannot be split safely with the existing staged changes.',
+      rename: '{{file}}: a rename cannot be committed together with shared files.',
+      unsupported: '{{file}}: this file or change type cannot be split (binary, deletion, mode change, etc.).',
+      hint: 'If a path has no recorded changes, keep it in the Targets of one task only. Otherwise review the task file history and staging, then retry.',
+    },
+    joinWaiting: '{{code}}: waiting to be committed together with {{target}} once {{target}} is ready. To handle it separately: acm commit --commit={{code}} --with=none',
+    joinWaitingReady: '{{code}}: waiting to be committed together with {{target}}. You can commit now: acm commit --commit={{target}}',
+    joinReview: '{{code}}: shares one commit with {{codes}}, so review the content first: acm commit --commit={{code}}',
+    joinParent: '{{code}}: not committed yet because a subtask is waiting for a joint commit.',
+    joinSkipped: '[Joint Commit] Tasks left out of the batch commit:',
+    joinSaved: '[Joint Commit] {{code}} is not committed yet. When you commit {{target}}, review the changes of both tasks and commit them together.',
+    joinCleared: '[Released] {{code}} no longer waits for {{target}}. You can now commit {{code}} separately.',
+    joinNone: '[Error] {{code}}: this task is not waiting for a joint commit.',
+    jsonUnknownArg: '[Error] Nothing was committed because acm commit --json does not accept this argument: {{arg}}',
+    approvalNeedsCommit: '[Error] --with and --approve need a value and work only with --commit=<TSK-XXXXXX>.',
+    labelNeedsCommit: '[Error] --type and --scope need a value and work only with --commit=<TSK-XXXXXX>. Example: --type=fix',
+    labelInvalidType: '[Error] Unsupported commit type: {{type}} (available: {{types}})',
+    labelInvalidScope: '[Error] Invalid commit scope: {{scope}} (start with a letter or digit; use only letters, digits, -, _, ., /)',
+    labelNoCommit: '[Error] This command does not create a commit, so --type and --scope cannot be used. Set them when you make the commit.',
+    batchStopped: '  [Stopped] The batch commit stopped at {{code}} (step {{step}} of {{total}}).',
+    batchCommittedTitle: '  Committed ({{count}}):',
+    batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',
+    batchCommittedNone: '  Committed: none',
+    batchFailedRow: '  Failed: {{code}} ({{reason}})',
+    batchIndexUnchanged: '    The index was not changed for {{code}}.',
+    batchIndexRestored: '    The staging of {{code}} was restored to its state before the commit.',
+    batchIndexRestoreFailed: '    [Warning] The staging of {{code}} could not be restored. Check "git status".',
+    batchPendingRow: '  Not processed ({{count}}): {{codes}}',
+    batchPendingNone: '  Not processed: none',
+    batchRecordStopped: '  [Stopped] The batch commit stopped because {{code}} could not be recorded as done (step {{step}} of {{total}}). The commit is kept.',
+    batchRecordRetry: '  Record the completion, then run "acm commit --all" again to commit the remaining tasks.',
+    batchRetryHint: '  Retry: fix the cause for {{code}}, then run "acm commit --all" again (remaining: {{codes}}).',
     commitSuccess: '[Success] Commit complete! (SHA: {{sha}})',
     commitHeader: '          Header: {{header}}',
     nonGitCompact: '[Non-Git] Git change detection disabled | Active tasks: {{activeCount}} | Patterns: {{patternCount}}',
@@ -531,7 +640,7 @@ Examples:
     nonGitNoPattern: '    (No learned patterns recorded yet.)\n',
     nonGitFooterTitle: '  [Non-Git Task Completion Guide]',
     nonGitFooter1: '  - After reporting verification results to the user and obtaining approval,',
-    nonGitFooter2: '    archive completed tasks (acm task complete / task-completed.md).',
+    nonGitFooter2: '    archive completed tasks (acm task complete <code> --reason="..." --approved / task-completed.md).',
     nonGitCommitBlocked: '[Notice] Cannot execute Git commit in a non-Git environment.',
     nonGitCommitBlockedHint: '         Confirm verification with the user and archive the completed task.',
     cleanCompact: '[CLEAN] No changes to commit (working tree clean)',
@@ -542,10 +651,16 @@ Examples:
     compactRow: '[Group {{idx}}] {{status}} | {{title}} ({{countLabel}}) -> {{header}}',
     errNoMatchingGroup: '[Error] No matching task group found: {{arg}}',
     errNoReadyAll: '  [Aborted] No [Ready] task matched in working memory.',
+    allOpenSubtasksAbort:
+      '  [Aborted] No commit was made: some [Ready] parent tasks still have subtasks that are not done (and not in this batch).',
+    commitEligibilityBlocked: '[Blocked] No commit was made. {{message}}',
+    unlinkedGroupCommitBlocked:
+      '[Blocked] No commit was made. "{{title}}" is not linked to a [Ready] task. Add its files to a task\'s Targets and switch that task to [Ready] (or commit them with plain git).',
+    precheckAbort:
+      '  [Aborted] No commit was made: the pre-commit check failed for the following task(s). Fix them and run again.',
     errNoReadyAllHint1: '            First record the task as "[Ready] TSK-K7M29A" via "acm task" (SQLite) or task.md (Markdown)',
     errNoReadyAllHint2: '            with (Purpose / Results / Targets), then run again.',
     allStart: '  [Sequential Atomic Commit Start] {{count}} [Ready] task(s)',
-    allStepError: '\n[Aborted] Error occurred while committing task {{idx}}; stopping subsequent tasks.',
     allDone: '  [Done] Completed {{count}} atomic task commit(s).',
     allDoneRow: '- [Task {{idx}}] (SHA: {{sha}}) {{header}}',
     preservedTitle: '[Preserved] {{count}} file(s) not mapped to a [Ready] task were safely kept',
@@ -562,17 +677,21 @@ Examples:
     reportSharedTag: '[SHARED]',
     reportCommitMsgLabel: '\n  [Generated Commit Message]:',
     optionsTitle: '  [Execution Options]',
-    optCommitOne: '  - Commit single group : node .agents/acm/runtime/group-status.cjs --commit=<num|TSK-XXXXXX|prefix>',
-    optCommitAll: '  - Commit all [Ready]  : node .agents/acm/runtime/group-status.cjs --all',
-    optCompact: '  - Agent compact view  : node .agents/acm/runtime/group-status.cjs --compact',
+    optCommitOne: '  - Commit single group : acm commit --commit=<num|TSK-XXXXXX|prefix>',
+    optCommitAll: '  - Commit all [Ready]  : acm commit --all',
+    optCompact: '  - Agent compact view  : acm status --compact',
     dryRunDone: '[Dry-Run Complete] Exited without executing commits.',
+    previewStart: '[Preview] {{count}} task(s) to commit, in order:',
+    previewJoin: '[Preview] All of {{code}} would be recorded to go into the commit of {{target}}. No commit is created for {{code}}.',
+    previewRelease: '[Preview] {{code}} would stop waiting for {{target}}. Nothing has been released yet.',
+    previewBlocked: '[On Hold] This cannot be processed now. Reason:',
+    previewKept: '[Left Out] {{count}} file(s) not linked to a [Ready] task would not be committed:',
     nonInteractiveSkip1: '[Non-Interactive] Skipping interactive prompt and exiting cleanly.',
     nonInteractiveSkip2: '                  Use --commit=<num> or --all to execute commits.\n',
     promptSelect: '[Select] Enter task group number to commit (e.g. 1 or 2, "all" for [Ready], "q" to quit): ',
     promptCancelled: '[Cancelled] Commit operation aborted.',
-    promptNoReady: '\n[Aborted] No [Ready] task matched in task.md.',
+    promptNoReady: '\n[Aborted] No [Ready] task matches the changed files.',
     promptAllStart: '\n[Executing Sequential Atomic Commits] {{count}} [Ready] task(s)',
-    promptAbortedError: '[Aborted due to error]',
     promptInvalidRange: '[Error] Please enter a number between 1 and {{max}}.',
   },
 
@@ -688,7 +807,8 @@ Examples:
     gate2DirtyHint: '  -> Run "npm run acm:status" or commit changes before pushing.\n',
     gate2Pass: '  -> Pass: Working tree is clean.\n',
     gate3Start: '[3/3] Auditing pending push files against {{target}}...',
-    localHeadLabel: 'local HEAD',
+    gate3StartLocal: '[3/3] Auditing pending push files...',
+    gate3NoRemote: '  [Warning] There is no remote branch to compare with, so commits to push could not be checked. Only staged files are checked.\n',
     gate3Fallback: '  [Notice] Comparison with {{target}} failed. Falling back to HEAD inspection.',
     gate3NoDiff: '  -> No new commits pending push compared to remote (already up to date).\n',
     gate3Count: '  [Notice] {{count}} file(s) included in pending push.',
@@ -708,6 +828,7 @@ Examples:
     gate3Pass: '  -> Pass: No one-off scripts or forbidden temporary files detected.\n',
     failBanner: '  [FAIL] Pre-push hygiene audit failed.',
     passBanner: '  [PASS] Pre-push hygiene audit passed 100%! Safe to push.',
+    passNoRemoteBanner: '  [PASS] No problems found in what was checked. Files that are already committed were not checked.',
   },
 
   storage: {
@@ -722,6 +843,11 @@ Examples:
     readyMissingResults: 'results',
     readyMissingTargets: 'targets',
     readyValidationError: '[Validation Failed] Transitioning to [Ready] requires all 3 elements. Missing: {{missing}}',
+    notWritable:
+      'The memory DB cannot be opened or written: {{dbPath}} ({{detail}})\n' +
+      '  Reads also fail when the folder is not writable. Agent sandboxes such as Codex workspace-write make .agents read-only.\n' +
+      '  - Agents: use the MCP acm_* tools, or ask for approval to run this command outside the sandbox.\n' +
+      '  - To keep using the CLI, add this folder to the writable paths of the sandbox (Codex: sandbox_workspace_write.writable_roots): {{dir}}',
     sqliteRequired:
       '[Environment Error] Local SQLite storage requires built-in node:sqlite in Node.js >= 22.13.0. ' +
       'Current runtime ({{version}}): upgrade Node.js or set storage.provider to "markdown".',
@@ -730,6 +856,15 @@ Examples:
     taskNotFoundComplete: 'Task to complete not found: {{id}}',
     taskNotFoundPush: 'Task to mark as pushed not found: {{id}}',
     taskNotDoneForPush: 'Only completed (done) tasks can be marked as pushed: {{code}}',
+    taskNotFoundArchive: 'Task to archive not found: {{id}}',
+    taskArchiveIdsRequired: 'At least one task ID or code to archive is required.',
+    taskArchiveNotDone: 'Only completed (done) tasks can be archived: {{code}} (status: {{status}})',
+    taskAlreadyArchived: 'Task {{code}} is already archived.',
+    taskArchivePushPending:
+      'Task {{code}} is committed but not yet pushed. Archive it after the push is confirmed.',
+    taskArchiveOpenSubtasks:
+      'Cannot archive parent task {{code}} while subtask(s) are not done: {{children}}.',
+    taskArchiveUnsupported: 'Archiving individual tasks is supported only with the SQLite store.',
     taskNotFoundDelete: 'Task not found for deletion: {{id}}',
     taskDeleteStatusBlocked:
       'Cannot delete task {{code}} while its status is "{{status}}" (in_progress and ready tasks cannot be deleted). Change status to todo or paused first.',
@@ -738,7 +873,7 @@ Examples:
     taskDeleteDoneWarning:
       'Warning: {{code}} is a completed task{{shaSuffix}}. Deleting it removes the task record from ACM history (Git commits remain intact).',
     hygieneDuplicate:
-      'Appears duplicated/superseded by completed task {{relatedCode}}{{shaSuffix}}. Consider completing or deleting this record.',
+      'Same title as completed task {{relatedCode}}. Compare the two tasks.',
     hygieneEmptyPaused:
       'Paused task with no recorded results or targets. Consider deleting or completing it.',
     hygieneStale:
@@ -752,8 +887,46 @@ Examples:
       'Cannot nest under {{code}} because it is already a subtask (only 1-level parent-subtask hierarchy is allowed).',
     parentHasChildrenCannotNest:
       'Cannot set a parent on {{code}} because it already has active subtasks.',
+    subtaskReorderUnsupported: 'Reordering subtasks is not supported by this storage provider.',
+    subtaskReorderInvalidInput:
+      'Provide orderedIds, moveId with exactly one of beforeId/afterId/index, or reset: true.',
+    subtaskReorderNotChild: 'Task {{id}} is not a subtask of {{parent}}.',
+    subtaskReorderDuplicate: 'Duplicate subtask {{code}} in reorder list.',
+    subtaskReorderSelfTarget: 'Cannot move subtask {{code}} relative to itself.',
+    subtaskReorderIndexRange: 'Invalid position index "{{index}}". Expected an integer between 1 and {{max}}.',
+    subtaskReorderNoChildren: 'Parent task {{code}} has no subtasks to reorder.',
+    commitJoinStatus: 'A joint commit needs two different tasks: {{code}} must be ready and {{target}} in progress or ready.',
+    commitJoinParent: '{{code}} and {{target}} are parent and subtask, so they cannot be committed together. Commit the subtask first.',
+    commitJoinChained: '{{code}} or {{target}} already belongs to another joint commit. Release that one first.',
+    commitJoinReleased: '[Joint Commit Released] {{code}} no longer waits for {{target}}. Commit {{code}} again to see how to proceed.',
     taskDeleteActiveSubtasksBlocked:
       'Cannot delete parent task {{code}} while subtask(s) are active (in_progress or ready): {{children}}.',
+    commitTaskNotFound: 'Task {{id}} was not found (deleted or missing); it cannot be committed.',
+    commitTaskNotReady: 'Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitTaskReadyIncomplete:
+      'Task {{code}} is [Ready] but missing required element(s): {{missing}}. Fill them with `acm task update {{code}} --status=ready --purpose=... --result=... --target=...` and run again.',
+    taskDoneTransitionBlocked:
+      'A regular create/update cannot mark {{code}} as done; its status was not changed. In a Git workspace commit it with `acm commit` ([Ready] with Purpose/Results/Targets). For non-Git, research, or parent tasks, complete it after user approval with `acm task complete <code> --reason="..." --approved` (MCP: acm_task_complete with reason and approved: true).',
+    taskAlreadyDone: 'Task {{code}} is already done; nothing was changed.',
+    taskCompletionInvalidType: 'Unknown completion type "{{type}}". Use one of: {{allowed}}.',
+    taskCompletionApprovalRequired:
+      'Completing {{code}} as "{{type}}" requires explicit user approval; nothing was changed. Ask the user first, then pass --approved (MCP: approved: true; viewer: confirm).',
+    taskCompletionReasonRequired:
+      'Completing {{code}} manually requires a non-empty reason; nothing was changed. Pass --reason="..." (MCP/viewer: reason).',
+    taskCompletionRequiresReady:
+      'Completing {{code}} by commit requires [Ready] with Purpose/Results/Targets (status: {{status}}, missing: {{missing}}); nothing was changed. Use `acm commit`, or complete it manually with --reason and --approved.',
+    taskCompletionShaRequired:
+      'Completing {{code}} by commit requires the commit SHA (--sha / commitSha); nothing was changed.',
+    taskCompletionShaNotFound:
+      'Commit "{{sha}}" was not found in this Git repository, so {{code}} was not completed. Check the SHA, or complete it manually with --reason and --approved.',
+    taskCompletionGitUnavailable:
+      'This workspace is not a Git repository, so {{code}} cannot be completed by commit. Complete it manually with --reason and --approved.',
+    taskCompletionNotParent:
+      '{{code}} has no subtasks, so it cannot be completed as a parent. Complete it manually with --reason and --approved.',
+    taskCompleteOpenSubtasksBlocked:
+      'Cannot complete parent task {{code}} while subtask(s) are not done: {{children}}. Finish the subtasks first, or detach a follow-up subtask with `acm task update <subtask code> --parent=none`.',
+    taskReadyOpenSubtasksWarning:
+      '[Warning] {{code}} still has subtask(s) that are not done: {{children}}. Committing it (acm commit) stays blocked until they are done or detached with `acm task update <subtask code> --parent=none`.',
     leaseOwnerRequired: 'Lease owner identifier is required.',
     leaseTaskNotFoundSet: 'Task not found for lease acquisition: {{id}}',
     leaseTaskNotFoundRelease: 'Task not found for lease release: {{id}}',
@@ -775,6 +948,7 @@ Usage:
 
 Commands:
   id [task|pattern|adr] [--count=N]                  Generate collision-free short IDs
+  archive [status|policy|save|cleanup|delete|share]  Manage local copies and preview sharing
   task [list|add|update|complete|delete|show|lease]  Manage tasks
   pattern [list|add|show]                            Manage learned patterns
   adr [list|add|show]                                Manage architecture decision records
@@ -802,14 +976,21 @@ Subcommands:
   show <idOrCode> [--json]
   add [title] [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
   update <idOrCode> [--title=...] [--status=...] [--purpose=...] [--result=...] [--target=...] [--parent=<idOrCode|none>] [--group=...] [--owner=...] [--stdin] [--skip-validation] [--json]
-  complete <idOrCode> [--sha=<sha>] [--json]
+  complete <idOrCode> [--sha=<sha>] [--type=commit|manual|parent] [--reason=...] [--approved] [--json]
   pushed <idOrCode> [--sha=<sha>] [--json]   (mark a committed (push pending) task as pushed)
+  reorder <parentIdOrCode> [<child1> <child2> ... | --order=<c1,c2,...> | --move=<child> (--before=<id>|--after=<id>|--index=<1..N>) | --reset] [--stdin] [--json]
   delete <idOrCode> [-y|--yes] [--json]   (aliases: rm, remove)
   lease <idOrCode> --owner=<agentId> [--ttl=600] [--release] [--force] [--json]
+  transcript <idOrCode> [--agent=... --session=...] [--search=... --case-sensitive] [--limit=1..100] [--cursor=...] [--json]  Read or search local messages
+  checkpoint <idOrCode> [--limit=1..8] [--stdin] [--json]  Read SQLite handoffs or update with JSON (expectedVersion required)
+  handoff <idOrCode> [--json]  Compare the latest checkpoint with current files and prepare a handoff
 
 Notes:
   - Tasks in "in_progress" or "ready" status cannot be deleted (todo, paused, done only).
   - Deleting a task removes ONLY the ACM tracking record; code changes and Git commits are NOT reverted.
+  - "done" cannot be set with add/update. Git work is completed by "acm commit".
+  - complete: commit (Git, [Ready] + Purpose/Results/Targets + an existing commit --sha), manual (--approved + --reason, e.g. non-Git or research work),
+    parent (all subtasks done + --approved). Without --type: a --sha in Git without --reason means commit, a task with subtasks means parent, otherwise manual.
 `,
     patternHelp: `
 Usage: acm pattern <subcommand> [options]
@@ -849,8 +1030,9 @@ Options:
   --include-global                 Include ~/.acm/global/ alongside current project search
   --project=<idOrName>             Filter cross-project search by projectId or name
   --limit=10                       Max number of results
-  --budget=0                       Token budget cap (0 = unlimited)
+  --budget=0                       Token budget for the whole output (0 = unlimited). Results that do not fit are skipped and counted
   --json                           Output machine-readable JSON
+  --detail=full|summary            Record detail in --json output (default: full)
 `,
     migrateHelp: `
 Usage: acm migrate --to=<sqlite|markdown> [options]
@@ -897,12 +1079,17 @@ Options:
     searchHeader: '[Search: "{{query}}"] - {{count}} match(es):',
     searchScopeHeader: '[Search: "{{query}}"] (scope={{scope}}) - {{count}} match(es):',
     invalidScope: '[Error] Invalid scope: "{{scope}}".',
+    searchOmitted: '({{count}} more match(es) left out by the token budget.)',
+    invalidSearchDetail: '[Error] Invalid search detail: "{{detail}}". Expected summary or full.',
     invalidSearchScope: '[Error] Invalid search scope: "{{scope}}". Expected project, global, or all.',
     taskCreated: '[Task Created] {{code}}: {{title}} [{{status}}]',
     taskUpdated: '[Task Updated] {{code}}: {{title}} [{{status}}]',
+    commitWith: 'waiting to commit with {{target}}',
     taskCompleted: '[Task Completed] {{code}}: {{title}} (Commit/Ref: {{sha}})',
     taskPushed: '[Push Confirmed] {{code}}: {{title}} (Commit: {{sha}})',
     taskPushedUnsupported: 'Marking tasks as pushed is supported only with the SQLite store.',
+    taskReordered: '[Subtasks Reordered] {{parent}}: {{count}} subtask(s) updated.',
+    taskReorderReset: '[Subtask Order Reset] {{parent}}: {{count}} subtask(s) reset to default order.',
     taskDeleted:
       '[Task Deleted] {{code}}: {{title}} [{{status}}] (ACM record only; code and Git commits are not reverted)',
     taskDeleteCancelled: '[Cancelled] Task deletion cancelled: {{code}}',
@@ -915,10 +1102,12 @@ Options:
     cleanupSuggestionsHeader:
       '[Cleanup Suggestions] {{count}} task(s) may be resolved by completing or deleting:',
     cleanupSuggestionItem: '  - {{code}} [{{status}}]: {{reason}}',
+    cleanupSuggestionCompare:
+      '    -> Compare: npm run acm -- task show {{code}} | npm run acm -- task show {{relatedCode}}',
     cleanupSuggestionActions:
-      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Delete: npm run acm -- task delete {{code}}',
+      '    -> Complete (after user approval): npm run acm -- task complete {{code}} --reason="..." --approved | Delete: npm run acm -- task delete {{code}}',
     cleanupSuggestionPauseFirst:
-      '    -> Complete: npm run acm -- task complete {{code}}{{shaFlag}} | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
+      '    -> Complete (after user approval): npm run acm -- task complete {{code}} --reason="..." --approved | Or pause first before deleting: npm run acm -- task update {{code}} --status=paused',
     leaseAcquired: '[Lease Acquired] {{code}} -> {{owner}} (expires: {{expiresAt}})',
     leaseBusy: '[Lease Conflict] {{code}} is currently held by {{holder}} until {{expiresAt}}',
     leaseReleased: '[Lease Released] {{code}}',
@@ -982,7 +1171,8 @@ Subcommands:
                               retention.stalePatternDays, retention.tombstoneRetentionDays,
                               storage.dbPath, storage.markdownProjection, sync.autoScrub,
                               mirror.enabled, mirror.autoScrub, mirror.maxHistory, mirror.dir,
-                              viewer.autoRefreshIntervalSec
+                              viewer.autoRefreshIntervalSec, viewer.listInitialSize,
+                              viewer.listPageSize
   set language <en|ko>        Switch language: re-syncs only unmodified ACM rule blocks,
                               meta.json and the task.md projection (memory data is never translated)
   --dry-run                   (set language) Preview changed/preserved files without writing
@@ -1110,6 +1300,9 @@ Token options (--tokens):
     reasonBreadth: 'broad change ({{dirs}} top-level areas, {{files}} paths)',
     healthLine:
       '  L2 Knowledge: patterns={{patterns}} (last {{lastPattern}}), ADRs={{adrs}} (last {{lastAdr}}), tasks done since last record={{since}}',
+    usageLine: '  L2 Usage : search hits={{search}}, suggestions={{suggest}}, detail opens={{open}} (since {{since}}, this PC only)',
+    usageNeverOpened: '             never opened: patterns {{patterns}}/{{patternTotal}}, ADRs {{adrs}}/{{adrTotal}}',
+    usageStale: '             {{count}} pattern(s) not opened or edited for {{days}}+ days: {{codes}}',
     staleWarning:
       '[L2 Warning] {{since}} tasks were completed since the last pattern/ADR record (threshold {{threshold}}). Reusable knowledge is not being recorded.',
     staleNoCandidates: '  No record candidates found in the last {{recent}} completed tasks.',
@@ -1117,6 +1310,18 @@ Token options (--tokens):
     staleCandidateItem: '    - {{code}} [{{kinds}}] {{title}}',
     staleCandidatesHint:
       '  -> Review them with acm task show <code> and propose recording to the user when they meet governance sections 3/4.',
+    lookupPartialFailed:
+      '[L2 Warning] Part of the knowledge lookup failed ({{sources}}): {{detail}}. The hints shown may be incomplete.',
+    lookupFailed:
+      '[L2 Warning] The knowledge lookup failed ({{sources}}): {{detail}}. Related knowledge and record candidates could not be checked.',
+    healthUnknown:
+      '  L2 Knowledge: unknown - could not read {{sources}} ({{detail}}). The stale check was skipped.',
+    srcPatternSearch: 'pattern search',
+    srcAdrSearch: 'ADR search',
+    srcPatternList: 'pattern list',
+    srcAdrList: 'ADR list',
+    srcTaskList: 'task list',
+    srcAssess: 'knowledge assessment',
   },
 
   mcp: {
@@ -1193,12 +1398,16 @@ Options:
     deleteConfirmRequired: '[Error] Explicit confirmation (confirm: true) is required to delete task {{code}}.',
     completeConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to complete task {{code}} from the viewer.',
+    archiveConfirmRequired:
+      '[Error] Explicit confirmation (confirm: true) is required to archive task {{code}} from the viewer.',
     commitConfirmRequired:
       '[Error] Explicit confirmation (confirm: true) is required to commit from the viewer.',
     commitNonGitBlocked:
       '[Error] Commit is unavailable because this workspace is not a Git repository.',
     commitNotReady:
       '[Error] Task {{code}} is {{status}}; only [Ready] tasks can be committed.',
+    commitApprovalSingleOnly:
+      '[Error] Approval codes and task bundling work only when committing a single task. Commit the held tasks one at a time.',
     commitInProgress:
       '[Error] Another commit is already running in this workspace. Please retry shortly.',
     commitEmptyMessage: '[Error] Commit message must not be empty.',
@@ -1226,6 +1435,8 @@ Subcommands:
   unlink              Disconnect online sync from the current project
   logout              Remove locally saved online credentials (~/.acm/credentials.json, --provider=<name> for one)
   branch <action>     (github-vault) Manage vault branches as profiles: list | create | switch | reset | delete
+  profile <action>    (all providers) Manage this project's cloud profiles: list | create | clone | rename |
+                      switch | reset | delete
 
 Setup Options:
   --provider=<name>         Provider: github-vault, google-drive, or local-folder
@@ -1247,7 +1458,7 @@ Setup Options:
   --json                    Output machine-readable JSON
 
 Push / Pull Options:
-  --strategy=<merge|replace>  (pull) Merge via LWW (default) or replace local records
+  --strategy=<merge|replace>  (pull) Merge (default) or replace local records
   --apply-root-rules          (pull) Allow overwriting Git-tracked root rule files (AGENTS.md, etc.)
   --no-backup                 (pull) Skip creating .acm-backup-cloud-*.zip before applying
   --force                     (push) Force overwrite remote without pulling remote changes first
@@ -1260,6 +1471,14 @@ Push / Pull Options:
   In an interactive terminal, push/pull (merge) first show the differences between local and remote
   and let you pick: all local, all remote, item by item, or newer-wins. Recommended side: push=local,
   pull=remote. Records that exist on only one side are always merged automatically.
+  With SQLite storage, records edited on both sides since the last sync are merged field by field.
+  Fields changed differently on both sides use the latest edit, and the discarded value is reported as
+  a conflict. Auto-merge is recommended when such records exist. local / remote apply to whole records.
+
+Logout Options:
+  --revoke                    (google-drive) Also revoke ACM's access in your Google account. This signs out
+                              every machine that uses the same Google account (they must run setup again).
+                              Without it, logout only removes this machine's saved token.
 
 Branch (github-vault profile) Usage:
   Profile branch names are issued automatically: <projectId>--<6-char code> (e.g. my-app-1a2b3c4d--K7M29A).
@@ -1280,6 +1499,25 @@ Branch (github-vault profile) Usage:
       --all                               Force-reset the whole branch to an empty initial commit
                                           (removes every project and the branch history)
   acm cloud branch delete [name]          Delete a branch (not the current or the repository default branch)
+  -y, --yes                               Skip the confirmation prompt (required with --non-interactive / --json)
+  --dry-run                               Preview without remote/local writes
+
+Profile Usage (github-vault, google-drive, local-folder):
+  Profiles keep separate copies of this project's memory on the same provider. IDs are issued
+  automatically (6-char code); "default" is the original slot. push / pull always use the current profile.
+  acm cloud profile [list]                List this project's profiles (id, name, rev, current/default)
+  acm cloud profile create [--name=<n>]   Create an empty profile
+      --from=<id>                         Copy another profile instead (same as clone)
+  acm cloud profile clone <id> [--name=]  Create a profile from a copy of <id>
+  acm cloud profile rename <id> --name=<n>  Change the display name (not for default)
+  acm cloud profile switch [id]           Back up, then REPLACE local memory with the profile's data
+                                          (kept when the profile is empty). Unlike merge pull, nothing is
+                                          merged: local changes not pushed to the current profile stay
+                                          only in the backup.
+      --skip-custom-config                Do not apply the profile's custom config files
+  acm cloud profile reset [id]            Empty the profile's remote data (default: current profile;
+                                          local memory is not changed)
+  acm cloud profile delete [id]           Delete a profile (not the default or current profile)
   -y, --yes                               Skip the confirmation prompt (required with --non-interactive / --json)
   --dry-run                               Preview without remote/local writes
 `,
@@ -1330,6 +1568,15 @@ Branch (github-vault profile) Usage:
     pullSkippedRootRules: '[Notice] Skipped overwriting Git-tracked root rule file(s): {{files}} (pass --apply-root-rules to force)',
     unlinkDone: '[Cloud] Unlinked online sync from project (projectId={{projectId}}).',
     logoutDone: '[Cloud] Cleared saved online credentials (provider={{provider}}).',
+    gdriveRevokeHint:
+      '[Notice] ACM still has access to your Google account. To revoke it (this signs out every machine using this account), run `acm cloud logout --provider=google-drive --revoke` or remove ACM at https://myaccount.google.com/permissions.',
+    gdriveRevoked:
+      "[Cloud] Revoked ACM's Google Drive access for this Google account. Other machines using this account must run `acm cloud setup --provider=google-drive` again.",
+    gdriveRevokeAlready: '[Cloud] Google access was already revoked or expired. Nothing to revoke.',
+    gdriveRevokeSkipped: '[Notice] Google Drive is not authorized on this machine. Nothing to revoke.',
+    gdriveRevokeFailed:
+      '[Warning] Could not revoke Google access ({{error}}). Local credentials were still removed. To revoke it manually, remove ACM at https://myaccount.google.com/permissions.',
+    revokeUnsupported: '[Error] --revoke applies only to google-drive (provider={{provider}}). Nothing was removed.',
     gdriveHint: 'Stores memory in the hidden app data folder of your Google Drive (browser sign-in, drive.appdata scope only)',
     gdriveNotice:
       '[Notice] google-drive stores project memory only in the hidden ACM app data folder of your Google Drive (scope: drive.appdata). ACM cannot see your other Drive files.',
@@ -1347,7 +1594,7 @@ Branch (github-vault profile) Usage:
     gdriveClientMissing:
       '[Error] Google OAuth client ID is not configured. Set ACM_GDRIVE_CLIENT_ID / ACM_GDRIVE_CLIENT_SECRET or pass --client-id / --client-secret.',
     gdriveAuthTimeout: '[Error] Google authorization timed out (5 minutes). Re-run setup and complete sign-in in the browser.',
-    branchUnsupported: '[Error] Branch profiles are available only for github-vault (current provider: {{provider}}).',
+    branchUnsupported: '[Error] Branch profiles are available only for github-vault (current provider: {{provider}}). Use `acm cloud profile` to manage profiles on any provider.',
     branchNameRequired: '[Error] Specify the target branch. Check names with `acm cloud branch list`, or run without a name in an interactive terminal to pick from the list.',
     branchNameAutoOnly: '[Error] Profile branch names are issued automatically and cannot be specified: "{{branch}}". Run `acm cloud branch create` (or `switch --create`) without a name.',
     branchNameIssueFailed: '[Error] Could not issue a new profile name for project "{{projectId}}" (repeated name collisions). Try again shortly.',
@@ -1387,6 +1634,42 @@ Branch (github-vault profile) Usage:
     branchConfirmRequired: '[Error] This branch operation changes data. Re-run with --yes (-y) to confirm, or --dry-run to preview.',
     branchCancelled: '[Cloud] Branch operation cancelled.',
     branchUnknownAction: '[Error] Unknown branch action: "{{action}}". Use list, create, switch, reset, or delete.',
+    profileListHeader: '[Cloud] {{provider}} profiles for project {{projectId}} ({{count}}):',
+    profileCreated: '[Cloud] Created empty profile {{id}} ("{{name}}").',
+    profileCloned: '[Cloud] Created profile {{id}} ("{{name}}") as a copy of {{from}}.',
+    profileSwitchHint: '  Switch with `acm cloud profile switch {{id}}`.',
+    profileRenamed: '[Cloud] Renamed profile {{id}} to "{{name}}".',
+    profileSwitchDryRun: '[Dry-Run] Would switch to profile {{id}} (backup first, then replace local memory with its data).',
+    profileAlreadyCurrent: '[Cloud] Profile {{id}} is already current.',
+    profileSwitchedReplaced: '[Cloud] Switched to profile {{id}}. Local memory was replaced with its data (backup={{backup}}).',
+    profileSwitchedKept: '[Cloud] Switched to profile {{id}}. It has no data yet, so local memory was kept (backup={{backup}}). Run `acm cloud push` to upload.',
+    profileReset: '[Cloud] Emptied the remote data of profile {{id}}. Local memory was not changed.',
+    profileDeleted: '[Cloud] Deleted profile {{id}}.',
+    profileConfirmSwitch: 'Switch to profile "{{id}}"? A backup is created, then local memory is REPLACED with that profile\'s data. Unlike merge pull nothing is merged: local changes you have not pushed to the current profile stay only in the backup.',
+    profileConfirmReset: 'Empty the remote data of profile "{{id}}"? Its revisions are removed. Local memory is not changed.',
+    profileConfirmDelete: 'Delete profile "{{id}}" and its remote data?',
+    profileConfirmRequired: '[Error] This profile operation changes data. Re-run with --yes (-y) to confirm, or --dry-run to preview.',
+    profileCancelled: '[Cloud] Profile operation cancelled.',
+    profileIdRequired: '[Error] Specify a profile ID. Check IDs with `acm cloud profile list`, or run without an ID in an interactive terminal to pick one.',
+    profileNameRequired: '[Error] Specify the new display name with --name=<name>.',
+    profilePickPrompt: 'Pick a profile',
+    profilePickNone: '[Cloud] There is no profile to pick.',
+    profileUnknownAction: '[Error] Unknown profile action: "{{action}}". Use list, create, clone, rename, switch, reset, or delete.',
+    profileErrNotFound: '[Error] This project has no such profile. Check IDs with `acm cloud profile list`.',
+    profileErrProtected: '[Error] The default and current profiles cannot be deleted, and the default profile cannot be renamed.',
+    profileErrAutoId: '[Error] Profile IDs are issued automatically. Use --name=<name> for a display name.',
+    profileErrInvalidId: '[Error] Invalid profile ID.',
+    profileErrInvalidName: '[Error] Use a display name of 1-100 characters without control characters.',
+    profileErrIdFailed: '[Error] Could not issue a new profile ID. Try again.',
+    profileErrStale: '[Error] The profiles changed in the meantime. Refresh the list and try again.',
+    profileErrSharedBranch: '[Error] This branch holds other data, so it cannot be deleted. Reset it instead.',
+    profileErrReadFailed: '[Error] Could not read the profile list from the remote.',
+    profileErrForked: '[Error] The remote has unmerged concurrent changes. Run `acm cloud push` first to merge them, then try again.',
+    profileErrOutcomeUnknown: '[Error] Could not confirm whether the remote change was applied. Local sync state was kept. Refresh the list and check before retrying.',
+    remoteReset: '[Error] The remote was reset or deleted after this push started, so it was not saved or retried automatically. Check the remote, then run push again if you still want to save.',
+    lockBusy: '[Error] Another task is using the sync folder. If no ACM task is running and its process has ended, delete {{path}} and try again.',
+    profileErrBackupFailed: '[Error] Could not create the backup before switching. Nothing was changed.',
+    profileErrRecoveryFailed: '[Error] Switching failed and local files could not be restored. Restore from the backup: {{backup}}',
     invalidDirection: '[Error] Invalid diff direction: "{{direction}}". Use push or pull.',
     diffHeader: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}}, updated {{remoteUpdatedAt}}, machine {{remoteMachine}})',
     diffHeaderShort: '[Cloud Diff] {{direction}}: {{flow}} (remote rev {{remoteRevision}})',
@@ -1399,6 +1682,14 @@ Branch (github-vault profile) Usage:
     diffNewerSame: 'same time',
     diffSideLocal: 'Local',
     diffSideRemote: 'Remote',
+    diffSideAuto: 'Auto-merge',
+    diffFieldConflict: 'changed on both sides',
+    diffAutoMerge: '      auto-merge: the two sides changed different fields',
+    diffAutoMergeOverlap: '      auto-merge: overlapping field(s) ({{fields}}) use the latest edit',
+    fieldConflictHeader: '[Cloud Conflicts] {{count}} field(s) were changed differently on both sides (latest edit wins):',
+    fieldConflictLine: '  - [{{kind}}] {{code}} "{{title}}" | {{field}} | used: {{kept}}',
+    fieldConflictKept: '      used:      {{value}}',
+    fieldConflictDiscarded: '      discarded: {{value}}',
     diffConfigHeader: '  Shared config differences ({{count}}):',
     diffFilesSummary: '  Custom config files: {{changed}} changed / {{localOnly}} local-only / {{remoteOnly}} remote-only',
     diffFileLine: '  - {{path}} (local {{localSize}} / remote {{remoteSize}}, local-only lines {{localLines}} / remote-only lines {{remoteLines}})',
@@ -1414,6 +1705,7 @@ Branch (github-vault profile) Usage:
     diffBulkRemote: 'Use the remote version for all',
     diffBulkEach: 'Choose item by item',
     diffBulkNewer: 'Newer wins (records by edit time; config/files: push=local, pull=remote)',
+    diffBulkAuto: 'Auto-merge (keep fields changed on one side, latest edit for overlapping fields; config/files: push=local, pull=remote)',
     diffBulkCancel: 'Cancel',
     diffRecommendedHint: 'recommended',
     diffPromptItem: '[{{index}}/{{total}}] {{label}}: which version should be used?',

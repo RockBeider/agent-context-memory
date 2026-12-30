@@ -14,6 +14,9 @@ const {
   parseCode,
   parseCodeNumber,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   normalizeTaskStatus,
   toMarkdownCheckbox,
 } = require('./id-utils.cjs');
@@ -53,6 +56,10 @@ function extractOwnerFromStatus(statusText) {
 }
 
 const PARENT_PROP_RE = /^\s*-\s*\*\*(?:Parent(?:\s*Task)?|상위(?:\s*태스크)?)\*\*:\s*(.+)$/i;
+const ORDER_PROP_RE = /^\s*-\s*\*\*(?:Order|Sort\s*Order|순서)\*\*:\s*([0-9]+)\s*$/i;
+// 완료 유형(commit | manual | parent)과 수동 완료 사유. 기록이 없는 레거시 완료 항목에는 나타나지 않는다.
+const COMPLETION_TYPE_PROP_RE = /^\s*-\s*\*\*(?:Completion(?:\s*Type)?|완료\s*유형)\*\*:\s*`?(commit|manual|parent)`?\s*$/i;
+const COMPLETION_REASON_PROP_RE = /^\s*-\s*\*\*(?:Completion\s*Reason|완료\s*사유)\*\*:\s*(.+)$/i;
 
 function parseParentCodeProp(rawVal) {
   if (!rawVal) return null;
@@ -62,7 +69,7 @@ function parseParentCodeProp(rawVal) {
   return parsed ? parsed.code : null;
 }
 
-function orderTasksParentAdjacent(taskList) {
+function orderTasksParentAdjacent(taskList, { sortChildren = false } = {}) {
   if (!Array.isArray(taskList) || taskList.length <= 1) return taskList || [];
   const presentCodes = new Set(taskList.map((t) => String(t.code || '').toUpperCase()).filter(Boolean));
   const childrenByParentCode = new Map();
@@ -74,7 +81,11 @@ function orderTasksParentAdjacent(taskList) {
     }
   }
   for (const children of childrenByParentCode.values()) {
-    children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    if (hasCustomSubtaskOrder(children)) {
+      children.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else if (sortChildren) {
+      children.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
   }
 
   const ordered = [];
@@ -234,6 +245,7 @@ function parseTaskMdFile(filePath) {
         owner: extractOwnerFromStatus(statusRaw),
         groupName: pendingGroupName,
         parentCode: null,
+        sortOrder: null,
         registeredDate: '',
       };
       continue;
@@ -273,6 +285,15 @@ function parseTaskMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
+
+    const orderMatch = line.match(ORDER_PROP_RE);
+    if (orderMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      const parsedOrder = parseInt(orderMatch[1], 10);
+      currentTask.sortOrder = Number.isInteger(parsedOrder) && parsedOrder >= 1 ? parsedOrder - 1 : null;
       continue;
     }
 
@@ -430,6 +451,7 @@ function parseTaskCompletedMdFile(filePath) {
         targets: [],
         groupName: currentGroupName,
         parentCode: null,
+        sortOrder: null,
         commitSha: commitMatch ? commitMatch[1].trim() : null,
         completedAt: `${completedDate}T00:00:00.000Z`,
       };
@@ -443,6 +465,31 @@ function parseTaskCompletedMdFile(filePath) {
       inTargetSection = false;
       inDetailSection = false;
       currentTask.parentCode = parseParentCodeProp(parentMatch[1]);
+      continue;
+    }
+
+    const orderMatch = line.match(ORDER_PROP_RE);
+    if (orderMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      const parsedOrder = parseInt(orderMatch[1], 10);
+      currentTask.sortOrder = Number.isInteger(parsedOrder) && parsedOrder >= 1 ? parsedOrder - 1 : null;
+      continue;
+    }
+
+    const completionTypeMatch = line.match(COMPLETION_TYPE_PROP_RE);
+    if (completionTypeMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.completionType = completionTypeMatch[1].toLowerCase();
+      continue;
+    }
+
+    const completionReasonMatch = line.match(COMPLETION_REASON_PROP_RE);
+    if (completionReasonMatch) {
+      inTargetSection = false;
+      inDetailSection = false;
+      currentTask.completionReason = completionReasonMatch[1].trim() || null;
       continue;
     }
 
@@ -563,6 +610,18 @@ function parsePatternsFromMd(rootDir) {
     );
     const filesMatch = content.match(/\*\*(?:Related\s*Files?|연관\s*파일)\*\*:\s*([^\r\n]+)/i);
 
+    // 태그에 포함된 쉼표와 공백을 보존하고 기존 파일의 태그 누락도 허용한다.
+    const tagLine = content.match(/^- \*\*(?:Tags|태그)\*\*:[ \t]*(\[[^\r\n]*\])/im);
+    let tags = [];
+    if (tagLine) {
+      try {
+        const parsedTags = JSON.parse(tagLine[1]);
+        if (Array.isArray(parsedTags)) tags = parsedTags.filter((tag) => typeof tag === 'string');
+      } catch {
+        // 태그 형식 오류가 있어도 본문은 읽을 수 있어야 한다.
+      }
+    }
+
     let relatedFiles = [];
     if (filesMatch) {
       const rawFiles = filesMatch[1].trim();
@@ -586,7 +645,7 @@ function parsePatternsFromMd(rootDir) {
       symptom: symptomMatch ? symptomMatch[1].trim() : '',
       solution: solutionMatch ? solutionMatch[1].trim() : '',
       relatedFiles,
-      tags: [],
+      tags,
       fileName: file,
       createdAt,
       updatedAt: createdAt,
@@ -836,6 +895,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
   const resultsLabel = isKo ? '수행결과' : 'Results';
   const targetsLabel = isKo ? '대상영역' : 'Targets';
   const parentLabel = isKo ? '상위 태스크' : 'Parent';
+  const orderLabel = isKo ? '순서' : 'Order';
+  const completionTypeLabel = isKo ? '완료 유형' : 'Completion';
+  const completionReasonLabel = isKo ? '완료 사유' : 'Completion Reason';
 
   if (activeTasks.length === 0) {
     taskLines.push(isKo ? '(현재 진행 중인 활성 작업 없음)' : '(No active tasks)');
@@ -852,6 +914,9 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       taskLines.push(`- [${headerCheckbox}] **${t.code}. ${t.title}**`);
       if (t.parentCode) {
         taskLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+      }
+      if (t.parentCode && Number.isInteger(normalizeSortOrder(t.sortOrder))) {
+        taskLines.push(`  - **${orderLabel}**: ${normalizeSortOrder(t.sortOrder) + 1}`);
       }
       if (t.purpose) {
         taskLines.push(`  - **${purposeLabel}**: ${t.purpose}`);
@@ -925,7 +990,7 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
       }
       compLines.push('', `## ${dateKey}`);
       let lastGroup = '';
-      for (const t of orderTasksParentAdjacent(byDate.get(dateKey))) {
+      for (const t of orderTasksParentAdjacent(byDate.get(dateKey), { sortChildren: true })) {
         if (t.groupName && t.groupName !== lastGroup) {
           compLines.push('', `### [${t.groupName}]`);
           lastGroup = t.groupName;
@@ -936,6 +1001,15 @@ function projectTasksToMarkdown(rootDir, store, options = {}) {
         compLines.push(`- [x] **${t.code}. ${t.title}** ${suffix}`);
         if (t.parentCode) {
           compLines.push(`  - **${parentLabel}**: \`${t.parentCode}\``);
+        }
+        if (t.parentCode && Number.isInteger(normalizeSortOrder(t.sortOrder))) {
+          compLines.push(`  - **${orderLabel}**: ${normalizeSortOrder(t.sortOrder) + 1}`);
+        }
+        if (t.completionType) {
+          compLines.push(`  - **${completionTypeLabel}**: ${t.completionType}`);
+        }
+        if (t.completionReason) {
+          compLines.push(`  - **${completionReasonLabel}**: ${String(t.completionReason).replace(/\s*\r?\n\s*/g, ' ')}`);
         }
         if (t.purpose) {
           compLines.push(`  - **${purposeLabel}**: ${t.purpose}`);
@@ -1039,6 +1113,9 @@ function exportStoreToMarkdown(rootDir, store, options = {}) {
           `- **Solution Pattern**: ${p.solution || p.summary || ''}`,
           `- **Related Files**: ${filesStr}`,
         ];
+    if (Array.isArray(p.tags) && p.tags.length) {
+      patLines.push('- **' + (isKo ? '태그' : 'Tags') + '**: ' + JSON.stringify(p.tags));
+    }
     fs.writeFileSync(path.join(patternsDir, fileName), patLines.join('\n') + '\n', 'utf-8');
     indexLines.push(
       `| ${p.code} | ${p.category || defaultCat} | ${p.summary || p.title} | [${fileName}](file:///./patterns/${fileName}) |`

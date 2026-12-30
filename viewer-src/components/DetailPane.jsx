@@ -6,28 +6,34 @@
  * - 문서 본문 우선 배치(Purpose/Results/Targets 또는 Pattern/ADR 본문)
  * - 원클릭 STATUS 4개 필(Todo/In Progress/Paused/Ready)
  * - IDE MCP App 실행 위임 2분할 버튼(todo/paused/in_progress) 및 Ready 커밋 안내
- * - VS Code 웹뷰: IDE 에이전트(Claude Code / VS Code 기본 채팅) 새 세션 버튼 + 프롬프트 복사 폴백
+ * - VS Code 웹뷰: 에이전트 새 세션 분할 버튼(AgentLauncher) + 프롬프트 복사
  */
 
+import { RelatedRecords } from './RelatedRecords.jsx';
+import { LinkedSessions } from './LinkedSessions.jsx';
+import { DetailHeader } from './DetailHeader.jsx';
+import { AgentLauncher } from './AgentLauncher.jsx';
 import { useState } from 'preact/hooks';
 import {
-  ArrowLeft,
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   FolderTree,
   GitCommitHorizontal,
-  Pencil,
+  GripVertical,
   Play,
   Plus,
+  RotateCcw,
   MessageSquarePlus,
   Trash2,
   AlertTriangle,
 } from 'lucide-preact';
-import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus } from '../utils.js';
-import { renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
+import { buildCommitUrl, copyToClipboard, fmt, getStatusTone, getTaskViewStatus, pickAgentSession, taskRelations } from '../utils.js';
+import { linkTaskCodes, escapeHtml, renderSafeMarkdown, renderSafeInlineMarkdown } from '../markdown.js';
 
 /**
  * ISO 타임스탬프를 로컬 시간 기준 'YYYY-MM-DD HH:mm' 문자열로 포맷한다. 파싱 불가 시 빈 문자열.
@@ -40,15 +46,79 @@ function formatDateTime(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function MarkdownSection({ title, content }) {
+function MarkdownSection({ title, content, references }) {
   if (!content) return null;
   return (
     <section class="doc-section">
       <div class="doc-section-title">{title}</div>
       <div
         class="md-content"
-        dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(content) }}
+        dangerouslySetInnerHTML={{ __html: linkTaskCodes(renderSafeMarkdown(content), references) }}
       />
+    </section>
+  );
+}
+
+export function RelatedTitleButton({ suggestion, onSelectTask, copy }) {
+  if (!suggestion.relatedUid || !onSelectTask) return null;
+  return (
+    <button type="button" class="btn btn-sm" onClick={() => onSelectTask(suggestion.relatedUid)}>
+      {suggestion.relatedCode} {copy.viewTask}
+    </button>
+  );
+}
+
+function formatHandoff(prompt) {
+  const split = prompt.indexOf('\n');
+  if (split < 0) return prompt;
+  try {
+    return prompt.slice(0, split + 1) + JSON.stringify(JSON.parse(prompt.slice(split + 1)), null, 2);
+  } catch { return prompt; }
+}
+
+function Handoff({ task, copy, copyText, load, agents, lastAgentId, open, busy }) {
+  const [preview, setPreview] = useState(null);
+  const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
+  const disabled = loading || busy;
+  async function review(action) {
+    if (disabled) return;
+    setLoading(true);
+    setMessage('');
+    try {
+      const latest = await load(task);
+      setPreview(latest);
+      if (!action) return;
+      if (preview?.prompt !== latest.prompt) {
+        setMessage(copy.handoffChanged);
+        return;
+      }
+      if (action === 'copy') {
+        setMessage(await copyText(latest.prompt) ? copy.handoffCopied : copy.handoffFailed);
+      } else {
+        await open(task, action, latest.prompt);
+      }
+    } catch (err) {
+      setPreview(null);
+      setMessage(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <section class="doc-section">
+      <div class="doc-section-title">{copy.handoffTitle}</div>
+      <button type="button" class="btn btn-sm" disabled={disabled} onClick={() => review()}>{copy.handoffPreview}</button>
+      {preview && <>
+        {preview.warnings.length > 0 && <p class="notice-box warn">{copy.handoffWarning} {preview.warnings.map(w => copy.handoffReasons?.[w] || w).join(', ')}</p>}
+        {preview.truncated && <p>{copy.handoffShort}</p>}
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '18rem', overflow: 'auto' }}>{formatHandoff(preview.prompt)}</pre>
+        <div class="agent-launch-row">
+          {open && <AgentLauncher agents={agents} lastAgentId={lastAgentId} copy={copy} disabled={disabled} onLaunch={review} />}
+          <button type="button" class="btn agent-launch-copy" disabled={disabled} onClick={() => review('copy')}>{copy.handoffCopy}</button>
+        </div>
+      </>}
+      {message && <p role="status">{message}</p>}
     </section>
   );
 }
@@ -64,18 +134,32 @@ export function DetailPane({
   canOpenWorkspaceFile = false,
   copyText = copyToClipboard,
   agentSessions = [],
+  sessionOpeners = [],
+  lastAgentId = null,
   onRunInAgentSession = null,
+  loadHandoff,
+  sessionArchive,
+  archiveRevision,
+  handoffRoot,
+  onSessionAction = null,
   dispatching,
   suggestion,
   onBack,
+  navigation,
+  detailScrollRef,
   onEditTask,
   onQuickStatusChange,
   onRunTask,
   onCopyRunPrompt,
   onRequestDelete,
   onRequestComplete,
+  onRequestArchive = null,
   onSelectTask,
+  onSelectRelated,
+  onSelectGroup,
+  groupCount,
   onAddSubtask,
+  onReorderSubtasks = null,
   onOpenWorkspaceFile,
   canCommitTask = false,
   onRequestCommit = null,
@@ -83,9 +167,11 @@ export function DetailPane({
   canOpenCommitLink = false,
   onOpenCommitLink = null,
 }) {
-  const [copiedId, setCopiedId] = useState(false);
   const [copiedFile, setCopiedFile] = useState('');
   const [copiedPromptCode, setCopiedPromptCode] = useState('');
+  const [dragSubtaskUid, setDragSubtaskUid] = useState('');
+  const [dragOverSubtaskUid, setDragOverSubtaskUid] = useState('');
+  const [reorderingSubtasks, setReorderingSubtasks] = useState(false);
 
   if (!item) {
     return (
@@ -109,7 +195,15 @@ export function DetailPane({
     !isExternalSource &&
     item.kind === 'task' &&
     !['in_progress', 'ready'].includes(item.status);
-  const tone = getStatusTone(item.kind === 'task' ? getTaskViewStatus(item) : item.status);
+  // 완료·푸시 확인된 프로젝트 태스크만 즉시 아카이브할 수 있다(미완료·푸시 대기·이미 아카이브 제외).
+  const canArchive =
+    Boolean(onRequestArchive) &&
+    !config.readOnly &&
+    !isExternalSource &&
+    item.kind === 'task' &&
+    item.status === 'done' &&
+    !item.pushPending &&
+    !item.archivedAt;
   const canOpenFile = Boolean(canOpenWorkspaceFile) && Boolean(rootDir) && !isExternalSource;
   const isResumeState = item.status === 'paused' || item.status === 'in_progress';
   const showRunActions =
@@ -142,14 +236,6 @@ export function DetailPane({
     { id: 'ready', label: copy.filterReady || copy.statusReady || 'Ready' },
   ];
 
-  async function handleCopyId() {
-    const ok = await copyText(item.code);
-    if (ok) {
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 1200);
-    }
-  }
-
   async function handleCopyPath(filePath) {
     const ok = await copyText(filePath);
     if (ok) {
@@ -158,10 +244,8 @@ export function DetailPane({
     }
   }
 
-  const agentButtons =
-    showRunFallback && onRunInAgentSession && Array.isArray(agentSessions) ? agentSessions : [];
-  const unavailableAgents = agentButtons.filter((a) => !a.available);
-  const agentHintId = item && item.uid ? `agent-session-hint-${item.uid}` : 'agent-session-hint';
+  const launchAgents = showRunFallback && onRunInAgentSession ? agentSessions : [];
+  const canLaunchAgent = Boolean(pickAgentSession(launchAgents));
 
   async function handleCopyPrompt() {
     if (!onCopyRunPrompt) return;
@@ -172,6 +256,12 @@ export function DetailPane({
       setTimeout(() => setCopiedPromptCode((prev) => (prev === code ? '' : prev)), 1500);
     }
   }
+
+  const copyPromptLabel = copiedPromptCode === item.code
+    ? copy.copied || 'Copied'
+    : isResumeState
+      ? copy.copyResumePrompt || 'Copy Resume Prompt'
+      : copy.copyRunPrompt || 'Copy Run Prompt';
 
   const props = [];
   if (isExternalSource) {
@@ -214,27 +304,44 @@ export function DetailPane({
       props.push({ k: copy.pushStateLabel || 'Push', v: String(item.pushedAt).slice(0, 10) });
     }
   }
+  if (item.commitWith) props.push({ k: copy.commitJoinLabel, v: fmt(copy.commitWithMeta, { code: item.commitWith }) });
+  if (item.commitWaiters) {
+    props.push({ k: copy.commitJoinLabel, v: fmt(copy.commitWaitersMeta, { codes: item.commitWaiters.join(', ') }) });
+  }
   if (item.groupName && item.kind !== 'task') props.push({ k: copy.groupLabel || 'Group', v: item.groupName });
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
-  if (item.kind === 'pattern') props.push({ k: copy.accessCount, v: String(item.accessCount || 0) });
-  if (item.relatedTaskCode) props.push({ k: copy.relatedTask || 'Related Task', v: item.relatedTaskCode });
+  if (item.usage) {
+    props.push({ k: copy.usageLabel, v: <span title={copy.usageHint}>{fmt(copy.usageValue, item.usage)}</span> });
+    const openedText = formatDateTime(item.usage.lastOpenAt);
+    if (openedText) props.push({ k: copy.lastOpenedAt, v: openedText });
+  }
+  const related = item.relatedRecords || [];
+  const { knowledge, backlinks, references } = taskRelations(related);
+  function openReference(event) {
+    const code = event.target.closest('[data-task-code]')?.dataset.taskCode;
+    if (references.has(code)) onSelectRelated(references.get(code));
+  }
+  const linkedTasks = new Set(related.filter((ref) => ref.kind === 'task').map((ref) => ref.code.toUpperCase()));
+  const isLinked = (code) => linkedTasks.has(String(code).trim().toUpperCase());
+  const tags = (item.tags || []).filter((tag) => !isLinked(tag));
+  if (item.relatedTaskCode && !isLinked(item.relatedTaskCode)) props.push({ k: copy.relatedTask || 'Related Task', v: item.relatedTaskCode });
   if (item.branch) props.push({ k: copy.branch || 'Branch', v: item.branch });
-  if (item.date) props.push({ k: copy.date || 'Date', v: item.date });
+  // 제목 하단 타임라인: 모든 기록 유형에 생성 일시를, 완료된 태스크에는 완료 일시를 로컬 시간으로 표시한다.
+  const docTimeline = [];
+  const createdText = formatDateTime(item.createdAt);
+  if (createdText) docTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
+  if (item.kind === 'task') {
+    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
+    const completedText = formatDateTime(completedIso);
+    if (completedText) docTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
+  }
+  // ADR 날짜가 생성 일자와 같으면 타임라인과 중복이므로 속성에서 생략한다.
+  if (item.date && item.date !== createdText.slice(0, 10)) props.push({ k: copy.date || 'Date', v: item.date });
   if (item.archivedAt) props.push({ k: copy.archivedAt, v: String(item.archivedAt).slice(0, 10) });
   const updatedText = formatDateTime(item.updatedAt);
   if (updatedText) props.push({ k: copy.updatedAt, v: updatedText });
-
-  // 태스크 제목 하단 타임라인: 생성 일시와 완료 일시(완료 상태일 때만)를 로컬 시간으로 표시한다.
-  const taskTimeline = [];
-  if (item.kind === 'task') {
-    const createdText = formatDateTime(item.createdAt);
-    if (createdText) taskTimeline.push({ k: copy.createdAt || 'Created', v: createdText, iso: item.createdAt });
-    const completedIso = item.status === 'done' ? item.completedAt || item.archivedAt : null;
-    const completedText = formatDateTime(completedIso);
-    if (completedText) taskTimeline.push({ k: copy.completedAt || 'Completed', v: completedText, iso: completedIso });
-  }
 
   const fileList = item.kind === 'task' ? item.targets : item.relatedFiles;
   const fileSectionTitle = item.kind === 'task' ? copy.targets : copy.relatedFiles;
@@ -248,6 +355,41 @@ export function DetailPane({
       }
     : null);
   const canAddSubtask = Boolean(canEdit && !item.parentUid && onAddSubtask);
+  const canReorderSubtasks = Boolean(canEdit && !item.parentUid && subtasks.length > 1 && onReorderSubtasks);
+  const hasManualSubtaskOrder = subtasks.some((s) => s && Number.isInteger(s.sortOrder));
+
+  const submitVisualSubtaskOrder = async (nextVisual) => {
+    if (!canReorderSubtasks || reorderingSubtasks) return;
+    // 뷰어 목록은 DESC(#N -> #1)이므로 저장소 논리 단계 순서(ASC: #1 -> #N)로 뒤집어 전송한다.
+    const orderedIds = nextVisual.slice().reverse().map((s) => s.uid);
+    setReorderingSubtasks(true);
+    try {
+      await onReorderSubtasks(item, { orderedIds });
+    } finally {
+      setReorderingSubtasks(false);
+    }
+  };
+
+  const handleMoveSubtask = (fromIdx, toIdx) => {
+    if (!canReorderSubtasks || reorderingSubtasks) return;
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= subtasks.length || toIdx >= subtasks.length || fromIdx === toIdx) {
+      return;
+    }
+    const nextVisual = subtasks.slice();
+    const [moved] = nextVisual.splice(fromIdx, 1);
+    nextVisual.splice(toIdx, 0, moved);
+    submitVisualSubtaskOrder(nextVisual);
+  };
+
+  const handleResetSubtaskOrder = async () => {
+    if (!canReorderSubtasks || !hasManualSubtaskOrder || reorderingSubtasks) return;
+    setReorderingSubtasks(true);
+    try {
+      await onReorderSubtasks(item, { reset: true });
+    } finally {
+      setReorderingSubtasks(false);
+    }
+  };
   const showAllSubtasksDoneCard = Boolean(
     item.kind === 'task' &&
       !config.readOnly &&
@@ -265,73 +407,33 @@ export function DetailPane({
 
   return (
     <section class="detail-pane" aria-label="Record Detail">
-      <div class="detail-topbar">
-        <div class="detail-topbar-left">
-          <button type="button" class="btn btn-sm btn-ghost back-btn" onClick={onBack}>
-            <ArrowLeft size={13} class="icon" />
-            <span>{copy.backToList || 'Back'}</span>
-          </button>
-          <span class="code-chip">{item.code}</span>
-          <span class={`status-pill tone-${tone}`}>
-            <span class={`status-dot tone-${tone}`} />
-            <span>{item.statusLabel || item.status}</span>
-          </span>
-          {item.source === 'global' && (
-            <span class="source-pill source-global">{copy.sourceGlobalBadge || 'Global'}</span>
-          )}
-          {item.source === 'mirror' && (
-            <span
-              class="source-pill source-mirror"
-              title={item.projectPath || item.projectId || ''}
-            >
-              {item.projectName || item.projectId || copy.sourceMirrorBadge || 'Mirror'}
-            </span>
-          )}
-          <button type="button" class="btn btn-sm btn-ghost copy-id-btn" onClick={handleCopyId} title={copy.copyId}>
-            {copiedId ? <Check size={12} class="icon" /> : <Copy size={12} class="icon" />}
-            <span>{copiedId ? copy.copied : copy.copyId}</span>
-          </button>
-        </div>
+      <DetailHeader
+        key={item.uid}
+        item={item}
+        copy={copy}
+        copyText={copyText}
+        onBack={onBack}
+        navigation={navigation}
+        onEdit={canEdit ? onEditTask : null}
+        onDelete={canDelete ? onRequestDelete : null}
+        onArchive={canArchive ? onRequestArchive : null}
+        onAdd={canAddSubtask && subtasks.length === 0 ? onAddSubtask : null}
+      />
 
-        <div class="detail-topbar-right">
-          {canAddSubtask && subtasks.length === 0 && (
-            <button type="button" class="btn btn-sm" onClick={() => onAddSubtask(item)}>
-              <Plus size={12} class="icon" />
-              <span>{copy.addSubtask || 'Add Subtask'}</span>
-            </button>
-          )}
-          {canEdit && (
-            <button type="button" class="btn btn-sm" onClick={() => onEditTask(item)}>
-              <Pencil size={12} class="icon" />
-              <span>{copy.editTask}</span>
-            </button>
-          )}
-          {canDelete && (
-            <button
-              type="button"
-              class="btn btn-sm btn-danger-outline"
-              onClick={() => onRequestDelete(item)}
-            >
-              <Trash2 size={12} class="icon" />
-              <span>{copy.deleteTask}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div class="detail-scroll">
-        <article class="detail-doc">
+      <div class="detail-scroll" ref={detailScrollRef} key={item.uid}>
+        <article class="detail-doc" onClick={openReference}>
           {item.kind === 'task' && (item.groupName || item.parentTask || item.parentCode) && (
             <div class="parent-breadcrumb-wrap">
               {item.groupName && (
-                <div
-                  class="parent-breadcrumb is-static group-breadcrumb"
+                <button type="button" disabled={isExternalSource} onClick={() => onSelectGroup(item.groupName)}
+                  class="parent-breadcrumb group-breadcrumb"
                   title={`${copy.groupLabel || 'Group'}: ${item.groupName}`}
                 >
                   <FolderTree size={13} class="icon" aria-hidden="true" />
                   <span class="sr-only">{copy.groupLabel || 'Group'}</span>
                   <span class="parent-breadcrumb-title">{item.groupName}</span>
-                </div>
+                  {groupCount > 0 && <span>({groupCount})</span>}
+                </button>
               )}
               {!(item.parentTask || item.parentCode) ? null : item.parentTask && onSelectTask ? (
                 <button
@@ -359,10 +461,10 @@ export function DetailPane({
           )}
 
           <div class="doc-header">
-            <h2 class="doc-title">{item.title}</h2>
-            {taskTimeline.length > 0 && (
+            <h2 class="doc-title" dangerouslySetInnerHTML={{ __html: linkTaskCodes(escapeHtml(item.title), references) }} />
+            {docTimeline.length > 0 && (
               <div class="doc-timeline">
-                {taskTimeline.map((t) => (
+                {docTimeline.map((t) => (
                   <span class="doc-timeline-item" key={t.k}>
                     <span class="doc-timeline-label">{t.k}</span>
                     <time dateTime={t.iso}>{t.v}</time>
@@ -406,7 +508,9 @@ export function DetailPane({
               </div>
               <p class="cleanup-suggestion-reason">{suggestion.reason}</p>
               <div class="cleanup-suggestion-actions">
-                {suggestion.deletable ? (
+                {suggestion.reasonCode === 'duplicate_or_superseded' ? (
+                  <RelatedTitleButton suggestion={suggestion} onSelectTask={onSelectTask} copy={copy} />
+                ) : suggestion.deletable ? (
                   <button
                     type="button"
                     class="btn btn-sm btn-danger-outline"
@@ -431,7 +535,7 @@ export function DetailPane({
 
           {item.kind === 'task' && (
             <>
-              <MarkdownSection title={copy.purpose} content={item.purpose} />
+              <MarkdownSection title={copy.purpose} content={item.purpose} references={references} />
               {item.results && item.results.length > 0 && (
                 <section class="doc-section">
                   <div class="doc-section-title">{copy.results}</div>
@@ -440,7 +544,7 @@ export function DetailPane({
                       <li
                         key={i}
                         class="md-content"
-                        dangerouslySetInnerHTML={{ __html: renderSafeInlineMarkdown(r) }}
+                        dangerouslySetInnerHTML={{ __html: linkTaskCodes(renderSafeInlineMarkdown(r), references) }}
                       />
                     ))}
                   </ul>
@@ -457,16 +561,30 @@ export function DetailPane({
                         {subtaskSummary ? `${subtaskSummary.done}/${subtaskSummary.total}` : subtasks.length}
                       </span>
                     </div>
-                    {canAddSubtask && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => onAddSubtask(item)}
-                      >
-                        <Plus size={12} class="icon" />
-                        <span>{copy.addSubtask || 'Add Subtask'}</span>
-                      </button>
-                    )}
+                    <div class="subtask-section-actions">
+                      {canReorderSubtasks && hasManualSubtaskOrder && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={reorderingSubtasks}
+                          onClick={handleResetSubtaskOrder}
+                          title={copy.resetSubtaskOrder || 'Reset Order'}
+                        >
+                          <RotateCcw size={12} class="icon" />
+                          <span>{copy.resetSubtaskOrder || 'Reset Order'}</span>
+                        </button>
+                      )}
+                      {canAddSubtask && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onClick={() => onAddSubtask(item)}
+                        >
+                          <Plus size={12} class="icon" />
+                          <span>{copy.addSubtask || 'Add Subtask'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div class="progress-track" aria-hidden="true">
                     <div
@@ -477,21 +595,98 @@ export function DetailPane({
                   <div class="subtask-list">
                     {subtasks.map((sub, idx) => {
                       const subTone = getStatusTone(getTaskViewStatus(sub));
+                      const isDragging = dragSubtaskUid === sub.uid;
+                      const isDragOver = dragOverSubtaskUid === sub.uid && dragSubtaskUid !== sub.uid;
                       return (
-                        <button
+                        <div
                           key={sub.uid}
-                          type="button"
-                          class="subtask-row"
-                          onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                          class={`subtask-row ${isDragging ? 'is-dragging' : ''} ${isDragOver ? 'is-drag-over' : ''}`}
+                          draggable={canReorderSubtasks && !reorderingSubtasks}
+                          onDragStart={(e) => {
+                            if (!canReorderSubtasks || reorderingSubtasks) return;
+                            setDragSubtaskUid(sub.uid);
+                            try {
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', sub.uid);
+                            } catch (_) {}
+                          }}
+                          onDragOver={(e) => {
+                            if (!canReorderSubtasks || !dragSubtaskUid) return;
+                            e.preventDefault();
+                            if (dragOverSubtaskUid !== sub.uid) setDragOverSubtaskUid(sub.uid);
+                            try {
+                              e.dataTransfer.dropEffect = 'move';
+                            } catch (_) {}
+                          }}
+                          onDrop={(e) => {
+                            if (!canReorderSubtasks) return;
+                            e.preventDefault();
+                            const sourceUid = dragSubtaskUid || (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
+                            const fromIdx = subtasks.findIndex((s) => s.uid === sourceUid);
+                            setDragSubtaskUid('');
+                            setDragOverSubtaskUid('');
+                            if (fromIdx !== -1 && fromIdx !== idx) {
+                              handleMoveSubtask(fromIdx, idx);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDragSubtaskUid('');
+                            setDragOverSubtaskUid('');
+                          }}
                         >
-                          <span class="subtask-index-pill">#{subtasks.length - idx}</span>
-                          <span class="code-chip">{sub.code}</span>
-                          <span class="subtask-row-title">{sub.title}</span>
-                          <span class={`status-pill tone-${subTone}`}>
-                            <span class={`status-dot tone-${subTone}`} />
-                            <span>{sub.statusLabel || sub.status}</span>
-                          </span>
-                        </button>
+                          {canReorderSubtasks && (
+                            <span
+                              class="subtask-drag-handle"
+                              title={copy.dragSubtaskHint || 'Drag to reorder'}
+                              aria-hidden="true"
+                            >
+                              <GripVertical size={13} class="icon" />
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            class="subtask-row-main"
+                            onClick={() => onSelectTask && onSelectTask(sub.uid)}
+                          >
+                            <span class="subtask-index-pill">#{subtasks.length - idx}</span>
+                            <span class="code-chip">{sub.code}</span>
+                            <span class="subtask-row-title">{sub.title}</span>
+                            <span class={`status-pill tone-${subTone}`}>
+                              <span class={`status-dot tone-${subTone}`} />
+                              <span>{sub.statusLabel || sub.status}</span>
+                            </span>
+                          </button>
+                          {canReorderSubtasks && (
+                            <div class="subtask-reorder-btns">
+                              <button
+                                type="button"
+                                class="subtask-move-btn"
+                                disabled={idx === 0 || reorderingSubtasks}
+                                aria-label={copy.moveSubtaskUp || 'Move up'}
+                                title={copy.moveSubtaskUp || 'Move up'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveSubtask(idx, idx - 1);
+                                }}
+                              >
+                                <ChevronUp size={13} class="icon" />
+                              </button>
+                              <button
+                                type="button"
+                                class="subtask-move-btn"
+                                disabled={idx === subtasks.length - 1 || reorderingSubtasks}
+                                aria-label={copy.moveSubtaskDown || 'Move down'}
+                                title={copy.moveSubtaskDown || 'Move down'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleMoveSubtask(idx, idx + 1);
+                                }}
+                              >
+                                <ChevronDown size={13} class="icon" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -505,11 +700,11 @@ export function DetailPane({
               <MarkdownSection title={copy.summary} content={item.summary} />
               <MarkdownSection title={copy.symptom} content={item.symptom} />
               <MarkdownSection title={copy.solution} content={item.solution} />
-              {item.tags && item.tags.length > 0 && (
+              {tags.length > 0 && (
                 <section class="doc-section">
                   <div class="doc-section-title">{copy.tags}</div>
                   <div class="tag-list">
-                    {item.tags.map((tg, i) => (
+                    {tags.map((tg, i) => (
                       <span class="tag-chip" key={i}>{tg}</span>
                     ))}
                   </div>
@@ -571,6 +766,26 @@ export function DetailPane({
             </section>
           )}
 
+          <RelatedRecords records={item.kind === 'task' ? knowledge : related} copy={copy} onSelect={onSelectRelated} />
+          {item.kind === 'task' && backlinks.length > 0 && (
+            <details key={item.uid} class="doc-section task-backlinks">
+              <summary>{copy.taskBacklinks} · {backlinks.length}</summary>
+              <RelatedRecords records={backlinks} copy={copy} onSelect={onSelectRelated} nested />
+            </details>
+          )}
+
+          {item.kind === 'task' && !isExternalSource && (
+            <LinkedSessions key={handoffRoot + ':' + item.uid} archive={sessionArchive} archiveRevision={archiveRevision}
+              task={item} copy={copy} busy={dispatching}
+              canResume={config.mode === 'vscode' && !config.readOnly} openers={sessionOpeners}
+              onAction={onSessionAction} />
+          )}
+
+          {item.hasCheckpoint && !isExternalSource && !config.readOnly && loadHandoff &&
+            ['todo', 'paused', 'in_progress'].includes(item.status) && !item.archivedAt && (
+            <Handoff key={handoffRoot + ':' + item.uid} task={item} copy={copy} copyText={copyText}
+              load={loadHandoff} agents={agentSessions} lastAgentId={lastAgentId} open={onRunInAgentSession} busy={dispatching} />
+          )}
           {canEdit && (
             <section class="doc-section status-section">
               <div class="doc-section-title">{copy.statusChange || 'Status'}</div>
@@ -626,66 +841,30 @@ export function DetailPane({
               role="region"
               aria-label={copy.copyRunPrompt || 'Copy Run Prompt'}
             >
-              {agentButtons.length > 0 && (
-                <div class="task-run-agents" role="group" aria-label={copy.runTask || 'Run'}>
-                  {agentButtons.map((agent) => {
-                    // 2열 배치에서 잘리지 않도록 버튼에는 에이전트명만 표시하고,
-                    // '새 세션으로 진행' 의미는 아이콘·툴팁·aria-label로 전달한다.
-                    const fullLabel = fmt(copy.runInAgentSession || 'Run in New {agent} Session', {
-                      agent: agent.label,
-                    });
-                    return (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        class="btn btn-primary task-run-btn task-run-agent-btn"
-                        disabled={!agent.available || dispatching || statusUpdating}
-                        aria-label={fullLabel}
-                        aria-describedby={!agent.available ? agentHintId : undefined}
-                        title={
-                          agent.available
-                            ? fullLabel
-                            : fmt(copy.agentNotInstalled || '{agent} is not installed.', {
-                                agent: agent.label,
-                              })
-                        }
-                        onClick={() => onRunInAgentSession(item, agent)}
-                      >
-                        <MessageSquarePlus size={13} class="icon" />
-                        <span>{agent.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {unavailableAgents.length > 0 && (
-                <p id={agentHintId} class="task-run-fallback-hint task-run-agent-hint">
-                  {unavailableAgents
-                    .map((a) =>
-                      fmt(copy.agentNotInstalled || '{agent} is not installed.', { agent: a.label })
-                    )
-                    .join(' ')}
+              <div class="agent-launch-row">
+                <AgentLauncher key={item.uid} agents={launchAgents} lastAgentId={lastAgentId} copy={copy}
+                  disabled={dispatching || statusUpdating} onLaunch={(agent) => onRunInAgentSession(item, agent)} />
+                <button
+                  type="button"
+                  class={`btn btn-primary-outline ${canLaunchAgent ? 'agent-launch-copy-icon' : 'task-run-copy-btn'}`}
+                  disabled={statusUpdating}
+                  title={copyPromptLabel}
+                  aria-label={copyPromptLabel}
+                  onClick={handleCopyPrompt}
+                >
+                  {copiedPromptCode === item.code ? (
+                    <Check size={13} class="icon" />
+                  ) : (
+                    <Copy size={13} class="icon" />
+                  )}
+                  {!canLaunchAgent && <span>{copyPromptLabel}</span>}
+                </button>
+              </div>
+              {!canLaunchAgent && launchAgents.length > 0 && (
+                <p class="task-run-fallback-hint">
+                  {launchAgents.map((a) => fmt(copy.agentNotInstalled, { agent: a.label })).join(' ')}
                 </p>
               )}
-              <button
-                type="button"
-                class="btn btn-primary-outline task-run-copy-btn"
-                disabled={statusUpdating}
-                onClick={handleCopyPrompt}
-              >
-                {copiedPromptCode === item.code ? (
-                  <Check size={13} class="icon" />
-                ) : (
-                  <Copy size={13} class="icon" />
-                )}
-                <span>
-                  {copiedPromptCode === item.code
-                    ? copy.copied || 'Copied'
-                    : isResumeState
-                      ? copy.copyResumePrompt || 'Copy Resume Prompt'
-                      : copy.copyRunPrompt || 'Copy Run Prompt'}
-                </span>
-              </button>
               <p class="task-run-fallback-hint">
                 {config.mode === 'mcp-app'
                   ? copy.globalViewRunHint ||

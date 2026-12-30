@@ -9,10 +9,19 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
 - **Open in Editor**: Use the view title button or `ACM: Open ACM Memory in Editor` to open the same viewer in an editor tab (single instance).
 - **Live refresh**: Changes under `.agents/acm/` (CLI, MCP, other agents) refresh the viewer automatically.
 - **Workspace Trust**: In untrusted workspaces the viewer is read-only (task edits, deletion, compaction, and commits are disabled).
-- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically.
-  - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The button is disabled when the Claude Code extension is not installed.
+- **Run a task in a new agent session**: From a `Todo`, `In Progress`, or `Paused` task, open a new agent session with the run prompt filled in. Review the prompt and send it yourself; it is never sent automatically. The run button uses the agent that last launched successfully; the arrow menu next to it launches a different one.
+  - **Claude Code**: follows Claude Code's `claudeCode.preferredLocation` setting. With `Side bar` it opens a new session in the Claude Code sidebar; otherwise it opens a new editor tab through the `<uriScheme>://anthropic.claude-code/open` link (also the fallback if the sidebar cannot be opened). The menu item is disabled when the Claude Code extension is not installed.
   - **VS Code Chat** (GitHub Copilot Chat, agent mode): shown only in VS Code itself (not in forks such as Cursor or Antigravity) when chat AI features are enabled.
-  - If a session cannot be opened, the prompt is copied to the clipboard instead. `Copy Run Prompt` remains available for other agents.
+  - **Codex** opens a new sidebar chat on local Windows with the Codex extension installed. Windows PowerShell and UI Automation fill the focused, empty Codex input and check the result. Keep the window focused. If a draft exists or verification fails, check the sidebar before retrying.
+  - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. The prompt is filled once, automatically, when the empty input is ready; it is not filled while a sign-in or setup question is open, or if you have already typed something. If the input cannot be confirmed within 30 seconds, or on VS Code before 1.93, choose **Fill prompt** yourself. Without sidebar support, **Codex** opens the terminal.
+  - Use the **Copy Run Prompt** icon button to paste a task manually.
+- **Open a linked session**: In **Linked sessions**, **Open session** opens the existing Claude Code conversation (editor tab, or wherever it is already open) or Codex conversation (sidebar) when that extension is installed. Without the extension, the same button uses the CLI when it is on PATH.
+- **Continue with another agent**: On a pending, paused, or active task that has a handoff checkpoint, review the generated prompt and open it in a different installed agent.
+- **Commit from the task**: Review the files and message, then commit a `Ready` task. If changes to a file shared by several tasks are held, the commit window shows the changed lines and lets you approve them or bundle the two tasks.
+- **Cloud Sync**: Connect a provider, switch profiles, and preview a Push or Pull before running it.
+- **Archive and order**: Move a done task to the archive from its details menu, and drag subtasks to change their order.
+
+Session links, file history, handoff, and splitting commits need SQLite storage and the session hooks that `acm init` or `acm update` installs.
 
 ## Installation
 

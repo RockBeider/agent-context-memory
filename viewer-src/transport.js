@@ -4,7 +4,7 @@
  * HTTP(acm ui), 정적 스냅샷(export --format=html), MCP App, VS Code 웹뷰 4모드 통신 계층.
  */
 
-const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.8.0' };
+const BRIDGE_APP_INFO = { name: 'agent-context-memory', version: '0.9.0' };
 // VS Code 확장 호스트가 acm/command 알림으로 보낼 수 있는 뷰어 명령(extensions/vscode/src/viewer-commands.cjs와 동일).
 const VSCODE_VIEWER_COMMANDS = new Set(['newTask']);
 
@@ -105,26 +105,31 @@ function unwrapToolResult(res) {
   if (res && res.isError) {
     const txt = res.content && res.content[0] && res.content[0].text;
     let errMsg = txt || 'Tool call failed';
+    let body = null;
     try {
       const parsed = JSON.parse(txt);
       if (parsed && parsed.error) errMsg = parsed.error;
+      if (parsed && typeof parsed === 'object') body = parsed;
     } catch (_) {}
-    throw new Error(errMsg);
+    const err = new Error(errMsg);
+    if (body) err.body = body;
+    throw err;
   }
   if (res && res.structuredContent) return res.structuredContent;
   const text = res && res.content && res.content[0] && res.content[0].text;
   return text ? JSON.parse(text) : {};
 }
 
-export async function apiGet(url) {
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+export async function apiGet(url, signal) {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-export async function apiPost(url, body, sessionToken) {
+export async function apiPost(url, body, sessionToken, signal, options = {}) {
   const res = await fetch(url, {
+    signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -133,7 +138,14 @@ export async function apiPost(url, body, sessionToken) {
     body: JSON.stringify(body || {}),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  // 프로필 경합(409)은 사유(reason)를 담은 결과 본문이므로 그대로 돌려준다. 그 밖의 409·오류는 기존대로 예외다.
+  if (res.status === 409 && options.conflictBody && data && typeof data.reason === 'string') return data;
+  if (!res.ok) {
+    // 오류 본문(code, committed, failed, pending 등)을 함께 넘겨 호출자가 부분 결과를 반영할 수 있게 한다.
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.body = data;
+    throw err;
+  }
   return data;
 }
 
@@ -330,7 +342,7 @@ export function createMcpBridge({ config, onHostContext, onHostCapabilities, onT
  * 데이터 요청은 MCP App과 같은 `tools/call` + `acm_viewer_data` 규격을 그대로 사용하고,
  * VS Code 전용 기능은 `acm/*` 네임스페이스로 분리한다.
  * - 요청: acm/ready, tools/call, acm/openFile, acm/export, acm/openInEditor, acm/copyText, acm/openExternal
- * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/command(허용 목록의 뷰어 명령만)
+ * - 알림(호스트→웹뷰): acm/hostContext, acm/dataChanged, acm/restoreView, acm/command(허용 목록의 뷰어 명령만)
  * 경로 검증·Workspace Trust 가드는 확장 호스트 측 책임이다.
  */
 export function createVsCodeBridge({
@@ -340,6 +352,7 @@ export function createVsCodeBridge({
   onHostCapabilities,
   onDataChanged,
   onCommand,
+  onRestoreView,
 } = {}) {
   if (!config || config.mode !== 'vscode') return null;
   const api = vscodeApi || getVsCodeApi();
@@ -374,6 +387,11 @@ export function createVsCodeBridge({
 
     if (msg.method === 'acm/dataChanged') {
       if (onDataChanged) onDataChanged(msg.params || {});
+      return;
+    }
+
+    if (msg.method === 'acm/restoreView' && config.surface === 'editor') {
+      onRestoreView?.(msg.params);
       return;
     }
 
@@ -443,6 +461,7 @@ export function createVsCodeBridge({
           openFile: caps.openFile !== false,
           openLinks: caps.openExternal === true,
           agentSessions: normalizeAgentSessions(caps.agentSessions),
+          sessionOpeners: Array.isArray(caps.sessionOpeners) ? caps.sessionOpeners.map(String) : [],
         });
       }
       if (res && res.hostContext && onHostContext) onHostContext(res.hostContext);
@@ -502,16 +521,29 @@ export function createVsCodeBridge({
       }
     },
     /**
-     * 실행 프롬프트를 IDE 에이전트(claude-code / vscode-chat)의 새 세션으로 연다.
+     * 실행 프롬프트를 선택한 에이전트의 새 세션으로 연다.
      * 프롬프트는 입력창에만 채워지며 전송은 사용자가 한다.
      */
-    async openAgentSession(agent, text) {
+    async openAgentSession(agent, text, rootDir, taskUid, handoff = false) {
       const value = String(text || '');
       if (!value) return { ok: false, reason: 'empty' };
+      // 터미널은 호스트에서 최대 10분간 사용자 확인을 기다린다. 태스크 조회와 토큰 발급·회수 시간도 확보한다.
+      const terminal = agent === 'codex' || agent === 'codex-cli' || agent === 'gemini-cli';
       try {
         return normalizeHostAck(
-          await request('acm/openAgentSession', { agent: String(agent || ''), text: value })
+          await request('acm/openAgentSession', { agent: String(agent || ''), text: value, rootDir, taskUid,
+            ...(handoff ? { handoff: true } : {}) }, terminal ? { timeoutMs: 13 * 60 * 1000 } : undefined)
         );
+      } catch (err) {
+        return errorAck(err);
+      }
+    },
+    /** 연결된 세션을 연다. target: 'ide'(확장 우선, 없으면 터미널) | 'terminal' */
+    async resumeAgentSession(rootDir, taskUid, agent, sessionId, target = 'ide') {
+      try {
+        // IDE가 외부 링크 확인 창을 띄울 수 있어 응답을 넉넉히 기다린다.
+        return normalizeHostAck(await request('acm/resumeAgentSession',
+          { rootDir, taskUid, agent, sessionId, target }, { timeoutMs: 120000 }));
       } catch (err) {
         return errorAck(err);
       }
@@ -547,6 +579,22 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
   const features = getHostFeatures(config && config.mode);
   const hostBridge = features.bridge && mcpBridge ? mcpBridge : null;
 
+  async function cloud(action, payload) {
+    if (payload && isReadOnly()) throw new Error('Read-only mode');
+    const timeoutMs = payload ? 120000 : 30000;
+    if (config.mode === 'http') {
+      const url = '/api/cloud/' + action;
+      const signal = AbortSignal.timeout(timeoutMs);
+      return payload
+        ? apiPost(url, payload, getSessionToken(), signal, { conflictBody: action === 'profile' })
+        : apiGet(url, signal);
+    }
+    if (!hostBridge) throw new Error('Cloud unavailable');
+    return hostBridge.callServerTool('acm_viewer_data', {
+      action: 'cloud_' + action, payload, rootDir: getRootDir() || undefined,
+    }, { timeoutMs });
+  }
+
   return {
     async loadOverview() {
       if (config.mode === 'snapshot') return config.snapshot ? config.snapshot.overview : null;
@@ -560,7 +608,7 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return null;
     },
 
-    async loadItems(tab, statusFilter, query, scope = 'project') {
+    async loadItems(tab, statusFilter, query, scope = 'project', groupName = '') {
       const normScope = String(scope || 'project').trim().toLowerCase() || 'project';
       if (config.mode === 'snapshot') {
         const snap = config.snapshot || { tabs: {}, globalPatterns: [] };
@@ -663,12 +711,13 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
           const kindParam = tab === 'archive' ? 'archive' : 'all';
           const scopeParam = tab === 'archive' ? 'project' : normScope;
           return apiGet(
-            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}`
+            `/api/search?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kindParam)}&scope=${encodeURIComponent(scopeParam)}&limit=0`
           );
         }
+        const groupQuery = tab === 'tasks' && groupName ? '&group=' + encodeURIComponent(groupName) : '';
         const scopeQuery = tab === 'patterns' ? `&scope=${encodeURIComponent(normScope)}` : '';
         return apiGet(
-          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}`
+          `/api/items?tab=${encodeURIComponent(tab)}&status=${encodeURIComponent(statusFilter)}${scopeQuery}${groupQuery}&limit=0`
         );
       }
 
@@ -680,14 +729,17 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
             query: q,
             kind: tab === 'archive' ? 'archive' : 'all',
             scope: tab === 'archive' ? 'project' : normScope,
+            limit: 0,
             rootDir: getRootDir() || undefined,
           });
         }
         return hostBridge.callServerTool('acm_viewer_data', {
           action: 'items',
+          ...(tab === 'tasks' && groupName ? { groupName } : {}),
           tab,
           status: statusFilter,
           scope: tab === 'patterns' ? normScope : 'project',
+          limit: 0,
           rootDir: getRootDir() || undefined,
         });
       }
@@ -695,17 +747,55 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       return { items: [], total: 0 };
     },
 
-    async loadDetail(kind, idOrCode) {
+    // 연관 기록은 현재 프로젝트 안에서만 탐색한다. 검색 결과와 상태 필터는 적용하지 않는다.
+    async loadRelated(record) {
+      const tab = record.archivedAt ? 'archive' : { task: 'tasks', pattern: 'patterns', adr: 'adrs' }[record.kind];
+      if (!tab || !record.uid) return null;
+      const matches = (item) => item && item.uid === record.uid && item.kind === record.kind &&
+        item.source === 'project' && Boolean(item.archivedAt) === Boolean(record.archivedAt);
+      const { items } = await this.loadItems(tab, 'all', '', 'project');
+      if (items.some(matches)) return { tab, items };
+      // 목록 상한 밖의 대상은 정확한 UID로 확인한 뒤 현재 목록에 보충한다.
+      const detail = await this.loadDetail(record.kind, record.uid);
+      return matches(detail) ? { tab, items: [...items, detail] } : null;
+    },
+
+    async sessionArchive(payload) {
+      if (isReadOnly() || config.mode === 'snapshot') throw Error('Read-only mode');
+      const rootDir = getRootDir();
+      const response = config.mode === 'http'
+        ? await apiPost('/api/session-archive', payload, getSessionToken())
+        : await hostBridge.callServerTool('acm_viewer_data', {
+          action: 'session_archive', scope: 'project', payload, rootDir: rootDir || undefined,
+        });
+      if (rootDir !== getRootDir() || !response?.result) throw Error('Workspace changed');
+      return response.result;
+    },
+
+    async loadTranscript(idOrCode, transcript) {
+      if (isReadOnly() || config.mode === 'snapshot') return null;
+      const res = config.mode === 'http'
+        ? await apiPost('/api/tasks/transcript', { idOrCode, transcript }, getSessionToken())
+        : await hostBridge.callServerTool('acm_viewer_data', {
+          action: 'detail', scope: 'project', kind: 'task', idOrCode,
+          payload: { transcript }, rootDir: getRootDir() || undefined,
+        });
+      return res?.item;
+    },
+
+    async loadDetail(kind, idOrCode, handoff = false) {
       if (config.mode === 'snapshot') return null;
       if (config.mode === 'http') {
-        const res = await apiGet(
-          `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}`
+        const res = handoff ? await apiPost('/api/tasks/handoff', { idOrCode }, getSessionToken()) : await apiGet(
+          `/api/item?kind=${encodeURIComponent(kind || '')}&id=${encodeURIComponent(idOrCode || '')}&scope=project`
         );
         return res && res.item ? res.item : null;
       }
       if (hostBridge) {
         const res = await hostBridge.callServerTool('acm_viewer_data', {
           action: 'detail',
+          scope: 'project',
+          ...(handoff ? { payload: { handoff: true } } : {}),
           kind: kind || '',
           idOrCode: idOrCode || '',
           rootDir: getRootDir() || undefined,
@@ -745,16 +835,49 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Read-only mode');
     },
 
-    async completeTask(idOrCode, commitSha) {
+    async completeTask(idOrCode, commitSha, reason) {
       if (isReadOnly()) throw new Error('Read-only mode');
+      // confirm: true는 사용자의 완료 승인이다. 수동 완료는 사유(reason)가 필요하다.
       const payload = { idOrCode, confirm: true };
       if (commitSha) payload.commitSha = commitSha;
+      if (reason) payload.reason = reason;
       if (config.mode === 'http') {
         return apiPost('/api/tasks/complete', payload, getSessionToken());
       }
       if (hostBridge) {
         return hostBridge.callServerTool('acm_viewer_data', {
           action: 'task_complete',
+          payload,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async archiveTask(idOrCode) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      const payload = { idOrCode, confirm: true };
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/archive', payload, getSessionToken());
+      }
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
+          action: 'task_archive',
+          payload,
+          rootDir: getRootDir() || undefined,
+        });
+      }
+      throw new Error('Read-only mode');
+    },
+
+    async reorderSubtasks(payload) {
+      if (isReadOnly()) throw new Error('Read-only mode');
+      if (config.mode === 'http') {
+        return apiPost('/api/tasks/reorder', payload, getSessionToken());
+      }
+      if (hostBridge) {
+        return hostBridge.callServerTool('acm_viewer_data', {
+          action: 'task_reorder',
           payload,
           rootDir: getRootDir() || undefined,
         });
@@ -837,50 +960,15 @@ export function createTransport({ config, mcpBridge, getRootDir, getSessionToken
       throw new Error('Workspace switching is only available in interactive MCP App mode');
     },
 
-    async loadCloudStatus() {
-      if (config.mode === 'snapshot') {
-        return { ok: true, configured: false, syncState: 'unconfigured' };
-      }
-      if (config.mode === 'http') {
-        return apiGet('/api/cloud/status');
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_status',
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      return { ok: true, configured: false, syncState: 'unconfigured' };
-    },
-
-    async runCloudPush(opts = {}) {
-      if (isReadOnly()) throw new Error('Read-only mode');
-      if (config.mode === 'http') {
-        return apiPost('/api/cloud/push', opts, getSessionToken());
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_push',
-          payload: opts,
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      throw new Error('Read-only mode');
-    },
-
-    async runCloudPull(opts = {}) {
-      if (isReadOnly()) throw new Error('Read-only mode');
-      if (config.mode === 'http') {
-        return apiPost('/api/cloud/pull', opts, getSessionToken());
-      }
-      if (hostBridge) {
-        return hostBridge.callServerTool('acm_viewer_data', {
-          action: 'cloud_pull',
-          payload: opts,
-          rootDir: getRootDir() || undefined,
-        });
-      }
-      throw new Error('Read-only mode');
-    },
+    canEnterCloudToken: config.mode === 'http',
+    setupCloud: opts => cloud('setup', opts),
+    cloudAuthStatus: jobId => cloud('auth_status', { jobId }),
+    logoutCloud: opts => cloud('logout', opts),
+    loadCloudStatus: () => cloud('status'),
+    loadCloudProjects: () => cloud('projects'),
+    loadCloudProfiles: () => cloud('profiles'),
+    runCloudProfile: (payload) => cloud('profile', payload),
+    runCloudPush: (opts = {}) => cloud('push', opts),
+    runCloudPull: (opts = {}) => cloud('pull', opts),
   };
 }

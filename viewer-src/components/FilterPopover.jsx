@@ -12,9 +12,11 @@
 import { Check } from 'lucide-preact';
 import { buildFilterOptions } from '../utils.js';
 
-export function FilterPopover({ sections = [], copy, mode = 'http', values = {}, handlers = {} }) {
+export function FilterPopover({ sections = [], groups = [], copy, mode = 'http', values = {}, handlers = {} }) {
   const options = buildFilterOptions(copy, mode);
+  options.group = [{ id: '', label: copy.filterAll }, ...groups.map((name) => ({ id: name, label: name }))];
   const titles = {
+    group: copy.groupLabel,
     status: copy.filterStatusLabel,
     patternScope: copy.filterScopeLabel,
     searchScope: copy.filterSearchScopeLabel,
@@ -29,7 +31,9 @@ export function FilterPopover({ sections = [], copy, mode = 'http', values = {},
           <div class="filter-pop-title">{titles[name]}</div>
           <div class="filter-pop-options">
             {options[name].map((opt) => {
-              const checked = values[name] === opt.id;
+              const checked = name === 'group'
+                ? values.group.toLowerCase() === opt.id.toLowerCase()
+                : values[name] === opt.id;
               return (
                 <button
                   key={opt.id}

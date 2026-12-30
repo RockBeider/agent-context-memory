@@ -7,6 +7,68 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+Run `acm update` in existing projects to apply the new governance rules and session hooks.
+
+### Breaking changes
+
+- **Completing a task without a commit needs approval**: `acm task complete` and MCP `acm_task_complete` now require `--approved` and `--reason="..."` (MCP `approved: true` and `reason`). For a parent task whose subtasks are all done, `--approved` is enough. Completing with `--sha` requires a `ready` task with Purpose, Results, and Targets, and a commit that exists in the repository.
+- **`done` cannot be set with a regular update**: `acm task add`, `acm task update --status=done`, and MCP `acm_task_upsert` reject it. Use `acm commit` or `acm task complete`.
+- **A parent task with unfinished subtasks cannot be committed or completed**: finish the subtasks first, or detach them with `--parent=none`. `acm commit --all` commits subtasks in the same batch before their parent.
+- **`acm commit` commits only files that belong to a `ready` task**: changed files that are not linked to a task can no longer be committed by their group number. Add them to a task's Targets, or commit them with Git.
+- **MCP `acm_search` returns summaries by default**: pass `detail: "full"` for complete records. `tokenBudget` and the CLI `--budget` now limit the whole response, and results that do not fit are counted. CLI `--json` output still returns complete records unless you add `--detail=summary`.
+- **`acm commit --json` now commits**: without a target it commits every `ready` task, like `acm commit`. Before, it ignored the option and only printed the status. It prints one JSON result for commits, previews, and errors, and rejects arguments it does not know. To preview, use `acm commit --dry-run --json`.
+
+### Added
+
+- **Agent sessions linked to tasks** (SQLite): `acm init` and `acm update` add session hooks for the agents they detect among Claude Code, Codex, Gemini CLI, and VS Code Chat. When an agent switches a task to `in_progress`, its session is linked to that task. Task cards show the latest agent and activity, and **Linked sessions** in the task details lets you resume a session. In VS Code, **Open session** opens the existing Claude Code or Codex conversation through its extension, even when the CLI is not on PATH. Sessions started from the VS Code viewer are linked through a one-time token in the prompt. Session data stays on this computer and is never synced.
+- **Session file history** (SQLite): task details list the files each linked session created, edited, or deleted, marked as confirmed or estimated, and suggest Targets. File contents are not stored.
+- **Install or remove only the session hooks** (`acm hook install`, `acm hook uninstall`): rule files and templates are not touched. Supports `--agent`, `--dry-run`, and `--json`, and leaves entries you edited unchanged. For Codex, which skips hooks you have not approved without notice, `acm init`, `acm update`, and `acm hook install` show the approval status and how to approve them.
+- **One commit per task for shared files** (SQLite): when several tasks changed the same file, `acm commit` uses the session file history to commit only the changes of each task and leaves the rest in the working tree. A path that several unfinished tasks target is no longer committed whole with one of them. When changes cannot be separated safely, the commit is held and shows each change's line, content, recorded task, and reason.
+  - Commit held changes after review with the displayed `--approve=<code>`, or bundle two overlapping tasks into one commit with `--with=TSK-Y`.
+  - If the other task is still in progress, `--with=TSK-Y` registers the finished task to go into that task's commit. `--with=none` cancels it.
+  - The viewer's commit window supports the same steps.
+- **Handoff checkpoints and continuing with another agent** (SQLite): agents can save requirements, decisions, failures, remaining work, and next steps per task with `acm task checkpoint` or MCP `acm_task_checkpoint`. `acm task handoff` and **Continue with another agent** in the viewer turn the latest checkpoint into a prompt and warn when the branch, commit, or files have changed since.
+- **Read and search linked conversations** (`acm task transcript`, MCP `acm_task_transcript`, viewer): reads the agent's local conversation file on request, page by page, with known credentials masked. If the file is gone, it falls back to an archived copy or the latest checkpoint.
+- **Session storage and sharing** (`acm archive`, MCP `acm_session_archive`, viewer): keep compressed local copies within a size and retention limit. Raw conversations are not collected unless you choose the `full` mode or select transcripts in `custom`. You can also prepare a sanitized summary to share; nothing is sent externally.
+- **Related records**: tasks, patterns, and ADRs that refer to each other are linked in both directions. The viewer lets you follow the links and return to where you started. `acm task show` and the switch to `in_progress` list up to five of them.
+- **Subtask order**: change it with `acm task reorder`, MCP `acm_task_reorder`, or by dragging in the viewer.
+- **Move done tasks to the archive one by one** from the viewer (SQLite), without waiting for the retention period. Tasks awaiting push are not moved.
+- **More agents in the VS Code viewer**: start a task in Codex, Codex CLI, or Gemini CLI in addition to Claude Code and VS Code Chat. One run button starts the agent used last, and the arrow menu next to it lists the others. On local Windows, Codex opens in its sidebar with the prompt filled in. In CLI terminals, the prompt is filled once when the empty input is ready; if that cannot be confirmed within 30 seconds, or on VS Code before 1.93, use the **Fill prompt** button. You always send the prompt yourself.
+- **Cloud Sync in every viewer**: connect or sign out of a provider, check the status and remote projects, preview a Push or merge Pull, choose how to resolve conflicts, and confirm before syncing.
+- **Cloud profiles on every provider** (`acm cloud profile`): keep separate copies of this project's memory on github-vault, google-drive, or local-folder. List, create (empty or copied with `--from`), clone, rename, switch, reset, and delete profiles from the CLI, MCP (`profile_*` actions), or the viewer. `push` and `pull` always use the current profile. Switching backs up local files and then **replaces** local memory with the target profile, so changes you have not pushed stay only in the backup. On github-vault, profiles share state with `acm cloud branch`.
+- **`acm cloud logout --provider=google-drive --revoke`**: also revokes ACM's access in your Google account. Every PC that uses the same Google account must then run setup again. If the request fails, the local token is still removed and a warning explains how to revoke access manually.
+- **Commit type and scope**: add `--type=fix` or `--scope=scripts` to `acm commit --commit=TSK-X` to set them instead of having ACM infer them.
+- **Pattern and ADR usage**: `acm stats` and the viewer show how often patterns and ADRs appeared in search results, were suggested, and were opened. This replaces the viewer's "Views" value, which was always 0. `acm stats` also lists patterns not opened or edited for `retention.stalePatternDays` days. Counts are kept per computer and never synced.
+- **Viewer list "Show more"** and **ACM settings**: lists show the first `viewer.listInitialSize` records and add `viewer.listPageSize` per click (both 100 by default). **More → ACM settings** gathers auto-refresh, view, sort, theme, and list sizes in one panel.
+
+### Changed
+
+- **Search finds words with Korean particles**: searching `로그인` also finds `로그인을`, and searching `DB` also finds `DB를`. Exact matches are listed first, and other English words such as `dbx` are not included.
+- **Cloud merge keeps edits to different fields** (SQLite): when two PCs edited the same record, fields changed on only one side are all kept. If both sides changed the same field, the latest edit is used and the discarded value is reported.
+- **Secret Scrubber covers more formats**: JWTs, npm, Stripe, GitLab, and Google OAuth secrets, AWS secret keys, assignments such as `NPM_TOKEN=...`, and quoted JSON keys. References such as `${VAR}` are kept.
+- **Agents ask about completion and commit together**: the governance rules have the agent ask both in one question. Agreeing to the commit commits only that task, and an unclear answer never triggers a commit. The rules also ask for more specific plans and no longer prescribe plan or report file names.
+- **Cleanup suggestions are more accurate**: only identical titles are compared with completed work, so mentioning a task code or having a similar title no longer counts. Inactive tasks are suggested after 14 days (`in_progress`) or 30 days (`todo`, `paused`). You can dismiss the viewer banner without changing the tasks.
+- **Viewer lists and search include every record**: lists used to stop at 200 records, viewer search at 50, archive search at the 1,000 most recent archived records, and offline HTML snapshots at 1,000 per tab. Default limits for `acm_search` and `acm view` are unchanged.
+- **Viewer details**: the header adapts to narrow panes, previous and next follow the list order, patterns and ADRs show their creation time, and opening the VS Code editor tab keeps the current screen.
+- **Batch commits report failures clearly**: `acm commit --all` checks every task before the first commit. If one fails midway, it restores that task's staging and lists the committed, failed, and remaining tasks. Switching to `ready` warns when no Target matches a Git change.
+- **Default Google OAuth client in the npm package**: `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.
+
+### Fixed
+
+- `acm commit --commit=TSK-X` and `acm commit --all` no longer ignore `--dry-run` and commit for real. They now show the tasks, files, commit messages, and hold reasons, and change nothing. The exit code matches the real run. Git commit hooks are not run in a preview.
+- `acm commit` no longer ends successfully when the commit was created but the task could not be recorded as done. It exits with code 1 and prints the recovery command, and `--all` stops at that point. `acm status`, MCP `acm_status`, and the viewer also report it.
+- Records are no longer lost to `database is locked` or `duplicate column name` errors when several processes open the same SQLite store at once.
+- `acm commit` no longer picks the wrong commit type because of letters in the task code, such as `CD` in `TSK-CDFZ14`.
+- The conflict marker check no longer blocks commits because of whitespace problems or ordinary text that looks like a marker.
+- Tasks completed with `acm task complete --sha`, MCP, or the viewer are now shown as `Committed` until the commit is pushed, like tasks committed with `acm commit`.
+- In agent sandboxes such as Codex `workspace-write`, `acm` commands that failed with only `unable to open database file` now explain the cause and what to do. When a sandbox denies running Git, `acm commit`, `status`, `pull`, `resolve`, and `audit` say so and exit with code 1 instead of treating the folder as non-Git.
+- `acm status` no longer tells SQLite projects to register changes in `task.md`, and it suggests `acm commit` instead of a script that may not exist.
+- `acm audit-push` no longer reports "already up to date" when there is no remote branch to compare with.
+- Markdown storage keeps the order of tasks in `task.md` after reloading, so lists and batch commits no longer change order between runs.
+- `acm help` now lists `google-drive` among the cloud providers.
+
 ## [0.8.0] - 2026-12-18
 
 ### Added
@@ -187,6 +249,7 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 - Automatic `.gitignore` entries in Git projects.
 - Uninstall that removes only ACM files and keeps files you changed.
 
+[0.9.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.5.1...v0.6.0
