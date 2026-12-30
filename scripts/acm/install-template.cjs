@@ -1913,7 +1913,7 @@ async function install(targetPath = '.', options = {}) {
     } else if (gitStatus.available) {
       clack.log.warn(tr('install.gitNonRepo', { version: gitStatus.version }), ioOpts);
     } else {
-      clack.log.warn(tr('install.gitMissing'), ioOpts);
+      clack.log.warn(tr(gitStatus.denied ? 'install.gitDenied' : 'install.gitMissing'), ioOpts);
     }
 
     const resolvedTargets = await resolveInstallTargets(targetDir, { ...options, lang, silent: true });

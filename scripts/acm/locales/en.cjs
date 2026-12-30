@@ -217,6 +217,7 @@ Examples:
     gitEnabled: '{{version}} detected (Git repository integration active)',
     gitNonRepo: '{{version}} detected (Non-Git project: Git features run in limited mode)',
     gitMissing: 'Git not detected (Initializing in non-Git memory governance mode)',
+    gitDenied: 'Running Git was denied (no permission). If this is a Git repository, run `acm init` again outside the sandbox.',
     cancelled: 'Installation cancelled by user.',
     cancelledCli: '\n[Cancelled] Installation cancelled by user.\n',
     specifiedRuleFiles: 'Specified rule file(s): {{files}}',
@@ -503,6 +504,8 @@ Examples:
     noGitFeature3: '   - Smart 3-Way merge & pre-push audit pipeline (smart-pull / audit-push)',
     noGitInstallTip: '3. Install Git to enable full capabilities:',
     noGitDownloadUrl: '   Official download: https://git-scm.com/downloads',
+    deniedHeader: '[Notice] Running Git was denied in this environment (no permission).',
+    deniedTip: '3. If this is a Git repository, run `acm init` again outside the agent sandbox to set up Git integration and .gitignore.',
   },
 
   groupStatus: {

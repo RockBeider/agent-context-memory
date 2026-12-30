@@ -10,6 +10,7 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 ### Fixed
 
 - `acm init` no longer says that Git is not installed when Git is installed but the folder is not a Git repository. It now says that the folder is not a repository and suggests `git init`.
+- When Git is installed but the environment does not allow running it, such as an agent sandbox, `acm init` and `acm check-git` no longer tell you to install Git. They now say that running Git was denied and suggest running `acm init` again outside the sandbox.
 
 ## [0.9.0] - 2026-12-30
 

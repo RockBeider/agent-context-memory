@@ -217,6 +217,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     gitEnabled: '{{version}} 감지됨 (Git 저장소 연동 활성화)',
     gitNonRepo: '{{version}} 감지됨 (비-Git 프로젝트: Git 연계 기능은 제한 모드로 동작)',
     gitMissing: 'Git이 감지되지 않았습니다 (비-Git 메모리 거버넌스 모드로 초기화)',
+    gitDenied: 'Git 실행이 거부되었습니다(권한 없음). Git 저장소라면 샌드박스 밖에서 `acm init`을 다시 실행해 주십시오.',
     cancelled: '설치가 사용자에 의해 취소되었습니다.',
     cancelledCli: '\n[취소] 설치가 사용자에 의해 취소되었습니다.\n',
     specifiedRuleFiles: '지정된 규칙 파일: {{files}}',
@@ -503,6 +504,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     noGitFeature3: '   - 지능형 3-Way 동기화 및 감사 파이프라인 (smart-pull / audit-push)',
     noGitInstallTip: '3. 모든 기능을 온전히 사용하시려면 추후 Git을 설치해 주십시오.',
     noGitDownloadUrl: '   공식 다운로드: https://git-scm.com/downloads',
+    deniedHeader: '[안내] 이 환경에서 Git 실행이 거부되었습니다(권한 없음).',
+    deniedTip: '3. Git 저장소라면 에이전트 샌드박스 밖에서 `acm init`을 다시 실행해 주십시오. Git 연동과 .gitignore 설정이 적용됩니다.',
   },
 
   groupStatus: {
