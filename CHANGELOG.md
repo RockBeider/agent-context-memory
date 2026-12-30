@@ -7,6 +7,10 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+### Fixed
+
+- `acm init` no longer says that Git is not installed when Git is installed but the folder is not a Git repository. It now says that the folder is not a repository and suggests `git init`.
+
 ## [0.9.0] - 2026-12-30
 
 Run `acm update` in existing projects to apply the new governance rules and session hooks.

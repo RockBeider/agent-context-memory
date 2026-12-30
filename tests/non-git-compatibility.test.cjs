@@ -35,6 +35,9 @@ async function runTests() {
     assert.ok(!fs.existsSync(path.join(tempDir, '.agents', 'acm', 'task', 'task.md')), 'Default sqlite init should not create .agents/acm/task/task.md');
     assert.ok(fs.existsSync(path.join(tempDir, '.agents', 'acm', 'ACM_GOVERNANCE.md')), '.agents/acm/ACM_GOVERNANCE.md missing');
     assert.ok(fs.existsSync(path.join(tempDir, 'AGENTS.md')), 'AGENTS.md missing');
+    assert.ok(initRes.stdout.includes('Not a Git repository: skipping .gitignore sync'), 'Non-repo .gitignore notice missing');
+    assert.ok(initRes.stdout.includes('[Note] Not a Git repository; commit tools'), 'Non-repo next-step note missing');
+    assert.ok(!/not installed|cannot be run/i.test(initRes.stdout + initRes.stderr), 'Installed Git must not be reported as missing');
     console.log('[PASS] init completed and pure SQLite non-Git setup verified.');
 
     // 2. status (Non-Git Memory Viewer mode)
@@ -88,6 +91,9 @@ async function runTests() {
     console.log('[Step 7] Running Korean (--lang=ko) Non-Git viewer check');
     const koInitRes = await runAcmInProcess(['init', '--lang=ko', '--force', '--non-interactive'], tempDir);
     assert.strictEqual(koInitRes.status, 0, 'Korean Non-Git init failed');
+    assert.ok(koInitRes.stdout.includes('Git 저장소가 아니므로 .gitignore 동기화를 건너뜁니다'), 'Korean non-repo .gitignore notice missing');
+    assert.ok(koInitRes.stdout.includes('[주의] Git 저장소가 아니므로 Git 커밋 도구는'), 'Korean non-repo next-step note missing');
+    assert.ok(!/미설치|설치되어 있지|실행할 수 없어/.test(koInitRes.stdout + koInitRes.stderr), 'Korean init must not report installed Git as missing');
 
     const koStatusRes = runGroupStatusDirect([], tempDir);
     assert.strictEqual(koStatusRes.status, 0, 'Korean Non-Git status failed');
@@ -121,6 +127,25 @@ async function runTests() {
     assert.strictEqual(mdStatusRes.status, 0, 'Markdown Non-Git status failed');
     assert.ok(mdStatusRes.stdout.includes('Non-Git Mode'), 'Markdown Non-Git viewer header missing');
     console.log('[PASS] Markdown Non-Git fallback verified.');
+
+    // 7.7 PATH에서 Git을 뺀 환경의 안내 문구
+    console.log('[Step 7.7] Running init without Git on PATH');
+    const emptyPathDir = path.join(tempDir, 'empty-path');
+    fs.mkdirSync(emptyPathDir);
+    const noGitEnv = { PATH: emptyPathDir, ACM_GIT_BIN_CACHE: '' };
+    for (const key of Object.keys(process.env)) {
+      if (/^path$/i.test(key)) noGitEnv[key] = emptyPathDir;
+    }
+    for (const [lang, gitignoreText, nextText] of [
+      ['en', 'Git cannot be run: skipping .gitignore sync', '[Note] Git cannot be run; commit tools'],
+      ['ko', 'Git을 실행할 수 없어 .gitignore 동기화를 건너뜁니다', '[주의] Git을 실행할 수 없어 Git 커밋 도구는'],
+    ]) {
+      const noGitRes = runCliSpawn(['init', `--lang=${lang}`, '--force', '--non-interactive'], tempDir, { env: noGitEnv });
+      assert.strictEqual(noGitRes.status, 0, `init without Git failed (${lang}): ${noGitRes.stderr || noGitRes.stdout}`);
+      assert.ok(noGitRes.stdout.includes(gitignoreText), `No-Git .gitignore notice missing (${lang})`);
+      assert.ok(noGitRes.stdout.includes(nextText), `No-Git next-step note missing (${lang})`);
+    }
+    console.log('[PASS] init without Git verified.');
 
     // 8. uninstall --force rollback
     console.log('[Step 8] Running uninstall (rollback verification)');
