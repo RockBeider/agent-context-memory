@@ -16,6 +16,12 @@ Browse and manage [Agent Context Memory](https://github.com/rockbeider/agent-con
   - **Codex CLI** and **Gemini CLI** use dedicated terminals when the commands are on PATH. The prompt is filled once, automatically, when the empty input is ready; it is not filled while a sign-in or setup question is open, or if you have already typed something. If the input cannot be confirmed within 30 seconds, or on VS Code before 1.93, choose **Fill prompt** yourself. Without sidebar support, **Codex** opens the terminal.
   - Use the **Copy Run Prompt** icon button to paste a task manually.
 - **Open a linked session**: In **Linked sessions**, **Open session** opens the existing Claude Code conversation (editor tab, or wherever it is already open) or Codex conversation (sidebar) when that extension is installed. Without the extension, the same button uses the CLI when it is on PATH.
+- **Continue with another agent**: On a pending, paused, or active task that has a handoff checkpoint, review the generated prompt and open it in a different installed agent.
+- **Commit from the task**: Review the files and message, then commit a `Ready` task. If changes to a file shared by several tasks are held, the commit window shows the changed lines and lets you approve them or bundle the two tasks.
+- **Cloud Sync**: Connect a provider, switch profiles, and preview a Push or Pull before running it.
+- **Archive and order**: Move a done task to the archive from its details menu, and drag subtasks to change their order.
+
+Session links, file history, handoff, and splitting commits need SQLite storage and the session hooks that `acm init` or `acm update` installs.
 
 ## Installation
 

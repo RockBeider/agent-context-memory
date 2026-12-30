@@ -330,6 +330,7 @@ npx agent-context-memory uninstall
       &#8226; 최종 변경·생성 일시 기준 정렬, GitHub / GitLab / Bitbucket 커밋 SHA 링크<br/>
       &#8226; 패턴·검색 범위 필터 (<code>현재 프로젝트</code> / <code>+ 전역</code> / <code>전역만</code> / <code>전체 프로젝트</code>) 및 외부 출처 읽기 전용 보호 배지<br/>
       &#8226; 더보기 팝오버 진단 정보: 저장소(외부 DB 표시), 섀도 미러 상태, 전역 패턴 건수<br/>
+      &#8226; <strong>더보기 &rarr; ACM 설정</strong>: 자동 갱신, 보기 방식, 정렬, 테마, 목록 표시 건수를 한곳에서 변경<br/>
       &#8226; Task Hygiene 인라인 카드(<code>보류</code> / <code>삭제</code>), 원클릭 상태 필, <code>삭제</code> 확인 모달 &amp; <code>readOnly</code> 가드<br/>
       &#8226; <code>ui/message</code> 작업 위임 (<code>진행</code> / <code>재개</code> / <code>새 대화로 진행</code>), 영속 워크스페이스 레지스트리(<code>~/.acm/workspaces.json</code>) &amp; <code>dataSignature</code> 자동 갱신
     </td>
@@ -745,7 +746,8 @@ L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은
 
 여러 단계로 나뉘는 큰 작업은 상위 태스크 아래 서브태스크(1단계 계층)로 나눠 진행률을 한 카드에서 볼 수 있습니다.
 
-- **상위·서브태스크**: `--parent=<상위코드>`(MCP `acm_task_upsert`에서는 `parentCode`)로 서브태스크를 만듭니다. `acm task show <상위코드>`와 `acm task list`에 `[2/3]` 같은 진행률이 표시되며, 진행 중이거나 커밋 대기 중인 서브태스크가 있는 상위 태스크는 삭제할 수 없습니다.
+- **상위·서브태스크**: `--parent=<상위코드>`(MCP `acm_task_upsert`에서는 `parentCode`)로 서브태스크를 만듭니다. `acm task show <상위코드>`와 `acm task list`에 `[2/3]` 같은 진행률이 표시되며, 진행 중이거나 커밋 대기 중인 서브태스크가 있는 상위 태스크는 삭제할 수 없습니다. 서브태스크가 모두 끝나기 전에는 상위 태스크를 커밋하거나 완료할 수도 없습니다. 나중에 할 서브태스크는 `acm task update <코드> --parent=none`으로 분리하세요.
+- **서브태스크 순서**: `acm task reorder`, MCP `acm_task_reorder`를 쓰거나 뷰어의 상위 태스크 상세에서 끌어서 바꿉니다.
 - **그룹**: `--group=<이름>`으로 관련 태스크를 묶고, `acm task list --group=<이름>` 또는 `--parent=<코드>`로 걸러 볼 수 있습니다.
 - **뷰어**: 그룹 보기와 목록 보기를 전환할 수 있고, 상위 카드는 진행률 바가 있는 접이식 트리로 표시됩니다. 서브태스크 상세에서는 제목 위 브레드크럼으로 상위 태스크로 이동합니다. 상세의 그룹명 옆 숫자는 해당 그룹의 전체 태스크 수입니다. 그룹명을 누르면 같은 그룹만 표시됩니다. 목록 필터에서 그룹과 상태를 함께 선택할 수도 있습니다.
 - **태스크 참조**: 제목·목적·결과에 표시된 태스크 코드로 이동할 수 있습니다. 역참조는 ‘이 태스크를 참조한 작업’을 펼쳐 확인하세요. 태스크의 연관 기록에는 패턴과 ADR만 표시됩니다.
@@ -765,7 +767,9 @@ acm task list --parent=K7M2
 
 - **명시적 재확인 게이트**: CLI `task delete`는 `-y` / `--yes`가 없으면 대화형 확인을 거치고, MCP `acm_task_delete`는 `confirm: true`를 넘기지 않으면 `requiresConfirmation` 미리보기만 반환합니다. 뷰어에서는 전용 `삭제` 및 `완료 처리` 확인 모달을 제공합니다.
 
-- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료 태스크와 정규화한 제목이 같은 작업은 비교만 권합니다. 코드 참조나 제목 유사도만으로는 제안하지 않습니다. 결과와 대상이 모두 없는 `paused` 작업과 미갱신 작업(`in_progress` 14일, `todo`·`paused` 30일)도 표시합니다. `ready`와 `done`은 정리 대상에서 제외합니다.
+- **정리 제안 엔진**: `acm compact`, `acm task list`, `acm_status`, 뷰어 배너가 완료 태스크와 정규화한 제목이 같은 작업은 비교만 권합니다. 코드 참조나 제목 유사도만으로는 제안하지 않습니다. 결과와 대상이 모두 없는 `paused` 작업과 미갱신 작업(`in_progress` 14일, `todo`·`paused` 30일)도 표시합니다. `ready`와 `done`은 정리 대상에서 제외합니다. 뷰어 배너는 태스크를 바꾸지 않고 닫을 수 있습니다.
+
+- **완료 태스크를 바로 아카이브로 이동**: SQLite 프로젝트에서는 보관 기간을 기다리지 않고 뷰어 태스크 상세의 메뉴에서 **아카이브로 이동**을 선택할 수 있습니다. 푸시 대기 중인 태스크와 끝나지 않은 서브태스크가 있는 상위 태스크는 옮기지 않습니다.
 
 - **불일치 없는 SQLite 기본값**: `storage.markdownProjection: false` 기본값으로 DB와 Markdown의 이중 기록 불일치를 방지합니다. `acm export --format=md`로 언제든 Markdown을 생성하거나 `--markdown-projection` / `acm config set storage.markdownProjection true`, 레거시 `--storage=markdown`, `registerProvider()` 커스텀 어댑터를 선택할 수 있습니다.
 
@@ -1055,13 +1059,13 @@ npx agent-context-memory mcp --root=/path/to/project --lang=ko
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | 저장소 백엔드·외부 DB 여부·`~/.acm/global/` 요약·구 런타임 감지, 레코드 수, 활성 태스크, 완료로 기록되지 않은 커밋, 정리 제안, Git 상태 및 동기화 이력 조회 |
 | `acm_search` | `query` (필수), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | 현재 프로젝트·`~/.acm/global/`·`~/.acm/mirrors/*` 대상 FTS5 BM25 통합 검색. 기본 응답은 요약이고 `detail: 'full'`이면 전체 기록을 반환. `tokenBudget`은 응답 전체에 적용되며(2.5자당 1토큰), 넘쳐서 빠진 결과는 `omittedByBudget`에 건수로 표시. 빈 응답도 약 50토큰이며 `global`/`all` 범위에서는 더 큼 |
-| `acm_task_list` | `status`, `includeDone`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`) |
+| `acm_task_list` | `idOrCode`, `status`, `includeDone`, `parentCode`, `groupName`, `rootDir` | 작업 기억 태스크 목록 조회 (`todo\|in_progress\|ready\|done\|paused`). `idOrCode`를 지정하면 태스크 하나와 직접 연결된 기록을 최대 5건 반환 |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | 로컬 보관 관리 및 정제본 생성 |
 | `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | 연결된 로컬 대화 조회 및 검색 |
 | `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | SQLite 체크포인트 조회·갱신 또는 인수인계 자료 생성 |
 | `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | 서브태스크 순서 변경 또는 초기화 |
-| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | 태스크 생성·수정; `ready` 전환 시 `skipValidation: true`가 아니면 3요소 필수 검증 |
-| `acm_task_complete` | `idOrCode` (필수), `commitSha`, `rootDir` | 선택적 커밋 SHA와 함께 태스크를 `done`으로 완료 처리 및 아카이브 |
+| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `parentCode`, `owner`, `scope`, `skipValidation`, `rootDir` | 태스크 생성·수정; `ready` 전환 시 `skipValidation: true`가 아니면 3요소 필수 검증. `done`은 지정할 수 없음 |
+| `acm_task_complete` | `idOrCode` (필수), `completionType` (`commit\|manual\|parent`), `commitSha`, `reason`, `approved`, `rootDir` | `acm commit` 없이 태스크를 `done`으로 완료. `commit`은 `ready` 태스크와 실제로 있는 `commitSha`, `manual`은 `approved: true`와 `reason`, `parent`는 모든 서브태스크 완료와 `approved: true`가 필요. 유형을 생략하면 자동으로 판단 |
 | `acm_task_delete` | `idOrCode` (필수), `confirm`, `rootDir` | `todo`/`paused`/`done` 추적 레코드만 삭제 (`confirm` 생략 시 `requiresConfirmation` 미리보기 반환) |
 | `acm_pattern_save` | `title` (필수), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope` (`shared\|local\|global`), `rootDir` | 프로젝트 또는 `~/.acm/global/`(`scope: 'global'`)에 재사용 패턴(`P-XXXXXX`) 저장 및 `supersedes` 버전 체인 연결 |
 | `acm_pattern_get` | `idOrCode` (필수), `scope` (`auto\|project\|global`), `rootDir` | UID, 코드 또는 접두사로 패턴 상세 조회 (기본 `auto`: 프로젝트 우선 조회 후 `~/.acm/global/` 폴백) |
@@ -1163,7 +1167,9 @@ npx agent-context-memory task update K7M2 --status=ready \
   --purpose="OAuth2 PKCE 로그인 흐름 추가" \
   --result="PKCE verifier 및 콜백 검증 구현" \
   --target="src/auth/oauth.js"
-npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task complete K7M2 --sha=a1b2c3d             # 이미 커밋이 있는 [커밋 대기] 태스크
+npx agent-context-memory task complete K7M2 --reason="조사 작업" --approved       # 커밋 없이 완료 (사용자 승인 후)
+npx agent-context-memory task reorder K7M2 --move=R9A4 --before=T5B8  # 서브태스크 순서 변경 (--reset으로 초기화)
 npx agent-context-memory task list --status=unpushed   # 커밋 완료(푸시 대기) 태스크
 npx agent-context-memory task pushed K7M2              # 원격 반영을 직접 확인 처리
 npx agent-context-memory task delete K7M2 --yes
@@ -1393,7 +1399,7 @@ acm commit --all --dry-run  # 아무것도 바꾸지 않고 커밋 결과 미리
 acm pull                    # 원격 변경 사항 안전하게 가져오기 (3-Way 병합)
 acm resolve                 # 충돌 해결 확인 및 병합 커밋 마무리
 acm audit                   # 푸시 전 임시 파일, DB 유출, 충돌 마커 점검
-acm cloud status            # 온라인 멀티 PC 동기화 CLI 실행 (setup, status, list, push, pull, unlink, logout)
+acm cloud status            # 온라인 멀티 PC 동기화 CLI 실행 (setup, status, list, diff, push, pull, branch, profile, unlink, logout)
 ```
 
 > [!NOTE]

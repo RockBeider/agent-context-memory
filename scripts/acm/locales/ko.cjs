@@ -57,7 +57,7 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   import <파일> [옵션]    JSON 스냅샷을 메모리 저장소로 가져오기
   sync [옵션]             Git orphan 브랜치(acm-memory)와 공유 메모리 동기화
   mirror [하위명령]       외부 섀도 미러(~/.acm/mirrors/) 관리 및 복구
-  cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / local-folder)
+  cloud [하위명령]        DB·설정·선택적 커스텀 설정을 온라인 공간에 업로드/다운로드 (github-vault / google-drive / local-folder)
   compact [옵션]          오래된 완료 태스크 아카이빙, sync_log 정리 및 SQLite DB 최적화
   config [show|get|set]   보존 정책 및 저장소 설정 조회/변경 (.agents/acm/config.json)
   stats [--json]          메모리 저장소 건수, DB 용량 및 보존 정책 현황 출력

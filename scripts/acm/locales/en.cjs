@@ -57,7 +57,7 @@ Commands:
   import <file> [options]     Import a JSON snapshot into memory store
   sync [options]              Sync shared memories with Git orphan branch (acm-memory)
   mirror [subcommand]         Manage external shadow mirror (~/.acm/mirrors/) & recovery
-  cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / local-folder)
+  cloud [subcommand]          Sync DB, config & optional custom settings online (github-vault / google-drive / local-folder)
   compact [options]           Archive aged completed tasks, prune sync_log, and vacuum SQLite DB
   config [show|get|set]       Inspect or update retention and storage settings (.agents/acm/config.json)
   stats [--json]              Display memory store counts, DB size, and active retention policy

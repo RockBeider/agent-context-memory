@@ -330,6 +330,7 @@ Inspect and manage your entire project memory—plus shadow mirror health, exter
       &#8226; Sort by last change or creation time, and commit SHA links to GitHub / GitLab / Bitbucket<br/>
       &#8226; Pattern &amp; search scope filters (<code>Project</code> / <code>+ Global</code> / <code>Global</code> / <code>All Projects</code>) with read-only external/mirror source badges<br/>
       &#8226; More popover diagnostics: Storage (with <code>external</code> DB tag), Shadow Mirror health, and Global Pattern count<br/>
+      &#8226; <strong>More &rarr; ACM settings</strong>: auto-refresh, view, sort, theme, and list sizes in one panel<br/>
       &#8226; Task Hygiene inline cards (<code>Pause</code> / <code>Delete</code>), one-click status pills, <code>Delete</code> modals &amp; <code>readOnly</code> guard<br/>
       &#8226; <code>ui/message</code> task dispatch (<code>Run</code> / <code>Resume</code> / <code>Run in New Chat</code>) &amp; persistent workspace registry (<code>~/.acm/workspaces.json</code>) + <code>dataSignature</code> auto-refresh
     </td>
@@ -745,7 +746,8 @@ Flags come from keywords and changed paths, so they are hints for the agent to j
 
 Split large, multi-phase work into a parent task with subtasks (one level deep) so progress rolls up under one card.
 
-- **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`.
+- **Parent & Subtasks**: Create subtasks with `--parent=<parentCode>` (`parentCode` in MCP `acm_task_upsert`). `acm task show <parent>` and `acm task list` display subtask progress such as `[2/3]`, and a parent cannot be deleted while any subtask is `in_progress` or `ready`. A parent also cannot be committed or completed until every subtask is done; detach a follow-up subtask with `acm task update <code> --parent=none`.
+- **Subtask order**: Change it with `acm task reorder`, MCP `acm_task_reorder`, or by dragging subtasks in the viewer's parent task details.
 - **Groups**: Use `--group=<name>` to label related tasks, and filter with `acm task list --group=<name>` or `--parent=<code>`.
 - **Viewer**: Switch between group and list views to see parent cards as collapsible trees with progress bars, and jump from a subtask to its parent through the breadcrumb above the title. Select the group name beside its total task count to see all tasks in that group. The list filter also lets you combine a group with a status.
 - **Task references**: Follow task codes in the title, purpose, or results. Expand “Tasks referencing this task” for incoming links. Related records on tasks show patterns and ADRs only.
@@ -765,7 +767,9 @@ acm task list --parent=K7M2
 
 - **Explicit Confirmation Gates**: CLI `task delete` prompts interactively unless `-y` / `--yes` is passed; MCP `acm_task_delete` returns a `requiresConfirmation` preview unless `confirm: true` is provided; the viewer displays dedicated `Delete` and `Mark Done` confirmation modals.
 
-- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner suggest comparing tasks with identical normalized titles to completed work. References and similar titles alone do not trigger a match. Suggestions also cover empty `paused` tasks without results or targets and inactive tasks (14 days for `in_progress`, 30 for `todo` or `paused`). `ready` and `done` tasks are excluded from cleanup.
+- **Cleanup Suggestion Engine**: `acm compact`, `acm task list`, `acm_status`, and the viewer banner suggest comparing tasks with identical normalized titles to completed work. References and similar titles alone do not trigger a match. Suggestions also cover empty `paused` tasks without results or targets and inactive tasks (14 days for `in_progress`, 30 for `todo` or `paused`). `ready` and `done` tasks are excluded from cleanup. You can dismiss the viewer banner without changing the tasks.
+
+- **Archive a Done Task Early**: In SQLite projects, choose **Move to Archive** in the viewer's task details menu instead of waiting for the retention period. Tasks awaiting push and parents with unfinished subtasks are not moved.
 
 - **Zero-Drift SQLite Default**: With `storage.markdownProjection: false`, ACM avoids duplicate Markdown drift. Export Markdown anytime via `acm export --format=md`, opt into live projection via `--markdown-projection` or `acm config set storage.markdownProjection true`, or use `--storage=markdown` / custom `registerProvider()` adapters.
 
@@ -1055,13 +1059,13 @@ All 18 tools accept an optional `rootDir` argument (absolute path) for multi-wor
 | :--- | :--- | :--- |
 | `acm_status` | `rootDir` | Inspect storage provider, external DB status, `~/.acm/global/` summary, legacy runtime check, record counts, active tasks, commits not recorded as done, cleanup suggestions, Git state, and sync status |
 | `acm_search` | `query` (req), `kind`, `searchScope` (`project\|global\|all`), `includeGlobal`, `projectId`, `limit`, `tokenBudget`, `detail` (`summary\|full`), `rootDir` | Run FTS5 BM25 search across current project, `~/.acm/global/`, and `~/.acm/mirrors/*`. Returns summaries by default and complete records with `detail: 'full'`. `tokenBudget` limits the whole response (2.5 characters per token), and results that do not fit are counted in `omittedByBudget`. An empty response already takes about 50 tokens, more with `global`/`all` scope |
-| `acm_task_list` | `status`, `includeDone`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`) |
+| `acm_task_list` | `idOrCode`, `status`, `includeDone`, `parentCode`, `groupName`, `rootDir` | List working memory tasks (`todo\|in_progress\|ready\|done\|paused`), or pass `idOrCode` for one task with up to five direct links |
 | `acm_session_archive` | `action`, `policy`, `idOrCode`, `agent`, `sessionId`, `kind`, `file`, `fields`, `confirm`, `review`, `rootDir` | Manage local copies and prepare sanitized text |
 | `acm_task_transcript` | `idOrCode`, `agent`, `sessionId`, `search`, `caseSensitive`, `limit`, `cursor`, `rootDir` | Read or search a linked local conversation |
 | `acm_task_checkpoint` | `idOrCode`, `patch`, `limit`, `handoff`, `rootDir` | Read or update SQLite checkpoints or prepare a handoff |
 | `acm_task_reorder` | `parentIdOrCode`, `orderedIds`, `moveId`, `beforeId`, `afterId`, `index`, `reset`, `rootDir` | Reorder subtasks or reset their order |
-| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true` |
-| `acm_task_complete` | `idOrCode` (req), `commitSha`, `rootDir` | Mark a task `done` with an optional commit SHA and archive it |
+| `acm_task_upsert` | `idOrCode`, `title`, `status`, `purpose`, `results[]`, `targets[]`, `groupName`, `parentCode`, `owner`, `scope`, `skipValidation`, `rootDir` | Create or update a task; `ready` enforces `purpose`, `results`, and `targets` unless `skipValidation: true`. `done` cannot be set here |
+| `acm_task_complete` | `idOrCode` (req), `completionType` (`commit\|manual\|parent`), `commitSha`, `reason`, `approved`, `rootDir` | Mark a task `done` outside `acm commit`. `commit` needs a `ready` task and an existing `commitSha`, `manual` needs `approved: true` and a `reason`, and `parent` needs `approved: true` with all subtasks done. The type is inferred when omitted |
 | `acm_task_delete` | `idOrCode` (req), `confirm`, `rootDir` | Delete `todo`/`paused`/`done` tracking record only; returns `requiresConfirmation` preview when `confirm` is omitted |
 | `acm_pattern_save` | `title` (req), `category`, `summary`, `symptom`, `solution`, `relatedFiles[]`, `tags[]`, `supersedesCode`, `supersedesUid`, `author`, `scope` (`shared\|local\|global`), `rootDir` | Save or update a learned pattern (`P-XXXXXX`) in project store or `~/.acm/global/` (`scope: 'global'`) with `supersedes` chaining |
 | `acm_pattern_get` | `idOrCode` (req), `scope` (`auto\|project\|global`), `rootDir` | Fetch a full pattern record by UID, code, or 3–5 char prefix (defaults to `auto`: project first, then `~/.acm/global/`) |
@@ -1163,7 +1167,9 @@ npx agent-context-memory task update K7M2 --status=ready \
   --purpose="Add OAuth2 PKCE login flow" \
   --result="Added PKCE verifier and callback verification" \
   --target="src/auth/oauth.js"
-npx agent-context-memory task complete K7M2 --sha=a1b2c3d
+npx agent-context-memory task complete K7M2 --sha=a1b2c3d             # [Ready] task whose commit already exists
+npx agent-context-memory task complete K7M2 --reason="Research only" --approved   # without a commit, after the user approves
+npx agent-context-memory task reorder K7M2 --move=R9A4 --before=T5B8  # change the subtask order (--reset to restore it)
 npx agent-context-memory task list --status=unpushed   # committed tasks awaiting push
 npx agent-context-memory task pushed K7M2              # mark the push as confirmed manually
 npx agent-context-memory task delete K7M2 --yes
@@ -1393,7 +1399,7 @@ acm commit --all --dry-run  # Preview that commit without changing anything
 acm pull                    # Safe remote pull with 3-Way hybrid merge
 acm resolve                 # Verify conflict resolution & complete merge commit
 acm audit                   # Pre-push check for temp files, DB leaks, and conflict markers
-acm cloud status            # Online multi-PC sync CLI (setup, status, list, push, pull, unlink, logout)
+acm cloud status            # Online multi-PC sync CLI (setup, status, list, diff, push, pull, branch, profile, unlink, logout)
 ```
 
 > [!NOTE]
