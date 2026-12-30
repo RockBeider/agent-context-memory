@@ -123,6 +123,35 @@ runScenarios('Sandbox Access', {
     assert.strictEqual(missing('status').status, 0);
   },
 
+  'init and check-git tell a denied Git from a missing one'() {
+    const e = setup('sandbox-init');
+    const texts = {
+      en: { denied: /Running Git was denied in this environment/, retry: /run `acm init` again outside the agent sandbox/, missing: /Git is not installed or not available in PATH/ },
+      ko: { denied: /이 환경에서 Git 실행이 거부되었습니다/, retry: /샌드박스 밖에서 `acm init`을 다시 실행/, missing: /Git이 설치되어 있지 않거나 PATH에 없습니다/ },
+    };
+    const download = /git-scm\.com/;
+    for (const code of ['EPERM', 'EACCES', 'ENOENT']) {
+      const acm = runner(e, failGit(code));
+      for (const [lang, text] of Object.entries(texts)) {
+        for (const args of [['init', '--non-interactive'], ['check-git']]) {
+          const run = acm(...args, `--lang=${lang}`);
+          const label = `${code} ${args[0]} ${lang}: ${run.text}`;
+          assert.strictEqual(run.status, 0, label);
+          if (code === 'ENOENT') {
+            assert.match(run.text, text.missing, label);
+            assert.match(run.text, download, label);
+            assert.doesNotMatch(run.text, text.denied, label);
+          } else {
+            assert.match(run.text, text.denied, label);
+            assert.match(run.text, text.retry, label);
+            assert.doesNotMatch(run.text, text.missing, label);
+            assert.doesNotMatch(run.text, download, label);
+          }
+        }
+      }
+    }
+  },
+
   'the commit API reports a denied Git too'() {
     const e = setup('sandbox-api');
     const code = e.task('작업', ['b.txt']);

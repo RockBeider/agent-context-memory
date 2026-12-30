@@ -570,15 +570,18 @@ function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
   ) {
     let available = true;
     let version = null;
+    let denied = false;
     if (cachedGitBinary && cachedGitBinary.pathKey === pathKey) {
       available = cachedGitBinary.available;
       version = cachedGitBinary.version;
+      denied = cachedGitBinary.denied === true;
     } else if (process.env.ACM_GIT_BIN_CACHE) {
       try {
         const parsed = JSON.parse(process.env.ACM_GIT_BIN_CACHE);
         if (parsed && parsed.pathKey === pathKey && typeof parsed.available === 'boolean') {
           available = parsed.available;
           version = parsed.version || null;
+          denied = parsed.denied === true;
         }
       } catch (_) {}
     }
@@ -586,10 +589,11 @@ function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
       available,
       isRepo: false,
       version,
+      denied,
     };
   }
 
-  const { available, version } = detectGitBinary();
+  const { available, version, denied } = detectGitBinary();
   let isRepo = false;
 
   if (available) {
@@ -614,6 +618,7 @@ function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
     available,
     isRepo,
     version,
+    denied: denied === true,
   };
 }
 
@@ -635,15 +640,19 @@ function printGitNotice(status, explicitLang = null) {
   }
 
   console.warn('\n================================================================');
-  console.warn(tr('checkGit.noGitHeader'));
+  console.warn(tr(status.denied ? 'checkGit.deniedHeader' : 'checkGit.noGitHeader'));
   console.warn('----------------------------------------------------------------');
   console.warn(tr('checkGit.noGitLine1'));
   console.warn(tr('checkGit.noGitLine2'));
   console.warn(tr('checkGit.noGitFeature1'));
   console.warn(tr('checkGit.noGitFeature2'));
   console.warn(tr('checkGit.noGitFeature3'));
-  console.warn(tr('checkGit.noGitInstallTip'));
-  console.warn(tr('checkGit.noGitDownloadUrl'));
+  if (status.denied) {
+    console.warn(tr('checkGit.deniedTip'));
+  } else {
+    console.warn(tr('checkGit.noGitInstallTip'));
+    console.warn(tr('checkGit.noGitDownloadUrl'));
+  }
   console.warn('================================================================\n');
 
   return false;
