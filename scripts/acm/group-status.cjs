@@ -855,7 +855,8 @@ function inferCommitScope(filePaths, options = {}) {
  * 6. Builds Conventional Commit header and body.
  */
 function buildCommitMessage(task, files) {
-  const title = task.title;
+  // task.title에는 태스크 코드가 붙어 있어 코드의 글자(예: CD)가 유형 키워드로 잡힌다.
+  const title = task.rawTitle || task.title;
   let type = 'feat';
 
   if (/perf|optimiz|cach|speed|latency|benchmark|성능|최적화|프로파일링|캐싱|속도/i.test(title)) {

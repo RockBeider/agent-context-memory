@@ -92,6 +92,18 @@ runScenarios('Commit Type', {
     });
   },
 
+  'letters in the task code do not affect the inferred type'() {
+    const e = repo('code');
+    // 코드에 유형 키워드(cd, perf, adr)가 들어 있어도 제목만 보고 추정한다.
+    for (const code of ['TSK-CDFZ14', 'TSK-PERF22', 'TSK-KADR22']) {
+      e.withStore((s) => s.upsertTask({ code, title: 'login', status: 'ready', targets: ['b.txt'], purpose: 'login', results: ['b.txt: login'] }));
+      e.write('b.txt', `${code}\n`);
+      const run = e.engine(`--commit=${code}`);
+      assert.strictEqual(run.status, 0, run.text);
+      assert.strictEqual(e.subject(), `feat: [${code}] login`);
+    }
+  },
+
   'the CLI passes the options through'() {
     const e = repo('cli');
     const code = e.ready('login', 'b.txt');
