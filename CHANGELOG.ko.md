@@ -7,6 +7,8 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
 ### 수정
 
 - Git이 설치돼 있어도 Git 저장소가 아닌 폴더에서 `acm init`을 실행하면 "Git 미설치 환경"이라고 안내하던 문제를 고쳤습니다. 이제 저장소가 아니라고 알리고 `git init`을 안내합니다.
@@ -254,6 +256,7 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 - Git 프로젝트의 `.gitignore` 항목 자동 추가.
 - ACM 파일만 지우고 사용자가 수정한 파일은 남기는 제거 기능.
 
+[0.9.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0

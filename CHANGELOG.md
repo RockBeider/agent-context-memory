@@ -7,6 +7,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
 ### Fixed
 
 - `acm init` no longer says that Git is not installed when Git is installed but the folder is not a Git repository. It now says that the folder is not a repository and suggests `git init`.
@@ -254,6 +256,7 @@ Run `acm update` in existing projects to apply the new governance rules and sess
 - Automatic `.gitignore` entries in Git projects.
 - Uninstall that removes only ACM files and keeps files you changed.
 
+[0.9.1]: https://github.com/rockbeider/agent-context-memory/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rockbeider/agent-context-memory/compare/v0.6.0...v0.7.0
