@@ -315,10 +315,57 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
         assert.deepStrictEqual(codes('"로그인" (만료)'), [attached[1]], '특수문자가 섞여도 찾아야 한다');
         assert.strictEqual(codes('로그인 없는단어').length, 5, '모두 포함한 기록이 없으면 일부 단어로 찾는다');
 
-        // 한 글자와 영문은 정확히 일치할 때만 찾는다.
+        // 한 글자는 정확히 일치할 때만 찾고, 영문은 다른 영문 단어로 늘어나지 않는다.
         const [value, , api] = [add('빈 값 처리'), add('값비싼 작업'), add('api 호출'), add('apiary 문서')];
         assert.deepStrictEqual(codes('값'), [value]);
         assert.deepStrictEqual(codes('api'), [api]);
+
+        // 4-2. 영문 단어 바로 뒤에 한글이 붙은 기록도 찾고, 정확히 일치한 결과를 먼저 둔다.
+        const dbAttached = [add('DB를 백업'), add('DB가 손상된 문제'), add('db에서 DB를 읽는 순서')];
+        const dbExact = add('저장소 정리', 'DB ' + '다른 설명 '.repeat(60));
+        const dbPattern = ko.upsertPattern({ title: 'DB용 점검', symptom: 's', solution: 's' }).code;
+        add('dbx 도구');
+        add('dbx를 설치');
+        add('mydb를 연결');
+        for (const query of ['DB', 'db', '"DB"', '(DB)']) {
+          const found = codes(query);
+          assert.strictEqual(found[0], dbExact, query);
+          assert.deepStrictEqual([...found].sort(), [...dbAttached, dbExact, dbPattern].sort(), query);
+        }
+        assert.deepStrictEqual(codes('DB', { limit: 1 }), [dbExact]);
+        assert.strictEqual(codes('DB', { limit: 3 }).length, 3);
+        assert.strictEqual(codes('DB', { limit: 0, unlimited: true }).length, 5);
+        assert.deepStrictEqual(codes('DB', { kind: 'pattern' }), [dbPattern]);
+        assert.deepStrictEqual(codes('DB 백업'), [dbAttached[0]], '모든 단어를 포함한 기록만 찾아야 한다');
+        assert.deepStrictEqual(codes('손상 DB'), [dbAttached[1]], '한글 검색어와 섞어도 찾아야 한다');
+        assert.strictEqual(codes('DB 없는단어').length, 5, '모두 포함한 기록이 없으면 일부 단어로 찾는다');
+
+        const apiAttached = add('API를 호출');
+        assert.deepStrictEqual(codes('api'), [api, apiAttached]);
+        const file = add('sqlite-provider.cjs를 수정');
+        add('sqlite-provider.mjs를 수정');
+        assert.deepStrictEqual(codes('sqlite-provider.cjs'), [file]);
+        const version = add('v3에서 변경');
+        assert.deepStrictEqual(codes('v3'), [version]);
+        const count = add('재시도 7 회');
+        add('파일 7개');
+        assert.deepStrictEqual(codes('7'), [count], '숫자만 있는 검색어는 단위가 붙은 기록으로 늘리지 않는다');
+
+        // 임시 테이블은 DB 파일에 남지 않고, 새로 추가하거나 지운 기록이 바로 반영된다.
+        assert.strictEqual(ko.db.prepare("SELECT count(*) AS n FROM main.sqlite_master WHERE name = 'memory_fts_terms'").get().n, 0);
+        const late = add('DB처럼 동작');
+        assert.ok(codes('DB').includes(late));
+        ko.deleteTask(late);
+        assert.ok(!codes('DB').includes(late));
+
+        // 색인 단어를 조회하지 못하면 정확히 일치한 결과만 찾는다.
+        const { exec } = ko.db;
+        ko.db.exec = () => { throw new Error('no temp table'); };
+        try {
+          assert.deepStrictEqual(codes('DB'), [dbExact]);
+        } finally {
+          ko.db.exec = exec;
+        }
       } finally {
         ko.close();
       }
@@ -327,6 +374,9 @@ console.log('=== Starting ACM Local SQLite Storage & Commit Engine Integration T
         andQuery: '"로그인" AND "API"', orQuery: '"로그인" OR "API"',
         prefixAndQuery: '"로그인"* AND "API"', prefixOrQuery: '"로그인"* OR "API"',
       });
+      const attachedTerms = (term) => (term === 'api' ? ['api를', 'api가'] : []);
+      assert.strictEqual(buildFtsQueries('로그인 API', attachedTerms).prefixAndQuery, '"로그인"* AND ("API" OR "api를" OR "api가")');
+      assert.strictEqual(buildFtsQueries('my.API)', attachedTerms).prefixAndQuery, '("my.API)" OR "my.api를" OR "my.api가")');
       for (const query of ['', '--', '값', 'login fail', 'DB를']) assert.strictEqual(buildFtsQueries(query).prefixAndQuery, null, query);
     }
 

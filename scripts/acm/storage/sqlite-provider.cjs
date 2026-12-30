@@ -102,8 +102,10 @@ const STORAGE_NOT_WRITABLE_ERROR_CODE = 'STORAGE_NOT_WRITABLE';
  * Escapes tokens for FTS5 MATCH queries to prevent syntax errors from -, ., /, :, or quotes.
  * 조사가 붙은 단어도 찾도록 한글 두 글자 이상으로 끝나는 단어는 접두 검색식을 함께 만든다.
  * 한 글자와 영문은 접두로 늘어나는 결과가 대부분 다른 단어라 제외한다.
+ * 영문이 든 단어는 findAttachedTerms가 돌려준 색인 단어(db → db를, db가)만 검색식에 더한다.
+ * @param {(term: string) => string[]} [findAttachedTerms] 소문자 단어 바로 뒤에 한글이 붙은 색인 단어를 찾는 함수
  */
-function buildFtsQueries(rawQuery) {
+function buildFtsQueries(rawQuery, findAttachedTerms = () => []) {
   const cleaned = String(rawQuery || '').trim();
   const none = { andQuery: null, orQuery: null, prefixAndQuery: null, prefixOrQuery: null };
   if (!cleaned) return none;
@@ -112,8 +114,19 @@ function buildFtsQueries(rawQuery) {
   const validTokens = rawTokens.filter((tok) => /[\p{L}\p{N}]/u.test(tok));
   if (validTokens.length === 0) return none;
 
-  const quoted = validTokens.map((tok) => `"${tok.replace(/"/g, '""')}"`);
-  const prefixed = quoted.map((q, i) => (/[가-힣]{2}[^\p{L}\p{N}]*$/u.test(validTokens[i]) ? q + '*' : q));
+  const quote = (text) => `"${text.replace(/"/g, '""')}"`;
+  const quoted = validTokens.map(quote);
+  const prefixed = quoted.map((q, i) => {
+    const tok = validTokens[i];
+    if (/[가-힣]{2}[^\p{L}\p{N}]*$/u.test(tok)) return q + '*';
+    // 숫자만 있는 검색어는 1개, 1건처럼 단위가 붙은 결과가 늘어나 제외한다.
+    const last = /[\p{L}\p{N}]*[a-z0-9](?=[^\p{L}\p{N}]*$)/iu.exec(tok);
+    if (!last || !/[a-z]/i.test(tok)) return q;
+    const attached = findAttachedTerms(last[0].toLowerCase());
+    if (attached.length === 0) return q;
+    const head = tok.slice(0, last.index);
+    return `(${[q, ...attached.map((term) => quote(head + term))].join(' OR ')})`;
+  });
   const hasPrefix = prefixed.some((q, i) => q !== quoted[i]);
   return {
     andQuery: quoted.join(' AND '),
@@ -2247,6 +2260,20 @@ class SqliteProvider {
   // FTS5 Search & Token Budget Packing
   // =========================================================================
 
+  /** 색인에서 term 바로 뒤에 한글이 붙은 단어를 찾는다. 임시 테이블은 이 연결에만 있고 DB 파일은 바뀌지 않는다. */
+  _findHangulAttachedTerms(term) {
+    try {
+      this.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.memory_fts_terms USING fts5vocab('main', 'memory_fts', 'row')");
+      // 한글 음절은 U+AC00(가)부터 U+D7A3(힣)까지 이어져 있어 범위 조회로 다른 영문 단어를 뺄 수 있다.
+      return this.db
+        .prepare('SELECT term FROM temp.memory_fts_terms WHERE term >= ? AND term < ?')
+        .all(`${term}\uAC00`, `${term}\uD7A4`)
+        .map((row) => row.term);
+    } catch (_) {
+      return [];
+    }
+  }
+
   search(query, { kind = 'all', limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     this.open();
     const raw = String(query || '').trim();
@@ -2256,7 +2283,7 @@ class SqliteProvider {
     // unlimited는 결과를 화면에서 나눠 보여 주는 뷰어 전용이다. SQLite의 LIMIT -1은 상한 없음이다.
     const maxLimit = unlimited ? -1 : Math.max(1, Math.min(100, Number(limit) || 10));
     const budget = Math.max(0, Number(tokenBudget) || 0);
-    const { andQuery, orQuery, prefixAndQuery, prefixOrQuery } = buildFtsQueries(raw);
+    const { andQuery, orQuery, prefixAndQuery, prefixOrQuery } = buildFtsQueries(raw, (term) => this._findHangulAttachedTerms(term));
 
     const runFts = (matchExpr) => {
       if (!matchExpr) return [];
@@ -2278,7 +2305,7 @@ class SqliteProvider {
       }
     };
 
-    // 정확히 일치한 결과를 먼저 두고, 자리가 남을 때만 접두로 찾은 결과를 뒤에 붙인다.
+    // 정확히 일치한 결과를 먼저 두고, 자리가 남을 때만 한글이 붙은 단어로 찾은 결과를 뒤에 붙인다.
     const runExactFirst = (exactQuery, prefixQuery) => {
       const exact = runFts(exactQuery);
       if (!prefixQuery || (!unlimited && exact.length >= maxLimit)) return exact;
