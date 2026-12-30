@@ -1330,7 +1330,8 @@ async function testViewerCommands() {
 
 async function runTests() {
   console.log('=== Starting VS Code Extension Tests ===');
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-'));
+  // 확장은 실제 경로를 돌려준다. TEMP가 8.3 짧은 경로(GitHub Windows 러너의 RUNNER~1)여도 같은 표기로 비교한다.
+  const tmpBase = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'acm-vscode-ext-')));
   try {
     testManifest();
     testVscodeIgnore();

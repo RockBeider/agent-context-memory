@@ -202,6 +202,8 @@ function requestJson(srv, route, body) {
     const url = new URL(`${srv.url}${route}`);
     const req = http.request(
       {
+        // 동기 Git 실행으로 이벤트 루프가 오래 멈추면 재사용하려던 유휴 연결이 끊겨 ECONNRESET이 난다.
+        agent: false,
         hostname: url.hostname,
         port: url.port,
         path: url.pathname,

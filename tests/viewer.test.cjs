@@ -50,6 +50,8 @@ function requestHttp(url, { method = 'GET', headers = {}, body = null } = {}) {
     const parsed = new URL(url);
     const req = http.request(
       {
+        // 동기 Git 실행으로 이벤트 루프가 오래 멈추면 재사용하려던 유휴 연결이 끊겨 ECONNRESET이 난다.
+        agent: false,
         hostname: parsed.hostname,
         port: parsed.port,
         path: `${parsed.pathname}${parsed.search}`,
