@@ -1246,7 +1246,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
       extraEntries: getLocalRuleGitignoreEntries(targetRuleFiles),
     });
   } else if (!silent) {
-    console.log(tr('install.gitignoreNoGit'));
+    console.log(tr(options.gitInstalled ? 'install.gitignoreNonRepo' : 'install.gitignoreNoGit'));
   }
 
   let restoreResult = null;
@@ -1636,7 +1636,8 @@ function buildNextStepsLines(
   lang = DEFAULT_LANGUAGE,
   storageProvider = 'sqlite',
   markdownProjection = false,
-  sessionHooks = null
+  sessionHooks = null,
+  gitInstalled = false
 ) {
   const tr = createTranslator(lang);
   const lines = [];
@@ -1653,7 +1654,7 @@ function buildNextStepsLines(
   if (hasGit) {
     lines.push(tr('install.nextGitStatus'));
   } else {
-    lines.push(tr('install.nextNonGitNote'));
+    lines.push(tr(gitInstalled ? 'install.nextNonRepoNote' : 'install.nextNoGitNote'));
   }
   const codexNotice = codexNoticeFor(targetDir, sessionHooks, tr);
   if (codexNotice) lines.push(codexNotice);
@@ -1912,7 +1913,7 @@ async function install(targetPath = '.', options = {}) {
     } else if (gitStatus.available) {
       clack.log.warn(tr('install.gitNonRepo', { version: gitStatus.version }), ioOpts);
     } else {
-      clack.log.warn(tr('install.gitMissing'), ioOpts);
+      clack.log.warn(tr(gitStatus.denied ? 'install.gitDenied' : 'install.gitMissing'), ioOpts);
     }
 
     const resolvedTargets = await resolveInstallTargets(targetDir, { ...options, lang, silent: true });
@@ -1977,6 +1978,7 @@ async function install(targetPath = '.', options = {}) {
       mirrorRestoreResult,
     } = executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, true, {
       ...options,
+      gitInstalled: gitStatus.available,
       mirror: mirrorOption,
       scrub: scrubOption,
       lang,
@@ -2040,7 +2042,7 @@ async function install(targetPath = '.', options = {}) {
     );
 
     clack.note(
-      buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks).join('\n'),
+      buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks, gitStatus.available).join('\n'),
       tr('install.nextStepsTitle'),
       ioOpts
     );
@@ -2207,6 +2209,7 @@ async function install(targetPath = '.', options = {}) {
     false,
     {
       ...options,
+      gitInstalled: gitStatus.available,
       mirror: mirrorOption,
       scrub: scrubOption,
       lang,
@@ -2225,7 +2228,7 @@ async function install(targetPath = '.', options = {}) {
   console.log(tr('install.bannerComplete'));
   console.log('=======================================================\n');
   console.log(tr('install.nextStepsHeading'));
-  buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks).forEach((line, idx) => {
+  buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks, gitStatus.available).forEach((line, idx) => {
     console.log(`  ${idx === 0 && targetDir !== process.cwd() ? '1.' : '-'} ${line}`);
   });
   console.log('=======================================================\n');
