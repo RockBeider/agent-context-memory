@@ -63,6 +63,8 @@ runScenarios('Sandbox Access', {
       fs.chmodSync(db, 0o444);
       const readOnly = open(db);
       fs.chmodSync(db, 0o644);
+      // 읽기 전용 연결은 -wal·-shm을 지우지 못한다. Linux에서는 이 파일도 읽기 전용이라 다음 열기를 막는다.
+      for (const suffix of ['-wal', '-shm']) fs.rmSync(db + suffix, { force: true });
       assert.strictEqual(readOnly.code, 'STORAGE_NOT_WRITABLE');
       assert.strictEqual(readOnly.errcode & 0xff, 8);
       assert.ok(readOnly.message.includes('writable_roots') && readOnly.message.includes(path.dirname(db)), readOnly.message);
