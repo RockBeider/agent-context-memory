@@ -193,7 +193,7 @@ function createWorkerBackend({
       {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { roots: { listChanged: false } },
-        clientInfo: { name: 'acm-vscode-extension', version: '0.9.0' },
+        clientInfo: { name: 'acm-vscode-extension', version: '0.9.1' },
       },
       15000
     ).then((res) => {

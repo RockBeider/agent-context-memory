@@ -5,6 +5,10 @@ The extension version follows the [agent-context-memory](https://github.com/rock
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-30
+
+- Core update only: `acm init` and `acm check-git` now tell apart a folder that is not a Git repository, a missing Git, and a Git that the environment does not allow to run. No changes to the viewer.
+
 ## [0.9.0] - 2026-12-30
 
 - Start a task in **Codex**, **Codex CLI**, or **Gemini CLI**, in addition to Claude Code and VS Code Chat. One run button starts the agent used last, and the arrow menu next to it lists the others. On local Windows, Codex opens in its sidebar with the prompt filled in.
