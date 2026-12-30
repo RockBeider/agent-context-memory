@@ -113,9 +113,9 @@
    - 호스트 프로젝트의 `.agents/acm/`(`.gitignore` 격리)에는 설정·규범·메모리 데이터만 보관하며 런타임 스크립트 복사 및 `package.json` 스크립트 주입을 수행하지 않고 글로벌 `acm` CLI(`npx -y agent-context-memory`) 및 MCP 서버로 실행합니다.
    - `acm update`는 기존 태스크·메모리·`[KEEP]` 파일·사용자 수정 규칙을 보존하면서 레거시 로컬 런타임(`v1`, `scripts/acm/`, `.agents/acm/runtime/`) 정리, 미수정 `package.json` 스크립트 제거, 미수정(`EXACT_MATCH`) 규칙 블록 재조합 및 설치된 IDE 플러그인 동기화를 수행합니다.
    - `acm config set language <en|ko>`(`--dry-run`으로 미리 보기)로 언제든 언어를 전환합니다. `config.json`이 정본이고 `meta.json`은 이를 따르며, 미수정 규칙 블록·정본 명세·DB에서 생성되는 `task.md` 투영만 다시 생성하고 메모리 레코드는 번역하지 않습니다. 실행 중인 MCP 서버와 뷰어도 재시작 없이 변경을 반영합니다.
-3. **구조화 CLI, 4채널 로컬 뷰어 및 무의존성 Stdio MCP 서버 (14개 도구)**:
+3. **구조화 CLI, 4채널 로컬 뷰어 및 무의존성 Stdio MCP 서버 (18개 도구)**:
    - `acm` CLI(`acm <cmd>` 또는 `npx -y agent-context-memory <cmd>`: `id`, `task`, `pattern`, `adr`, `search`, `compact`, `config`, `stats`, `migrate`, `export`, `import`, `cloud`), 4채널 뷰어(`acm ui`, `acm view`, 오프라인 HTML 내보내기, IDE MCP App `acm_viewer` / `ui://acm/viewer.html`), 또는 stdio MCP 서버(`acm mcp`, `acm mcp --sync-plugin`)를 사용합니다.
-   - MCP 서버는 경량 `initialize.instructions`와 `roots/list` 다중 워크스페이스 자동 전환을 지원하며 **14개 도구**를 노출합니다: `acm_status`, `acm_search`, `acm_task_list`, `acm_task_upsert`, `acm_task_complete`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_viewer_data`, `acm_cloud_sync`.
+   - MCP 서버는 경량 `initialize.instructions`와 `roots/list` 다중 워크스페이스 자동 전환을 지원하며 **18개 도구**를 노출합니다: `acm_status`, `acm_search`, `acm_task_list`, `acm_session_archive`, `acm_task_transcript`, `acm_task_checkpoint`, `acm_task_upsert`, `acm_task_complete`, `acm_task_reorder`, `acm_task_delete`, `acm_pattern_save`, `acm_pattern_get`, `acm_adr_add`, `acm_sync`, `acm_compact`, `acm_viewer`, `acm_viewer_data`, `acm_cloud_sync`.
    - **상태 기반 태스크 삭제 및 정리 제안**: `in_progress`·`ready` 태스크는 삭제 불가이며 `todo`·`paused`·`done` 태스크만 삭제할 수 있습니다(`acm task delete <idOrCode> [-y|--yes]`, `acm_task_delete`, 뷰어 UI/TUI). 실행 전 반드시 **"태스크 기록만 삭제되며 실제 코드 변경·Git 커밋은 원복되지 않는다"**는 고지와 함께 사용자 재확인을 거쳐야 합니다.
 4. **Git Orphan 브랜치 협업 (`acm sync`), 클라우드 동기화 (`acm cloud`) 및 푸시 위생 감사 (`audit-push`)**:
    - `acm sync`는 순수 Git Plumbing(`GIT_INDEX_FILE`)을 사용해 코드 브랜치를 건드리지 않고 전용 orphan 브랜치(`acm-memory`)로 패턴·ADR·완료 태스크를 동기화합니다.

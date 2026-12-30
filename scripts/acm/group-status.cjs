@@ -2979,6 +2979,85 @@ function previewCommitGroup(group) {
   return blocked ? 1 : 0;
 }
 
+/** --commit 값(순번, 코드, 접두사)에 해당하는 그룹. 접두사가 여러 작업과 맞으면 error를 돌려준다. */
+function findCommitTarget(groups, rawVal) {
+  if (/^[0-9]+$/.test(rawVal)) {
+    const group = groups[parseInt(rawVal, 10) - 1];
+    if (group) return { group };
+  }
+  const { exactCode, prefixQuery } = normalizeCodeInput(rawVal, 'TSK');
+  const codeOf = (g) => String(g.tskId || '').toUpperCase();
+  if (exactCode) return { group: groups.find((g) => codeOf(g) === exactCode.toUpperCase()) || null };
+  const matches = prefixQuery ? groups.filter((g) => codeOf(g).startsWith(prefixQuery)) : [];
+  if (matches.length < 2) return { group: matches[0] || null };
+  return { group: null, error: tr('storage.ambiguousCodePrefix', { id: rawVal, matches: matches.map((m) => m.tskId).join(', ') }) };
+}
+
+const COMMIT_JSON_ARG_RE = /^--(?:json|all|dry-run|non-interactive|(?:commit|lang)=.*|(?:with|approve|type|scope)(?:=.*)?)$/s;
+
+function printCommitJson(result) {
+  const error = result.error ? { error: String(result.error).trim() } : {};
+  console.log(JSON.stringify({ ...result, ...error }, null, 2));
+}
+
+/**
+ * acm commit --json. 대상, 검사, 종료 코드는 일반 출력과 같고 결과 객체 하나만 돌려준다.
+ * 커밋할 것이 없는 상태(비-Git, 깨끗한 작업 트리)는 일반 출력처럼 성공이며 skipped로 구분한다.
+ */
+function runCommitJson({ commitValue, isDryRun, withCode, approve, label }) {
+  const mode = commitValue === null ? 'all' : 'single';
+  const base = { ok: false, mode, dryRun: isDryRun, committed: [] };
+  const execute = () => ({
+    ...base,
+    ...executeTaskCommit(ROOT_DIR, { idOrCode: commitValue, mode, lang: ACTIVE_LANG, withCode, approve, label, findTarget: findCommitTarget }),
+  });
+  try {
+    return withContext(ROOT_DIR, { lang: ACTIVE_LANG, silent: true }, () => {
+      if (withCode === 'none') {
+        if (!isDryRun) return execute();
+        const { ok, message, released } = releaseJoin(commitValue, { dryRun: true });
+        return ok ? { ...base, ok, released, message } : { ...base, error: message };
+      }
+      const { groups, totalFiles, isNonGit } = classifyChanges();
+      if (isNonGit) {
+        return checkGitMod.isGitBlocked(ROOT_DIR)
+          ? { ...base, error: tr('cli.gitBlocked') }
+          : { ...base, ok: true, skipped: 'non_git', message: tr('groupStatus.nonGitCommitBlocked').trim() };
+      }
+      if (totalFiles === 0) {
+        const unrecorded = listUnrecordedCommits(groups).map((f) => ({ code: f.code, sha: f.commitSha }));
+        return unrecorded.length > 0
+          ? { ...base, unrecorded, error: tr('groupStatus.unrecordedTitle', { count: unrecorded.length }) }
+          : { ...base, ok: true, skipped: 'clean_working_tree', message: tr('groupStatus.cleanBanner').trim() };
+      }
+      if (!isDryRun) return execute();
+      if (mode === 'all') {
+        const batch = runReadyBatch(groups, { dryRun: true });
+        return {
+          ...base,
+          ok: batch.ok,
+          groups: batch.plan.map(serializeGroupPreview),
+          preservedFiles: groups.filter((g) => !isReadyTaskGroup(g)).flatMap((g) => (g.files || []).map((f) => f.file)),
+          ...(batch.deferred.length ? { deferred: batch.deferred } : {}),
+          ...(batch.ok ? {} : describeBatchBlock(batch)),
+        };
+      }
+      const { target, error } = resolveCommitTarget(groups, commitValue, { withCode, approve, label, findTarget: findCommitTarget });
+      if (error) return { ...base, error };
+      const blocked = checkCommitGroup(target);
+      return {
+        ...base,
+        ok: !blocked,
+        groups: [serializeGroupPreview(target)],
+        ...(target.defer ? { defersTo: target.defer } : {}),
+        ...(blocked ? { error: blocked } : {}),
+      };
+    });
+  } catch (err) {
+    return { ...base, ...(err && err.code ? { code: err.code } : {}), error: (err && err.message) || String(err) };
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
   const isDryRun = args.includes('--dry-run') || args.includes('--status');
@@ -2989,17 +3068,22 @@ function main() {
   const option = (name) => args.find((a) => a.startsWith(name))?.slice(name.length).trim() || null;
   const withCode = option('--with=');
   const approve = option('--approve=');
+  const asJson = args.includes('--json') && Boolean(commitArg || isAll);
+  const fail = (message) => {
+    if (asJson) printCommitJson({ ok: false, committed: [], error: message });
+    else console.error(message);
+    process.exit(1);
+  };
+  // 오타나 '=' 없는 옵션을 무시하면 의도와 다른 작업을 커밋할 수 있다.
+  const unknown = asJson && args.find((a) => !COMMIT_JSON_ARG_RE.test(a));
+  if (unknown) fail(tr('groupStatus.jsonUnknownArg', { arg: unknown }));
   // 묶음과 승인은 내용을 확인한 작업에만 적용한다.
   if (args.some((a) => /^--(?:with|approve)(?:=|$)/.test(a)) && (!commitArg || isAll || (!withCode && !approve))) {
-    console.error(tr('groupStatus.approvalNeedsCommit'));
-    process.exit(1);
+    fail(tr('groupStatus.approvalNeedsCommit'));
   }
   // 유형과 범위는 태스크마다 다르므로 단건 커밋에만 적용한다.
   const label = { type: option('--type='), scope: option('--scope=') };
-  const labelError = (key, vars) => {
-    console.error(tr('groupStatus.' + key, vars));
-    process.exit(1);
-  };
+  const labelError = (key, vars) => fail(tr('groupStatus.' + key, vars));
   for (const name of ['type', 'scope']) {
     const given = args.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
     if (given && (!commitArg || isAll || !label[name])) labelError('labelNeedsCommit');
@@ -3010,6 +3094,13 @@ function main() {
   if (label.scope && !COMMIT_SCOPE_RE.test(label.scope)) labelError('labelInvalidScope', { scope: label.scope });
   const hasLabel = Boolean(label.type || label.scope);
   if (hasLabel && withCode === 'none') labelError('labelNoCommit');
+
+  if (asJson) {
+    const result = runCommitJson({ commitValue: commitArg ? commitArg.slice('--commit='.length).trim() : null, isDryRun, withCode, approve, label });
+    printCommitJson(result);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
 
   if (withCode === 'none' && commitArg) {
     const released = releaseJoin(commitArg.slice('--commit='.length).trim(), { dryRun: isDryRun });
@@ -3084,40 +3175,10 @@ function main() {
 
   // 2) --commit=<num|TSK-XXXXXX|prefix> targeted commit
   if (commitArg) {
-    const rawVal = commitArg.slice('--commit='.length).trim();
-    let targetGroup = null;
-
-    const isPureInt = /^[0-9]+$/.test(rawVal);
-    const targetIdx = isPureInt ? parseInt(rawVal, 10) - 1 : -1;
-    if (isPureInt && targetIdx >= 0 && targetIdx < groups.length) {
-      targetGroup = groups[targetIdx];
-    } else {
-      const { exactCode, prefixQuery } = normalizeCodeInput(rawVal, 'TSK');
-      if (exactCode) {
-        targetGroup = groups.find(
-          (g) => g.tskId && g.tskId.toUpperCase() === exactCode.toUpperCase()
-        );
-      } else if (prefixQuery) {
-        const matches = groups.filter(
-          (g) => g.tskId && g.tskId.toUpperCase().startsWith(prefixQuery)
-        );
-        if (matches.length === 1) {
-          targetGroup = matches[0];
-        } else if (matches.length > 1) {
-          console.error(
-            tr('storage.ambiguousCodePrefix', {
-              id: rawVal,
-              matches: matches.map((m) => m.tskId).join(', '),
-            })
-          );
-          process.exit(1);
-        }
-      }
-    }
-
+    const { group: targetGroup, error } = findCommitTarget(groups, commitArg.slice('--commit='.length).trim());
     if (!targetGroup) {
-      console.error(tr('groupStatus.errNoMatchingGroup', { arg: commitArg }));
-      reportUnrecordedCommits(groups);
+      console.error(error || tr('groupStatus.errNoMatchingGroup', { arg: commitArg }));
+      if (!error) reportUnrecordedCommits(groups);
       process.exit(1);
     }
     const approved = withApproval(groups, targetGroup, { withCode, approve });
@@ -3517,12 +3578,40 @@ function previewTaskCommit(rootDir, { idOrCode = null, mode = 'single', lang = n
   });
 }
 
+/** 일괄 커밋이 첫 커밋 전에 멈춘 이유(stage 'empty', 'subtasks', 'precheck'). */
+function describeBatchBlock(batch) {
+  if (batch.stage === 'empty') {
+    return { error: batch.deferred.length ? formatDeferred(batch.deferred) : tr('groupStatus.errNoReadyAll') };
+  }
+  const subtasks = batch.stage === 'subtasks';
+  const title = tr(subtasks ? 'groupStatus.allOpenSubtasksAbort' : 'groupStatus.precheckAbort');
+  return {
+    code: batch.code,
+    blocked: batch.blocked,
+    error: subtasks ? `${title}\n${formatBlockedBatch(batch.blocked)}` : `${title.trim()}\n${formatPrecheckBlocked(batch.blocked)}`,
+  };
+}
+
+/** 단건 커밋 대상에 묶음, 승인, 유형·범위를 적용한다. 찾지 못하거나 쓸 수 없는 조합이면 error를 돌려준다. */
+function resolveCommitTarget(groups, idOrCode, { withCode, approve, label, findTarget }) {
+  const found = findTarget(groups, idOrCode);
+  if (found.error) return { error: found.error };
+  const target = withApproval(groups, found.group, { withCode, approve });
+  if (!target) return { error: tr('groupStatus.errNoMatchingGroup', { arg: [idOrCode, withCode].filter(Boolean).join(' + ') }) };
+  if (target.defer && (label?.type || label?.scope)) return { error: tr('groupStatus.labelNoCommit') };
+  return { target: applyCommitLabel(target, label || {}) };
+}
+
 /**
- * 뷰어/MCP용 커밋 실행. 성공 시 per-task 원자적 커밋 + 자동 완료/아카이브를 수행한다.
+ * 뷰어/MCP와 acm commit --json의 커밋 실행. 성공 시 per-task 원자적 커밋 + 자동 완료/아카이브를 수행한다.
+ * 뷰어와 MCP는 ready 태스크만 찾고, CLI는 findTarget으로 일반 출력과 같은 방식으로 찾는다.
  */
 function executeTaskCommit(
   rootDir,
-  { idOrCode = null, mode = 'single', customMessage = null, lang = null, withCode = null, approve = null } = {}
+  {
+    idOrCode = null, mode = 'single', customMessage = null, lang = null, withCode = null, approve = null, label = null,
+    findTarget = (groups, code) => ({ group: findReadyGroup(groups, code) }),
+  } = {}
 ) {
   return withContext(rootDir, { lang, silent: true }, () => {
     if (withCode === 'none' && mode !== 'all') {
@@ -3542,27 +3631,8 @@ function executeTaskCommit(
     if (mode === 'all') {
       const batch = runReadyBatch(groups);
       const deferred = batch.deferred.length ? { deferred: batch.deferred } : {};
-      if (batch.stage === 'empty') {
-        return { ok: false, committed, ...deferred, error: batch.deferred.length ? formatDeferred(batch.deferred) : tr('groupStatus.errNoReadyAll') };
-      }
-      if (batch.stage === 'subtasks') {
-        return {
-          ok: false,
-          committed,
-          code: batch.code,
-          blocked: batch.blocked,
-          error: `${tr('groupStatus.allOpenSubtasksAbort')}\n${formatBlockedBatch(batch.blocked)}`,
-        };
-      }
-      if (batch.stage === 'precheck') {
-        return {
-          ok: false,
-          committed,
-          code: batch.code,
-          blocked: batch.blocked,
-          error: `${tr('groupStatus.precheckAbort').trim()}\n${formatPrecheckBlocked(batch.blocked)}`,
-        };
-      }
+      if (batch.stage === 'empty') return { ok: false, committed, ...deferred, ...describeBatchBlock(batch) };
+      if (batch.stage === 'subtasks' || batch.stage === 'precheck') return { ok: false, committed, ...describeBatchBlock(batch) };
       if (batch.stage === 'run' || batch.stage === 'record') {
         // 앞서 성공한 커밋(SHA), 실패 작업과 원인·인덱스 상태, 미처리 작업, 재시도 범위를 함께 돌려준다.
         return {
@@ -3581,10 +3651,8 @@ function executeTaskCommit(
       return { ok: true, mode: 'all', committed: batch.committed, preservedFiles, ...deferred };
     }
 
-    const target = withApproval(groups, findReadyGroup(groups, idOrCode), { withCode, approve });
-    if (!target) {
-      return { ok: false, committed, error: tr('groupStatus.errNoMatchingGroup', { arg: [idOrCode, withCode].filter(Boolean).join(' + ') }) };
-    }
+    const { target, error: targetError } = resolveCommitTarget(groups, idOrCode, { withCode, approve, label, findTarget });
+    if (!target) return { ok: false, committed, error: targetError };
     if ((target.openSubtasks || []).length > 0) {
       return {
         ok: false,

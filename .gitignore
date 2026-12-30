@@ -30,6 +30,9 @@ node_modules/
 *.vsix
 /extensions/*/dist/
 
+# npm Package Archives (npm pack)
+*.tgz
+
 # Logs
 *.log
 npm-debug.log*

@@ -196,7 +196,8 @@ function main() {
   }
 
   // 3. Pending push payload & staged local DB leak audit
-  console.log(tr('auditPush.gate3Start', { target: targetRemote || tr('auditPush.localHeadLabel') }));
+  console.log(targetRemote ? tr('auditPush.gate3Start', { target: targetRemote }) : tr('auditPush.gate3StartLocal'));
+  if (!targetRemote) console.log(tr('auditPush.gate3NoRemote'));
   let diffNameStatus = '';
   if (targetRemote) {
     try {
@@ -212,7 +213,7 @@ function main() {
   ].filter(Boolean);
 
   if (combinedLines.length === 0) {
-    console.log(tr('auditPush.gate3NoDiff'));
+    if (targetRemote) console.log(tr('auditPush.gate3NoDiff'));
   } else {
     console.log(tr('auditPush.gate3Count', { count: combinedLines.length }));
 
@@ -262,7 +263,7 @@ function main() {
     process.exit(1);
   } else {
     console.log('=======================================================');
-    console.log(tr('auditPush.passBanner'));
+    console.log(tr(targetRemote ? 'auditPush.passBanner' : 'auditPush.passNoRemoteBanner'));
     console.log('=======================================================\n');
     process.exit(0);
   }

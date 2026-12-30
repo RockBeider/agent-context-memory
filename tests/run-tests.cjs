@@ -511,6 +511,11 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/commit-json.test.cjs',
+    tier: 'fast',
+    matches: ['tests/helpers/', 'bin/', 'scripts/acm/group-status.cjs', 'scripts/acm/audit-push.cjs', 'scripts/acm/locales/'],
+  },
+  {
     file: 'tests/commit-type.test.cjs',
     tier: 'fast',
     matches: ['tests/helpers/', 'bin/', 'scripts/acm/group-status.cjs', 'scripts/acm/locales/'],

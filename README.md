@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 18 MCP Tools, 4 Viewer Channels, 0 External DBs, 34/34 Test Suites" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM Key Metrics: 18 MCP Tools, 4 Viewer Channels, 0 External DBs, 47/47 Test Suites" width="720" />
   </picture>
 </p>
 
@@ -1130,6 +1130,7 @@ npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
 npx agent-context-memory commit --commit=K7M2 --approve=<code>   # Approve held changes after review
 npx agent-context-memory commit --commit=K7M2 --type=fix         # Set the commit type instead of inferring it (--scope for the scope)
+npx agent-context-memory commit --json                          # Commit and print one JSON result (add --dry-run to preview)
 
 # Safely pull and resolve remote changes (3-Way hybrid merge, Git only)
 npx agent-context-memory pull
@@ -1469,7 +1470,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown bridge, Git sync, Secret Scrubber
 ├── viewer-src/                 # Preact + Lucide + Marked viewer source compiled to offline bundle
 ├── extensions/vscode/          # VS Code extension (VSIX) source, built separately and excluded from the npm package
-├── tests/                      # 20 parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
+├── tests/                      # Parallel automated suites covering Git, Non-Git, SQLite, CLI, viewer, VS Code extension, shadow mirror, global search, sync, cloud sync, and MCP
 ├── README.md                   # English guide (default)
 ├── README.ko.md                # Korean guide
 └── LICENSE                     # MIT License

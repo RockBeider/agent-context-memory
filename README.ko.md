@@ -26,7 +26,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg" />
-    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 18개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 34/34 테스트 스위트" width="720" />
+    <img src="docs/assets/stats-light.svg" alt="ACM 핵심 지표: 18개 MCP 도구, 4개 뷰어 채널, 외부 DB 0개, 47/47 테스트 스위트" width="720" />
   </picture>
 </p>
 
@@ -1130,6 +1130,7 @@ npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
 npx agent-context-memory commit --commit=K7M2 --approve=<코드>   # 보류된 구간을 확인한 뒤 승인
 npx agent-context-memory commit --commit=K7M2 --type=fix         # 추정 대신 커밋 유형 지정 (범위는 --scope)
+npx agent-context-memory commit --json                          # 커밋하고 결과를 JSON 하나로 출력 (미리보기는 --dry-run 추가)
 
 # 원격 변경 사항 3-Way 하이브리드 병합 (Git 전용)
 npx agent-context-memory pull
@@ -1469,7 +1470,7 @@ agent-context-memory/
 │   └── storage/                # MemoryStore, node:sqlite FTS5, shadow-mirror, global-store, Task Hygiene, workspace-registry, Markdown 브리지, Git 동기화, Secret Scrubber
 ├── viewer-src/                 # 오프라인 번들로 빌드되는 Preact + Lucide + Marked 뷰어 소스
 ├── extensions/vscode/          # VS Code 확장(VSIX) 소스, 별도 빌드하며 npm 패키지에서 제외
-├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등 20개 병렬 테스트 스위트
+├── tests/                      # Git, 비-Git, SQLite, DB CLI, 뷰어, VS Code 확장, 섀도 미러, 전역 검색, 동기화, 클라우드, MCP 등을 검증하는 병렬 테스트 스위트
 ├── README.md                   # 영문 안내서 (기본)
 ├── README.ko.md                # 국문 안내서
 └── LICENSE                     # MIT 라이선스

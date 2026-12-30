@@ -183,6 +183,32 @@ function collectKeys(obj, prefix = '') {
 assert.deepStrictEqual(collectKeys(koCatalog), collectKeys(enCatalog), 'en.cjs and ko.cjs locale keys are out of sync');
 console.log('[PASS] Required files, sample isolation, EN/KO template parity, and 1:1 script sync verified.');
 
+// 문서에 적은 MCP 도구와 테스트 스위트 수를 실제 값과 대조한다.
+{
+  const read = (rel) => fs.readFileSync(path.join(ROOT_DIR, rel), 'utf-8');
+  const tools = require('../scripts/acm/mcp-server.cjs').TOOLS.map((tool) => tool.name).sort();
+  const toolCounts = (text) => [...text.matchAll(/(\d+) (?:MCP )?tools\b|(\d+)개 (?:MCP )?도구/gi)].map((m) => Number(m[1] || m[2]));
+  for (const rel of ['.agents/acm/ACM_GOVERNANCE.md', 'acm-template/.agents/acm/ACM_GOVERNANCE.md', 'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md']) {
+    const line = read(rel).split(/\r?\n/).find((l) => /\*\*\d+(?: tools|개 도구)\*\*/.test(l));
+    assert.ok(line, `MCP tool list missing: ${rel}`);
+    assert.deepStrictEqual(line.match(/acm_[a-z_]+/g).sort(), tools, `MCP tool list is out of date: ${rel}`);
+  }
+  const suites = fs.readdirSync(path.join(ROOT_DIR, 'tests')).filter((f) => f.endsWith('.test.cjs'));
+  const runner = read('tests/run-tests.cjs');
+  for (const suite of suites) assert.ok(runner.includes(`'tests/${suite}'`), `suite is not registered in run-tests.cjs: ${suite}`);
+  for (const rel of ['README.md', 'README.ko.md', 'docs/assets/stats-light.svg', 'docs/assets/stats-dark.svg']) {
+    const badges = read(rel).match(/\b\d+\/\d+(?=(?: Test Suites| 테스트 스위트|<\/text>))/g) || [];
+    assert.ok(badges.length > 0, `test suite badge missing: ${rel}`);
+    for (const badge of badges) assert.strictEqual(badge, `${suites.length}/${suites.length}`, `test suite badge is out of date: ${rel}`);
+  }
+  for (const rel of ['README.md', 'README.ko.md', 'docs/assets/stats-light.svg', 'docs/assets/stats-dark.svg',
+    'acm-template/.agents/acm/ACM_GOVERNANCE.md', 'acm-template/locales/ko/.agents/acm/ACM_GOVERNANCE.md']) {
+    const counts = toolCounts(read(rel));
+    assert.ok(counts.length > 0 && counts.every((n) => n === tools.length), `MCP tool count is out of date: ${rel} (${counts})`);
+  }
+  console.log('[PASS] Documented MCP tools and test suite counts match the code.');
+}
+
 // Governance lower-body fingerprints: registry format + "previous release body is still recognized" guard
 {
   const {

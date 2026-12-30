@@ -45,6 +45,14 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Fixed
 
+- `acm commit --json` no longer ignores the option. It now prints one JSON result for commits, `--dry-run` previews and errors, with the same exit codes as the plain output. **Without a target, `acm commit --json` now commits every `ready` task, like `acm commit`.** Before, it only printed the status. To preview, use `acm commit --dry-run --json`. Arguments it does not know are rejected without committing.
+
+- `acm status` no longer tells SQLite projects to register changes in `task.md`, and the commands it suggests now use `acm commit` instead of a script that may not exist.
+
+- `acm audit-push` no longer reports "already up to date" when there is no remote branch to compare with. It now says that commits to push could not be checked.
+
+- The governance spec now lists all 18 MCP tools instead of 14. Run `acm update` to apply it.
+
 - In agent sandboxes such as Codex `workspace-write`, `acm` commands failed with only `unable to open database file`. They now explain the cause and what to do: use the MCP tools, approve running outside the sandbox, or add a writable path.
 
 - When a sandbox denied running Git, `acm commit` reported a non-Git folder and ended successfully. It now says that running Git was denied and exits with code 1. `acm status`, `acm pull`, `acm resolve`, and `acm audit` do the same.

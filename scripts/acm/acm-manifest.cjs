@@ -370,6 +370,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // MCP 도구 목록을 18개로 바로잡기 전 영문·한글 본문 (9e7361e)
+  '543b3136a49294b9d0faaa703decf48830154d1b77647f6ab9397405a4485280',
+  '842f1b0ab4bab9679fb9ff8748ccfcd3fb08151458cd4c1c7455594eb02023f6',
   // 에이전트 샌드박스와 커밋 유형·범위 지정 규칙 추가 전 영문·한글 본문 (84e0f20)
   '6cbdbd3ff692d1fc0287ecc58963b247a6628e5627a709d826a6e9e4eb197b6a',
   'fe357379485112044224432d3c81a060fcd81ff6d49f16a901ec8dd033cb3409',

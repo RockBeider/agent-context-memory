@@ -86,6 +86,9 @@ runScenarios('Sandbox Access', {
       assert.ok(run.stderr.includes('MCP acm_* tools') && run.stderr.includes('writable_roots'), `${args.join(' ')}: ${run.text}`);
       assert.doesNotMatch(run.text, /^\s+at /m, args.join(' '));
     }
+    const commitJson = acm('commit', `--commit=${code}`, '--json');
+    assert.strictEqual(commitJson.status, 1);
+    assert.match(JSON.parse(commitJson.stdout).error, /MCP acm_\* tools/);
     const json = acm('task', 'list', '--json');
     assert.strictEqual(json.status, 1);
     assert.match(JSON.parse(json.stdout || json.stderr).error, /MCP acm_\* tools/);
@@ -105,6 +108,9 @@ runScenarios('Sandbox Access', {
         assert.match(run.stderr, /running Git was denied/, args.join(' '));
         assert.doesNotMatch(run.text, /non-Git|task complete/i, args.join(' '));
       }
+      const json = acm('commit', '--json');
+      assert.strictEqual(json.status, 1, json.text);
+      assert.match(JSON.parse(json.stdout).error, /running Git was denied/);
     }
     assert.match(runner(e, failGit('EPERM'))('commit', '--lang=ko').stderr, /Git 실행이 거부되어/);
     assert.strictEqual(e.state(code).status, 'ready');

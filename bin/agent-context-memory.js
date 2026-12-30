@@ -610,8 +610,10 @@ async function main() {
     }
 
     case 'commit': {
-      ensureGit('commit', effectiveLang);
       const rawArgs = args.slice(1);
+      // --json이면 비-Git과 Git 실행 거부도 엔진이 JSON으로 알린다.
+      const asJson = rawArgs.includes('--json');
+      if (!asJson) ensureGit('commit', effectiveLang);
       const commitArgs = [];
       for (let i = 0; i < rawArgs.length; i++) {
         const a = String(rawArgs[i] || '');
@@ -622,7 +624,7 @@ async function main() {
         }
         commitArgs.push(a);
       }
-      if (commitArgs.length === 0) {
+      if (commitArgs.length === 0 || (asJson && !commitArgs.some((a) => a === '--all' || a.startsWith('--commit=')))) {
         commitArgs.push('--all');
       }
       runEngine('group-status.cjs', commitArgs, effectiveLang);

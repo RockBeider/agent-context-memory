@@ -45,6 +45,14 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 ### 수정
 
+- `acm commit --json`이 옵션을 무시하던 문제를 고쳤습니다. 이제 커밋, `--dry-run` 미리보기, 오류 결과를 JSON 하나로 출력하며 종료 코드는 일반 출력과 같습니다. **대상 없이 `acm commit --json`을 실행하면 `acm commit`처럼 `ready` 태스크를 모두 커밋합니다.** 이전에는 상태만 출력했습니다. 미리 보려면 `acm commit --dry-run --json`을 쓰세요. 모르는 인자가 있으면 커밋하지 않고 거부합니다.
+
+- `acm status`가 SQLite 프로젝트에서도 `task.md`에 등록하라고 안내하던 문구를 고쳤습니다. 함께 표시하는 명령도 없을 수 있는 스크립트 대신 `acm commit`으로 바꿨습니다.
+
+- 비교할 원격 브랜치가 없는데도 `acm audit-push`가 이미 최신 상태라고 표시하던 문제를 고쳤습니다. 이제 푸시할 커밋을 확인하지 못했다고 알립니다.
+
+- 거버넌스 명세에 14개로 적혀 있던 MCP 도구 목록을 실제 18개로 바로잡았습니다. `acm update`를 실행하면 적용됩니다.
+
 - Codex `workspace-write` 같은 에이전트 샌드박스에서 `acm` 명령이 `unable to open database file`만 표시하고 실패하던 문제를 고쳤습니다. 이제 원인과 해결 방법(MCP 도구 사용, 샌드박스 밖 실행 승인, 쓰기 허용 경로 추가)을 안내합니다.
 
 - 샌드박스가 Git 실행을 막으면 `acm commit`이 Git 저장소가 아니라고 안내하고 성공으로 끝나던 문제를 고쳤습니다. 이제 Git 실행이 거부되었다고 알리고 종료 코드 1로 끝납니다. `acm status`, `acm pull`, `acm resolve`, `acm audit`도 같습니다.
