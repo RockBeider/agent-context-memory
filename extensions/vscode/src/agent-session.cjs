@@ -9,7 +9,8 @@
  *   - vscode-chat : VS Code 기본 채팅(GitHub Copilot Chat) 명령
  *                   workbench.action.chat.newChat → workbench.action.chat.open({ mode:'agent', query, isPartialQuery:true })
  *   - codex : 로컬 Windows에서 Codex 확장의 새 대화를 열고 포커스된 빈 입력창만 채운다.
- *   - codex-cli / gemini-cli : 전용 터미널에서 사용자가 입력 준비를 확인한 뒤 채운다.
+ *   - codex-cli / gemini-cli : 전용 터미널에서 빈 입력창이 준비되면 채운다(terminal-ready.cjs).
+ *                   확인할 수 없으면 사용자가 버튼을 눌러 채운다.
  * 전송은 모든 경로에서 사용자가 직접 한다.
  * 태스크에 연결된 기존 세션은 확장의 URI 핸들러로 열고(resume), 확장이 없으면 터미널에서 재개한다.
  *   - claude-code : <uriScheme>://anthropic.claude-code/open?session=<UUID>
@@ -28,6 +29,7 @@ const path = require('node:path');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const runtime = require('./backend/index.cjs').resolveRuntimeDir(path.join(__dirname, '..'));
 const { containsLaunch } = require(path.join(runtime, 'session-launch.cjs'));
+const { canWatch, markLaunch, waitForInput } = require('./terminal-ready.cjs');
 const { findExecutable, sessionProducts, sessionLabel } = require(path.join(runtime, 'session-adapters.cjs'));
 const AGENT_SESSION_IDS = Object.freeze([...sessionProducts, 'codex-cli']);
 const AGENT_LABELS = Object.freeze({
@@ -103,10 +105,11 @@ function describeError(err) {
 
 /**
  * @param {object} vscodeApi `require('vscode')` 또는 동일 형태의 테스트 더블
- * @param {{ log?: Function, locate?: Function, fillCodex?: Function | null }} [options]
+ * @param {{ log?: Function, locate?: Function, fillCodex?: Function | null, readyOptions?: object }} [options]
+ *   readyOptions는 입력 준비 대기 시간(timeoutMs, settleMs)을 바꾸는 테스트용 값이다.
  */
 function createAgentSessionLauncher(vscodeApi, {
-  log, locate = findExecutable, fillCodex = process.platform === 'win32' ? fillCodexSidebar : null,
+  log, locate = findExecutable, fillCodex = process.platform === 'win32' ? fillCodexSidebar : null, readyOptions,
 } = {}) {
   const api = vscodeApi;
   const trace = (msg) => {
@@ -276,6 +279,18 @@ function createAgentSessionLauncher(vscodeApi, {
     }
   }
 
+  /** 빈 입력창을 기다린다. 알림에서 취소하면 바로 직접 채우는 버튼으로 넘어간다. */
+  async function detectTerminalInput(terminal, agent, ko) {
+    const wait = token => waitForInput(api, terminal, agent, { ...readyOptions, token });
+    if (!api.window.withProgress) return wait();
+    return api.window.withProgress({
+      location: api.ProgressLocation.Notification,
+      cancellable: true,
+      title: ko ? '터미널의 입력창이 준비되면 프롬프트를 채웁니다. 취소하면 직접 채울 수 있습니다.' :
+        'The prompt will be filled when the terminal input is ready. Cancel to fill it yourself.',
+    }, (_, token) => wait(token));
+  }
+
   /**
    * @returns {Promise<{ ok: true } | { ok: false, reason: string, error?: string }>}
    */
@@ -302,13 +317,19 @@ function createAgentSessionLauncher(vscodeApi, {
         if (!api.workspace.isTrusted) return { ok: false, reason: 'untrusted' };
         trace(`open codex: noDaemon=${options.shellArgs.includes('--no-daemon')}`);
       }
-      const terminal = api.window.createTerminal(options);
+      const marked = canWatch(api, agent) &&
+        markLaunch(options, file, options.shellArgs.includes('--no-daemon') ? ['--no-daemon'] : []);
+      const terminal = api.window.createTerminal(marked || options);
       terminal.show();
       const ko = api.env.language?.startsWith('ko');
+      const detected = Boolean(marked) && await detectTerminalInput(terminal, agent, ko);
+      trace(`open ${agent}: input ${detected ? 'ready' : marked ? 'not detected' : 'detection unavailable'}`);
       const fill = ko ? '프롬프트 채우기' : 'Fill prompt';
       const message = ko ? '터미널에서 에이전트 입력창이 준비되면 프롬프트를 채우세요.' :
         'Wait for the agent input in the terminal before filling the prompt.';
-      if (!await confirmTerminalInput(terminal, message, fill)) return { ok: false, reason: 'cancelled' };
+      if (detected ? !api.workspace.isTrusted : !await confirmTerminalInput(terminal, message, fill)) {
+        return { ok: false, reason: 'cancelled' };
+      }
       terminal.show();
       terminal.sendText(text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' '), false);
       return { ok: true };

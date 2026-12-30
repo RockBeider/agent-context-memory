@@ -9,6 +9,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Added
 
+- **Automatic prompt fill for Codex and Gemini CLI**: when you open a new session with Codex CLI or Gemini CLI from the VS Code viewer, the prompt is filled once, as soon as the empty terminal input is ready. It is not filled while a sign-in or setup question is open, or if you have already typed something. If the input cannot be confirmed within 30 seconds, or the IDE does not let extensions read terminal output (VS Code before 1.93), the **Fill prompt** button appears as before. You still send the prompt yourself.
+
 - **Pattern and ADR usage**: `acm stats` and the viewer show how often patterns and ADRs appeared in search results, were suggested at task start, and were opened. This replaces the viewer's "Views" value, which was always 0. The `retention.stalePatternDays` setting, previously unused, now decides which patterns `acm stats` lists as not opened or edited for a long time. Counting starts after you update, is kept per computer, and is never synced.
 
 - **Codex hook approval guidance**: Codex skips hooks you have not approved, without notice. `acm init`, `acm update`, and `acm hook install` now show whether the hooks are approved and how to approve them. They also tell you when an approval does not apply because the drive letter case differs on Windows.

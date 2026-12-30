@@ -38,6 +38,7 @@ const {
   CHAT_OPEN_COMMAND,
   CHAT_NEW_COMMAND,
 } = require(path.join(EXT_DIR, 'src', 'agent-session.cjs'));
+const { canWatch, createScreen, loadTerminal, markLaunch } = require(path.join(EXT_DIR, 'src', 'terminal-ready.cjs'));
 const {
   VIEWER_COMMAND_METHOD,
   VIEWER_COMMANDS,
@@ -845,6 +846,242 @@ async function testAgentSession(tmpBase) {
   console.log('[PASS] 4-b. Agent session launcher (Claude Code URI / VS Code Chat commands) verified.');
 }
 
+/** 터미널 CLI의 입력 준비 감지: 실제 VS Code·Antigravity IDE에서 녹화한 시작 출력으로 판정과 자동 채우기를 확인한다. */
+async function testTerminalReady(tmpBase) {
+  const startups = readJson(path.join(__dirname, 'fixtures', 'terminal-startup.json'));
+
+  // 출력 조각마다 빈 입력창으로 판정하는지(1) 확인한다. 질문 화면이 뜨기 직전에도 빈 입력창이 잠깐 보인다.
+  const expected = {
+    'vscode-codex-ready': '0000110',
+    'antigravity-codex-ready': '000110',
+    'codex-slow-start': '00001',
+    'vscode-codex-sandbox-question': '00000',
+    'antigravity-codex-sandbox-question': '000',
+    'codex-login': '0',
+    'codex-config-error': '0',
+    'vscode-gemini-ready': '00001110',
+    'antigravity-gemini-ready': '0001110',
+    'vscode-gemini-ide-question': '00001110',
+    'antigravity-gemini-ide-question': '0001110',
+    'gemini-login': '000000',
+    'gemini-trust-question': '000100',
+    'gemini-terminal-question': '000100',
+  };
+  assert.deepStrictEqual(Object.keys(startups).sort(), Object.keys(expected).sort());
+  for (const [name, startup] of Object.entries(startups)) {
+    const screen = createScreen(loadTerminal(), startup);
+    let states = '';
+    for (const chunk of startup.chunks) {
+      await screen.write(chunk, startup);
+      states += Number(screen.isReady(startup.agent));
+    }
+    screen.dispose();
+    assert.strictEqual(states, expected[name], name);
+  }
+
+  // 녹화에 없는 화면: 커서를 맨 앞으로 옮긴 초안, 입력창 아래에 함께 보이는 질문 상자.
+  const extra = [
+    ['antigravity-codex-ready', '\x1b[1mdraft\x1b[22m'],
+    ['antigravity-gemini-ready', '\x1b[15;1H│ ● 1. Yes'],
+  ];
+  for (const [name, data] of extra) {
+    const startup = startups[name];
+    const screen = createScreen(loadTerminal(), startup);
+    for (const chunk of startup.chunks.slice(0, startup.filledAt)) await screen.write(chunk, startup);
+    assert.ok(screen.isReady(startup.agent), name);
+    await screen.write(`\x1b7${data}\x1b8`, startup);
+    assert.strictEqual(screen.isReady(startup.agent), false, name);
+    screen.dispose();
+  }
+
+  const SETTLE = 60;
+  const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
+  /** 녹화한 출력을 내보내는 가짜 터미널로 자동 채우기 전체 흐름을 실행한다. */
+  const start = (name, { timeoutMs = 2000, size, chunks, choose } = {}) => {
+    const startup = startups[name];
+    const { api } = createFakeVscode({ appName: 'Antigravity' });
+    const sent = [], buttons = [], logs = [], listeners = { start: new Set(), close: new Set() };
+    let push, cancel, terminal;
+    const queue = [];
+    const on = set => fn => {
+      set.add(fn);
+      return { dispose: () => set.delete(fn) };
+    };
+    api.workspace.isTrusted = true;
+    api.ProgressLocation = { Notification: 15 };
+    api.window = {
+      createTerminal(options) {
+        terminal = {
+          options, show() {}, sendText: (...args) => sent.push(args),
+          dimensions: size === null ? undefined : { columns: startup.columns, rows: startup.rows },
+        };
+        return terminal;
+      },
+      onDidStartTerminalShellExecution: on(listeners.start),
+      onDidCloseTerminal: on(listeners.close),
+      withProgress: (options, task) => task({}, { onCancellationRequested(fn) { cancel = fn; return { dispose() {} }; } }),
+      showInformationMessage: (_, fill) => new Promise(resolve => buttons.push(() => resolve(fill))),
+    };
+    const launcher = createAgentSessionLauncher(api, {
+      locate: program => path.resolve(program), log: message => logs.push(message), readyOptions: { timeoutMs, settleMs: SETTLE },
+    });
+    const result = launcher.open(startup.agent, 'private\nprompt', ROOT_DIR);
+    const write = data => {
+      queue.push(data);
+      push?.();
+    };
+    async function* read() {
+      for (;;) {
+        while (queue.length) yield queue.shift();
+        await new Promise(resolve => { push = resolve; });
+      }
+    }
+    const begin = async () => {
+      for (let i = 0; !listeners.start.size && i < 700; i++) await tick(10);
+      // 다른 터미널의 실행은 무시해야 한다.
+      for (const fn of [...listeners.start]) fn({ terminal: {}, execution: { read: () => { throw new Error('other'); } } });
+      for (const fn of [...listeners.start]) fn({ terminal, execution: { read } });
+      for (const chunk of chunks || startup.chunks.slice(0, startup.filledAt)) write(chunk);
+    };
+    return {
+      result, begin, sent, buttons, logs, listeners, write, api,
+      cancel: () => cancel(),
+      close() {
+        terminal.exitStatus = { code: 1 };
+        for (const fn of [...listeners.close]) fn(terminal);
+      },
+    };
+  };
+  const filled = [['private prompt', false]];
+  const waitForButton = async run => {
+    for (let i = 0; !run.buttons.length && i < 200; i++) await tick(10);
+    assert.strictEqual(run.buttons.length, 1, 'manual button expected');
+  };
+
+  const cases = [
+    // 정상 시작: 버튼 없이 한 번만 채우고 전송하지 않는다.
+    ...['vscode-codex-ready', 'antigravity-codex-ready', 'vscode-gemini-ready', 'antigravity-gemini-ready'].map(name => async () => {
+      const run = start(name);
+      await run.begin();
+      assert.deepStrictEqual(await run.result, { ok: true });
+      for (const chunk of startups[name].chunks) run.write(chunk);
+      await tick(SETTLE * 2);
+      assert.deepStrictEqual(run.sent, filled, name);
+      assert.strictEqual(run.buttons.length + run.listeners.start.size + run.listeners.close.size, 0);
+      assert.doesNotMatch(run.logs.join(' '), /private/);
+    }),
+    // 준비 지연: 초기화가 끝날 때까지 채우지 않는다.
+    async () => {
+      const { chunks } = startups['codex-slow-start'];
+      const run = start('codex-slow-start', { chunks: chunks.slice(0, -1) });
+      await run.begin();
+      await tick(SETTLE * 3);
+      assert.strictEqual(run.sent.length, 0);
+      run.write(chunks.at(-1));
+      assert.ok((await run.result).ok);
+      assert.deepStrictEqual(run.sent, filled);
+    },
+    // 질문·로그인 화면: 자동으로 채우지 않고 버튼을 보여주며, 버튼으로 한 번만 채운다.
+    ...['vscode-codex-sandbox-question', 'antigravity-gemini-ide-question', 'gemini-trust-question', 'gemini-login', 'codex-login'].map(name => async () => {
+      const run = start(name, { timeoutMs: 400 });
+      await run.begin();
+      await waitForButton(run);
+      assert.strictEqual(run.sent.length, 0, name);
+      run.buttons[0]();
+      assert.ok((await run.result).ok);
+      assert.deepStrictEqual(run.sent, filled, name);
+    }),
+    // 버튼이 나온 뒤 입력창이 준비돼도 자동으로 채우지 않는다.
+    async () => {
+      const { chunks } = startups['codex-slow-start'];
+      const run = start('codex-slow-start', { chunks: chunks.slice(0, -1), timeoutMs: 150 });
+      await run.begin();
+      await waitForButton(run);
+      run.write(chunks.at(-1));
+      await tick(SETTLE * 3);
+      assert.strictEqual(run.sent.length, 0);
+      run.close();
+      assert.strictEqual((await run.result).reason, 'cancelled');
+    },
+    // 사용자가 먼저 입력한 초안이 있으면 채우지 않는다.
+    ...['antigravity-codex-ready', 'vscode-gemini-ready'].map(name => async () => {
+      const run = start(name, { chunks: startups[name].chunks, timeoutMs: 400 });
+      await run.begin();
+      await waitForButton(run);
+      assert.strictEqual(run.sent.length, 0, name);
+      run.close();
+      await run.result;
+    }),
+    // 기다리는 동안 터미널이 닫히면 버튼도 보여주지 않는다.
+    async () => {
+      const run = start('antigravity-codex-ready');
+      await run.begin();
+      run.close();
+      assert.strictEqual((await run.result).reason, 'cancelled');
+      await tick(SETTLE * 2);
+      assert.strictEqual(run.sent.length + run.buttons.length, 0);
+    },
+    // 입력창이 나오기 전에 닫혀도 제한 시간까지 기다리지 않고 바로 끝낸다.
+    async () => {
+      const run = start('codex-login', { timeoutMs: 60000 });
+      await run.begin();
+      run.close();
+      assert.strictEqual((await run.result).reason, 'cancelled');
+      assert.strictEqual(run.buttons.length, 0);
+    },
+    // 알림에서 취소하거나 터미널 크기를 알 수 없으면 바로 버튼을 보여준다.
+    ...[{}, { size: null }].map(options => async () => {
+      const run = start('codex-slow-start', { chunks: [startups['codex-slow-start'].chunks[0]], ...options });
+      await run.begin();
+      if (options.size !== null) run.cancel();
+      await waitForButton(run);
+      run.close();
+      await run.result;
+      assert.strictEqual(run.sent.length, 0);
+    }),
+    // 기다리는 동안 워크스페이스 신뢰가 해제되면 채우지 않는다.
+    async () => {
+      const run = start('antigravity-gemini-ready');
+      await run.begin();
+      run.api.workspace.isTrusted = false;
+      assert.strictEqual((await run.result).reason, 'cancelled');
+      assert.strictEqual(run.sent.length, 0);
+    },
+  ];
+  // 끝나지 않는 Promise만 남으면 Node가 종료 코드 0으로 끝나므로 경우마다 제한 시간을 둔다.
+  await Promise.all(cases.map(async (run, index) => {
+    let timer;
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`terminal case ${index} did not finish`)), 10000);
+    });
+    try {
+      await Promise.race([run(), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+
+  // 출력을 읽는 API가 없는 IDE는 실행 방식을 바꾸지 않는다.
+  assert.strictEqual(canWatch({ window: {} }, 'codex'), false);
+  assert.strictEqual(markLaunch({}, 'C:\\a&b\\codex.cmd', [], 'win32'), null);
+
+  // 실제 셸에서 신호를 먼저 내보내고, 공백이 있는 경로의 CLI를 인자와 종료 코드까지 그대로 실행한다.
+  const dir = path.join(tmpBase, 'marked launch');
+  fs.mkdirSync(dir, { recursive: true });
+  const windows = process.platform === 'win32';
+  const file = path.join(dir, windows ? 'Codex CLI.cmd' : 'codex');
+  fs.writeFileSync(file, windows ? '@echo off\r\necho ready %1\r\nexit /b 3\r\n' : '#!/bin/sh\necho "ready $1"\nexit 3\n', { mode: 0o755 });
+  const { shellPath, shellArgs, env } = markLaunch({ name: 'x' }, file, ['--no-daemon']);
+  const probe = spawnSync(shellPath, windows ? [shellArgs] : shellArgs, {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, ...env }, windowsVerbatimArguments: true,
+  });
+  const program = path.parse(file).name.replace(' ', '');
+  assert.match(probe.stdout, new RegExp('^\\x1b\\]633;A\\x07\\x1b\\]633;B\\x07\\x1b\\]633;E;' + program + '\\x07\\x1b\\]633;C\\x07ready "?--no-daemon"?\\s*$'));
+  assert.strictEqual(probe.status, 3);
+
+  console.log('[PASS] 4-c. Terminal input readiness detection and one-time prompt fill verified.');
+}
+
 async function testBackends(tmpBase) {
   const ws = path.join(tmpBase, 'backend-ws');
   fs.mkdirSync(ws, { recursive: true });
@@ -1084,6 +1321,8 @@ function testVsixFileList() {
     'media/viewer.js',
     'media/viewer.css',
     'src/codex-sidebar.ps1',
+    'src/terminal-ready.cjs',
+    'dist/xterm-headless.cjs',
     'src/backend/index.cjs',
     'src/backend/worker.cjs',
     'dist/acm/mcp-server.cjs',
@@ -1338,6 +1577,7 @@ async function runTests() {
     testPathGuard(tmpBase);
     await testMessageRouter(tmpBase);
     await testAgentSession(tmpBase);
+    await testTerminalReady(tmpBase);
     await testViewerCommands();
     await testBackends(tmpBase);
     testBuild();

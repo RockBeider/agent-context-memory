@@ -5,6 +5,7 @@ The extension version follows the [agent-context-memory](https://github.com/rock
 
 ## [Unreleased]
 
+- **Codex CLI** and **Gemini CLI** terminals fill the run prompt once, automatically, when the empty input is ready. Sign-in and setup questions and anything you have already typed are left alone. If the input cannot be confirmed within 30 seconds, or on VS Code before 1.93, the **Fill prompt** button appears as before.
 - **Open session** in a task's **Linked sessions** opens the existing Claude Code or Codex conversation inside the IDE through the extension's link, even when the CLI is not on PATH. **Resume in terminal** stays available when the CLI is installed.
 - Lists and search results show the first 100 records and add 100 more with **Show more** at the bottom (`viewer.listInitialSize` / `viewer.listPageSize`). Lists, sorting, filters, and archive search now cover every record instead of the first 200 (or the 1,000 most recent archived records).
 

@@ -595,7 +595,7 @@ writable_roots = ["/path/to/project/.agents/acm/local"]
 
 VS Code 뷰어의 실행 버튼은 마지막으로 성공한 에이전트로 새 세션을 엽니다. 다른 에이전트는 옆의 화살표 메뉴에서 선택하면 바로 실행됩니다. 설치되지 않은 에이전트는 메뉴에 비활성 상태로 표시됩니다.
 
-로컬 Windows에서 Codex 확장을 설치한 경우 메뉴에서 **Codex**를 선택하면 사이드바에 새 대화가 열립니다. 뷰어는 Windows PowerShell과 UI Automation으로 포커스된 빈 Codex 입력창에만 프롬프트를 채웁니다. 작성 중인 초안이 있거나 입력이 확인되지 않으면 사이드바를 확인하세요. PATH에 Codex CLI가 있으면 **Codex CLI**로 터미널을 따로 열 수 있습니다. 사이드바를 지원하지 않는 환경에서는 **Codex**가 터미널을 엽니다. Codex와 Gemini CLI 터미널에서는 입력창이 준비되면 **프롬프트 채우기**를 선택하세요.
+로컬 Windows에서 Codex 확장을 설치한 경우 메뉴에서 **Codex**를 선택하면 사이드바에 새 대화가 열립니다. 뷰어는 Windows PowerShell과 UI Automation으로 포커스된 빈 Codex 입력창에만 프롬프트를 채웁니다. 작성 중인 초안이 있거나 입력이 확인되지 않으면 사이드바를 확인하세요. PATH에 Codex CLI가 있으면 **Codex CLI**로 터미널을 따로 열 수 있습니다. 사이드바를 지원하지 않는 환경에서는 **Codex**가 터미널을 엽니다. Codex와 Gemini CLI 터미널에서는 빈 입력창이 준비되면 프롬프트를 한 번만 자동으로 채웁니다. 로그인·설정 질문이 떠 있거나 이미 입력한 내용이 있으면 채우지 않습니다. 30초 안에 입력창을 확인하지 못하면 **프롬프트 채우기** 버튼이 나오므로 직접 채우세요. 전송은 항상 직접 합니다.
 
 VS Code 뷰어의 새 세션 버튼은 프롬프트에 `[acm-launch:TSK-X:nonce]`를 추가합니다. 내용을 검토하고 **10분 안에 직접 전송**하세요. Claude Code와 Codex는 `UserPromptSubmit`, Gemini CLI는 `BeforeAgent`, VS Code Chat은 호환 제출 이벤트를 사용합니다. 제출 hook이 활성화되어 세션 ID와 작업 경로를 제공해야 연결됩니다. 미지원 런타임, 수동 복사, 기존 세션 재개에는 새 연결을 보장하지 않습니다.
 
