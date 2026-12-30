@@ -560,6 +560,8 @@ flowchart TD
 
 > **Previewing a commit**: add `--dry-run` to `acm commit --commit=TSK-X` or `acm commit --all` to see the tasks, files, commit messages, and any reason a task is held. Nothing changes, including `--with` registration and release (`--with=none`). The exit code matches the real run, so 1 means the commit would be held. Git commit hooks are not run, so a commit that a hook rejects still previews as ready.
 
+> **Setting the commit type and scope**: ACM infers the type in the commit subject from words in the task title, and the scope from the changed file paths. If the result is wrong, set them yourself, for example `acm commit --commit=TSK-X --type=fix --scope=scripts`. If you set only one, the other is still inferred. The type must be one of `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `build`, `ci`, `style`, or `revert`. Because each task has its own type, these options do not work with `--all`, or when handing a commit over to a task in progress. Add `--dry-run` to check the subject first.
+
 <br/>
 
 ### Agent session linking
@@ -1115,6 +1117,7 @@ npx agent-context-memory status --compact
 npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
 npx agent-context-memory commit --commit=K7M2 --approve=<code>   # Approve held changes after review
+npx agent-context-memory commit --commit=K7M2 --type=fix         # Set the commit type instead of inferring it (--scope for the scope)
 
 # Safely pull and resolve remote changes (3-Way hybrid merge, Git only)
 npx agent-context-memory pull

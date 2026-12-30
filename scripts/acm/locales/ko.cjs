@@ -74,6 +74,8 @@ Three-Tier Context Memory Governance & Task-Centric Engine
   --markdown-projection       SQLite 모드에서 .agents/acm/task/*.md 자동 투영 활성화 (기본값: 비활성)
   --non-interactive           init/uninstall/status/pull/resolve 대화형 프롬프트 안전 생략 (ACM_NON_INTERACTIVE=1 / CI=true 감지)
   --dry-run                   실제 조작 없이 결과 미리보기
+  --type=<유형>               (commit --commit=<ID> 전용) 추정 대신 쓸 커밋 유형 (feat, fix, docs, refactor, perf, test, chore 등)
+  --scope=<범위>              (commit --commit=<ID> 전용) 추정 대신 쓸 커밋 범위
   --no-backup                 (uninstall 전용) .acm-backup-* 백업 생성 생략
   --purge-mirror              (uninstall 전용) 외부 섀도 미러(~/.acm/mirrors/<id>)도 함께 삭제
   --backup-format=<포맷>      (uninstall 전용) 백업 포맷: zip(기본값), tar.gz, dir
@@ -594,6 +596,10 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     joinCleared: '[해제] {{code}}와 {{target}}의 함께 커밋 대기를 풀었습니다. 이제 {{code}}를 따로 커밋할 수 있습니다.',
     joinNone: '[오류] {{code}}: 함께 커밋 대기 중인 태스크가 아닙니다.',
     approvalNeedsCommit: '[오류] --with와 --approve는 값과 함께 --commit=<TSK-XXXXXX>에만 사용할 수 있습니다.',
+    labelNeedsCommit: '[오류] --type과 --scope는 값과 함께 --commit=<TSK-XXXXXX>에만 사용할 수 있습니다. 예: --type=fix',
+    labelInvalidType: '[오류] 지원하지 않는 커밋 유형입니다: {{type}} (사용 가능: {{types}})',
+    labelInvalidScope: '[오류] 커밋 범위로 쓸 수 없는 값입니다: {{scope}} (영문이나 숫자로 시작하고 영문, 숫자, -, _, ., /만 사용)',
+    labelNoCommit: '[오류] 이 명령은 커밋을 만들지 않으므로 --type과 --scope를 쓸 수 없습니다. 실제로 커밋할 때 지정하세요.',
     batchStopped: '  [중단] 일괄 커밋이 {{code}}에서 멈췄습니다({{total}}개 중 {{step}}번째).',
     batchCommittedTitle: '  커밋 완료({{count}}건):',
     batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',

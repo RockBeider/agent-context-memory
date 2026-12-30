@@ -74,6 +74,8 @@ Options:
   --markdown-projection       Enable .agents/acm/task/*.md projection in SQLite mode (default: disabled)
   --non-interactive           Skip prompts on init/uninstall/status/pull/resolve safely (also ACM_NON_INTERACTIVE=1 / CI=true)
   --dry-run                   Preview actions without modifying files
+  --type=<type>               (commit --commit=<ID> only) Commit type to use instead of the inferred one (feat, fix, docs, refactor, perf, test, chore, ...)
+  --scope=<scope>             (commit --commit=<ID> only) Commit scope to use instead of the inferred one
   --no-backup                 (uninstall only) Skip creating .acm-backup-* backup
   --purge-mirror              (uninstall only) Also delete external shadow mirror (~/.acm/mirrors/<id>)
   --backup-format=<fmt>       (uninstall only) Backup format: zip (default), tar.gz, dir
@@ -596,6 +598,10 @@ Examples:
     joinCleared: '[Released] {{code}} no longer waits for {{target}}. You can now commit {{code}} separately.',
     joinNone: '[Error] {{code}}: this task is not waiting for a joint commit.',
     approvalNeedsCommit: '[Error] --with and --approve need a value and work only with --commit=<TSK-XXXXXX>.',
+    labelNeedsCommit: '[Error] --type and --scope need a value and work only with --commit=<TSK-XXXXXX>. Example: --type=fix',
+    labelInvalidType: '[Error] Unsupported commit type: {{type}} (available: {{types}})',
+    labelInvalidScope: '[Error] Invalid commit scope: {{scope}} (start with a letter or digit; use only letters, digits, -, _, ., /)',
+    labelNoCommit: '[Error] This command does not create a commit, so --type and --scope cannot be used. Set them when you make the commit.',
     batchStopped: '  [Stopped] The batch commit stopped at {{code}} (step {{step}} of {{total}}).',
     batchCommittedTitle: '  Committed ({{count}}):',
     batchCommittedRow: '    - {{code}} (SHA: {{sha}}) {{header}}',

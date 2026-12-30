@@ -560,6 +560,8 @@ flowchart TD
 
 > **커밋 미리보기**: `acm commit --commit=TSK-X`나 `acm commit --all`에 `--dry-run`을 붙이면 대상 태스크, 파일, 커밋 메시지, 보류 사유만 보여 줍니다. `--with` 등록과 해제(`--with=none`)를 포함해 아무것도 바꾸지 않습니다. 종료 코드는 실제 실행과 같아서, 보류될 커밋이면 1로 끝납니다. Git 커밋 훅은 실행하지 않으므로 훅이 거부할 커밋은 미리 알 수 없습니다.
 
+> **커밋 유형과 범위 지정**: 커밋 제목의 유형은 태스크 제목의 단어로, 범위는 변경 파일의 경로로 추정합니다. 추정이 맞지 않으면 `acm commit --commit=TSK-X --type=fix --scope=scripts`처럼 지정하세요. 하나만 지정하면 나머지는 추정한 값을 씁니다. 유형은 `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `build`, `ci`, `style`, `revert` 중에서 고릅니다. 태스크마다 유형이 다르므로 `--all`에는 쓸 수 없고, 진행 중인 태스크에 커밋을 넘길 때도 쓸 수 없습니다. `--dry-run`을 붙이면 바뀐 제목을 미리 볼 수 있습니다.
+
 <br/>
 
 ### 에이전트 세션 연결
@@ -1115,6 +1117,7 @@ npx agent-context-memory status --compact
 npx agent-context-memory commit
 npx agent-context-memory commit --commit=K7M2
 npx agent-context-memory commit --commit=K7M2 --approve=<코드>   # 보류된 구간을 확인한 뒤 승인
+npx agent-context-memory commit --commit=K7M2 --type=fix         # 추정 대신 커밋 유형 지정 (범위는 --scope)
 
 # 원격 변경 사항 3-Way 하이브리드 병합 (Git 전용)
 npx agent-context-memory pull

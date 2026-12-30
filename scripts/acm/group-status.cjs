@@ -15,6 +15,7 @@
  *   node scripts/acm/group-status.cjs --commit=<num|TSK-X> : Commit a specific group or TSK ID and auto-archive
  *     [--with=<TSK-Y>] [--approve=<code>]                 : Bundle a crossed task / approve the displayed ranges
  *       (an in-progress TSK-Y takes the commit over instead; --with=none cancels it)
+ *     [--type=<type>] [--scope=<scope>]                   : Set the commit type / scope instead of inferring it
  *   node scripts/acm/group-status.cjs --all                : Sequentially commit all [Ready] tasks and auto-archive
  *   Adding --dry-run (or --status) to --commit / --all runs the same checks and changes nothing;
  *   the exit code matches the real run, except that commit hooks are not run
@@ -892,6 +893,24 @@ function buildCommitMessage(task, files) {
     header,
     body: bodyLines.join('\n'),
     full: bodyLines.length > 0 ? `${header}\n\n${bodyLines.join('\n')}` : header,
+  };
+}
+
+const COMMIT_TYPES = ['feat', 'fix', 'docs', 'refactor', 'perf', 'test', 'chore', 'build', 'ci', 'style', 'revert'];
+const COMMIT_SCOPE_RE = /^[A-Za-z0-9][A-Za-z0-9_./-]*$/;
+
+/** 추정한 커밋 유형·범위를 지정한 값으로 바꾼다. 지정하지 않은 쪽은 추정값을 유지한다. */
+function applyCommitLabel(group, { type = null, scope = null } = {}) {
+  if (!type && !scope) return group;
+  const { message } = group;
+  const header = message.header.replace(/^([a-z]+)(?:\(([^)]*)\))?(?=: )/, (_, inferredType, inferredScope) => {
+    const finalScope = scope || inferredScope;
+    return (type || inferredType) + (finalScope ? `(${finalScope})` : '');
+  });
+  return {
+    ...group,
+    labelArgs: [...(type ? ['--type=' + type] : []), ...(scope ? ['--scope=' + scope] : [])],
+    message: { ...message, header, full: header + message.full.slice(message.header.length) },
   };
 }
 
@@ -1895,7 +1914,9 @@ function describePartialError(err, group) {
   }
   const [first, ...others] = groupMembers(group).map((m) => m.tskId);
   const peer = bundleCandidate(err, group);
-  const command = ['acm commit --commit=' + first, ...others.filter((c) => c === group.withCode).map((c) => '--with=' + c)].join(' ');
+  // 진행 중인 작업에 커밋을 넘기는 명령에는 유형·범위를 쓸 수 없으므로 넣지 않는다.
+  const labelArgs = !err.approval && peer && peer.canonicalStatus !== 'ready' ? [] : group.labelArgs || [];
+  const command = ['acm commit --commit=' + first, ...labelArgs, ...others.filter((c) => c === group.withCode).map((c) => '--with=' + c)].join(' ');
   if (err.approval) {
     lines.push(key(group.defer ? 'approveJoin' : 'approve', { command: `${command} --approve=${err.approval}`, code: first, target: group.defer }));
   } else if (peer) {
@@ -2972,6 +2993,22 @@ function main() {
     console.error(tr('groupStatus.approvalNeedsCommit'));
     process.exit(1);
   }
+  // 유형과 범위는 태스크마다 다르므로 단건 커밋에만 적용한다.
+  const label = { type: option('--type='), scope: option('--scope=') };
+  const labelError = (key, vars) => {
+    console.error(tr('groupStatus.' + key, vars));
+    process.exit(1);
+  };
+  for (const name of ['type', 'scope']) {
+    const given = args.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+    if (given && (!commitArg || isAll || !label[name])) labelError('labelNeedsCommit');
+  }
+  if (label.type && !COMMIT_TYPES.includes(label.type)) {
+    labelError('labelInvalidType', { type: label.type, types: COMMIT_TYPES.join(', ') });
+  }
+  if (label.scope && !COMMIT_SCOPE_RE.test(label.scope)) labelError('labelInvalidScope', { scope: label.scope });
+  const hasLabel = Boolean(label.type || label.scope);
+  if (hasLabel && withCode === 'none') labelError('labelNoCommit');
 
   if (withCode === 'none' && commitArg) {
     const released = releaseJoin(commitArg.slice('--commit='.length).trim(), { dryRun: isDryRun });
@@ -3078,11 +3115,13 @@ function main() {
       reportUnrecordedCommits(groups);
       process.exit(1);
     }
-    const group = withApproval(groups, targetGroup, { withCode, approve });
-    if (!group) {
+    const approved = withApproval(groups, targetGroup, { withCode, approve });
+    if (!approved) {
       console.error(tr('groupStatus.errNoMatchingGroup', { arg: `--with=${withCode}` }));
       process.exit(1);
     }
+    if (hasLabel && approved.defer) labelError('labelNoCommit');
+    const group = applyCommitLabel(approved, label);
     if (isDryRun) process.exit(previewCommitGroup(group));
     const sha = executeCommitGroup(group);
     process.exit(sha && !group.unrecorded ? 0 : 1);
