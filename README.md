@@ -578,7 +578,7 @@ New sessions from the VS Code viewer include `[acm-launch:TSK-X:nonce]` in the p
 
 ACM stores a single-use token hash locally with its workspace, task, product and expiry. It removes consumed entries immediately and clears expired entries on the next issue. Linking leaves task status unchanged. Agent history and URI handlers may retain the token. Keep the prompt private until submission because another session of the same product in the same workspace could use it first.
 
-ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json` and `.github/hooks/acm.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks. Global installs require `acm` on PATH. npx installs use the offline npm cache. When hooks installed by ACM need to cover more tools, `acm update` updates them. Entries that you edited or that have no ownership record are left unchanged.
+ACM merges hooks into `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json` and `.github/hooks/acm.json` respectively. It skips files it cannot parse as JSON. Your agent may ask you to trust the project or approve hooks (for Codex, see below). Global installs require `acm` on PATH. npx installs use the offline npm cache. When hooks installed by ACM need to cover more tools, `acm update` updates them. Entries that you edited or that have no ownership record are left unchanged.
 
 You can also install or remove only the hooks. Rule files and templates are not touched, and it works in the ACM source repository, where `acm init` and `acm update` are blocked.
 
@@ -588,6 +588,18 @@ acm hook uninstall                      # removes only the entries ACM installed
 ```
 
 Without `--agent`, install targets the products detected in the project or runtime, and uninstall targets the products with an ownership record. `acm hook install` reinstalls entries you deleted. If an entry has no ownership record but is identical to the one ACM creates, it is recorded as ACM's. Entries you edited are left unchanged. After `acm hook uninstall`, `acm update` does not bring the hooks back.
+
+**Approving hooks in Codex**: even in a trusted project, Codex does not run hooks until you approve them separately. `codex exec` skips them without notice. Open the project folder in Codex and trust it, then approve the ACM hooks with `/hooks` in the Codex CLI or under **Hooks** in the IDE extension settings. `acm init`, `acm update`, and `acm hook install` read your Codex config and show the approval status. ACM never records an approval for you.
+
+- If the hooks change, you need to approve them again.
+- Approvals are stored per path spelling. On Windows, if you approved the hooks under `D:\` and open a session under `d:\`, they do not run. Approve them once more in that session.
+
+**Using ACM in an agent sandbox**: the Codex `workspace-write` sandbox makes `.agents` and `.git` read-only even inside the workspace, so `acm` commands that the agent runs in the sandbox fail, including reads. The MCP `acm_*` tools run outside the sandbox and keep working. Approve running `acm commit` outside the sandbox. To view and update tasks with the CLI, add the DB folder to `~/.codex/config.toml`. Adding only `.agents` does not work.
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/path/to/project/.agents/acm/local"]
+```
 
 When an agent marks an existing task `in_progress` through `acm task update` or MCP `acm_task_upsert`, `acm hook <agent>` reads the event from stdin. The update can also be combined with other commands, as in `cd <project> && acm task update ...; git status`, when its output confirms that it succeeded. A session is not linked if the update fails, sits inside a quote or condition, is followed by another `task update`, or runs after `cd` to another project. Switching tasks or ending the session closes the work interval. When you resume an ended session and send a prompt, it is linked again to the task it had when it ended, if that task is still `in_progress`. Changes made between the end and the resume are not added to its file history. The local database records session identifiers, working directories, optional transcript paths and timestamps without copying chat content or tool output. Task snapshots exclude session data. Backups of the database file itself include it.
 

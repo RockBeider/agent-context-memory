@@ -392,10 +392,14 @@ function isImplicitInitInvocation(firstArg) {
 }
 
 function ensureGit(actionName, explicitLang = null) {
-  const { checkGitEnvironment } = require('../scripts/acm/check-git.cjs');
+  const { checkGitEnvironment, isGitBlocked } = require('../scripts/acm/check-git.cjs');
   const gitEnv = checkGitEnvironment(process.cwd(), { requireVersion: false });
   if (!gitEnv.available || !gitEnv.isRepo) {
     const tr = createTranslator(resolveLanguage(process.cwd(), explicitLang));
+    if (isGitBlocked(process.cwd())) {
+      console.error(tr('cli.gitBlocked'));
+      process.exit(1);
+    }
     if (actionName === 'commit') {
       console.log(tr('cli.nonGitCommitSkip'));
       console.log(tr('cli.nonGitCommitHint'));

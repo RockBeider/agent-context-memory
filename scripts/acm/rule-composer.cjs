@@ -440,7 +440,9 @@ function buildCompactEnglishLines(profile, options = {}) {
     lines.push(
       separateCommitQuestion
         ? `5. [Commit Gate] Plan approval does NOT authorize commits: run \`${n.commit}\` ONCE only on an explicit user commit instruction (e.g. "commit"); it commits \`ready\` tasks atomically and archives them. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
-        : `5. [Commit Gate] Plan/completion approval alone NEVER authorizes commits: run \`${n.commit}\` ONCE only on an explicit commit instruction or \`${n.commitOne}\` on a clear yes to the commit question. It commits and archives \`ready\` tasks. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
+        : !options.legacyCommitLabel
+          ? `5. [Commit Gate] Plan/completion approval NEVER authorizes commits: run \`${n.commit}\` (all \`ready\` tasks) ONCE only on explicit commit instruction or \`${n.commitOne}\` on a clear yes to the commit question. Wrong type/scope: \`--type\`/\`--scope\`. Never commit \`.agents/\` separately; run \`${n.auditPush}\` before pushing.`
+          : `5. [Commit Gate] Plan/completion approval alone NEVER authorizes commits: run \`${n.commit}\` ONCE only on an explicit commit instruction or \`${n.commitOne}\` on a clear yes to the commit question. It commits and archives \`ready\` tasks. Never commit \`.agents/\` ACM files separately; run \`${n.auditPush}\` before pushing.`
     );
   } else {
     lines.push(
@@ -513,7 +515,9 @@ function buildCompactKoreanLines(profile, options = {}) {
     lines.push(
       separateCommitQuestion
         ? `5. [커밋 게이트] 계획서 승인만으로 커밋하지 않으며 **사용자의 명시적 커밋 지시("커밋해", "반영해") 시에만** \`${n.commit}\`을 단 1회 실행해 \`ready\` 태스크를 원자 커밋·완료 이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
-        : `5. [커밋 게이트] 계획·완료 승인만으로 커밋하지 않는다. **명시적 커밋 지시("커밋해") 시 \`${n.commit}\`, 커밋 질문에 분명히 동의하면 \`${n.commitOne}\`**을 1회 실행해 \`ready\` 태스크를 커밋·이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
+        : !options.legacyCommitLabel
+          ? `5. [커밋 게이트] 계획·완료 승인만으로 커밋 금지. **명시적 커밋 지시("커밋해") 시 \`${n.commit}\`, 커밋 질문에 분명히 동의하면 \`${n.commitOne}\`**을 1회 실행해 \`ready\` 태스크를 커밋·이관. 유형·범위 정정은 \`--type\`·\`--scope\`. \`.agents/\`는 별도 커밋 금지, 푸시 전 \`${n.auditPush}\` 실행.`
+          : `5. [커밋 게이트] 계획·완료 승인만으로 커밋하지 않는다. **명시적 커밋 지시("커밋해") 시 \`${n.commit}\`, 커밋 질문에 분명히 동의하면 \`${n.commitOne}\`**을 1회 실행해 \`ready\` 태스크를 커밋·이관한다. \`.agents/\` ACM 파일은 별도로 커밋하지 않으며 푸시 전 \`${n.auditPush}\`를 실행한다.`
     );
   } else {
     lines.push(
@@ -601,6 +605,7 @@ function getAllValidGovernanceBodies() {
     const { cloudEnabled } = profile;
     // Current compact marker block (v0.9+) and its pre-knowledge-rule variant.
     bodies.add(composeGovernanceRule(profile));
+    bodies.add(composeGovernanceRule(profile, { legacyCommitLabel: true }));
     bodies.add(composeGovernanceRule(profile, { legacyCommitQuestion: true }));
     bodies.add(composeGovernanceRule(profile, { legacyBeforeGroups: true }));
     bodies.add(composeGovernanceRule(profile, { legacyBriefPlan: true }));

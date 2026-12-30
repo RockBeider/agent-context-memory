@@ -94,6 +94,9 @@ function parseJsonArraySafe(raw) {
 
 const BUSY_TIMEOUT_MS = 5000;
 const SQLITE_BUSY = 5;
+const SQLITE_READONLY = 8;
+const SQLITE_CANTOPEN = 14;
+const STORAGE_NOT_WRITABLE_ERROR_CODE = 'STORAGE_NOT_WRITABLE';
 
 /**
  * Escapes tokens for FTS5 MATCH queries to prevent syntax errors from -, ., /, :, or quotes.
@@ -287,9 +290,9 @@ class SqliteProvider {
     if (!sqlite) {
       throw new Error(t('storage.sqliteRequired', { version: process.version }));
     }
-    this.db = new sqlite.DatabaseSync(this.dbPath);
 
     try {
+      this.db = new sqlite.DatabaseSync(this.dbPath);
       this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
       this._enableWal();
       this.db.exec('PRAGMA foreign_keys = ON;');
@@ -300,6 +303,11 @@ class SqliteProvider {
       try {
         this.close();
       } catch (_) {}
+      // WAL 파일을 만들 수 없으면 조회도 실패한다. 에이전트 샌드박스가 .agents를 읽기 전용으로 막는 경우가 많다.
+      if ([SQLITE_READONLY, SQLITE_CANTOPEN].includes(err.errcode & 0xff)) {
+        const message = t('storage.notWritable', { dbPath: this.dbPath, dir: dbDir, detail: err.message }, resolveLanguage(this.rootDir));
+        throw Object.assign(new Error(message, { cause: err }), { code: STORAGE_NOT_WRITABLE_ERROR_CODE, errcode: err.errcode });
+      }
       throw err;
     }
     return this;

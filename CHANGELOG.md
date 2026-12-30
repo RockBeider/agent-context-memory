@@ -11,6 +11,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 - **Pattern and ADR usage**: `acm stats` and the viewer show how often patterns and ADRs appeared in search results, were suggested at task start, and were opened. This replaces the viewer's "Views" value, which was always 0. The `retention.stalePatternDays` setting, previously unused, now decides which patterns `acm stats` lists as not opened or edited for a long time. Counting starts after you update, is kept per computer, and is never synced.
 
+- **Codex hook approval guidance**: Codex skips hooks you have not approved, without notice. `acm init`, `acm update`, and `acm hook install` now show whether the hooks are approved and how to approve them. They also tell you when an approval does not apply because the drive letter case differs on Windows.
+
 - **Setting the commit type and scope**: add `--type=fix` or `--scope=scripts` to `acm commit --commit=TSK-X` to set the type and scope in the commit subject. Without them, ACM still infers both from the task title and changed files.
 
 - **Committing together with a task in progress**: If a finished task overlaps a task in progress and the changes cannot be separated, run `acm commit --commit=TSK-X --with=TSK-Y` to register the whole task to go into the commit of TSK-Y. When you commit TSK-Y, you review the changes of both tasks again and make one commit. Other tasks can still be committed with `--all` in the meantime. `ready` tasks edited by different sessions can also be bundled, and the viewer supports the same steps.
@@ -42,6 +44,10 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 - **Default Google OAuth client in the npm package**: packages published to npm now include ACM's default Google OAuth client, so `acm cloud setup --provider=google-drive` works without creating your own Google Cloud client. An explicit client (`--client-id` or `ACM_GDRIVE_CLIENT_ID`) still takes precedence. Installs from the Git `dist` branch still need your own client.
 
 ### Fixed
+
+- In agent sandboxes such as Codex `workspace-write`, `acm` commands failed with only `unable to open database file`. They now explain the cause and what to do: use the MCP tools, approve running outside the sandbox, or add a writable path.
+
+- When a sandbox denied running Git, `acm commit` reported a non-Git folder and ended successfully. It now says that running Git was denied and exits with code 1. `acm status`, `acm pull`, `acm resolve`, and `acm audit` do the same.
 
 - `acm commit` no longer picks the wrong commit type because of letters in the task code. For example, `TSK-CDFZ14` contains `CD`, so its commit could be labeled `chore` even when the title had no such keyword. The type is now inferred from the title only.
 

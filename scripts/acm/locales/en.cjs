@@ -9,6 +9,9 @@ module.exports = {
     scriptNotFound: '[Error] Target script not found: {{scriptName}}',
     execError: '[Error] Failed to execute script:',
     unsupportedLang: '[Error] Unsupported language: "{{lang}}". Supported languages: en, ko',
+    gitBlocked:
+      '[Error] This is a Git repository, but running Git was denied in this environment (no permission), so nothing was done. ' +
+      'In an agent sandbox such as Codex workspace-write, ask for approval to run this command outside the sandbox.',
     nonGitCommitSkip: '[Notice] Non-Git environment detected; skipping Git commit.',
     nonGitCommitHint:
       '         After user verification and approval, complete it with acm task complete <code> --reason="..." --approved (task-completed.md).',
@@ -120,6 +123,11 @@ Examples:
     skipped: '[Skipped] {{file}}: it is a link or cannot be parsed as JSON, so it was not changed.',
     unchanged: '[No changes] Agents: {{agents}}',
     trust: 'Restart the agent. It may ask you to trust the project or approve the hooks.',
+    codexApproved: '[Codex hooks approved] {{path}} (They run only in sessions opened with exactly this path, including the drive letter case.)',
+    codexChanged: '[Codex hooks need approval again] If the hooks changed, the previous approval no longer applies.',
+    codexPathMismatch: '[Codex hooks approved for another path] Only {{approvedPath}} is approved, so sessions opened as {{path}} skip the hooks without notice.',
+    codexMissing: '[Codex hooks need approval] No approval was found. Until you approve them, Codex skips the hooks without notice and sessions are not linked.',
+    codexHowTo: 'Open this folder in Codex, trust the project, then approve the ACM hooks with /hooks in the CLI or under Hooks in the IDE extension settings.',
     noWorkspace: '[Error] ACM config ({{file}}) was not found. Run "acm init" first.',
     sqliteRequired: '[Error] Session hooks require SQLite storage.',
     noMeta: '[Error] Install metadata (meta.json) is missing, so ownership cannot be recorded. Run "acm update" first.',
@@ -832,6 +840,11 @@ Examples:
     readyMissingResults: 'results',
     readyMissingTargets: 'targets',
     readyValidationError: '[Validation Failed] Transitioning to [Ready] requires all 3 elements. Missing: {{missing}}',
+    notWritable:
+      'The memory DB cannot be opened or written: {{dbPath}} ({{detail}})\n' +
+      '  Reads also fail when the folder is not writable. Agent sandboxes such as Codex workspace-write make .agents read-only.\n' +
+      '  - Agents: use the MCP acm_* tools, or ask for approval to run this command outside the sandbox.\n' +
+      '  - To keep using the CLI, add this folder to the writable paths of the sandbox (Codex: sandbox_workspace_write.writable_roots): {{dir}}',
     sqliteRequired:
       '[Environment Error] Local SQLite storage requires built-in node:sqlite in Node.js >= 22.13.0. ' +
       'Current runtime ({{version}}): upgrade Node.js or set storage.provider to "markdown".',

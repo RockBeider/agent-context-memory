@@ -21,6 +21,9 @@ const META = '.agents/acm/meta.json';
 const cli = path.join(ROOT_DIR, 'bin/agent-context-memory.js');
 // 에이전트 안에서 실행해도 제품 감지 결과가 달라지지 않도록 환경변수를 비운다.
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|CODEX|GEMINI|CURSOR|AI_AGENT|ANTIGRAVITY|ACM_)/i.test(k)));
+// 사용자의 실제 Codex 설정을 읽지 않는다.
+const codexConfig = path.join(tmp, 'codex-home', 'config.toml');
+env.CODEX_HOME = path.dirname(codexConfig);
 
 let count = 0;
 function project({ self = true, provider = 'sqlite', meta } = {}) {
@@ -155,6 +158,68 @@ const scenarios = {
     broken.write(CLAUDE, 'invalid');
     const r = broken.run('install', '--agent=claude,codex');
     assert.deepEqual([r.status, r.skipped, r.changed, broken.text(CLAUDE)], [1, [CLAUDE], [CODEX], 'invalid']);
+  },
+  'Codex 훅 승인 상태를 읽기만 하고 알린다'() {
+    const p = project();
+    const file = path.join(fs.realpathSync.native(p.dir), '.codex', 'hooks.json');
+    const approve = (saved, { events: names = ['post_tool_use', 'session_end', 'user_prompt_submit'], hash = true, quote = JSON.stringify } = {}) =>
+      '[features]\nhooks = true\n\n' + names.map(e => '[hooks.state.' + quote(saved + ':' + e + ':0:0') + ']\n' +
+        (hash ? 'trusted_hash = "sha256:0"\n' : 'enabled = true\n')).join('\n') + '\n[projects."x"]\ntrusted_hash = "x"\n';
+    const state = config => {
+      fs.rmSync(env.CODEX_HOME, { recursive: true, force: true });
+      if (config !== undefined) {
+        fs.mkdirSync(env.CODEX_HOME);
+        fs.writeFileSync(codexConfig, config);
+      }
+      const { codexApproval } = manageApproval();
+      if (config !== undefined) assert.equal(fs.readFileSync(codexConfig, 'utf8'), config, 'Codex 설정은 바꾸지 않는다');
+      return codexApproval;
+    };
+    const root = path.dirname(path.dirname(file));
+    const manageApproval = () => {
+      const r = spawnSync(process.execPath, [cli, 'hook', 'install', '--agent=codex', '--json'], { cwd: root, env, encoding: 'utf8' });
+      return JSON.parse(r.stdout);
+    };
+    assert.equal(state().status, 'missing', '설정 파일이 없어도 설치는 된다');
+    assert.deepEqual(state(approve(file)), { status: 'approved', path: file });
+    assert.equal(state(approve(file, { quote: s => "'" + s + "'" })).status, 'approved');
+    assert.equal(state(approve(file).replace(/\n/g, '\r\n')).status, 'approved');
+    for (const config of ['', '[[[broken\n"', '[hooks.state."\\q:post_tool_use:0:0"]\ntrusted_hash = "x"\n', approve(file, { hash: false }),
+      approve(file, { events: ['post_tool_use'] }), approve(path.join(root, 'other', 'hooks.json'))]) {
+      assert.equal(state(config).status, 'missing', config);
+    }
+    if (process.platform === 'win32') {
+      const other = file.replace(/^[A-Z]/i, c => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+      assert.deepEqual(state(approve(other)), { status: 'path_mismatch', path: file, approvedPath: other });
+    }
+    // 사람용 출력
+    const out = (...args) => spawnSync(process.execPath, [cli, 'hook', ...args], { cwd: root, env, encoding: 'utf8' }).stdout;
+    state(approve(file));
+    assert.match(out('install', '--agent=codex', '--lang=ko'), /\[Codex 훅 승인됨\]/);
+    assert.doesNotMatch(out('install', '--agent=codex', '--dry-run', '--lang=en'), /\[Codex hooks/);
+    assert.doesNotMatch(out('install', '--agent=claude', '--lang=en'), /\[Codex hooks/);
+    out('uninstall', '--agent=codex');
+    assert.match(out('install', '--agent=codex', '--lang=en'), /\[Codex hooks need approval again\].*\/hooks/, '새로 쓴 훅은 다시 승인해야 한다');
+    fs.rmSync(codexConfig);
+    assert.match(out('install', '--agent=codex', '--lang=en'), /\[Codex hooks need approval\].*\/hooks/);
+  },
+  'init과 update 결과에도 Codex 승인 안내를 표시한다'() {
+    fs.rmSync(env.CODEX_HOME, { recursive: true, force: true });
+    const host = (name, ...agent) => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(dir);
+      return (action) => {
+        const r = spawnSync(process.execPath, [cli, action, '--non-interactive', '--lang=en', ...(action === 'init' ? ['--no-restore-backup', ...agent] : [])],
+          { cwd: dir, env: { ...env, ACM_HOME: path.join(tmp, 'acm-home') }, encoding: 'utf8' });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        return r.stdout;
+      };
+    };
+    const codex = host('host-codex', '--agent=codex');
+    assert.match(codex('init'), /\[Codex hooks need approval\].*\/hooks/);
+    assert.match(codex('update'), /\[Codex hooks need approval\].*\/hooks/);
+    assert.doesNotMatch(host('host-claude', '--agent=claude')('init'), /\[Codex hooks/);
+    assert.ok(!fs.existsSync(env.CODEX_HOME), 'Codex 설정을 만들지 않는다');
   },
   '제품 감지, 사람용 출력, 기존 이벤트 명령'() {
     const p = project();

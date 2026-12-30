@@ -11,6 +11,8 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 
 - **패턴·ADR 활용 확인**: `acm stats`와 뷰어에서 패턴과 ADR이 검색 결과에 나온 횟수, 태스크 착수 시 추천된 횟수, 상세를 연 횟수를 확인할 수 있습니다. 항상 0으로 표시되던 뷰어의 "조회수"를 대체합니다. 그동안 사용되지 않던 `retention.stalePatternDays` 설정은 이제 오래 열거나 수정하지 않은 패턴을 `acm stats`에 표시하는 기준으로 쓰입니다. 횟수는 업데이트한 뒤부터 PC별로 집계하며 동기화하지 않습니다.
 
+- **Codex hook 승인 안내**: Codex는 승인하지 않은 hook을 알림 없이 건너뜁니다. 이제 `acm init`, `acm update`, `acm hook install`이 승인 여부와 승인 방법을 알려 줍니다. Windows에서 드라이브 문자의 대소문자가 달라 승인이 적용되지 않는 경우도 알립니다.
+
 - **커밋 유형과 범위 지정**: `acm commit --commit=TSK-X`에 `--type=fix`나 `--scope=scripts`를 붙여 커밋 제목의 유형과 범위를 직접 지정할 수 있습니다. 지정하지 않으면 지금처럼 태스크 제목과 변경 파일로 추정합니다.
 
 - **진행 중인 태스크와 함께 커밋하기**: 먼저 끝난 태스크의 변경이 진행 중인 태스크와 겹쳐 나눌 수 없으면 `acm commit --commit=TSK-X --with=TSK-Y`로 태스크 전체를 TSK-Y의 커밋에 넣도록 등록할 수 있습니다. TSK-Y를 커밋할 때 두 태스크의 변경을 다시 확인하고 한 커밋으로 처리합니다. 대기 중에도 다른 태스크는 `--all`로 커밋할 수 있습니다. 서로 다른 세션이 고친 `ready` 태스크도 묶을 수 있으며, 뷰어에서도 같은 작업을 할 수 있습니다.
@@ -42,6 +44,10 @@ Agent Context Memory의 주요 변경 사항을 버전별로 정리한 문서입
 - **npm 패키지에 기본 Google OAuth Client 포함**: npm에 게시하는 패키지에 ACM 기본 Google OAuth Client를 포함하므로, Google Cloud Client를 직접 만들지 않아도 `acm cloud setup --provider=google-drive`를 사용할 수 있습니다. 직접 지정한 Client(`--client-id` 또는 `ACM_GDRIVE_CLIENT_ID`)가 여전히 우선합니다. Git `dist` 브랜치 설치본은 계속 Client를 직접 지정해야 합니다.
 
 ### 수정
+
+- Codex `workspace-write` 같은 에이전트 샌드박스에서 `acm` 명령이 `unable to open database file`만 표시하고 실패하던 문제를 고쳤습니다. 이제 원인과 해결 방법(MCP 도구 사용, 샌드박스 밖 실행 승인, 쓰기 허용 경로 추가)을 안내합니다.
+
+- 샌드박스가 Git 실행을 막으면 `acm commit`이 Git 저장소가 아니라고 안내하고 성공으로 끝나던 문제를 고쳤습니다. 이제 Git 실행이 거부되었다고 알리고 종료 코드 1로 끝납니다. `acm status`, `acm pull`, `acm resolve`, `acm audit`도 같습니다.
 
 - `acm commit`이 태스크 코드의 글자 때문에 커밋 유형을 잘못 정하던 문제를 고쳤습니다. 예를 들어 `TSK-CDFZ14`는 코드에 `CD`가 있어 제목에 관련 단어가 없어도 `chore`로 커밋될 수 있었습니다. 이제 제목만 보고 유형을 추정합니다.
 

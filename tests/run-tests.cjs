@@ -549,6 +549,18 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/sandbox-access.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'bin/',
+      'scripts/acm/check-git.cjs',
+      'scripts/acm/group-status.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
     file: 'tests/commit-scope.test.cjs',
     tier: 'fast',
     matches: ['scripts/acm/group-status.cjs'],

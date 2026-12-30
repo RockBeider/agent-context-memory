@@ -10,7 +10,7 @@ const path = require('node:path');
 const { isSelfAcmRepository } = require('./acm-manifest.cjs');
 const { createTranslator, resolveLanguage, parseLangFlag } = require('./i18n.cjs');
 const { getConfigPath, loadConfig, resolveMetaPath, updateMetaFields, writeFileAtomic } = require('./storage/config.cjs');
-const { selectedProducts, installSessionHooks, sessionLabel, sessionProducts } = require('./session-adapters.cjs');
+const { selectedProducts, installSessionHooks, sessionLabel, sessionProducts, codexHookApproval, codexApprovalNotice } = require('./session-adapters.cjs');
 const { workspace } = require('./session-hook.cjs');
 
 const LOCAL_OWNERSHIP = '.agents/acm/local/session-hooks.json';
@@ -83,7 +83,8 @@ function manageSessionHooks(cwd, { action, agent, dryRun = false }) {
   const result = installSessionHooks(root, products, ownership, { remove, dryRun, explicit: true });
   // 제거한 뒤에도 기록을 남겨 두어 이후 acm update가 사용자가 제거한 훅을 되살리지 않게 한다.
   if (!remove && !dryRun && (result.changed.length || result.adopted.length)) save(ownership);
-  return { ok: !result.skipped.length, action, root, dryRun, products, ...result };
+  const codexApproval = !remove && !dryRun && products.includes('codex') && codexHookApproval(root);
+  return { ok: !result.skipped.length, action, root, dryRun, products, ...result, ...(codexApproval && { codexApproval }) };
 }
 
 function run(argv = process.argv.slice(2), cwd = process.env.ACM_ROOT_DIR || process.cwd()) {
@@ -113,6 +114,9 @@ function run(argv = process.argv.slice(2), cwd = process.env.ACM_ROOT_DIR || pro
         console.log(tr('hookCli.unchanged', { agents: result.products.map(sessionLabel).join(', ') || '-' }));
       }
       if (options.action === 'install' && !result.dryRun && result.changed.length) console.log(tr('hookCli.trust'));
+      if (result.codexApproval) {
+        console.log(codexApprovalNotice(result.root, tr, { changed: result.changed.includes('.codex/hooks.json') }));
+      }
     }
     return result.ok ? 0 : 1;
   } catch (err) {

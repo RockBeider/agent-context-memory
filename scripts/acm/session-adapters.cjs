@@ -215,6 +215,47 @@ function installSessionHooks(root, products, ownership = {}, { remove = false, d
   return result;
 }
 
+// Codex는 승인한 훅만 실행하고, 승인 전에는 알림 없이 건너뛴다. 승인은 훅 파일의 경로 문자열로 저장해
+// 드라이브 문자만 달라도 다른 훅으로 본다. 설정 파일은 읽기만 하고 승인을 대신 기록하지 않는다.
+function codexHookApproval(root, env = process.env) {
+  const file = path.join(root, adapters.get('codex').file);
+  let events;
+  try {
+    const { hooks } = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    events = Object.keys(hooks).filter(event => hooks[event]?.some?.(group =>
+      group?.hooks?.some?.(h => /\bhook codex\b/.test(h?.command))));
+  } catch { return null; }
+  if (!events.length) return null;
+  let config = '';
+  try {
+    config = fs.readFileSync(path.join(env.CODEX_HOME || path.join(require('node:os').homedir(), '.codex'), 'config.toml'), 'utf8');
+  } catch { /* 설정이 없으면 승인 기록도 없다 */ }
+  const approved = new Map();
+  for (const section of config.split(/^(?=[ \t]*\[)/m)) {
+    const quoted = /^[ \t]*\[\s*hooks\s*\.\s*state\s*\.\s*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')\s*\]/.exec(section)?.[1];
+    if (!quoted || !/^[ \t]*trusted_hash[ \t]*=/m.test(section)) continue;
+    let key;
+    try { key = quoted[0] === '"' ? JSON.parse(quoted) : quoted.slice(1, -1); } catch { continue; }
+    const [, saved, event] = /^(.*):([a-z_]+):\d+:\d+$/.exec(key) || [];
+    if (saved) approved.set(saved, (approved.get(saved) || new Set()).add(event));
+  }
+  const names = events.map(event => event.replace(/(?!^)[A-Z]/g, c => '_' + c).toLowerCase());
+  const complete = [...approved].filter(([, saved]) => names.every(name => saved.has(name))).map(([saved]) => saved);
+  if (complete.includes(file)) return { status: 'approved', path: file };
+  const other = process.platform === 'win32' && complete.find(saved => saved.toLowerCase() === file.toLowerCase());
+  return other ? { status: 'path_mismatch', path: file, approvedPath: other } : { status: 'missing', path: file };
+}
+
+/** 사용자에게 보여 줄 Codex 승인 안내. changed는 이번에 훅 파일을 새로 썼는지 여부다. Codex 훅이 없으면 null. */
+function codexApprovalNotice(root, tr, { changed = false, env } = {}) {
+  const approval = codexHookApproval(root, env);
+  if (!approval) return null;
+  // 승인 뒤에 훅 내용이 바뀌면 다시 승인해야 한다.
+  const status = approval.status === 'approved' && changed ? 'changed' : approval.status;
+  const key = { approved: 'Approved', changed: 'Changed', path_mismatch: 'PathMismatch', missing: 'Missing' }[status];
+  return tr('hookCli.codex' + key, approval) + (status === 'approved' ? '' : ' ' + tr('hookCli.codexHowTo'));
+}
+
 function removeSessionHooks(root, ownership, dryRun) {
   return installSessionHooks(root, Object.keys(ownership || {}), ownership, { remove: true, dryRun });
 }
@@ -373,5 +414,5 @@ function describeSessions(rows, available = executableAvailable) {
 
 module.exports = {
   detectSessionProducts, selectedProducts, installSessionHooks, removeSessionHooks, normalizeSessionEvent,
-  describeSessions, sessionLabel, findExecutable, sessionProducts: [...adapters.keys()],
+  codexHookApproval, codexApprovalNotice, describeSessions, sessionLabel, findExecutable, sessionProducts: [...adapters.keys()],
 };

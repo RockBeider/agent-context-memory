@@ -85,6 +85,7 @@ function detectGitBinary() {
           available: parsed.available,
           version: parsed.version || null,
           gitBin: cachedBin,
+          denied: parsed.denied === true,
         };
         cachedGitExecutable = { pathKey, gitBin: cachedBin };
         return cachedGitBinary;
@@ -100,7 +101,9 @@ function detectGitBinary() {
   });
   const available = !res.error && res.status === 0;
   const version = available ? String(res.stdout || '').trim() || null : null;
-  cachedGitBinary = { pathKey, available, version, gitBin };
+  // 에이전트 샌드박스처럼 Git은 있지만 실행이 거부되는 경우를 Git이 없는 경우와 구분한다.
+  const denied = Boolean(res.error && ['EPERM', 'EACCES'].includes(res.error.code));
+  cachedGitBinary = { pathKey, available, version, gitBin, denied };
   try {
     process.env.ACM_GIT_BIN_CACHE = JSON.stringify(cachedGitBinary);
   } catch (_) {}
@@ -547,6 +550,11 @@ function readGitRemoteUrlFast(startDir, remoteName = 'origin') {
 
 function hasDotGitInAncestors(startDir) {
   return Boolean(resolveGitDirsFast(startDir));
+}
+
+/** Git 저장소인데 권한 문제로 Git을 실행할 수 없는지 확인한다. */
+function isGitBlocked(startDir) {
+  return hasDotGitInAncestors(startDir) && detectGitBinary().denied === true;
 }
 
 function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
@@ -997,6 +1005,7 @@ module.exports = {
   resolveGitExecutable,
   detectGitBinary,
   hasDotGitInAncestors,
+  isGitBlocked,
   resolveGitDirsFast,
   resolveGitToplevelFast,
   resolveGitRefInGitDirFast,

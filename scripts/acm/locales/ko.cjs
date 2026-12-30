@@ -9,6 +9,9 @@ module.exports = {
     scriptNotFound: '[오류] 실행 대상 스크립트를 찾을 수 없습니다: {{scriptName}}',
     execError: '[오류] 스크립트 실행 중 에러가 발생했습니다:',
     unsupportedLang: '[오류] 지원하지 않는 언어입니다: "{{lang}}". 지원 언어: en, ko',
+    gitBlocked:
+      '[오류] Git 저장소이지만 이 환경에서 Git 실행이 거부되어(권한 없음) 아무것도 하지 않았습니다. ' +
+      'Codex workspace-write 같은 에이전트 샌드박스에서는 이 명령을 샌드박스 밖에서 실행하도록 승인받으십시오.',
     nonGitCommitSkip: '[안내] Git 환경이 아니므로 Git 커밋을 건너뜁니다.',
     nonGitCommitHint:
       '       작업 완료 후 사용자 확인을 받아 acm task complete <코드> --reason="..." --approved로 완료 처리하십시오(task-completed.md).',
@@ -120,6 +123,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     skipped: '[건너뜀] {{file}}: 링크이거나 JSON으로 읽을 수 없어 바꾸지 않았습니다.',
     unchanged: '[변경 없음] 대상: {{agents}}',
     trust: '에이전트를 다시 시작하십시오. 프로젝트나 훅을 신뢰하도록 승인해야 할 수 있습니다.',
+    codexApproved: '[Codex 훅 승인됨] {{path}} (드라이브 문자까지 같은 경로로 연 세션에서만 실행됩니다.)',
+    codexChanged: '[Codex 훅 재승인 필요] 훅 내용이 바뀌었으면 이전 승인이 적용되지 않습니다.',
+    codexPathMismatch: '[Codex 훅 승인 경로 다름] {{approvedPath}} 경로로만 승인되어, {{path}} 경로로 연 세션에서는 훅이 알림 없이 건너뛰어집니다.',
+    codexMissing: '[Codex 훅 승인 필요] 승인 기록이 없습니다. 승인하기 전에는 Codex가 훅을 알림 없이 건너뛰어 세션이 연결되지 않습니다.',
+    codexHowTo: '이 폴더를 Codex로 열어 프로젝트를 신뢰한 뒤, CLI는 /hooks, IDE 확장은 설정의 Hooks에서 ACM 훅을 승인하십시오.',
     noWorkspace: '[오류] ACM 설정({{file}})을 찾지 못했습니다. 먼저 "acm init"을 실행하십시오.',
     sqliteRequired: '[오류] 세션 훅은 SQLite 저장소에서만 동작합니다.',
     noMeta: '[오류] 설치 정보(meta.json)가 없어 소유권을 기록할 수 없습니다. 먼저 "acm update"를 실행하십시오.',
@@ -830,6 +838,11 @@ Three-Tier Context Memory Governance & Task-Centric Engine
     readyMissingResults: '수행결과(results)',
     readyMissingTargets: '대상영역(targets)',
     readyValidationError: '[검증 실패] [커밋 대기](ready) 상태 전환에는 3요소가 필수입니다. 누락 항목: {{missing}}',
+    notWritable:
+      '메모리 DB를 열거나 쓸 수 없습니다: {{dbPath}} ({{detail}})\n' +
+      '  폴더에 쓸 수 없으면 조회도 실패합니다. Codex workspace-write 같은 에이전트 샌드박스는 .agents를 읽기 전용으로 막습니다.\n' +
+      '  - 에이전트: MCP acm_* 도구를 쓰거나, 이 명령을 샌드박스 밖에서 실행하도록 승인받으십시오.\n' +
+      '  - 계속 CLI를 쓰려면 샌드박스의 쓰기 허용 경로(Codex: sandbox_workspace_write.writable_roots)에 추가하십시오: {{dir}}',
     sqliteRequired:
       '[환경 오류] 로컬 SQLite 저장소는 Node.js >= 22.13.0의 내장 node:sqlite 모듈이 필요합니다. ' +
       '현재 버전({{version}})에서는 Node.js를 업그레이드하거나 --storage=markdown 옵션을 사용하십시오.',

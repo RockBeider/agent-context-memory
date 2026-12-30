@@ -570,7 +570,7 @@ flowchart TD
 
 SQLite 프로젝트에서 `acm init`은 프로젝트나 실행 환경에서 확인한 Claude Code, Codex, Gemini CLI, VS Code Chat(Copilot)에 세션 보고 hook을 추가합니다. `--agent=claude,codex,gemini,copilot`으로 제품을 직접 선택할 수도 있습니다. 홈 디렉터리 흔적이나 일반 `AGENTS.md`만으로는 설치하지 않습니다.
 
-설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다. 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다. ACM이 설치한 hook의 대상 도구가 늘어나면 `acm update`로 갱신합니다. 직접 수정한 등록이나 소유권 기록이 없는 등록은 바꾸지 않습니다.
+설정 위치는 각각 `.claude/settings.local.json`, `.codex/hooks.json`, `.gemini/settings.json`, `.github/hooks/acm.json`입니다. 기존 설정을 병합하며 JSON으로 읽을 수 없는 파일은 건너뜁니다. 에이전트에서 프로젝트와 hook을 신뢰하도록 승인해야 할 수 있습니다(Codex는 아래 참고). 전역 설치는 `acm`, npx 설치는 오프라인 npm 캐시가 필요합니다. ACM이 설치한 hook의 대상 도구가 늘어나면 `acm update`로 갱신합니다. 직접 수정한 등록이나 소유권 기록이 없는 등록은 바꾸지 않습니다.
 
 hook만 따로 설치하거나 제거할 수도 있습니다. 규칙 파일과 템플릿은 바꾸지 않으며, `acm init`과 `acm update`가 차단되는 ACM 소스 저장소에서도 사용할 수 있습니다.
 
@@ -580,6 +580,18 @@ acm hook uninstall                      # ACM이 설치한 등록만 제거
 ```
 
 `--agent`를 생략하면 설치는 프로젝트와 실행 환경에서 감지한 제품, 제거는 소유권이 기록된 제품이 대상입니다. `acm hook install`은 지운 등록을 다시 설치하고, 소유권 기록이 없어도 ACM이 만드는 것과 똑같은 등록이면 ACM의 것으로 기록합니다. 직접 수정한 등록은 그대로 둡니다. `acm hook uninstall`로 제거한 hook은 이후 `acm update`가 다시 설치하지 않습니다.
+
+**Codex에서 hook 승인하기**: Codex는 프로젝트를 신뢰해도 hook을 따로 승인하기 전에는 실행하지 않습니다. `codex exec`에서는 알림도 없이 건너뜁니다. 프로젝트 폴더를 Codex로 열어 신뢰한 뒤, Codex CLI에서는 `/hooks`, IDE 확장에서는 설정의 **Hooks**에서 ACM hook을 승인하세요. `acm init`, `acm update`, `acm hook install`은 Codex 설정을 읽어 승인 상태를 알려 줍니다. ACM이 승인을 대신 기록하지는 않습니다.
+
+- hook 내용이 바뀌면 다시 승인해야 합니다.
+- 승인은 경로 표기별로 저장됩니다. Windows에서 `D:\`로 승인하고 `d:\`로 연 세션에서는 hook이 실행되지 않으므로, 그 세션에서 한 번 더 승인하세요.
+
+**에이전트 샌드박스에서 사용하기**: Codex의 `workspace-write` 샌드박스는 작업 폴더 안에서도 `.agents`와 `.git`을 읽기 전용으로 막습니다. 그래서 에이전트가 샌드박스에서 실행한 `acm` 명령은 조회까지 실패합니다. MCP `acm_*` 도구는 샌드박스 밖에서 실행되므로 그대로 쓸 수 있습니다. `acm commit`은 샌드박스 밖에서 실행하도록 승인하세요. CLI로 태스크를 조회하고 갱신하려면 `~/.codex/config.toml`에 DB 폴더를 추가합니다. `.agents`만 추가하면 동작하지 않습니다.
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/path/to/project/.agents/acm/local"]
+```
 
 VS Code 뷰어의 실행 버튼은 마지막으로 성공한 에이전트로 새 세션을 엽니다. 다른 에이전트는 옆의 화살표 메뉴에서 선택하면 바로 실행됩니다. 설치되지 않은 에이전트는 메뉴에 비활성 상태로 표시됩니다.
 

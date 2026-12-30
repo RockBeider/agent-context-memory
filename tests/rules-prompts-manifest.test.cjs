@@ -681,6 +681,10 @@ async function runTests() {
             assert.strictEqual(body.includes(asksCommit), hasGit, `commit question must follow Git availability: ${tag}`);
             const commitOne = runtimeRoot === 'global' ? 'acm commit --commit=TSK-X' : 'npm run acm:commit -- --commit=TSK-X';
             assert.strictEqual(body.includes(`\`${commitOne}\``), hasGit, `single-task commit command must follow Git availability: ${tag}`);
+            // 유형·범위 지정 안내를 넣기 전 본문도 수정된 규칙으로 오인하지 않는다.
+            const beforeLabel = composeGovernanceRule(profile, { legacyCommitLabel: true });
+            assert.strictEqual(body.includes('--type'), hasGit, `commit type hint must follow Git availability: ${tag}`);
+            assert.ok(!beforeLabel.includes('--type') && validBodies.has(beforeLabel), tag);
             const beforeCommitQuestion = composeGovernanceRule(profile, { legacyCommitQuestion: true });
             assert.ok(beforeCommitQuestion !== body && !beforeCommitQuestion.includes(asksCommit) && validBodies.has(beforeCommitQuestion), tag);
             const beforeLinks = composeGovernanceRule(profile, { legacyLinks: true });

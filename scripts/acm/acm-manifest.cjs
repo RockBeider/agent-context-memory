@@ -370,6 +370,9 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // 에이전트 샌드박스와 커밋 유형·범위 지정 규칙 추가 전 영문·한글 본문 (84e0f20)
+  '6cbdbd3ff692d1fc0287ecc58963b247a6628e5627a709d826a6e9e4eb197b6a',
+  'fe357379485112044224432d3c81a060fcd81ff6d49f16a901ec8dd033cb3409',
   // 진행 중인 태스크와 함께 커밋하는 규칙 추가 전 영문·한글 본문 (00d571e)
   '709b9f3132c5b39c5c4162880c19921c1a9d7a61133793b8cf8d0eb0692d70d4',
   'c4cfe7bed60640c8d6a445e6d7012a92b85f04e568ffa8a1e4b292bbbd029c3e',

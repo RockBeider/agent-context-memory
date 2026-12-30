@@ -3024,6 +3024,10 @@ function main() {
   }
 
   if (isNonGit) {
+    if (checkGitMod.isGitBlocked(ROOT_DIR)) {
+      console.error(tr('cli.gitBlocked'));
+      process.exit(1);
+    }
     if (commitArg || isAll) {
       console.log(tr('groupStatus.nonGitCommitBlocked'));
       console.log(tr('groupStatus.nonGitCommitBlockedHint'));
@@ -3527,7 +3531,7 @@ function executeTaskCommit(
     }
     const { groups, isNonGit } = classifyChanges();
     if (isNonGit) {
-      return { ok: false, committed: [], error: tr('groupStatus.nonGitCommitBlocked') };
+      return { ok: false, committed: [], error: tr(checkGitMod.isGitBlocked(ROOT_DIR) ? 'cli.gitBlocked' : 'groupStatus.nonGitCommitBlocked') };
     }
     const errorText = (fallback) => out.errors.join('\n').trim() || fallback;
     const preservedFiles = groups
@@ -3732,7 +3736,13 @@ function buildReadyTaskWarnings(rootDir, task, { previousStatus = null, changed 
 }
 
 if (require.main === module) {
-  main();
+  try {
+    main();
+  } catch (err) {
+    if (!err || err.code !== 'STORAGE_NOT_WRITABLE') throw err;
+    console.error(err.message);
+    process.exit(1);
+  }
 }
 
 module.exports = {
