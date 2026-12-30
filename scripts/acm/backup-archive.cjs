@@ -133,8 +133,9 @@ function isPathInsideBase(baseDir, fullPath) {
 }
 
 function isExcludedRelPath(relPosix, excludePrefixes = []) {
-  const clean = normPosix(relPosix);
+  const clean = path.posix.normalize(normPosix(relPosix));
   if (!clean) return false;
+  if (/^\.agents\/(?:acm\/)?local\/archives(?:\/|$)/i.test(clean)) return true;
   return excludePrefixes.some((prefix) => clean === prefix || clean.startsWith(`${prefix}/`));
 }
 
@@ -153,6 +154,11 @@ function collectEntriesFromTargets(targetDir, relTargets = [], options = {}) {
   function walk(fullPath, relPosix) {
     if (isExcludedRelPath(relPosix, excludePrefixes)) {
       return;
+    }
+    // 별칭 경로로 로컬 사본을 다시 수집하지 않는다.
+    if (fs.lstatSync(fullPath).isSymbolicLink()) {
+      const target = path.relative(fs.realpathSync(resolvedRoot), fs.realpathSync(fullPath));
+      if (isExcludedRelPath(target, excludePrefixes)) return;
     }
     const stat = fs.statSync(fullPath);
     if (stat.isDirectory()) {
@@ -926,6 +932,7 @@ function validateAndMapRestorePath(rawName) {
     throw new Error(`Unsafe backup entry outside .agents/: "${rawName}"`);
   }
 
+  if (/^\.agents\/(?:acm\/)?local\/archives(?:\/|$)/i.test(trimmed)) return null;
   if (trimmed === '.agents') {
     return null;
   }

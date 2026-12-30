@@ -1138,6 +1138,8 @@ function updateGitIgnore(targetDir, silent = false, lang = DEFAULT_LANGUAGE, opt
 }
 
 function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, options = {}) {
+  const { selectedProducts, installSessionHooks } = require('./session-adapters.cjs');
+  const sessionProducts = selectedProducts(targetDir, options);
   const lang = options.lang || DEFAULT_LANGUAGE;
   const tr = createTranslator(lang);
   const stats = {
@@ -1515,6 +1517,10 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
       });
     }
 
+    const sessionHooks = { ...prevMeta?.sessionHooks };
+    if (effectiveStorage === 'sqlite') {
+      stats.sessionHooks = installSessionHooks(targetDir, sessionProducts, sessionHooks);
+    }
     fs.mkdirSync(path.dirname(metaPath), { recursive: true });
     fs.writeFileSync(
       metaPath,
@@ -1529,6 +1535,7 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
             ? { governanceBodyHash: govSyncResult.bodyHash }
             : {}),
           storageProvider: effectiveStorage,
+          sessionHooks,
           agents: mergedAgents,
           ruleMode: 'pointer',
           ruleFiles: mergedRuleFiles,
@@ -1616,13 +1623,20 @@ function executeInstallSteps(targetDir, targetRuleFiles, hasGit, force, silent, 
   };
 }
 
+function codexNoticeFor(targetDir, sessionHooks, tr) {
+  if (!sessionHooks) return null;
+  const { codexApprovalNotice } = require('./session-adapters.cjs');
+  return codexApprovalNotice(targetDir, tr, { changed: sessionHooks.changed.includes('.codex/hooks.json') });
+}
+
 function buildNextStepsLines(
   targetDir,
   targetRuleFiles,
   hasGit,
   lang = DEFAULT_LANGUAGE,
   storageProvider = 'sqlite',
-  markdownProjection = false
+  markdownProjection = false,
+  sessionHooks = null
 ) {
   const tr = createTranslator(lang);
   const lines = [];
@@ -1641,6 +1655,8 @@ function buildNextStepsLines(
   } else {
     lines.push(tr('install.nextNonGitNote'));
   }
+  const codexNotice = codexNoticeFor(targetDir, sessionHooks, tr);
+  if (codexNotice) lines.push(codexNotice);
   return lines;
 }
 
@@ -1965,6 +1981,7 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      selectionSource: resolvedTargets.source,
       bridgeFiles: resolvedTargets.bridgeFiles,
       dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,
@@ -2023,7 +2040,7 @@ async function install(targetPath = '.', options = {}) {
     );
 
     clack.note(
-      buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection).join('\n'),
+      buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks).join('\n'),
       tr('install.nextStepsTitle'),
       ioOpts
     );
@@ -2194,6 +2211,7 @@ async function install(targetPath = '.', options = {}) {
       scrub: scrubOption,
       lang,
       agents: resolvedAgents,
+      selectionSource: resolvedTargets.source,
       bridgeFiles: resolvedTargets.bridgeFiles,
       dedupeFiles: resolvedTargets.dedupeFiles,
       storageProvider,
@@ -2207,7 +2225,7 @@ async function install(targetPath = '.', options = {}) {
   console.log(tr('install.bannerComplete'));
   console.log('=======================================================\n');
   console.log(tr('install.nextStepsHeading'));
-  buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection).forEach((line, idx) => {
+  buildNextStepsLines(targetDir, targetRuleFiles, hasGit, lang, finalStorage, finalProjection, stats.sessionHooks).forEach((line, idx) => {
     console.log(`  ${idx === 0 && targetDir !== process.cwd() ? '1.' : '-'} ${line}`);
   });
   console.log('=======================================================\n');
@@ -3137,6 +3155,11 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
     packageScripts: remainingPackageScripts,
   };
 
+  nextMeta.sessionHooks = { ...prevMeta?.sessionHooks };
+  if (chosenStorage === 'sqlite') {
+    const { selectedProducts, installSessionHooks } = require('./session-adapters.cjs');
+    stats.sessionHooks = installSessionHooks(resolvedTarget, selectedProducts(resolvedTarget, options), nextMeta.sessionHooks);
+  }
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   fs.writeFileSync(metaPath, JSON.stringify(nextMeta, null, 2) + '\n', 'utf-8');
 
@@ -3195,6 +3218,11 @@ async function upgradeInstalledRuntime(targetDir = '.', options = {}) {
         to: toVersion,
       })
     );
+  }
+
+  if (!silent) {
+    const codexNotice = codexNoticeFor(resolvedTarget, stats.sessionHooks, tr);
+    if (codexNotice) console.log(codexNotice);
   }
 
   return {

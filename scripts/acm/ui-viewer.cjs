@@ -13,6 +13,7 @@ const { URL } = require('url');
 const { spawn } = require('child_process');
 const {
   ALLOWED_VIEWER_TABS,
+  isAcmWorkspace,
   getViewerOverview,
   listViewerItems,
   searchViewerItems,
@@ -21,17 +22,21 @@ const {
   upsertViewerTask,
   deleteViewerTask,
   completeViewerTask,
+  archiveViewerTask,
+  reorderViewerSubtasks,
   previewViewerTaskCommit,
   commitViewerTask,
   runViewerCompact,
 } = require('./viewer/read-model.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
-const { getCloudStatus, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
+const { structuredTaskErrorFields } = require('./storage/task-hygiene.cjs');
+const { viewerCloudAccount, viewerCloudStatus, viewerCloudProfile, listCloudProjects, listCloudProfiles, cloudViewerPayload, viewerSyncOptions, pushCloudSync, pullCloudSync } = require('./cloud/cloud-sync.cjs');
 const { parseLangFlag, resolveLanguage, createTranslator } = require('./i18n.cjs');
 
 const DEFAULT_PORT = 43821;
 const MAX_FALLBACK_PORT = 43840;
 const MAX_JSON_BODY_BYTES = 256 * 1024;
+const PROFILE_CONFLICT_REASONS = new Set(['PROFILE_STALE', 'CONFLICT', 'PROFILE_FORKED']);
 
 function parseUiArgs(argv = []) {
   const opts = {
@@ -77,17 +82,6 @@ function parseUiArgs(argv = []) {
   }
 
   return opts;
-}
-
-function sanitizeCloudPayload(res) {
-  if (!res || typeof res !== 'object') return res;
-  const out = Array.isArray(res) ? [] : {};
-  for (const [k, v] of Object.entries(res)) {
-    const lower = String(k).toLowerCase();
-    if (lower === 'token' || lower === 'authorization' || lower === 'pat') continue;
-    out[k] = v && typeof v === 'object' ? sanitizeCloudPayload(v) : v;
-  }
-  return out;
 }
 
 function sendJson(res, statusCode, payload) {
@@ -234,9 +228,11 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/cloud/status') {
-        const statusRes = await getCloudStatus(resolvedRoot, { lang: effLang });
-        sendJson(res, 200, sanitizeCloudPayload(statusRes));
+      if (req.method === 'GET' && ['/api/cloud/status', '/api/cloud/projects', '/api/cloud/profiles'].includes(pathname)) {
+        const load = pathname.endsWith('/projects') ? listCloudProjects
+          : pathname.endsWith('/profiles') ? listCloudProfiles : viewerCloudStatus;
+        const statusRes = await load(resolvedRoot, { lang: effLang });
+        sendJson(res, 200, cloudViewerPayload(statusRes));
         return;
       }
 
@@ -245,7 +241,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         const status = parsedUrl.searchParams.get('status') || 'all';
         const scope = parsedUrl.searchParams.get('scope') || 'project';
         const limit = parsedUrl.searchParams.get('limit') || '200';
-        const data = listViewerItems(resolvedRoot, { tab, status, scope, limit, lang: effLang });
+        const groupName = parsedUrl.searchParams.get('group') || '';
+        const data = listViewerItems(resolvedRoot, { tab, status, groupName, scope, limit, lang: effLang });
         sendJson(res, 200, data);
         return;
       }
@@ -315,11 +312,18 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         (pathname === '/api/tasks' ||
           pathname === '/api/tasks/delete' ||
           pathname === '/api/tasks/complete' ||
+          pathname === '/api/tasks/archive' ||
+          pathname === '/api/tasks/reorder' ||
+          pathname === '/api/session-archive' ||
+          pathname === '/api/tasks/transcript' ||
+          pathname === '/api/tasks/handoff' ||
           pathname === '/api/tasks/commit-preview' ||
           pathname === '/api/tasks/commit' ||
           pathname === '/api/compact' ||
+          ['/api/cloud/setup', '/api/cloud/logout', '/api/cloud/auth_status'].includes(pathname) ||
           pathname === '/api/cloud/push' ||
-          pathname === '/api/cloud/pull')
+          pathname === '/api/cloud/pull' ||
+          pathname === '/api/cloud/profile')
       ) {
         if (readOnly) {
           sendJson(res, 403, { ok: false, error: tr('viewer.readOnlyBlocked') });
@@ -340,6 +344,24 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
         }
 
         const body = await readJsonBody(req);
+        if (pathname === '/api/session-archive') {
+          res.setHeader('Cache-Control', 'no-store');
+          sendJson(res, 200, require('./storage/session-archive.cjs').viewerArchive(resolvedRoot, body));
+          return;
+        }
+        if (pathname === '/api/tasks/transcript') {
+          const item = getViewerItemDetail(resolvedRoot, { kind: 'task', idOrCode: body.idOrCode,
+            scope: 'project', lang: effLang, transcript: body.transcript || {} });
+          res.setHeader('Cache-Control', 'no-store');
+          sendJson(res, 200, { ok: true, item });
+          return;
+        }
+        if (pathname === '/api/tasks/handoff') {
+          const item = getViewerItemDetail(resolvedRoot, { kind: 'task', idOrCode: body.idOrCode,
+            scope: 'project', lang: effLang, handoff: true });
+          sendJson(res, 200, { ok: true, item });
+          return;
+        }
         if (pathname === '/api/tasks') {
           const out = upsertViewerTask(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
@@ -355,6 +377,16 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           sendJson(res, 200, out);
           return;
         }
+        if (pathname === '/api/tasks/archive') {
+          const out = archiveViewerTask(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
+        if (pathname === '/api/tasks/reorder') {
+          const out = reorderViewerSubtasks(resolvedRoot, body, { lang: effLang });
+          sendJson(res, 200, out);
+          return;
+        }
         if (pathname === '/api/tasks/commit-preview') {
           const out = previewViewerTaskCommit(resolvedRoot, body, { lang: effLang });
           sendJson(res, 200, out);
@@ -365,26 +397,42 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
           sendJson(res, 200, out);
           return;
         }
+        if (pathname.startsWith('/api/cloud/') && !isAcmWorkspace(resolvedRoot)) {
+          sendJson(res, 403, { ok: false, error: tr('viewer.uninitializedWorkspaceBlocked', { rootDir: resolvedRoot }) });
+          return;
+        }
+        if (['/api/cloud/setup', '/api/cloud/logout', '/api/cloud/auth_status'].includes(pathname)) {
+          const action = pathname.slice('/api/cloud/'.length);
+          const result = await viewerCloudAccount(resolvedRoot, action, body, { lang: effLang, allowToken: true });
+          sendJson(res, 200, result);
+          return;
+        }
+        if (pathname === '/api/cloud/profile') {
+          // 확인 이후 원격이 바뀐 경합(PROFILE_STALE·CONFLICT·PROFILE_FORKED)은 409로 알린다. 본문 형식은 동일하다.
+          const out = await viewerCloudProfile(resolvedRoot, body, { lang: effLang });
+          sendJson(res, out && PROFILE_CONFLICT_REASONS.has(out.reason) ? 409 : 200, out);
+          return;
+        }
         if (pathname === '/api/cloud/push') {
           const out = await pushCloudSync(resolvedRoot, {
-            dryRun: Boolean(body.dryRun),
+            ...viewerSyncOptions(body),
             force: Boolean(body.force),
             includeCustomConfig:
               body.includeCustomConfig !== undefined ? Boolean(body.includeCustomConfig) : undefined,
             lang: effLang,
           });
-          sendJson(res, 200, sanitizeCloudPayload(out));
+          sendJson(res, 200, cloudViewerPayload(out));
           return;
         }
         if (pathname === '/api/cloud/pull') {
           const strategy = body.strategy === 'replace' ? 'replace' : 'merge';
           const out = await pullCloudSync(resolvedRoot, {
             strategy,
-            dryRun: Boolean(body.dryRun),
+            ...viewerSyncOptions(body),
             applyRootRules: false,
             lang: effLang,
           });
-          sendJson(res, 200, sanitizeCloudPayload(out));
+          sendJson(res, 200, cloudViewerPayload(out));
           return;
         }
         const out = runViewerCompact(resolvedRoot, body, { lang: effLang });
@@ -395,7 +443,8 @@ async function startViewerServer(rootDir = process.cwd(), options = {}) {
       sendJson(res, 404, { ok: false, error: 'Not found' });
     } catch (err) {
       const code = err && Number.isInteger(err.statusCode) ? err.statusCode : 400;
-      sendJson(res, code, { ok: false, error: err.message });
+      // 태스크 상태·커밋 자격 거부는 CLI·MCP와 같은 오류 코드와 근거 필드(missing·openSubtasks·blocked)를 함께 보낸다.
+      sendJson(res, code, { ok: false, error: err.message, ...structuredTaskErrorFields(err) });
     }
   });
 

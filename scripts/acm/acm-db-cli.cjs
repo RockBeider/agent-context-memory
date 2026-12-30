@@ -24,6 +24,8 @@ const {
   RETENTION_KEYS,
   validateRetentionValue,
   validateViewerRefreshIntervalSec,
+  validateViewerListSize,
+  DEFAULT_VIEWER_LIST_SIZE,
   validateMirrorMaxHistory,
   validateMirrorDir,
   resolveMirrorBaseDir,
@@ -52,6 +54,8 @@ const {
   toDisplayStatus,
   toTaskDisplayStatus,
   isTaskPushPending,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
 } = require('./storage/id-utils.cjs');
 const { reconcilePushState } = require('./push-state.cjs');
 const {
@@ -68,7 +72,12 @@ const {
   isTaskDeletable,
   getTaskDeleteNonRevertNotice,
   detectTaskCleanupSuggestions,
+  buildOpenSubtasksWarning,
+  OPEN_SUBTASKS_ERROR_CODE,
 } = require('./storage/task-hygiene.cjs');
+
+// --json 오류 출력에 코드(·관련 태스크·누락 항목)를 함께 내보내는 태스크 상태 규칙 오류.
+const STRUCTURED_TASK_ERROR_CODE_RE = /^TASK_(?:DONE_TRANSITION_BLOCKED|ALREADY_DONE|COMPLETION_[A-Z_]+)$/;
 const {
   isInteractiveTerminal,
   syncRulesFromCurrentConfig,
@@ -86,19 +95,29 @@ const {
 } = require('./i18n.cjs');
 const { syncWithGitOrphan } = require('./storage/git-orphan-sync.cjs');
 const { buildViewerSnapshot } = require('./viewer/read-model.cjs');
+const { buildReadyTaskWarnings } = require('./group-status.cjs');
 const { renderViewerHtml } = require('./viewer/ui-template.cjs');
 const { runTokenStats, buildTokenReportLines } = require('./token-stats.cjs');
 const {
   buildTransitionHints,
-  formatRelatedLines,
-  formatCandidateLines,
   formatHealthLines,
+  formatHintLines,
+  formatUsageLines,
+  openPattern,
+  recordSearchUsageAt,
+  recordUsage,
   serializeHints,
   summarizeKnowledgeHealth,
+  summarizeKnowledgeUsage,
 } = require('./knowledge-advisor.cjs');
+const { taskRelations, relationLines, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
+const { normalizeSearchDetail, packWithinBudget, buildSearchResponse } = require('./search-response.cjs');
 
 const VALUE_FLAGS = new Set([
+  'mode', 'max-mib', 'types', 'overflow', 'review', 'fields', 'path',
   'lang',
+  'reason',
+  'type',
   'l',
   'status',
   'title',
@@ -123,8 +142,10 @@ const VALUE_FLAGS = new Set([
   'impact',
   'kind',
   'limit',
+  'agent', 'cursor', 'search',
   'budget',
   'token-budget',
+  'detail',
   'query',
   'to',
   'format',
@@ -145,6 +166,11 @@ const VALUE_FLAGS = new Set([
   'last',
   'top',
   'weights',
+  'order',
+  'move',
+  'before',
+  'after',
+  'index',
 ]);
 
 const ARRAY_PUSH_FLAGS = new Set(['result', 'target', 'file', 'tag']);
@@ -159,6 +185,7 @@ const BOOLEAN_FLAGS = new Set([
   'dry-run',
   'stdin',
   'skip-validation',
+  'approved',
   'release',
   'pull',
   'push',
@@ -169,6 +196,7 @@ const BOOLEAN_FLAGS = new Set([
   'global',
   'include-global',
   'all-projects',
+  'reset',
   'force',
   'f',
   'yes',
@@ -332,12 +360,51 @@ function emitOutput(flags, payload, textLines) {
   }
 }
 
-function emitError(flags, message) {
+function emitError(flags, message, extra = null) {
   if (flags.json) {
-    console.error(JSON.stringify({ ok: false, error: message }));
+    console.error(JSON.stringify({ ok: false, error: message, ...(extra || {}) }));
   } else {
     console.error(message);
   }
+}
+
+/**
+ * Machine-readable fields of known structured errors (e.g. TASK_OPEN_SUBTASKS) for --json output.
+ */
+function structuredErrorFields(err) {
+  if (err && err.code === OPEN_SUBTASKS_ERROR_CODE) {
+    return { code: err.code, taskCode: err.taskCode, openSubtasks: err.openSubtasks || [] };
+  }
+  if (err && typeof err.code === 'string' && STRUCTURED_TASK_ERROR_CODE_RE.test(err.code)) {
+    return {
+      code: err.code,
+      ...(err.taskCode ? { taskCode: err.taskCode } : {}),
+      ...(Array.isArray(err.missing) ? { missing: err.missing } : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * Non-blocking warnings after saving a task: a `ready` task with open subtasks cannot be committed yet,
+ * and Ready warnings (too many Results attributed to one file, no Target matching a Git change).
+ * @param {{ rootDir?: string, previousStatus?: string|null, changed?: boolean }} [ready]
+ */
+function buildTaskWarningOutput(store, task, lang, ready = null) {
+  const warnings = releasedJoinWarnings(store, lang);
+  const openSubtasks = buildOpenSubtasksWarning(store, task, lang);
+  if (openSubtasks) warnings.push(openSubtasks);
+  if (ready && ready.rootDir) {
+    warnings.push(
+      ...buildReadyTaskWarnings(ready.rootDir, task, {
+        previousStatus: ready.previousStatus || null,
+        changed: Boolean(ready.changed),
+        lang,
+      })
+    );
+  }
+  if (warnings.length === 0) return { lines: [], json: {} };
+  return { lines: warnings.map((w) => w.message), json: { warnings } };
 }
 
 function promptDeleteConfirm(tr) {
@@ -365,11 +432,13 @@ function promptDeleteConfirm(tr) {
 /**
  * 상태 전환 시 지식 힌트를 텍스트 줄과 JSON 필드로 만든다(in_progress: 관련 지식, ready: L2 후보).
  */
-function buildTaskHintOutput(store, task, previousStatus, tr) {
-  const hints = buildTransitionHints(store, task, previousStatus);
-  if (!hints) return { lines: [], json: {} };
-  const lines = hints.related ? formatRelatedLines(hints.related, tr) : formatCandidateLines(hints.candidates, tr);
-  return { lines, json: { knowledgeHints: serializeHints(hints) } };
+function buildTaskHintOutput(store, task, previousStatus, tr, lang) {
+  const json = task.status === 'in_progress' && previousStatus !== task.status ? taskRelations(store, task) : {};
+  const lines = relationLines(json, lang);
+  const hints = buildTransitionHints(store, task, previousStatus, json.relatedRecords);
+  if (!hints) return { lines, json };
+  // 조회 실패가 있으면 관련 지식·후보 줄 뒤에 실패 경고 줄이 붙는다.
+  return { lines: [...lines, ...formatHintLines(hints, tr)], json: { ...json, knowledgeHints: serializeHints(hints) } };
 }
 
 function buildCleanupSuggestionLines(suggestions, lang, tr) {
@@ -383,11 +452,13 @@ function buildCleanupSuggestionLines(suggestions, lang, tr) {
         reason: s.reason,
       })
     );
-    const shaFlag = s.suggestedCommitSha ? ` --sha=${String(s.suggestedCommitSha).slice(0, 7)}` : '';
+    if (s.recommendedActions.includes('compare')) {
+      lines.push(tr('dbCli.cleanupSuggestionCompare', { code: s.code, relatedCode: s.relatedCode }));
+      continue;
+    }
     lines.push(
       tr(s.deletable ? 'dbCli.cleanupSuggestionActions' : 'dbCli.cleanupSuggestionPauseFirst', {
         code: s.code,
-        shaFlag,
       })
     );
   }
@@ -402,12 +473,16 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
   const sub = positionals[0] ? String(positionals[0]).toLowerCase() : 'list';
   const validSubs = new Set([
+    'checkpoint',
+    'handoff',
+    'transcript',
     'list',
     'show',
     'add',
     'update',
     'complete',
     'pushed',
+    'reorder',
     'delete',
     'rm',
     'remove',
@@ -420,6 +495,28 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
   const store = createMemoryStore(rootDir, { lang });
   try {
+    if (sub === 'transcript') {
+      const result = require('./session-transcript.cjs').transcript(store, positionals[1], {
+        agent: flags.agent, sessionId: flags.session, search: flags.search, cursor: flags.cursor,
+        limit: flags.limit === undefined ? 30 : Number(flags.limit),
+        caseSensitive: flags['case-sensitive'] === true || flags['case-sensitive'] === 'true',
+      });
+      emitOutput(flags, result, JSON.stringify(result, null, 2));
+      return 0;
+    }
+    if (sub === 'handoff') {
+      const result = require('./storage/handoff.cjs').handoff(store, positionals[1], lang);
+      emitOutput(flags, result, result.prompt);
+      return 0;
+    }
+    if (sub === 'checkpoint') {
+      const result = require('./storage/checkpoints.cjs').checkpoint(store, positionals[1], {
+        patch: flags.stdin ? readJsonFromStdin(tr) : undefined,
+        limit: flags.limit === undefined ? 1 : Number(flags.limit),
+      });
+      emitOutput(flags, result, JSON.stringify(result, null, 2));
+      return 0;
+    }
     if (sub === 'list') {
       // 조회 전에 푸시 대기(커밋 완료) 태스크의 원격 반영을 확인한다(비치명).
       reconcilePushState(rootDir, store, { lang });
@@ -443,6 +540,8 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           .filter((item) => isTaskPushPending(item) && !item.archivedAt);
         tasks = [...tasks, ...pendingDone];
       }
+      tasks = attachCommitJoins(store, tasks);
+      const joinSuffix = (item) => (item.commitWith ? ` (${tr('dbCli.commitWith', { target: item.commitWith })})` : '');
       const allTasksForHygiene = store.listTasks({ includeDone: true });
       const cleanupSuggestions = detectTaskCleanupSuggestions(allTasksForHygiene, { lang });
 
@@ -482,14 +581,6 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             childrenByParent.get(t.parentUid).push(t);
           }
         }
-        for (const list of childrenByParent.values()) {
-          list.sort((a, b) => {
-            const ta = Date.parse(a.createdAt || '') || 0;
-            const tb = Date.parse(b.createdAt || '') || 0;
-            if (ta !== tb) return ta - tb;
-            return String(a.code || '').localeCompare(String(b.code || ''));
-          });
-        }
         for (const task of tasks) {
           if (task.parentUid && presentUids.has(task.parentUid)) continue;
           const displayStatus = toTaskDisplayStatus(task, lang);
@@ -497,18 +588,21 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           const progSuffix = sum ? ` [${sum.done}/${sum.total}]` : '';
           const groupPrefix = task.groupName ? `[${task.groupName}] ` : '';
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
-          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}`);
+          console.log(`- [${displayStatus}] ${task.code}: ${groupPrefix}${task.title}${progSuffix}${parentSuffix}${joinSuffix(task)}`);
           const subs = childrenByParent.get(task.uid) || [];
+          if (hasCustomSubtaskOrder(subs)) {
+            subs.sort((a, b) => compareSubtasksByOrder(a, b, false));
+          }
           for (const subTask of subs) {
             const subStatus = toTaskDisplayStatus(subTask, lang);
-            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}`);
+            console.log(`  └─ [${subStatus}] ${subTask.code}: ${subTask.title}${joinSuffix(subTask)}`);
           }
         }
       } else {
         for (const task of tasks) {
           const displayStatus = toTaskDisplayStatus(task, lang);
           const parentSuffix = task.parentCode ? ` (Parent: ${task.parentCode})` : '';
-          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}`);
+          console.log(`- [${displayStatus}] ${task.code}: ${task.title}${parentSuffix}${joinSuffix(task)}`);
         }
       }
       for (const line of buildCleanupSuggestionLines(cleanupSuggestions, lang, tr)) {
@@ -523,19 +617,13 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.missingArg', { arg: '<idOrCode>' }));
         return 1;
       }
-      const task = store.getTask(id);
-      if (!task || task.deletedAt) {
+      const found = store.getTask(id);
+      if (!found || found.deletedAt) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
-      const subtasks = store
-        .listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid })
-        .sort((a, b) => {
-          const ta = Date.parse(a.createdAt || '') || 0;
-          const tb = Date.parse(b.createdAt || '') || 0;
-          if (ta !== tb) return ta - tb;
-          return String(a.code || '').localeCompare(String(b.code || ''));
-        });
+      const [task] = attachCommitJoins(store, [found]);
+      const subtasks = store.listTasks({ includeDone: true, includeArchived: true, parentUid: task.uid });
       const doneSubCount = subtasks.filter((s) => s.status === 'done').length;
       const subtaskSummary =
         subtasks.length > 0 ? { total: subtasks.length, done: doneSubCount } : null;
@@ -555,13 +643,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         `  CommitSHA : ${task.commitSha || '-'}`,
         `  PushState : ${task.pushState ? `${task.pushState}${task.pushedAt ? ` (${task.pushedAt})` : ''}` : '-'}`,
       ];
+      if (task.commitWith) lines.push(`  CommitWith: ${task.commitWith}`);
+      if (task.completionType) {
+        lines.push(`  Completion: ${task.completionType}${task.completionReason ? ` (${task.completionReason})` : ''}`);
+      }
       if (subtasks.length > 0) {
         lines.push(`  Subtasks  : ${doneSubCount}/${subtasks.length}`);
         for (const s of subtasks) {
           lines.push(`    - [${toTaskDisplayStatus(s, lang)}] ${s.code}: ${s.title}`);
         }
       }
-      emitOutput(flags, jsonPayload, lines);
+      const summary = taskRelations(store, task);
+      emitOutput(flags, { ...jsonPayload, ...summary }, [...lines, ...relationLines(summary, lang)]);
       return 0;
     }
 
@@ -593,12 +686,16 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
       const created = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
+        enforceSubtaskGuard: true,
+        // --skip-validation은 Ready 3요소 검증만 건너뛴다. 일반 등록으로 done을 지정하는 것은 항상 막는다.
+        enforceLifecycleGuard: true,
         lang,
       });
-      const createdHints = buildTaskHintOutput(store, created, null, tr);
+      const createdHints = buildTaskHintOutput(store, created, null, tr, lang);
+      const createdWarnings = buildTaskWarningOutput(store, created, lang, { rootDir, previousStatus: null, changed: true });
       emitOutput(
         flags,
-        { ok: true, task: created, ...createdHints.json },
+        { ok: true, task: created, ...createdHints.json, ...createdWarnings.json },
         [
           tr('dbCli.taskCreated', {
             code: created.code,
@@ -606,6 +703,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             status: toDisplayStatus(created.status, lang),
           }),
           ...createdHints.lines,
+          ...createdWarnings.lines,
         ]
       );
       return 0;
@@ -640,12 +738,20 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
 
       const updated = store.upsertTask(payload, {
         skipValidation: Boolean(flags['skip-validation']),
+        enforceSubtaskGuard: true,
+        // --skip-validation은 Ready 3요소 검증만 건너뛴다. 일반 수정으로 done을 지정하는 것은 항상 막는다.
+        enforceLifecycleGuard: true,
         lang,
       });
-      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr);
+      const updatedHints = buildTaskHintOutput(store, updated, existing.status, tr, lang);
+      const updatedWarnings = buildTaskWarningOutput(store, updated, lang, {
+        rootDir,
+        previousStatus: existing.status,
+        changed: payload.results !== undefined || payload.targets !== undefined,
+      });
       emitOutput(
         flags,
-        { ok: true, task: updated, ...updatedHints.json },
+        { ok: true, task: updated, ...updatedHints.json, ...updatedWarnings.json },
         [
           tr('dbCli.taskUpdated', {
             code: updated.code,
@@ -653,6 +759,7 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
             status: toDisplayStatus(updated.status, lang),
           }),
           ...updatedHints.lines,
+          ...updatedWarnings.lines,
         ]
       );
       return 0;
@@ -665,16 +772,27 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
         return 1;
       }
       const sha = flags.sha !== undefined ? String(flags.sha) : null;
-      const completed = store.completeTask(id, sha, { lang });
-      emitOutput(
-        flags,
-        { ok: true, task: completed },
+      // Git 커밋 완료는 ready·3요소·실제 커밋 SHA를, 수동·상위 완료는 --approved(와 수동은 --reason)를 요구한다.
+      const completed = store.completeTask(id, sha, {
+        lang,
+        enforceCompletionPolicy: true,
+        completion: {
+          type: flags.type,
+          reason: flags.reason,
+          approved: Boolean(flags.approved),
+        },
+      });
+      const releasedOnComplete = releasedJoinWarnings(store, lang);
+      emitOutput(flags, { ok: true, task: completed, ...(releasedOnComplete.length ? { warnings: releasedOnComplete } : {}) }, [
+        ...releasedOnComplete.map((w) => w.message),
         tr('dbCli.taskCompleted', {
           code: completed.code,
           title: completed.title,
           sha: completed.commitSha || 'Non-Git',
-        })
-      );
+        }) + (completed.completionType ? ` [${completed.completionType}]` : ''),
+        // acm commit과 같이 원격이 있는 commit 유형 완료는 '커밋 완료(푸시 대기)'임을 안내한다.
+        completed.pushState === 'pending' ? tr('groupStatus.pushPendingHint', { tskId: completed.code }) : null,
+      ]);
       return 0;
     }
 
@@ -698,6 +816,70 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
           title: pushed.title,
           sha: pushed.commitSha ? String(pushed.commitSha).slice(0, 7) : '-',
         })
+      );
+      return 0;
+    }
+
+    if (sub === 'reorder') {
+      const parentId = positionals[1] || flags.parent || flags.id;
+      if (!parentId) {
+        emitError(flags, tr('dbCli.missingArg', { arg: '<parentIdOrCode>' }));
+        return 1;
+      }
+      if (typeof store.reorderSubtasks !== 'function') {
+        emitError(flags, tr('storage.subtaskReorderUnsupported'));
+        return 1;
+      }
+      const stdinData = flags.stdin ? readJsonFromStdin(tr) : {};
+      const orderFromFlag =
+        flags.order !== undefined
+          ? String(flags.order)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : null;
+      const orderFromPos = positionals.slice(2).map((s) => String(s).trim()).filter(Boolean);
+      const spec = {};
+      if (flags.reset || stdinData.reset === true) {
+        spec.reset = true;
+      }
+      if (orderFromFlag && orderFromFlag.length > 0) {
+        spec.orderedIds = orderFromFlag;
+      } else if (orderFromPos.length > 0) {
+        spec.orderedIds = orderFromPos;
+      } else if (Array.isArray(stdinData.orderedIds)) {
+        spec.orderedIds = stdinData.orderedIds;
+      }
+      const moveId = flags.move !== undefined ? String(flags.move).trim() : stdinData.moveId;
+      if (moveId) {
+        spec.moveId = moveId;
+      }
+      if (flags.before !== undefined) spec.beforeId = String(flags.before).trim();
+      else if (stdinData.beforeId !== undefined) spec.beforeId = stdinData.beforeId;
+      if (flags.after !== undefined) spec.afterId = String(flags.after).trim();
+      else if (stdinData.afterId !== undefined) spec.afterId = stdinData.afterId;
+      if (flags.index !== undefined) spec.index = Number(flags.index);
+      else if (stdinData.index !== undefined) spec.index = Number(stdinData.index);
+
+      const reordered = store.reorderSubtasks(parentId, spec, { lang });
+      const header = reordered.reset
+        ? tr('dbCli.taskReorderReset', { parent: reordered.parent.code, count: reordered.subtasks.length })
+        : tr('dbCli.taskReordered', { parent: reordered.parent.code, count: reordered.subtasks.length });
+      const lines = [
+        header,
+        ...reordered.subtasks.map(
+          (s, idx) => `  #${idx + 1} [${toTaskDisplayStatus(s, lang)}] ${s.code}: ${s.title}`
+        ),
+      ];
+      emitOutput(
+        flags,
+        {
+          ok: true,
+          parent: reordered.parent,
+          subtasks: reordered.subtasks,
+          reset: Boolean(reordered.reset),
+        },
+        lines
       );
       return 0;
     }
@@ -812,14 +994,18 @@ async function handleTaskCommand(rootDir, positionals, flags, lang, tr) {
       }
 
       const deleted = store.deleteTask(target.uid, { lang });
+      const releasedOnDelete = releasedJoinWarnings(store, lang);
       emitOutput(
         flags,
-        { ok: true, deleted: true, task: deleted, notice },
-        tr('dbCli.taskDeleted', {
-          code: deleted.code,
-          title: deleted.title,
-          status: toDisplayStatus(deleted.status, lang),
-        })
+        { ok: true, deleted: true, task: deleted, notice, ...(releasedOnDelete.length ? { warnings: releasedOnDelete } : {}) },
+        [
+          tr('dbCli.taskDeleted', {
+            code: deleted.code,
+            title: deleted.title,
+            status: toDisplayStatus(deleted.status, lang),
+          }),
+          ...releasedOnDelete.map((w) => w.message),
+        ]
       );
       return 0;
     }
@@ -1026,6 +1212,7 @@ async function handlePatternCommand(rootDir, positionals, flags, lang, tr) {
         const store = createMemoryStore(rootDir, { lang, skipProjection: true });
         try {
           pattern = store.getPattern(id);
+          if (pattern && !pattern.deletedAt) pattern = openPattern(store, pattern);
         } finally {
           store.close();
         }
@@ -1332,6 +1519,7 @@ function handleAdrCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
+      recordUsage(store, 'open', [{ kind: 'adr', code: adr.code }]);
       emitOutput(flags, adr, [
         `${adr.code} [${adr.date}]: ${adr.title}`,
         `  UID      : ${adr.uid}`,
@@ -1407,13 +1595,14 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
       ? Number(flags['token-budget'])
       : 0;
 
+  const detail = normalizeSearchDetail(flags.detail, 'full', lang);
   const { searchScope, includeGlobal } = normalizeSearchScope(flags.scope, { ...flags, lang });
   const projectFilter = flags.project || flags['project-id'] || null;
 
+  // 예산은 저장소 검색이 아니라 실제 출력 크기를 기준으로 아래에서 적용한다.
   const res = searchAcrossScopes(rootDir, query, {
     kind,
     limit,
-    tokenBudget,
     searchScope,
     includeGlobal,
     projectFilter,
@@ -1424,43 +1613,44 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
     searchScope === 'project' && !includeGlobal && !projectFilter;
 
   if (flags.json) {
+    const base = isDefaultProjectOnly
+      ? { provider: res.provider, query }
+      : {
+          provider: res.provider,
+          searchScope: res.searchScope,
+          includeGlobal: res.includeGlobal,
+          query,
+          sources: res.sources,
+        };
+    // 기본 출력(full)은 기존 형식을 그대로 유지한다.
+    if (detail !== 'full') base.detail = detail;
+    const response = buildSearchResponse(base, res.results, { query, detail, tokenBudget });
+    emitOutput(flags, response);
+    // --json의 기본값도 전체 기록이므로, detail=full을 직접 지정했을 때만 상세 열람으로 본다.
+    recordSearchUsageAt(rootDir, response.results, { opened: Boolean(flags.detail) && detail === 'full' });
+    return 0;
+  }
+
+  const render = (results, omitted) => {
+    const lines = [];
     if (isDefaultProjectOnly) {
-      emitOutput(flags, {
-        provider: res.provider,
-        query,
-        count: res.count,
-        results: res.results,
-      });
+      lines.push(tr('dbCli.searchHeader', { query, count: results.length }));
     } else {
-      emitOutput(flags, {
-        provider: res.provider,
-        searchScope: res.searchScope,
-        includeGlobal: res.includeGlobal,
-        query,
-        count: res.count,
-        sources: res.sources,
-        results: res.results,
-      });
+      const scopeLabel =
+        res.searchScope === 'project' && res.includeGlobal ? 'project+global' : res.searchScope;
+      lines.push(tr('dbCli.searchScopeHeader', { query, scope: scopeLabel, count: results.length }));
     }
-    return 0;
-  }
-
-  if (isDefaultProjectOnly) {
-    console.log(tr('dbCli.searchHeader', { query, count: res.count }));
-  } else {
-    const scopeLabel =
-      res.searchScope === 'project' && res.includeGlobal ? 'project+global' : res.searchScope;
-    console.log(tr('dbCli.searchScopeHeader', { query, scope: scopeLabel, count: res.count }));
-  }
-
-  if (res.results.length === 0) {
-    console.log(`  ${tr('dbCli.noResults')}`);
-    return 0;
-  }
-  for (const r of res.results) {
-    const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(r);
-    console.log(`- ${badge}[${r.kind}] ${r.code}: ${r.title}`);
-  }
+    for (const r of results) {
+      const badge = isDefaultProjectOnly ? '' : formatPatternSourceBadge(r);
+      lines.push(`- ${badge}[${r.kind}] ${r.code}: ${r.title}`);
+    }
+    if (omitted > 0) lines.push(`  ${tr('dbCli.searchOmitted', { count: omitted })}`);
+    else if (results.length === 0) lines.push(`  ${tr('dbCli.noResults')}`);
+    return `${lines.join('\n')}\n`;
+  };
+  const packed = packWithinBudget(res.results, tokenBudget, render);
+  console.log(render(packed.items, packed.omitted).trimEnd());
+  recordSearchUsageAt(rootDir, packed.items);
   return 0;
 }
 
@@ -2128,6 +2318,8 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       `  mirror.maxHistory          : ${(cfg.mirror && cfg.mirror.maxHistory) || 3}`,
       `  mirror.dir                 : ${(cfg.mirror && cfg.mirror.dir) || resolveMirrorBaseDir(cfg)}`,
       `  viewer.autoRefreshIntervalSec : ${cfg.viewer ? cfg.viewer.autoRefreshIntervalSec : 15}`,
+      `  viewer.listInitialSize     : ${(cfg.viewer && cfg.viewer.listInitialSize) || DEFAULT_VIEWER_LIST_SIZE}`,
+      `  viewer.listPageSize        : ${(cfg.viewer && cfg.viewer.listPageSize) || DEFAULT_VIEWER_LIST_SIZE}`,
       ...formatRuleLanguageDrift(languageDrift, lang),
     ];
     emitOutput(flags, cfg, lines);
@@ -2289,6 +2481,28 @@ function handleConfigCommand(rootDir, positionals, flags, lang, tr) {
       viewer: {
         ...(cfg.viewer || {}),
         autoRefreshIntervalSec: check.value,
+      },
+    });
+    emitOutput(
+      flags,
+      { ok: true, key, value: check.value, config: saved },
+      tr('dbCli.configUpdated', { key, value: String(check.value) })
+    );
+    return 0;
+  }
+
+  if (key === 'viewer.listInitialSize' || key === 'viewer.listPageSize') {
+    const sizeKey = key.slice('viewer.'.length);
+    const check = validateViewerListSize(sizeKey, rawVal);
+    if (!check.valid) {
+      emitError(flags, tr('dbCli.configInvalidValue', { key, value: rawVal }));
+      return 1;
+    }
+    const saved = saveConfig(rootDir, {
+      ...cfg,
+      viewer: {
+        ...(cfg.viewer || {}),
+        [sizeKey]: check.value,
       },
     });
     emitOutput(
@@ -2859,6 +3073,12 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
     } catch (_) {
       knowledgeHealth = null;
     }
+    let knowledgeUsage = null;
+    try {
+      knowledgeUsage = summarizeKnowledgeUsage(store, { staleDays: cfg.retention.stalePatternDays });
+    } catch (_) {
+      knowledgeUsage = null;
+    }
     let globalStats = null;
     if (shouldAllowImplicitGlobalFallback(rootDir)) {
       const gs = openGlobalStore({ lang });
@@ -2876,6 +3096,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
       retention: cfg.retention,
       cleanupSuggestions,
       knowledgeHealth,
+      knowledgeUsage,
     };
     if (flags.json) {
       emitOutput(flags, payload);
@@ -2904,6 +3125,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
         : []),
       tr('dbCli.statsRetention', cfg.retention),
       ...formatHealthLines(knowledgeHealth, tr),
+      ...formatUsageLines(knowledgeUsage, tr),
       ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
     emitOutput(flags, payload, lines);
@@ -2949,6 +3171,26 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
       switch (command) {
         case 'id':
           return handleIdCommand(rootDir, positionals, flags, lang, tr);
+        case 'archive': {
+          const [action = 'status', idOrCode] = positionals;
+          if (flags.help) { console.log(tr('dbCli.help')); return 0; }
+          const store = createMemoryStore(rootDir, { lang, skipProjection: true });
+          try {
+            const policy = flags.mode ? {
+              mode: flags.mode, overflow: flags.overflow,
+              days: flags.days === undefined ? undefined : Number(flags.days),
+              maxMiB: flags['max-mib'] === undefined ? undefined : Number(flags['max-mib']),
+              targets: flags.types?.split(','),
+            } : undefined;
+            const result = require('./storage/session-archive.cjs').archive(store, {
+              action, idOrCode, agent: flags.agent, sessionId: flags.session, kind: flags.kind,
+              file: flags.path, policy, fields: flags.fields?.split(','), review: flags.review,
+              confirm: flags.confirm === true && !flags['dry-run'] && !flags.preview,
+            });
+            emitOutput(flags, result, JSON.stringify(result, null, 2));
+            return 0;
+          } finally { store.close(); }
+        }
         case 'task':
           return await handleTaskCommand(rootDir, positionals, flags, lang, tr);
         case 'pattern':
@@ -2978,7 +3220,7 @@ async function runDbCli(argv = process.argv.slice(2), rootDirOverride = null, io
           return 1;
       }
     } catch (err) {
-      emitError(flags, tr('dbCli.execError', { message: err.message }));
+      emitError(flags, tr('dbCli.execError', { message: err.message }), structuredErrorFields(err));
       return 1;
     }
   } finally {

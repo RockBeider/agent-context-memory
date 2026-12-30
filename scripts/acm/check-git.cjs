@@ -85,6 +85,7 @@ function detectGitBinary() {
           available: parsed.available,
           version: parsed.version || null,
           gitBin: cachedBin,
+          denied: parsed.denied === true,
         };
         cachedGitExecutable = { pathKey, gitBin: cachedBin };
         return cachedGitBinary;
@@ -100,7 +101,9 @@ function detectGitBinary() {
   });
   const available = !res.error && res.status === 0;
   const version = available ? String(res.stdout || '').trim() || null : null;
-  cachedGitBinary = { pathKey, available, version, gitBin };
+  // 에이전트 샌드박스처럼 Git은 있지만 실행이 거부되는 경우를 Git이 없는 경우와 구분한다.
+  const denied = Boolean(res.error && ['EPERM', 'EACCES'].includes(res.error.code));
+  cachedGitBinary = { pathKey, available, version, gitBin, denied };
   try {
     process.env.ACM_GIT_BIN_CACHE = JSON.stringify(cachedGitBinary);
   } catch (_) {}
@@ -549,6 +552,11 @@ function hasDotGitInAncestors(startDir) {
   return Boolean(resolveGitDirsFast(startDir));
 }
 
+/** Git 저장소인데 권한 문제로 Git을 실행할 수 없는지 확인한다. */
+function isGitBlocked(startDir) {
+  return hasDotGitInAncestors(startDir) && detectGitBinary().denied === true;
+}
+
 function checkGitEnvironment(targetDir = process.cwd(), options = {}) {
   const requireVersion = !options || options.requireVersion !== false;
   const pathKey = process.env.PATH || process.env.Path || '';
@@ -947,10 +955,57 @@ if (require.main === module) {
   printGitNotice(status, lang || resolveLanguage(targetArg));
 }
 
+/**
+ * 커밋은 있는데 완료로 기록되지 않은 태스크를 찾는다(HEAD 이력의 커밋 제목 `[TSK-XXXXXX]` 태그와 대조).
+ * 재개하기 전의 커밋이나 일부만 커밋한 경우를 짚지 않도록 가장 최근 커밋이 다음 중 하나일 때만 인정한다.
+ * - 태스크를 마지막으로 고친 뒤에 만들어졌다.
+ * - 태스크에 저장된 SHA가 없고 커밋할 변경도 없다(isDirty는 필요할 때만 호출한다).
+ * 반환: [{ uid, code, title, commitSha }]. Git을 읽지 못하면 빈 배열.
+ */
+function findUnrecordedCommits(rootDir, readyTasks, isDirty = () => true) {
+  const tasks = (Array.isArray(readyTasks) ? readyTasks : []).filter((tItem) => tItem && tItem.code);
+  if (tasks.length === 0) return [];
+  const args = ['log', 'HEAD', `--max-count=${PUSH_SCAN_MAX_COMMITS}`, '--format=%H%x09%ct%x09%s'];
+  const created = tasks.map((tItem) => Date.parse(tItem.createdAt || ''));
+  // 태스크를 만들기 전의 커밋은 볼 필요가 없다. 시계 오차를 고려해 하루 여유를 둔다.
+  if (created.every(Number.isFinite)) {
+    args.push(`--since=${new Date(Math.min(...created) - 24 * 60 * 60 * 1000).toISOString()}`);
+  }
+  const res = spawnSync(resolveGitExecutable(), args, {
+    cwd: path.resolve(rootDir || process.cwd()),
+    encoding: 'utf-8',
+    shell: false,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.error || res.status !== 0) return [];
+  const commits = String(res.stdout || '')
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, time, ...rest] = line.split('\t');
+      return { sha, seconds: Number(time) || 0, subject: rest.join('\t').toUpperCase() };
+    });
+
+  const found = [];
+  for (const tItem of tasks) {
+    const hit = commits.find((c) => c.subject.includes(`[${String(tItem.code).toUpperCase()}]`));
+    const stored = String(tItem.commitSha || '').trim().toLowerCase();
+    if (!hit || (stored && hit.sha.startsWith(stored))) continue;
+    const updated = Math.floor(Date.parse(tItem.updatedAt || '') / 1000);
+    if (hit.seconds >= updated || (!stored && !isDirty(tItem))) {
+      found.push({ uid: tItem.uid, code: tItem.code, title: tItem.title, commitSha: hit.sha });
+    }
+  }
+  return found;
+}
+
 module.exports = {
   resolveGitExecutable,
   detectGitBinary,
   hasDotGitInAncestors,
+  isGitBlocked,
   resolveGitDirsFast,
   resolveGitToplevelFast,
   resolveGitRefInGitDirFast,
@@ -968,4 +1023,5 @@ module.exports = {
   hasGitRemote,
   computeRemoteRefsFingerprint,
   findPushedCommits,
+  findUnrecordedCommits,
 };

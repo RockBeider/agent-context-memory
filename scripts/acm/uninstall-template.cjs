@@ -1301,6 +1301,7 @@ async function uninstall(targetPath = '.', options = {}) {
 
   // Pre-delete atomic backup: complete local/Git backup before removing any files or directories
   executePreDeleteBackup(targetDir, options, stats, tr, context);
+  stats.sessionHooks = require('./session-adapters.cjs').removeSessionHooks(targetDir, meta?.sessionHooks, dryRun);
 
   rollbackDirectories(targetDir, options, stats, tr, context);
   rollbackOwnedFiles(targetDir, options, stats, tr, context);

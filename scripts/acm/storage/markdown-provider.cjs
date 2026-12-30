@@ -12,6 +12,9 @@ const {
   parseCode,
   normalizeCodeInput,
   compareRecordsByTimeAndCode,
+  normalizeSortOrder,
+  hasCustomSubtaskOrder,
+  compareSubtasksByOrder,
   parseCodeNumber,
   isSampleCode,
   normalizeTaskStatus,
@@ -19,7 +22,14 @@ const {
 } = require('./id-utils.cjs');
 const { loadConfig, resolveDefaultAuthor } = require('./config.cjs');
 const { validateReadyTask } = require('./sqlite-provider.cjs');
-const { isTaskDeletable } = require('./task-hygiene.cjs');
+const {
+  isTaskDeletable,
+  assertNoOpenSubtasks,
+  shouldEnforceSubtaskGuard,
+  assertDoneTransitionAllowed,
+  normalizeCompletionType,
+  resolveCompletionRequest,
+} = require('./task-hygiene.cjs');
 const {
   resolveTaskFiles,
   resolveMemoryFiles,
@@ -175,6 +185,7 @@ class MarkdownProvider {
         ...task,
         parentCode: task.parentCode || null,
         parentUid: task.parentCode || null,
+        sortOrder: normalizeSortOrder(task.sortOrder),
         owner: task.owner || '',
         leaseOwner: lease ? lease.owner : null,
         leaseExpiresAt: lease ? lease.expiresAt : null,
@@ -192,6 +203,7 @@ class MarkdownProvider {
       ...task,
       parentCode: task.parentCode || null,
       parentUid: task.parentCode || null,
+      sortOrder: normalizeSortOrder(task.sortOrder),
       owner: task.owner || '',
       leaseOwner: null,
       leaseExpiresAt: null,
@@ -202,13 +214,21 @@ class MarkdownProvider {
       deletedAt: null,
     }));
 
-    const byCode = new Map();
-    for (const item of [...done, ...active]) {
-      byCode.set(item.code, item);
+    const activeByCode = new Map();
+    for (const item of active) {
+      activeByCode.set(item.code.toUpperCase(), item);
     }
-    return Array.from(byCode.values()).sort((a, b) =>
+    const doneByCode = new Map();
+    for (const item of done) {
+      const key = item.code.toUpperCase();
+      if (!activeByCode.has(key)) {
+        doneByCode.set(key, item);
+      }
+    }
+    const orderedDone = Array.from(doneByCode.values()).sort((a, b) =>
       compareRecordsByTimeAndCode(a, b, 'TSK', false)
     );
+    return [...orderedDone, ...activeByCode.values()];
   }
 
   listTasks({ status, includeDone = false, parentUid, parentCode, groupName } = {}) {
@@ -232,6 +252,9 @@ class MarkdownProvider {
       tasks = tasks.filter(
         (item) => item.parentCode && item.parentCode.toUpperCase() === targetCode
       );
+      if (hasCustomSubtaskOrder(tasks)) {
+        tasks.sort((a, b) => compareSubtasksByOrder(a, b, false));
+      }
     }
     if (groupName !== undefined && groupName !== null && String(groupName).trim()) {
       const targetGroup = String(groupName).trim().toLowerCase();
@@ -287,6 +310,12 @@ class MarkdownProvider {
     if (!options.skipValidation) {
       validateReadyTask({ status, purpose, results, targets }, lang);
     }
+    // 미완료 하위 태스크가 남은 부모는 done으로 전환할 수 없다(동기화·가져오기 경로는 skipValidation으로 제외).
+    if (status === 'done' && existing && existing.status !== 'done' && shouldEnforceSubtaskGuard(options)) {
+      assertNoOpenSubtasks(this, existing, lang);
+    }
+    // 일반 등록·수정으로 done을 지정할 수 없다(완료는 acm commit 또는 completeTask의 승인된 수동 완료로만).
+    assertDoneTransitionAllowed(existing, status, options, lang, lookupCode || `"${title}"`);
 
     const code = existing
       ? existing.code
@@ -338,6 +367,26 @@ class MarkdownProvider {
 
     const now = new Date().toISOString();
 
+    let sortOrder = null;
+    if (parentCode) {
+      if (input.sortOrder !== undefined) {
+        sortOrder = normalizeSortOrder(input.sortOrder);
+      } else if (existing && existing.parentCode && existing.parentCode.toUpperCase() === parentCode.toUpperCase()) {
+        sortOrder = normalizeSortOrder(existing.sortOrder);
+      } else if (!options.skipParentValidation) {
+        const siblings = all.filter(
+          (item) =>
+            !item.deletedAt &&
+            item.parentCode &&
+            item.parentCode.toUpperCase() === parentCode.toUpperCase() &&
+            Number.isInteger(item.sortOrder)
+        );
+        if (siblings.length > 0) {
+          sortOrder = Math.max(...siblings.map((s) => s.sortOrder)) + 1;
+        }
+      }
+    }
+
     const updated = {
       uid: existing ? existing.uid : code,
       code,
@@ -351,10 +400,30 @@ class MarkdownProvider {
         input.groupName !== undefined ? input.groupName : existing ? existing.groupName : '',
       parentCode,
       parentUid: parentCode,
+      sortOrder,
       leaseOwner: null,
       leaseExpiresAt: null,
       commitSha:
         input.commitSha !== undefined ? input.commitSha : existing ? existing.commitSha : null,
+      // 완료 유형·사유는 done일 때만 유지한다(재오픈 시 초기화, 미지정 시 기존 값 유지).
+      completionType:
+        status !== 'done'
+          ? null
+          : input.completionType !== undefined
+            ? normalizeCompletionType(input.completionType)
+            : existing
+              ? existing.completionType || null
+              : null,
+      completionReason:
+        status !== 'done'
+          ? null
+          : input.completionReason !== undefined
+            ? input.completionReason
+              ? String(input.completionReason).trim() || null
+              : null
+            : existing
+              ? existing.completionReason || null
+              : null,
       completedAt:
         input.completedAt !== undefined
           ? input.completedAt
@@ -368,8 +437,17 @@ class MarkdownProvider {
       deletedAt: null,
     };
 
-    if (existingIdx !== -1) all[existingIdx] = updated;
-    else all.push(updated);
+    if (existingIdx !== -1) {
+      if (existing && existing.status === 'done' && status !== 'done') {
+        // 완료 상태에서 활성으로 재오픈하면 완료 구간에 남지 않도록 활성 목록 끝에 둔다.
+        all.splice(existingIdx, 1);
+        all.push(updated);
+      } else {
+        all[existingIdx] = updated;
+      }
+    } else {
+      all.push(updated);
+    }
 
     const viewStore = {
       providerName: 'markdown',
@@ -386,22 +464,189 @@ class MarkdownProvider {
     return updated;
   }
 
+  /**
+   * Marks a task done. See SqliteProvider#completeTask for options.enforceCompletionPolicy / options.completion.
+   */
   completeTask(idOrCode, commitSha, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
     const task = this.getTask(idOrCode);
     if (!task) {
-      throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }));
+      throw new Error(t('storage.taskNotFoundComplete', { id: idOrCode }, lang));
+    }
+    const request = options.completion || {};
+    let resolved = null;
+    if (options.enforceCompletionPolicy) {
+      resolved = resolveCompletionRequest(this, task, { ...request, commitSha }, {
+        lang,
+        rootDir: this.rootDir,
+        verifier: options.verifier,
+      });
+    }
+    if (task.status !== 'done' && options.enforceSubtaskGuard !== false) {
+      assertNoOpenSubtasks(this, task, lang);
     }
     this._clearTaskLease(task.code);
-    return this.upsertTask(
-      {
-        uid: task.uid,
-        code: task.code,
-        status: 'done',
-        commitSha: commitSha || task.commitSha || null,
-        completedAt: options.completedAt || new Date().toISOString(),
-      },
-      { skipValidation: true, lang: options.lang }
-    );
+    const input = {
+      uid: task.uid,
+      code: task.code,
+      status: 'done',
+      commitSha: resolved ? resolved.commitSha || task.commitSha || null : commitSha || task.commitSha || null,
+      completedAt: options.completedAt || new Date().toISOString(),
+    };
+    if (resolved) {
+      input.completionType = resolved.type;
+      input.completionReason = resolved.reason;
+    } else {
+      if (request.type !== undefined) input.completionType = normalizeCompletionType(request.type);
+      if (request.reason !== undefined) input.completionReason = request.reason;
+    }
+    return this.upsertTask(input, { skipValidation: true, lang: options.lang });
+  }
+
+  /**
+   * Reorders subtasks belonging to a parent task in Markdown storage using 0-based logical step order (ASC).
+   */
+  reorderSubtasks(parentIdOrCode, spec = {}, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
+    const makeErr = (msg) => {
+      const err = new Error(msg);
+      err.code = 'INVALID_SUBTASK_ORDER';
+      return err;
+    };
+    const all = this._loadAllTasks();
+    const parentTask = findRecordByIdOrCode(all, 'TSK', parentIdOrCode);
+    if (!parentTask || parentTask.deletedAt) {
+      throw new Error(t('storage.parentTaskNotFound', { id: parentIdOrCode }, lang));
+    }
+    if (parentTask.parentCode || parentTask.parentUid) {
+      throw makeErr(t('storage.parentMaxDepthExceeded', { code: parentTask.code }, lang));
+    }
+    const targetParentCode = parentTask.code.toUpperCase();
+    const currentChildren = all
+      .filter((item) => !item.deletedAt && item.parentCode && item.parentCode.toUpperCase() === targetParentCode)
+      .slice();
+    if (hasCustomSubtaskOrder(currentChildren)) {
+      currentChildren.sort((a, b) => compareSubtasksByOrder(a, b, false));
+    } else {
+      currentChildren.sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    }
+
+    const normSpec = Array.isArray(spec) ? { orderedIds: spec } : spec && typeof spec === 'object' ? spec : {};
+    const hasReset = normSpec.reset === true;
+    const hasOrderedIds = normSpec.orderedIds !== undefined && normSpec.orderedIds !== null;
+    const hasMoveId =
+      normSpec.moveId !== undefined && normSpec.moveId !== null && String(normSpec.moveId).trim() !== '';
+
+    const writeAll = (nextAll) => {
+      const viewStore = {
+        providerName: 'markdown',
+        listTasks: () => nextAll,
+        listPatterns: () => this.listPatterns(),
+        listAdrs: () => this.listAdrs(),
+        getStats: () => ({
+          sequences: {
+            tsk: nextAll.reduce((acc, item) => Math.max(acc, parseCodeNumber(item.code, 'TSK') || 0), 0) + 1,
+          },
+        }),
+      };
+      projectTasksToMarkdown(this.rootDir, viewStore, { lang, fullExport: true });
+    };
+
+    if (hasReset) {
+      if (hasOrderedIds || hasMoveId) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+      const nextAll = all.map((item) =>
+        item.parentCode && item.parentCode.toUpperCase() === targetParentCode ? { ...item, sortOrder: null } : item
+      );
+      writeAll(nextAll);
+      return {
+        parent: this.getTask(parentTask.code),
+        subtasks: this.listTasks({ includeDone: true, parentCode: parentTask.code }),
+        reset: true,
+      };
+    }
+
+    if (currentChildren.length === 0) {
+      throw makeErr(t('storage.subtaskReorderNoChildren', { code: parentTask.code }, lang));
+    }
+    if ((hasOrderedIds && hasMoveId) || (!hasOrderedIds && !hasMoveId)) {
+      throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+    }
+
+    const childByCode = new Map(currentChildren.map((c) => [c.code.toUpperCase(), c]));
+    const resolveChild = (rawId) => {
+      const key = String(rawId === undefined || rawId === null ? '' : rawId).trim();
+      if (!key) throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      const found = findRecordByIdOrCode(all, 'TSK', key);
+      if (!found || found.deletedAt || !childByCode.has(found.code.toUpperCase())) {
+        throw makeErr(t('storage.subtaskReorderNotChild', { id: key, parent: parentTask.code }, lang));
+      }
+      return childByCode.get(found.code.toUpperCase());
+    };
+
+    let finalOrder = [];
+    if (hasOrderedIds) {
+      if (!Array.isArray(normSpec.orderedIds) || normSpec.orderedIds.length === 0) {
+        throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+      }
+      const seen = new Set();
+      for (const rawId of normSpec.orderedIds) {
+        const child = resolveChild(rawId);
+        if (seen.has(child.code.toUpperCase())) {
+          throw makeErr(t('storage.subtaskReorderDuplicate', { code: child.code }, lang));
+        }
+        seen.add(child.code.toUpperCase());
+        finalOrder.push(child);
+      }
+      for (const child of currentChildren) {
+        if (!seen.has(child.code.toUpperCase())) {
+          finalOrder.push(child);
+        }
+      }
+    } else {
+      const hasBefore =
+        normSpec.beforeId !== undefined && normSpec.beforeId !== null && String(normSpec.beforeId).trim() !== '';
+      const hasAfter =
+        normSpec.afterId !== undefined && normSpec.afterId !== null && String(normSpec.afterId).trim() !== '';
+      const hasIndex =
+        normSpec.index !== undefined && normSpec.index !== null && String(normSpec.index).trim() !== '';
+      const modeCount = (hasBefore ? 1 : 0) + (hasAfter ? 1 : 0) + (hasIndex ? 1 : 0);
+      if (modeCount !== 1) throw makeErr(t('storage.subtaskReorderInvalidInput', {}, lang));
+
+      const movingChild = resolveChild(normSpec.moveId);
+      const rest = currentChildren.filter((c) => c.code.toUpperCase() !== movingChild.code.toUpperCase());
+      if (hasBefore || hasAfter) {
+        const targetChild = resolveChild(hasBefore ? normSpec.beforeId : normSpec.afterId);
+        if (targetChild.code.toUpperCase() === movingChild.code.toUpperCase()) {
+          throw makeErr(t('storage.subtaskReorderSelfTarget', { code: movingChild.code }, lang));
+        }
+        const targetIdx = rest.findIndex((c) => c.code.toUpperCase() === targetChild.code.toUpperCase());
+        rest.splice(hasBefore ? targetIdx : targetIdx + 1, 0, movingChild);
+        finalOrder = rest;
+      } else {
+        const idx = Number(normSpec.index);
+        if (!Number.isInteger(idx) || idx < 1 || idx > currentChildren.length) {
+          throw makeErr(
+            t('storage.subtaskReorderIndexRange', { index: normSpec.index, max: currentChildren.length }, lang)
+          );
+        }
+        rest.splice(idx - 1, 0, movingChild);
+        finalOrder = rest;
+      }
+    }
+
+    const orderMap = new Map(finalOrder.map((c, idx) => [c.code.toUpperCase(), idx]));
+    const nextAll = all.map((item) => {
+      const key = item.code.toUpperCase();
+      return orderMap.has(key) ? { ...item, sortOrder: orderMap.get(key) } : item;
+    });
+    writeAll(nextAll);
+    return {
+      parent: this.getTask(parentTask.code),
+      subtasks: this.listTasks({ includeDone: true, parentCode: parentTask.code }),
+      reset: false,
+    };
   }
 
   deleteTask(idOrCode, options = {}) {
@@ -441,7 +686,7 @@ class MarkdownProvider {
       .filter((item) => item.code !== task.code)
       .map((item) =>
         item.parentCode && item.parentCode.toUpperCase() === targetUpper
-          ? { ...item, parentCode: null, parentUid: null }
+          ? { ...item, parentCode: null, parentUid: null, sortOrder: null }
           : item
       );
     const viewStore = {
@@ -688,7 +933,7 @@ class MarkdownProvider {
     return item;
   }
 
-  search(query, { kind = 'all', limit = 10, tokenBudget = 0 } = {}) {
+  search(query, { kind = 'all', limit = 10, tokenBudget = 0, unlimited = false } = {}) {
     const raw = String(query || '').trim().toLowerCase();
     if (!raw) return [];
     const tokens = raw.split(/\s+/).filter(Boolean);
@@ -718,7 +963,7 @@ class MarkdownProvider {
     }
 
     candidates.sort((a, b) => a.score - b.score);
-    const sliced = candidates.slice(0, Math.max(1, Number(limit) || 10));
+    const sliced = unlimited ? candidates : candidates.slice(0, Math.max(1, Number(limit) || 10));
     if (!tokenBudget || tokenBudget <= 0) return sliced;
 
     const packed = [];
@@ -764,6 +1009,16 @@ class MarkdownProvider {
         log: adrs.reduce((acc, a) => Math.max(acc, parseCodeNumber(a.code, 'LOG') || 0), 0) + 1,
       },
     };
+  }
+
+  /**
+   * 개별 아카이브는 archived_at을 보존하는 SQLite 저장소에서만 지원한다.
+   */
+  archiveTasks(_idsOrCodes, options = {}) {
+    const lang = resolveLanguage(this.rootDir, options.lang || this.options.lang);
+    const err = new Error(t('storage.taskArchiveUnsupported', {}, lang));
+    err.code = 'TASK_ARCHIVE_UNSUPPORTED';
+    throw err;
   }
 
   compact(options = {}) {
@@ -863,9 +1118,12 @@ class MarkdownProvider {
         groupName: rawTask.groupName || '',
         parentCode: rawParentCode,
         parentUid: rawParentCode,
+        sortOrder: rawParentCode ? normalizeSortOrder(rawTask.sortOrder) : null,
         leaseOwner: null,
         leaseExpiresAt: null,
         commitSha: rawTask.commitSha || null,
+        completionType: status === 'done' ? normalizeCompletionType(rawTask.completionType) : null,
+        completionReason: status === 'done' && rawTask.completionReason ? String(rawTask.completionReason).trim() || null : null,
         completedAt: status === 'done' ? rawTask.completedAt || rawTask.updatedAt || now : null,
         scope: rawTask.scope || 'local',
         provenance: rawTask.provenance || 'import',
@@ -953,9 +1211,18 @@ class MarkdownProvider {
       counts.adrs += 1;
     }
 
-    const finalTasks = Array.from(taskMap.values()).sort((a, b) =>
-      compareRecordsByTimeAndCode(a, b, 'TSK', false)
-    );
+    const allMergedTasks = Array.from(taskMap.values());
+    const finalDoneTasks = allMergedTasks
+      .filter((item) => item.status === 'done')
+      .sort((a, b) => compareRecordsByTimeAndCode(a, b, 'TSK', false));
+    const finalActiveTasks = allMergedTasks
+      .filter((item) => item.status !== 'done')
+      .sort((a, b) => {
+        const ta = Date.parse((a && a.createdAt) || '') || 0;
+        const tb = Date.parse((b && b.createdAt) || '') || 0;
+        return ta !== tb ? ta - tb : 0;
+      });
+    const finalTasks = [...finalDoneTasks, ...finalActiveTasks];
     const finalPatterns = Array.from(patMap.values()).sort((a, b) =>
       compareRecordsByTimeAndCode(a, b, 'P', false)
     );

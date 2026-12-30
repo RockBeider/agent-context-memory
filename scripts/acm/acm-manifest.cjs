@@ -19,7 +19,7 @@ const {
  * Resolves the ACM package version only when reading ACM's own package.json (never host package.json).
  */
 function resolveAcmVersion() {
-  const fallback = '0.8.0';
+  const fallback = '0.9.0';
   try {
     const pkgPath = path.resolve(__dirname, '..', '..', 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -55,9 +55,15 @@ const RUNTIME_RELATIVE_FILES = [
   'check-git.cjs',
   'push-state.cjs',
   'group-status.cjs',
+  'partial-commit.cjs',
   'smart-pull.cjs',
   'rule-composer.cjs',
   'agent-profiles.cjs',
+  'session-adapters.cjs',
+  'session-hook.cjs',
+  'session-hooks-cli.cjs',
+  'session-files.cjs',
+  'session-launch.cjs',
   'sync-agent-rules.cjs',
   'acm-manifest.cjs',
   'backup-archive.cjs',
@@ -66,6 +72,8 @@ const RUNTIME_RELATIVE_FILES = [
   'acm-db-cli.cjs',
   'token-stats.cjs',
   'knowledge-advisor.cjs',
+  'task-relations.cjs',
+  'search-response.cjs',
   'mcp-server.cjs',
   'ide-plugin-sync.cjs',
   'cli-viewer.cjs',
@@ -78,6 +86,12 @@ const RUNTIME_RELATIVE_FILES = [
   'storage/workspace-registry.cjs',
   'storage/memory-store.cjs',
   'storage/sqlite-provider.cjs',
+  'storage/checkpoints.cjs',
+  'storage/handoff.cjs',
+  'storage/session-retention.cjs',
+  'storage/session-archive.cjs',
+  'storage/session-share.cjs',
+  'session-transcript.cjs',
   'storage/markdown-bridge.cjs',
   'storage/markdown-provider.cjs',
   'storage/secret-scrubber.cjs',
@@ -356,7 +370,33 @@ const GOVERNANCE_DOC_TEMPLATE_PATHS = {
  * (tests/rules-prompts-manifest.test.cjs enforces this against git history).
  */
 const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
+  // MCP 도구 목록을 18개로 바로잡기 전 영문·한글 본문 (9e7361e)
+  '543b3136a49294b9d0faaa703decf48830154d1b77647f6ab9397405a4485280',
+  '842f1b0ab4bab9679fb9ff8748ccfcd3fb08151458cd4c1c7455594eb02023f6',
+  // 에이전트 샌드박스와 커밋 유형·범위 지정 규칙 추가 전 영문·한글 본문 (84e0f20)
+  '6cbdbd3ff692d1fc0287ecc58963b247a6628e5627a709d826a6e9e4eb197b6a',
+  'fe357379485112044224432d3c81a060fcd81ff6d49f16a901ec8dd033cb3409',
+  // 진행 중인 태스크와 함께 커밋하는 규칙 추가 전 영문·한글 본문 (00d571e)
+  '709b9f3132c5b39c5c4162880c19921c1a9d7a61133793b8cf8d0eb0692d70d4',
+  'c4cfe7bed60640c8d6a445e6d7012a92b85f04e568ffa8a1e4b292bbbd029c3e',
+  // 보류된 공유 파일의 승인 규칙 추가 전 영문·한글 본문 (307b136)
+  '87aeac3c59a858c1413e30c76e4431238929dc369480b06fdb6769a4eb9ffd37',
+  '374ab193930b494b8c79f213eecfcd810183e056b3e43cca562f4e884305558d',
+  // 완료 여부와 커밋 여부를 함께 묻기 전 영문·한글 본문 (01952dd)
+  '8aa37dd98615e8b680f92321f73c37987fbcb0b5b04374d452bcbe27d4441145',
+  '303a0825e0a2657b7560ee786314fbb53a9f31d57abec157d325f4a3fb58a354',
+  // 연관 기록 안내 추가 전 영문·한글 본문
+  'b6bc312ff3ea43184185b2b2a083c874aafea49609f1543c841cf9e9e9049946',
+  '68b9ffb13a490f341557000e8a29ba68bd2673796275e9bb3531c3bb8f1013d2',
+  // 비Git 수동 완료의 사유·승인 요건(§2.4) 명시 전 영문·한글 본문 (2574add)
+  '11be33647848b12432dd2bd6809efab22ae90feb0ff6d2e3fec0d5281b037a00',
+  '86acf51d23fe3bbf820b83581beedd6a505ac9088b82f44180c2ae5cc364fc96',
+  // 주제별 그룹 재사용 기준 도입 전 영문·한글 본문
+  'feaf3bf6dec6c040488af079f34ec03fd68e33090530551668065ac65c9a6d9a',
+  '0ec81fc202dde297d0a66a608c0a339638534ee56249bf9c43ab2df768bbdd20',
   // en: lower body after the marker block
+  '3a9e081f27de06213febf6d3f7566b25beb2e47ad547237bbc493403a1a9611c', // e202f7f (계획 상세화 전)
+  '287b01e521d13879119221e53435246bfb9a04653f5f88b84d511d833e0013f8', // 4538cf2 (before native reporting)
   'f977e384102c5c7ad2267b1b303d122cd8511164a3693c2e4d9c801a72186da1', // 2026-12-18 (30d801b)
   '94cb6bd4ad7adf0608cb138ddf9c64684018bef99d75fc3b8337074f88ff9e92', // 2026-12-15 (bd0108b)
   'ac2dd76beecf09bb5a2a7abe04dc59fb5bcca8ddb03cd9742b20bada15eae431', // 2026-12-11 (716bdef)
@@ -372,6 +412,8 @@ const LEGACY_GOVERNANCE_DOC_BODY_HASHES = Object.freeze([
   'b055a4d84d9316809649e4a324cffc033415f8877893a38d190790b2762ce97e', // 2026-11-26 (d4b7f29)
   'f05c2c7aeb0ab1610bc95fa2437f163ecb059e100cad72b5d2ad6a918141fb4f', // 2026-11-25 (d66abe0)
   // ko: lower body after the marker block
+  '729f6b9d75f5407dfafa95357a0ae606a109ce5fd01f084eb220140f474ea275', // e202f7f (계획 상세화 전)
+  '52da3be8ab6626e832d347e34c2ce592873dea599526b8f875f8b135dc0c977f', // 4538cf2 (before native reporting)
   '0371c55bc99fecd3239f7ba407d19accbc440f6f13a09fdf8d4242fdaf041494', // 2026-12-18 (30d801b)
   '57a9d08de4751708af890dfd7c508dc175ef36da0977e3c1dd2625428013c580', // 2026-12-15 (bd0108b)
   '15a110ef87ef339677e0c172beeabf29d746232727c0dfb54db305091bcb6a34', // 2026-12-11 (716bdef)

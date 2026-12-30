@@ -9,7 +9,12 @@
  */
 
 const { scrubRecords } = require('../storage/secret-scrubber.cjs');
-const { alignRecordsForMarkdownCrossMode, recordContentFingerprint } = require('./merge-engine.cjs');
+const {
+  alignRecordsForMarkdownCrossMode,
+  recordContentFingerprint,
+  planFieldMerge,
+  usableSyncBase,
+} = require('./merge-engine.cjs');
 const { extractSharedConfig, isLikelyTextFile } = require('./bundle-engine.cjs');
 
 const RECORD_KINDS = [
@@ -146,6 +151,7 @@ function summarizeRecord(kind, rec) {
 /**
  * 로컬/원격 스냅샷의 레코드를 uid 기준으로 비교한다. 비교는 업로드 시와 같은 조건(autoScrub이면 로컬을
  * 마스킹한 값)으로 하며, 한쪽에만 있고 그쪽에서 삭제(tombstone)된 레코드는 잡음이므로 제외한다.
+ * options.syncBase가 있으면 필드별로 자동 병합되는 레코드(autoMerge)와 양쪽이 다르게 바꾼 필드(overlapFields)를 표시한다.
  */
 function diffRecordSnapshots(localSnap = {}, remoteSnap = {}, options = {}) {
   const isMarkdownInvolved =
@@ -157,6 +163,7 @@ function diffRecordSnapshots(localSnap = {}, remoteSnap = {}, options = {}) {
   const localOnly = [];
   const remoteOnly = [];
   const recordPairs = new Map();
+  const syncBase = usableSyncBase(options.syncBase, isMarkdownInvolved);
   let identical = 0;
 
   for (const { kind, key } of RECORD_KINDS) {
@@ -181,6 +188,7 @@ function diffRecordSnapshots(localSnap = {}, remoteSnap = {}, options = {}) {
     for (const rec of remoteRecs) {
       if (rec && rec.uid) remoteMap.set(rec.uid, rec);
     }
+    const baseMap = new Map(toArray(syncBase && syncBase[key]).map((rec) => [rec.uid, rec]));
 
     for (const uid of new Set([...localMap.keys(), ...remoteMap.keys()])) {
       const loc = localMap.get(uid);
@@ -205,6 +213,9 @@ function diffRecordSnapshots(localSnap = {}, remoteSnap = {}, options = {}) {
         identical += 1;
         continue;
       }
+      const plan = planFieldMerge(kind, loc, rem, baseMap.get(uid), { autoScrub: options.autoScrub });
+      const autoMerge = Boolean(plan && !plan.deletion);
+      if (autoMerge) for (const f of fields) f.merge = plan.fieldSides[f.field] || null;
       const cmp = compareTimestamp(loc.updatedAt, rem.updatedAt);
       const item = {
         type: 'record',
@@ -218,6 +229,8 @@ function diffRecordSnapshots(localSnap = {}, remoteSnap = {}, options = {}) {
         newer: cmp > 0 ? 'local' : cmp < 0 ? 'remote' : 'same',
         localDeleted: Boolean(loc.deletedAt),
         remoteDeleted: Boolean(rem.deletedAt),
+        autoMerge,
+        overlapFields: autoMerge ? plan.conflicts.map((conflict) => conflict.field) : [],
         fields,
       };
       conflicts.push(item);
@@ -360,8 +373,9 @@ function computeCloudDiff({
   remoteCustomEntries = null,
   storageProvider,
   autoScrub = true,
+  syncBase = null,
 }) {
-  const records = diffRecordSnapshots(localSnap || {}, remoteSnap || {}, { storageProvider, autoScrub });
+  const records = diffRecordSnapshots(localSnap || {}, remoteSnap || {}, { storageProvider, autoScrub, syncBase });
   const config = diffSharedConfig(localConfig, remoteSharedConfig);
   const files =
     localCustomEntries && remoteCustomEntries
@@ -370,6 +384,7 @@ function computeCloudDiff({
   const diff = { records, config, files };
   diff.summary = {
     recordConflicts: records.conflicts.length,
+    recordsAutoMerge: records.conflicts.filter((item) => item.autoMerge).length,
     recordsLocalOnly: records.localOnly.length,
     recordsRemoteOnly: records.remoteOnly.length,
     recordsIdentical: records.identical,

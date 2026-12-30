@@ -183,7 +183,6 @@ function formatDetailLines(item, lang, c) {
     if (item.summary) lines.push(`  Summary : ${item.summary}`);
     if (item.symptom) lines.push(`  Symptom : ${item.symptom}`);
     if (item.solution) lines.push(`  Solution: ${item.solution}`);
-    lines.push(`  Views   : ${item.accessCount || 0}`);
     if (item.relatedFiles && item.relatedFiles.length > 0) {
       lines.push(`  Files   : ${item.relatedFiles.join(', ')}`);
     }
@@ -193,6 +192,11 @@ function formatDetailLines(item, lang, c) {
     if (item.context) lines.push(`  Context : ${item.context}`);
     if (item.decision) lines.push(`  Decision: ${item.decision}`);
     if (item.impact) lines.push(`  Impact  : ${item.impact}`);
+  }
+  if (item.usage) {
+    const { search, suggest, open, lastOpenAt } = item.usage;
+    const last = lastOpenAt ? ` (last opened ${lastOpenAt.slice(0, 10)})` : '';
+    lines.push(`  Usage   : search=${search}, suggested=${suggest}, opened=${open}${last}`);
   }
   return lines;
 }
