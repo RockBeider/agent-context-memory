@@ -9,6 +9,8 @@ Korean version: [CHANGELOG.ko.md](CHANGELOG.ko.md)
 
 ### Added
 
+- **Pattern and ADR usage**: `acm stats` and the viewer show how often patterns and ADRs appeared in search results, were suggested at task start, and were opened. This replaces the viewer's "Views" value, which was always 0. The `retention.stalePatternDays` setting, previously unused, now decides which patterns `acm stats` lists as not opened or edited for a long time. Counting starts after you update, is kept per computer, and is never synced.
+
 - **Committing together with a task in progress**: If a finished task overlaps a task in progress and the changes cannot be separated, run `acm commit --commit=TSK-X --with=TSK-Y` to register the whole task to go into the commit of TSK-Y. When you commit TSK-Y, you review the changes of both tasks again and make one commit. Other tasks can still be committed with `--all` in the meantime. `ready` tasks edited by different sessions can also be bundled, and the viewer supports the same steps.
 
 - **Review and commit held shared-file changes**: a held commit now shows each change's line, content, recorded task and reason. Changes with only indirect evidence for the task, or wrongly estimated as another task's, can be committed after review with `acm commit --commit=TSK-X --approve=<code>`. Lines that one session edited for two tasks in turn can be bundled into one commit with `--with=TSK-Y`. The viewer's commit dialog also shows the changed lines and lets you approve them or bundle the two tasks. A code is valid only for the displayed content and HEAD, and changes that overlap a task you are not committing together or have no record stay held. Run `acm update` to apply the agent rules.

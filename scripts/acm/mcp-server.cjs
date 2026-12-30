@@ -40,6 +40,9 @@ const {
   buildTransitionHints,
   formatHealthLines,
   formatHintLines,
+  openPattern,
+  recordSearchUsage,
+  recordSearchUsageAt,
   serializeHints,
   summarizeKnowledgeHealth,
 } = require('./knowledge-advisor.cjs');
@@ -1756,7 +1759,7 @@ function executeToolCall(name, rawArgs, ctx) {
         projectFilter: args.projectId ? String(args.projectId).trim() : null,
         lang: effectiveLang,
       });
-      return buildSearchResponse(
+      const response = buildSearchResponse(
         {
           query,
           searchScope: res.searchScope,
@@ -1767,6 +1770,8 @@ function executeToolCall(name, rawArgs, ctx) {
         res.results,
         { query, detail, tokenBudget: args.tokenBudget }
       );
+      recordSearchUsageAt(effectiveRootDir, response.results, { opened: detail === 'full' });
+      return response;
     }
   }
 
@@ -1908,11 +1913,14 @@ function executeToolCall(name, rawArgs, ctx) {
           limit: args.limit !== undefined ? Number(args.limit) : 10,
         });
         const detail = normalizeSearchDetail(args.detail, 'summary', effectiveLang);
-        return buildSearchResponse({ query, searchScope: 'project', detail }, results, {
+        const response = buildSearchResponse({ query, searchScope: 'project', detail }, results, {
           query,
           detail,
           tokenBudget: args.tokenBudget,
         });
+        // MCP의 기본값은 요약이므로 full은 항상 직접 지정한 것이다.
+        recordSearchUsage(store, response.results, { opened: detail === 'full' });
+        return response;
       }
 
       case 'acm_session_archive':
@@ -2150,7 +2158,7 @@ function executeToolCall(name, rawArgs, ctx) {
         }
         const pattern = store.getPattern(idOrCode);
         if (pattern && !pattern.deletedAt) {
-          return { pattern, source: 'project' };
+          return { pattern: openPattern(store, pattern), source: 'project' };
         }
         if (lookupScope === 'auto' && shouldAllowImplicitGlobalFallback(effectiveRootDir)) {
           const gs = openGlobalStore({ lang: effectiveLang });

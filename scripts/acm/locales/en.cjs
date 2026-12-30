@@ -1278,6 +1278,9 @@ Token options (--tokens):
     reasonBreadth: 'broad change ({{dirs}} top-level areas, {{files}} paths)',
     healthLine:
       '  L2 Knowledge: patterns={{patterns}} (last {{lastPattern}}), ADRs={{adrs}} (last {{lastAdr}}), tasks done since last record={{since}}',
+    usageLine: '  L2 Usage : search hits={{search}}, suggestions={{suggest}}, detail opens={{open}} (since {{since}}, this PC only)',
+    usageNeverOpened: '             never opened: patterns {{patterns}}/{{patternTotal}}, ADRs {{adrs}}/{{adrTotal}}',
+    usageStale: '             {{count}} pattern(s) not opened or edited for {{days}}+ days: {{codes}}',
     staleWarning:
       '[L2 Warning] {{since}} tasks were completed since the last pattern/ADR record (threshold {{threshold}}). Reusable knowledge is not being recorded.',
     staleNoCandidates: '  No record candidates found in the last {{recent}} completed tasks.',

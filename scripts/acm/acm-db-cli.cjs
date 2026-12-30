@@ -102,8 +102,13 @@ const {
   buildTransitionHints,
   formatHealthLines,
   formatHintLines,
+  formatUsageLines,
+  openPattern,
+  recordSearchUsageAt,
+  recordUsage,
   serializeHints,
   summarizeKnowledgeHealth,
+  summarizeKnowledgeUsage,
 } = require('./knowledge-advisor.cjs');
 const { taskRelations, relationLines, attachCommitJoins, releasedJoinWarnings } = require('./task-relations.cjs');
 const { normalizeSearchDetail, packWithinBudget, buildSearchResponse } = require('./search-response.cjs');
@@ -1207,6 +1212,7 @@ async function handlePatternCommand(rootDir, positionals, flags, lang, tr) {
         const store = createMemoryStore(rootDir, { lang, skipProjection: true });
         try {
           pattern = store.getPattern(id);
+          if (pattern && !pattern.deletedAt) pattern = openPattern(store, pattern);
         } finally {
           store.close();
         }
@@ -1513,6 +1519,7 @@ function handleAdrCommand(rootDir, positionals, flags, lang, tr) {
         emitError(flags, tr('dbCli.notFound', { id }));
         return 1;
       }
+      recordUsage(store, 'open', [{ kind: 'adr', code: adr.code }]);
       emitOutput(flags, adr, [
         `${adr.code} [${adr.date}]: ${adr.title}`,
         `  UID      : ${adr.uid}`,
@@ -1617,7 +1624,10 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
         };
     // 기본 출력(full)은 기존 형식을 그대로 유지한다.
     if (detail !== 'full') base.detail = detail;
-    emitOutput(flags, buildSearchResponse(base, res.results, { query, detail, tokenBudget }));
+    const response = buildSearchResponse(base, res.results, { query, detail, tokenBudget });
+    emitOutput(flags, response);
+    // --json의 기본값도 전체 기록이므로, detail=full을 직접 지정했을 때만 상세 열람으로 본다.
+    recordSearchUsageAt(rootDir, response.results, { opened: Boolean(flags.detail) && detail === 'full' });
     return 0;
   }
 
@@ -1640,6 +1650,7 @@ function handleSearchCommand(rootDir, positionals, flags, lang, tr) {
   };
   const packed = packWithinBudget(res.results, tokenBudget, render);
   console.log(render(packed.items, packed.omitted).trimEnd());
+  recordSearchUsageAt(rootDir, packed.items);
   return 0;
 }
 
@@ -3062,6 +3073,12 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
     } catch (_) {
       knowledgeHealth = null;
     }
+    let knowledgeUsage = null;
+    try {
+      knowledgeUsage = summarizeKnowledgeUsage(store, { staleDays: cfg.retention.stalePatternDays });
+    } catch (_) {
+      knowledgeUsage = null;
+    }
     let globalStats = null;
     if (shouldAllowImplicitGlobalFallback(rootDir)) {
       const gs = openGlobalStore({ lang });
@@ -3079,6 +3096,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
       retention: cfg.retention,
       cleanupSuggestions,
       knowledgeHealth,
+      knowledgeUsage,
     };
     if (flags.json) {
       emitOutput(flags, payload);
@@ -3107,6 +3125,7 @@ function handleStatsCommand(rootDir, flags, lang, tr) {
         : []),
       tr('dbCli.statsRetention', cfg.retention),
       ...formatHealthLines(knowledgeHealth, tr),
+      ...formatUsageLines(knowledgeUsage, tr),
       ...buildCleanupSuggestionLines(cleanupSuggestions, lang, tr),
     ];
     emitOutput(flags, payload, lines);

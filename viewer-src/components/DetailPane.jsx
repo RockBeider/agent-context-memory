@@ -312,7 +312,11 @@ export function DetailPane({
   if (item.owner) props.push({ k: copy.owner, v: item.owner });
   if (item.author) props.push({ k: copy.author, v: item.author });
   if (item.category) props.push({ k: copy.category || 'Category', v: item.category });
-  if (item.kind === 'pattern') props.push({ k: copy.accessCount, v: String(item.accessCount || 0) });
+  if (item.usage) {
+    props.push({ k: copy.usageLabel, v: <span title={copy.usageHint}>{fmt(copy.usageValue, item.usage)}</span> });
+    const openedText = formatDateTime(item.usage.lastOpenAt);
+    if (openedText) props.push({ k: copy.lastOpenedAt, v: openedText });
+  }
   const related = item.relatedRecords || [];
   const { knowledge, backlinks, references } = taskRelations(related);
   function openReference(event) {

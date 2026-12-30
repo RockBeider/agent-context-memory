@@ -597,6 +597,21 @@ const SUITES = [
     ],
   },
   {
+    file: 'tests/knowledge-usage.test.cjs',
+    tier: 'fast',
+    matches: [
+      'tests/helpers/',
+      'scripts/acm/knowledge-advisor.cjs',
+      'scripts/acm/search-response.cjs',
+      'scripts/acm/acm-db-cli.cjs',
+      'scripts/acm/mcp-server.cjs',
+      'scripts/acm/viewer/read-model.cjs',
+      'scripts/acm/storage/sqlite-provider.cjs',
+      'scripts/acm/storage/shadow-mirror.cjs',
+      'scripts/acm/locales/',
+    ],
+  },
+  {
     file: 'tests/knowledge-failure.test.cjs',
     tier: 'fast',
     matches: [

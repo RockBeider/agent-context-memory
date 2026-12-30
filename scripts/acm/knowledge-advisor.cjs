@@ -5,6 +5,7 @@
  * - assessTask: 태스크 Title/Purpose/Results/Targets로 패턴·ADR 후보 여부와 근거를 판정한다.
  * - findRelatedKnowledge: 착수 시 태스크 제목 키워드로 관련 패턴·ADR을 찾는다.
  * - summarizeKnowledgeHealth: 마지막 L2 기록 이후 완료 태스크 수로 축적 정체를 진단한다.
+ * - recordUsage / summarizeKnowledgeUsage: 검색 노출·추천 노출·상세 열람을 기록하고 집계한다.
  * 판정은 후보 제시까지만 하며, 최종 판단과 기록(사용자 승인 후)은 에이전트가 수행한다.
  */
 
@@ -15,6 +16,8 @@ const KNOWLEDGE_STALE_TASK_THRESHOLD = 20;
 // 회고 후보를 찾을 최근 완료 태스크 수와 표시할 후보 수.
 const KNOWLEDGE_RECENT_TASK_LIMIT = 30;
 const KNOWLEDGE_CANDIDATE_LIMIT = 5;
+// stats 텍스트에 코드를 나열할 오래된 패턴 수(JSON에는 전부 넣는다).
+const STALE_PATTERN_DISPLAY_LIMIT = 5;
 // 후보 판정 점수 하한.
 const CANDIDATE_SCORE = 3;
 
@@ -409,6 +412,7 @@ function assessTaskWithKnowledge(task, knowledge) {
  * - ready로 전환: 패턴·ADR 기록 후보 (candidates)
  * 조회가 실패하면 failures와 status(partial | failed)를 함께 돌려준다. 정상 조회에서 보여줄 것이 없으면 null.
  * 예외를 다시 던지지 않으므로 상태 전환을 막지 않는다.
+ * 돌려준 related는 그대로 사용자에게 표시되므로 여기서 추천 노출로 기록한다.
  */
 function buildTransitionHints(store, task, previousStatus = null, links = []) {
   if (!store || !task || task.status === previousStatus) return null;
@@ -419,6 +423,7 @@ function buildTransitionHints(store, task, previousStatus = null, links = []) {
       const { related: matches, failures, status } = searchRelatedKnowledge(store, task);
       const related = matches.filter(row => !links.some(link => link.code === row.code)).slice(0, 5 - links.length);
       if (related.length === 0 && failures.length === 0) return null;
+      recordUsage(store, 'suggest', related);
       return failures.length > 0 ? { related, failures, status } : { related };
     }
     if (task.status === 'ready') {
@@ -563,6 +568,96 @@ function summarizeKnowledgeHealth(
   }
 }
 
+/**
+ * 패턴·ADR 활용을 기록한다. 부가 정보이므로 기록하지 못해도 원래 명령은 그대로 진행한다.
+ * 활용 기록이 없는 저장소(Markdown, 전역)에서는 아무것도 하지 않는다.
+ * @param {'search'|'suggest'|'open'} event
+ * @param {Array<{ kind: string, code: string }>} records
+ */
+function recordUsage(store, event, records) {
+  if (!store || typeof store.recordKnowledgeUsage !== 'function') return;
+  try {
+    store.recordKnowledgeUsage(event, records);
+  } catch (_) {}
+}
+
+/**
+ * 검색 응답에 실제로 담긴 항목을 기록한다. 다른 프로젝트나 전역 저장소의 결과는 제외한다.
+ * @param {boolean} opened 전체 내용을 요청한 검색이면 상세 열람으로도 기록한다
+ */
+function recordSearchUsage(store, results, { opened = false } = {}) {
+  const own = ownKnowledgeHits(results);
+  recordUsage(store, 'search', own);
+  if (opened) recordUsage(store, 'open', own);
+}
+
+/** 검색이 저장소를 이미 닫은 경우용. 현재 프로젝트의 패턴·ADR이 담겼을 때만 저장소를 다시 연다. */
+function recordSearchUsageAt(rootDir, results, options = {}) {
+  if (ownKnowledgeHits(results).length === 0) return;
+  let store = null;
+  try {
+    const { createMemoryStore } = require('./storage/memory-store.cjs');
+    store = createMemoryStore(rootDir, { skipProjection: true, skipMirror: true, skipWorkspaceRegistry: true });
+    recordSearchUsage(store, results, options);
+  } catch (_) {
+  } finally {
+    if (store) store.close();
+  }
+}
+
+function ownKnowledgeHits(results) {
+  return (results || []).filter((r) => r.kind !== 'task' && (!r.source || r.source === 'project'));
+}
+
+/** 상세 열람을 기록하고, 실제 열람 횟수와 시각을 채운 패턴을 돌려준다. */
+function openPattern(store, pattern) {
+  recordUsage(store, 'open', [{ kind: 'pattern', code: pattern.code }]);
+  try {
+    const usage = store.getKnowledgeUsage().byUid.get(pattern.uid);
+    if (usage) return { ...pattern, accessCount: usage.openCount, lastAccessedAt: usage.lastOpenAt };
+  } catch (_) {}
+  return pattern;
+}
+
+/**
+ * 현재 유효한 패턴·ADR의 활용을 집계한다. 활용 기록이 없는 저장소에서는 null.
+ * 오래된 패턴은 마지막 열람·수정·측정 시작 중 가장 늦은 때부터 staleDays일이 지난 패턴이다(음수면 끔).
+ * 측정 시작 전의 열람은 알 수 없으므로 시작 시각보다 이른 때를 기준으로 삼지 않는다.
+ */
+function summarizeKnowledgeUsage(store, { staleDays = -1, now = Date.now() } = {}) {
+  if (!store || typeof store.getKnowledgeUsage !== 'function') return null;
+  const { since, byUid } = store.getKnowledgeUsage();
+  const summarize = (records) => {
+    const sum = { total: records.length, search: 0, suggest: 0, open: 0, neverOpened: 0 };
+    for (const rec of records) {
+      const usage = byUid.get(rec.uid);
+      sum.search += usage ? usage.searchCount : 0;
+      sum.suggest += usage ? usage.suggestCount : 0;
+      sum.open += usage ? usage.openCount : 0;
+      if (!usage || usage.openCount === 0) sum.neverOpened += 1;
+    }
+    return sum;
+  };
+  const patterns = store.listPatterns();
+  const stalePatterns = [];
+  if (staleDays >= 0) {
+    for (const p of patterns) {
+      const lastOpenAt = (byUid.get(p.uid) || {}).lastOpenAt || null;
+      const base = Math.max(toTime(lastOpenAt), toTime(p.updatedAt), toTime(since));
+      const idleDays = Math.floor((now - base) / 86400000);
+      if (idleDays >= staleDays) stalePatterns.push({ code: p.code, title: p.title, lastOpenAt, idleDays });
+    }
+    stalePatterns.sort((a, b) => b.idleDays - a.idleDays);
+  }
+  return {
+    since,
+    patterns: summarize(patterns),
+    adrs: summarize(store.listAdrs()),
+    stalePatternDays: staleDays,
+    stalePatterns,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 출력 포맷(tr: i18n 번역기)
 // ---------------------------------------------------------------------------
@@ -690,6 +785,37 @@ function formatHealthLines(health, tr) {
   return lines;
 }
 
+/** stats의 L2 활용 줄. 오래된 패턴은 있을 때만 표시한다. */
+function formatUsageLines(usage, tr) {
+  if (!usage) return [];
+  const { patterns, adrs, stalePatterns } = usage;
+  const lines = [
+    tr('knowledge.usageLine', {
+      since: formatDay(usage.since),
+      search: patterns.search + adrs.search,
+      suggest: patterns.suggest + adrs.suggest,
+      open: patterns.open + adrs.open,
+    }),
+    tr('knowledge.usageNeverOpened', {
+      patterns: patterns.neverOpened,
+      patternTotal: patterns.total,
+      adrs: adrs.neverOpened,
+      adrTotal: adrs.total,
+    }),
+  ];
+  if (stalePatterns.length > 0) {
+    const codes = stalePatterns.slice(0, STALE_PATTERN_DISPLAY_LIMIT).map((p) => p.code).join(', ');
+    lines.push(
+      tr('knowledge.usageStale', {
+        days: usage.stalePatternDays,
+        count: stalePatterns.length,
+        codes: stalePatterns.length > STALE_PATTERN_DISPLAY_LIMIT ? `${codes}, ...` : codes,
+      })
+    );
+  }
+  return lines;
+}
+
 /**
  * MCP·JSON 응답용 힌트 객체 정리(내부 점수 제외).
  */
@@ -726,6 +852,12 @@ module.exports = {
   buildTransitionHints,
   assessTaskInStore,
   summarizeKnowledgeHealth,
+  recordUsage,
+  recordSearchUsage,
+  recordSearchUsageAt,
+  openPattern,
+  summarizeKnowledgeUsage,
+  formatUsageLines,
   formatCandidateLines,
   formatRelatedLines,
   formatHealthLines,

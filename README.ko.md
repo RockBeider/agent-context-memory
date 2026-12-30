@@ -711,6 +711,7 @@ L2 지식은 기록되고 다시 찾아질 때만 쓸모가 있으므로, ACM은
 - **착수 시**: 태스크가 `in_progress`로 바뀌면(`acm task add/update`, MCP `acm_task_upsert`) 태스크 제목 키워드로 패턴과 ADR을 검색해 관련 기록을 최대 3건 보여줍니다. 일치하는 기록이 없으면 아무것도 출력하지 않습니다.
 - **완료와 커밋 시**: 태스크가 `ready`로 바뀔 때와 `acm commit` 직후 목적(Purpose)·수행결과(Results)·대상영역(Targets)을 읽어 패턴이나 ADR 후보를 근거와 함께 표시합니다. 에이전트는 이를 판정해 기록 초안을 사용자에게 제안하고, 승인을 받은 뒤에만 태스크와 연결해 기록합니다(`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
 - **축적 정체 경고**: 마지막 패턴·ADR 기록 이후 완료된 태스크가 20건 이상이면 `acm stats`(및 MCP `acm_status`)가 경고하고, 기록할 만해 보이는 최근 완료 태스크를 보여줍니다.
+- **활용 확인**: `acm stats`와 뷰어의 상세 화면에서 패턴과 ADR이 검색 결과에 나온 횟수, 착수 시 추천된 횟수, 상세를 연 횟수를 확인할 수 있습니다. `acm stats`는 `retention.stalePatternDays`일(기본 180일, `-1`이면 끔) 이상 열거나 수정하지 않은 패턴도 표시합니다. 표시만 하며 자동으로 보관하거나 삭제하지 않습니다. 횟수는 이 PC의 SQLite 저장소에만 쌓이고 동기화하지 않습니다. 뷰어에서 본 것과 전역 패턴은 세지 않습니다.
 
 | 기록 | 기록 대상 | 기록하지 않는 대상 |
 | --- | --- | --- |
@@ -1360,7 +1361,7 @@ npx agent-context-memory cloud logout --provider=google-drive --revoke   # Googl
 ACM은 호스트 프로젝트의 `package.json`에 `acm:*` 스크립트를 주입하지 않습니다. 전역 설치(`npm install -g agent-context-memory`) 후 `acm <명령>`으로 바로 호출하거나 `npx agent-context-memory <명령>`으로 실행하세요:
 
 ```bash
-acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어, 보존 정책 및 L2 지식 경고 확인
+acm stats                   # 레코드 수, 외부 DB 경로, 전역 스토어, 보존 정책, L2 지식 경고 및 활용 확인
 acm stats --tokens          # Claude Code 세션 기록 기반 ACM 토큰 오버헤드 비율
 acm task list               # 현재 작업 기억 태스크 목록 확인
 acm pattern list --all-projects  # 프로젝트·전역(~/.acm/global/)·미러 패턴 통합 조회

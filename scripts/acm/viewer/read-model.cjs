@@ -401,8 +401,6 @@ function normalizeRecordForViewer(kind, record, lang = 'en', sourceMeta = null, 
       tags: Array.isArray(record.tags) ? record.tags : [],
       version: Number(record.version) || 1,
       supersedesUid: record.supersedesUid || null,
-      accessCount: Number(record.accessCount) || 0,
-      lastAccessedAt: record.lastAccessedAt || null,
       archivedAt: record.archivedAt || null,
       scope: record.scope || (source === 'global' ? 'global' : 'local'),
       source,
@@ -952,6 +950,7 @@ function listViewerItems(
       items: items.slice(0, maxLimit),
     };
     attachSessionSummaries(store, out.items);
+    attachKnowledgeUsage(store, out.items);
     if (sources) out.sources = sources;
     return out;
   } finally {
@@ -1032,6 +1031,7 @@ function searchViewerItems(
         })
         .filter(Boolean);
       attachSessionSummaries(store, items);
+      attachKnowledgeUsage(store, items);
       return {
         query: cleaned,
         kind: storeKind,
@@ -1080,6 +1080,7 @@ function searchViewerItems(
       .filter(Boolean);
 
     attachSessionSummaries(store, items.filter(item => item.source === 'project'));
+    attachKnowledgeUsage(store, items);
     return {
       query: cleaned,
       kind: storeKind,
@@ -1102,6 +1103,22 @@ function detectKindFromCode(idOrCode) {
 }
 
 const { taskRefs, relationKey, attachRelations, releasedJoinWarnings } = require('../task-relations.cjs');
+
+// 활용 횟수는 이 PC의 현재 프로젝트 기록에만 있다. 뷰어 열람은 자동 선택과 새로고침이 섞여 기록하지 않는다.
+function attachKnowledgeUsage(store, items) {
+  const own = items.filter((item) => item && item.kind !== 'task' && item.source === 'project');
+  if (own.length === 0 || typeof store.getKnowledgeUsage !== 'function') return;
+  const { byUid } = store.getKnowledgeUsage();
+  for (const item of own) {
+    const usage = byUid.get(item.uid) || {};
+    item.usage = {
+      search: usage.searchCount || 0,
+      suggest: usage.suggestCount || 0,
+      open: usage.openCount || 0,
+      lastOpenAt: usage.lastOpenAt || null,
+    };
+  }
+}
 
 function buildProjectDetail(store, kind, record, lang) {
   if (!record || record.deletedAt) return null;
@@ -1126,6 +1143,7 @@ function buildProjectDetail(store, kind, record, lang) {
     records.push(detail);
   }
   attachRelations(records, [detail]);
+  attachKnowledgeUsage(store, [detail]);
   return detail;
 }
 

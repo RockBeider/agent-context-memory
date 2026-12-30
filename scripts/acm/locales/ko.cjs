@@ -1276,6 +1276,9 @@ ACM 메모리 DB CLI
     reasonBreadth: '광범위 변경(최상위 {{dirs}}개 영역, {{files}}개 경로)',
     healthLine:
       '  L2 지식  : 패턴={{patterns}}(마지막 {{lastPattern}}), ADR={{adrs}}(마지막 {{lastAdr}}), 마지막 기록 이후 완료 태스크={{since}}',
+    usageLine: '  L2 활용  : 검색 노출={{search}}, 추천 노출={{suggest}}, 상세 열람={{open}} ({{since}}부터, 이 PC 기준)',
+    usageNeverOpened: '             열람한 적 없음: 패턴 {{patterns}}/{{patternTotal}}, ADR {{adrs}}/{{adrTotal}}',
+    usageStale: '             {{days}}일 이상 열람·수정하지 않은 패턴 {{count}}건: {{codes}}',
     staleWarning:
       '[L2 경고] 마지막 패턴·ADR 기록 이후 태스크 {{since}}건이 완료되었습니다(기준 {{threshold}}건). 재사용할 지식이 기록되지 않고 있습니다.',
     staleNoCandidates: '  최근 완료 태스크 {{recent}}건에서 기록 후보를 찾지 못했습니다.',

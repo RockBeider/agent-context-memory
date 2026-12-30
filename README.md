@@ -711,6 +711,7 @@ L2 knowledge pays off only when it is both recorded and found again, so ACM prom
 - **Task start**: when a task switches to `in_progress` (`acm task add/update`, MCP `acm_task_upsert`), ACM searches patterns and ADRs with the task title keywords and prints up to 3 related records. Nothing is printed when nothing matches.
 - **Completion and commit**: when a task switches to `ready` and after `acm commit`, ACM reads the task's Purpose, Results, and Targets and flags pattern or ADR candidates together with the signals it found. The agent judges the flag, proposes a draft record to you, and records it only after you approve, linked to the task (`acm pattern add --tag=TSK-X`, `acm adr add --task=TSK-X`).
 - **Stalled knowledge**: `acm stats` (and MCP `acm_status`) warns when 20 or more tasks were completed since the last pattern or ADR, and lists recent completed tasks that look worth recording.
+- **Usage**: `acm stats` and the viewer's detail pane show how often patterns and ADRs appeared in search results, were suggested at task start, and were opened. `acm stats` also lists patterns that have not been opened or edited for `retention.stalePatternDays` days (default 180, `-1` turns it off). It only lists them and never archives or deletes anything. Counts stay in the SQLite store on this computer and are never synced. Viewing a record in the viewer and global patterns are not counted.
 
 | Record | Record it for | Not for |
 | --- | --- | --- |
@@ -1360,7 +1361,7 @@ npx agent-context-memory cloud logout --provider=google-drive --revoke   # also 
 ACM does **not** inject `acm:*` scripts into your project's `package.json`. Install globally once (`npm install -g agent-context-memory`) or invoke via `npx agent-context-memory`:
 
 ```bash
-acm stats                   # Store counts, external DB path, globalStore, retention policy & L2 knowledge warning
+acm stats                   # Store counts, external DB path, globalStore, retention policy, L2 knowledge warning & usage
 acm stats --tokens          # ACM token overhead share from Claude Code session logs
 acm task list               # List active working-memory tasks
 acm pattern list --all-projects  # List project, global (~/.acm/global/), and mirror patterns

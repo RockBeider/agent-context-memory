@@ -46,6 +46,8 @@ const { t, resolveLanguage, DEFAULT_LANGUAGE } = require('../i18n.cjs');
 const { resolveInitialPushState } = require('../push-state.cjs');
 
 const SCHEMA_VERSION = '3';
+const KNOWLEDGE_USAGE_EVENTS = ['search', 'suggest', 'open'];
+const KNOWLEDGE_TABLES = { pattern: 'patterns', adr: 'adrs' };
 
 function normalizeStringArray(value) {
   if (Array.isArray(value)) {
@@ -481,6 +483,14 @@ class SqliteProvider {
         task_uid TEXT PRIMARY KEY, target_uid TEXT NOT NULL, created_at TEXT NOT NULL
       );
 
+      -- 패턴·ADR 활용 횟수. 조회가 동기화 대상을 바꾸지 않도록 기록 본문과 스냅샷에 넣지 않는다.
+      CREATE TABLE IF NOT EXISTS knowledge_usage (
+        uid TEXT PRIMARY KEY,
+        search_count INTEGER NOT NULL DEFAULT 0, last_search_at TEXT,
+        suggest_count INTEGER NOT NULL DEFAULT 0, last_suggest_at TEXT,
+        open_count INTEGER NOT NULL DEFAULT 0, last_open_at TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS sync_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         direction TEXT NOT NULL,
@@ -524,6 +534,7 @@ class SqliteProvider {
       ['next_seq_pat', '1'],
       ['next_seq_log', '1'],
       ['last_sync_commit', ''],
+      ['knowledge_usage_since', new Date().toISOString()],
     ];
     for (const [k, v] of defaults) {
       upsertDefaultMeta.run(k, v);
@@ -2333,6 +2344,51 @@ class SqliteProvider {
   }
 
   // =========================================================================
+  // 패턴·ADR 활용 기록 (로컬 전용)
+  // =========================================================================
+
+  /**
+   * 활용 횟수를 1씩 올린다. updated_at과 기록 본문은 건드리지 않는다.
+   * @param {'search'|'suggest'|'open'} event 검색 노출, 추천 노출, 상세 열람
+   * @param {Array<{ kind: string, code: string }>} records 패턴·ADR이 아니거나 없는 코드는 무시한다
+   */
+  recordKnowledgeUsage(event, records) {
+    if (!KNOWLEDGE_USAGE_EVENTS.includes(event)) throw new Error(`Unknown usage event: ${event}`);
+    const targets = (records || []).filter((rec) => rec && KNOWLEDGE_TABLES[rec.kind] && rec.code);
+    if (targets.length === 0) return;
+    this._runInTx(() => {
+      const now = new Date().toISOString();
+      for (const { kind, code } of targets) {
+        this.db
+          .prepare(
+            `INSERT INTO knowledge_usage (uid, ${event}_count, last_${event}_at)
+             SELECT uid, 1, ? FROM ${KNOWLEDGE_TABLES[kind]} WHERE code = ? AND deleted_at IS NULL
+             ON CONFLICT(uid) DO UPDATE SET
+               ${event}_count = ${event}_count + 1, last_${event}_at = excluded.last_${event}_at`
+          )
+          .run(now, code);
+      }
+    });
+  }
+
+  /** 활용 기록을 측정 시작 시각과 함께 돌려준다. 활용된 적이 없는 기록은 byUid에 없다. */
+  getKnowledgeUsage() {
+    this.open();
+    const byUid = new Map();
+    for (const row of this.db.prepare('SELECT * FROM knowledge_usage').all()) {
+      byUid.set(row.uid, {
+        searchCount: row.search_count,
+        lastSearchAt: row.last_search_at || null,
+        suggestCount: row.suggest_count,
+        lastSuggestAt: row.last_suggest_at || null,
+        openCount: row.open_count,
+        lastOpenAt: row.last_open_at || null,
+      });
+    }
+    return { since: this._getMeta('knowledge_usage_since', '') || null, byUid };
+  }
+
+  // =========================================================================
   // Stats, Snapshot Export / Import
   // =========================================================================
 
@@ -2603,7 +2659,8 @@ class SqliteProvider {
       if (strategy === 'replace') {
         this.db.exec('DELETE FROM mcp_activity');
         if (snapshot.workspaceId !== this._getMeta('workspace_id', '')) {
-          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches; DELETE FROM commit_joins;');
+          this.db.exec('DELETE FROM session_checkpoints; DELETE FROM task_sessions; DELETE FROM sessions; DELETE FROM session_launches; DELETE FROM commit_joins; DELETE FROM knowledge_usage;');
+          this._setMeta('knowledge_usage_since', new Date().toISOString());
         }
         this.db.exec('DELETE FROM memory_fts; DELETE FROM tasks; DELETE FROM patterns; DELETE FROM adrs;');
         this._setMeta('next_seq_tsk', '1');
